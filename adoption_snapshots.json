@@ -1,6 +1,6 @@
 {
   "repository": "wholebodycompute/whole-body-compute",
-  "updated_at": "2026-11-28T15:25:44Z",
+  "updated_at": "2026-11-29T15:27:44Z",
   "by_date": {
     "2026-11-16": {
       "date": "2026-11-16",
@@ -144,6 +144,17 @@
       "pypi_downloads_last_day": 156,
       "pypi_downloads_last_week": 606,
       "pypi_downloads_last_month": 942
+    },
+    "2026-11-29": {
+      "date": "2026-11-29",
+      "stars": 4,
+      "forks": 1,
+      "watchers": 0,
+      "open_issues": 0,
+      "github_release_downloads": 34,
+      "pypi_downloads_last_day": 85,
+      "pypi_downloads_last_week": 680,
+      "pypi_downloads_last_month": 1027
     }
   }
 }
