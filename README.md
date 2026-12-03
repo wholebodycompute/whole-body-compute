@@ -1,6 +1,6 @@
 # 📊 `wholebodycompute/whole-body-compute` - Permanent Clone, Traffic & Adoption Archive
 
-_Last updated: `2026-12-02T02:07:59Z` (automated daily snapshot preventing GitHub's 14-day traffic wipe)_
+_Last updated: `2026-12-03T07:02:09Z` (automated daily snapshot preventing GitHub's 14-day traffic wipe)_
 
 | Metric | Value | Source |
 | :--- | ---: | :--- |
@@ -8,8 +8,8 @@ _Last updated: `2026-12-02T02:07:59Z` (automated daily snapshot preventing GitHu
 | **Cumulative Daily Unique Cloners** | **0** | `clones_daily.csv` |
 | **Cumulative GitHub Page Views** | **0** | `views_daily.csv` (0 days archived) |
 | **Cumulative Daily Unique Visitors** | **0** | `views_daily.csv` |
-| **GitHub Stars / Forks** | **0 ⭐ / 0 🍴** | `adoption_daily.csv` |
-| **GitHub Release Asset Downloads** | **64** | `adoption_daily.csv` |
+| **GitHub Stars / Forks** | **4 ⭐ / 1 🍴** | `adoption_daily.csv` |
+| **GitHub Release Asset Downloads** | **66** | `adoption_daily.csv` |
 | **PyPI Downloads (Last 30d / 7d)** | **0 / 0** | `pypistats.org` |
 
 > **Setup Note (`TRAFFIC_PAT`):** GitHub's `/traffic/clones` & `/traffic/views` endpoints require a Fine-Grained PAT
