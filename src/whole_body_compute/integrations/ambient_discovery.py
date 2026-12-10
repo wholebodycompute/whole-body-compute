@@ -620,8 +620,17 @@ class AmbientWorkflowObserver:
         self._browser_url_cache_key: Tuple[str, str] = ("", "")
         self._browser_url_cache_val: Optional[str] = None
         self._browser_url_cache_ts: float = 0.0
+        self._last_mouse_down_ts: float = 0.0
+        self.post_drag_cooldown_s: float = 1.5
         self.copy_ttl_s: float = 90.0
         self.focus_settle_s: float = 0.45
+
+    @staticmethod
+    def _normalize_window_title_for_cache(title: str) -> str:
+        """Strip volatile unread/notification badge counts like 'Inbox (87)' so Gmail email drops don't bust cache."""
+        if not title:
+            return ""
+        return re.sub(r"\s*\(\d+\+?\)", "", title).strip()
 
     @staticmethod
     def _is_mouse_drag_active() -> bool:
@@ -681,7 +690,12 @@ class AmbientWorkflowObserver:
     def _check_pasteboard_and_focus(self) -> None:
         """Inspect general pasteboard changeCount and frontmost window focus transitions."""
         # Never query AXUIElement or spawn AppleScript while user is actively dragging/clicking
+        # or immediately after mouse-up (e.g. Gmail drag-and-drop post-drop DOM/network settlement).
+        now_ts = time.time()
         if self._is_mouse_drag_active():
+            self._last_mouse_down_ts = now_ts
+            return
+        if self._last_mouse_down_ts and (now_ts - self._last_mouse_down_ts) < self.post_drag_cooldown_s:
             return
 
         pasteboard_changed = False
@@ -738,7 +752,9 @@ class AmbientWorkflowObserver:
         )
         if sens_target:
             return
-        if (front_app, win_title) != (self._last_observed_app, self._last_observed_window):
+        norm_win_title = self._normalize_window_title_for_cache(win_title)
+        norm_last_obs = self._normalize_window_title_for_cache(self._last_observed_window)
+        if (front_app, norm_win_title) != (self._last_observed_app, norm_last_obs):
             self._last_observed_app = front_app
             self._last_observed_window = win_title
             self._last_focus_change_ts = now
@@ -749,10 +765,12 @@ class AmbientWorkflowObserver:
             return
 
         # Only emit when transitioning to a distinct app or distinct browser/document window
-        if front_app == self._last_source_app and win_title == self._last_source_window:
+        if front_app == self._last_source_app and norm_win_title == self._normalize_window_title_for_cache(
+            self._last_source_window
+        ):
             return
 
-        target_key = (front_app, win_title)
+        target_key = (front_app, norm_win_title)
         if target_key in self._emitted_for_current_copy:
             return
 
@@ -866,10 +884,11 @@ class AmbientWorkflowObserver:
                         if title:
                             win_title = str(title).strip()
 
-            # Browser tab URL extraction (cached by (app_name, win_title) to avoid 250ms osascript spam)
+            # Browser tab URL extraction (cached by (app_name, normalized_win_title) to avoid 250ms osascript spam)
             low_app = app_name.lower()
             if any(b in low_app for b in ("chrome", "safari", "brave", "edge", "arc")):
-                cache_key = (app_name, win_title)
+                norm_title = self._normalize_window_title_for_cache(win_title)
+                cache_key = (app_name, norm_title)
                 now = time.time()
                 if (
                     cache_key == self._browser_url_cache_key
@@ -879,7 +898,11 @@ class AmbientWorkflowObserver:
 
                 # Skip expensive osascript when polling the unchanged source window or already-emitted target
                 if (
-                    (app_name == self._last_source_app and win_title == self._last_source_window and self._last_source_url)
+                    (
+                        app_name == self._last_source_app
+                        and norm_title == self._normalize_window_title_for_cache(self._last_source_window)
+                        and self._last_source_url
+                    )
                     or cache_key in self._emitted_for_current_copy
                 ):
                     return win_title, self._browser_url_cache_val or self._last_source_url

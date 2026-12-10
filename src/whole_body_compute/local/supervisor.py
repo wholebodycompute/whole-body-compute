@@ -265,6 +265,7 @@ class ThermalSupervisor:
         proc_root: Optional[Path] = None,
         sys_root: Optional[Path] = None,
         platform_system: Optional[str] = None,
+        power_cache_ttl_sec: float = 5.0,
     ):
         self.min_free_ram_gb = min_free_ram_gb
         self.max_load_avg = max_load_avg
@@ -287,6 +288,8 @@ class ThermalSupervisor:
         self._last_opportunistic_reap_ts: float = 0.0
         self._telemetry_cache: Optional[HardwareTelemetry] = None
         self._telemetry_cache_ts: float = 0.0
+        self.power_cache_ttl_sec: float = float(power_cache_ttl_sec)
+        self._power_state_cache: tuple[float, int, tuple[str, int, bool]] | None = None
 
     def get_thermal_state_macos(self) -> Tuple[str, str]:
         """Query macOS thermal state using pmset -g therm and NSProcessInfo."""
@@ -422,15 +425,27 @@ class ThermalSupervisor:
             "swapouts": swapouts,
         }
 
-    def get_power_state_macos(self) -> Tuple[str, int, bool]:
-        """Query macOS power source ('AC Power' | 'Battery'), battery %, and Low Power Mode (powermode 1)."""
+    def get_power_state_macos(
+        self, *, force_refresh: bool = False
+    ) -> tuple[str, int, bool]:
+        """Query macOS power source, battery %, and Low Power Mode (powermode 1)."""
         if not self.is_macos:
             return ("AC Power", 100, False)
+
+        now_mono = time.monotonic()
+        run_fn = subprocess.run
+        run_id = id(run_fn)
+        ttl = self.power_cache_ttl_sec
+        if not force_refresh and ttl > 0.0 and self._power_state_cache is not None:
+            cached_ts, cached_run_id, cached_val = self._power_state_cache
+            if cached_run_id == run_id and (now_mono - cached_ts) < ttl:
+                return cached_val
+
         power_source = "AC Power"
         battery_pct = 100
         low_power_mode = False
         try:
-            batt_out = subprocess.run(
+            batt_out = run_fn(
                 ["pmset", "-g", "batt"],
                 capture_output=True,
                 text=True,
@@ -442,7 +457,7 @@ class ThermalSupervisor:
             if m_pct:
                 battery_pct = int(m_pct.group(1))
 
-            pm_out = subprocess.run(
+            pm_out = run_fn(
                 ["pmset", "-g"],
                 capture_output=True,
                 text=True,
@@ -452,7 +467,13 @@ class ThermalSupervisor:
                 low_power_mode = True
         except Exception as e:
             logger.debug(f"Failed to read pmset power state: {e}")
-        return (power_source, battery_pct, low_power_mode)
+
+        result = (power_source, battery_pct, low_power_mode)
+        if ttl > 0.0:
+            self._power_state_cache = (now_mono, run_id, result)
+        else:
+            self._power_state_cache = None
+        return result
 
     # -----------------------------------------------------------------------
     # Linux, WSL2 & Devcontainer Telemetry (/proc, cgroups v2 & /sys/class/thermal)
@@ -1097,6 +1118,16 @@ class ThermalSupervisor:
         key = (model_name or "").lower().strip()
         if key in DEFAULT_MODEL_REQUIREMENTS:
             return dict(DEFAULT_MODEL_REQUIREMENTS[key])
+
+        # External :8080 inferssd NVMe-streamed GGUF servers already hold their bounded
+        # RSS (~15 GB) and run 17 decode threads, so allow higher trailing 1m CPU load.
+        if key.endswith(".gguf") or "inferssd" in key or "qwen3.8" in key:
+            return {
+                "min_free_ram_gb": 4.0,
+                "max_load_avg": 28.0,
+                "disallow_swap": False,
+                "recommended_fallback": None,
+            }
 
         # Heuristic resolution based on parameter tier in model string
         if any(token in key for token in ("70b", "72b")):

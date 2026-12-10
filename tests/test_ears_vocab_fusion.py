@@ -410,3 +410,62 @@ def test_organ_ears_highlight_lifecycle_and_opt_out(monkeypatch, tmp_path: Path)
     ears_off._show_highlight("ptt")
     ears_off._hide_highlight()
     assert calls == []
+
+
+def test_ears_daemon_retries_event_tap_until_accessibility_granted(monkeypatch, tmp_path: Path, capsys):
+    import io
+
+    from whole_body_compute.organs import ears as ears_mod
+    from whole_body_compute.organs.ears import OrganEars
+
+    ears = OrganEars(workspace=tmp_path, highlight=False)
+    monkeypatch.setattr(
+        ears,
+        "status",
+        lambda: {"backend": "ane_sfspeech", "symbols_indexed": 0, "fn_key_check": {}},
+    )
+
+    attempts = {"count": 0}
+    transcribe_calls = {"count": 0}
+
+    def _flaky_tap() -> bool:
+        attempts["count"] += 1
+        # Simulate Accessibility denied on first 2 attempts, then granted on attempt 3
+        return attempts["count"] >= 3
+
+    def _should_not_transcribe(**_kw):
+        transcribe_calls["count"] += 1
+        raise AssertionError("Daemon mode must never fall back to stdin transcribe loop")
+
+    monkeypatch.setattr(ears, "_run_quartz_event_tap", _flaky_tap)
+    monkeypatch.setattr(ears, "transcribe", _should_not_transcribe)
+    monkeypatch.setattr(ears_mod.time, "sleep", lambda _s: None)
+
+    rc = ears.run_push_to_talk_loop(daemon=True, retry_interval_s=0.05)
+    assert rc == 0
+    assert attempts["count"] == 3
+    assert transcribe_calls["count"] == 0
+    out = capsys.readouterr().out
+    assert out.count("Waiting for Accessibility permission") == 1
+
+    # Interactive (non-daemon) mode with closed stdin exits cleanly on EOF without spinning
+    monkeypatch.setattr(ears, "_run_quartz_event_tap", lambda: False)
+    monkeypatch.setattr(ears_mod.sys, "stdin", io.StringIO(""))
+    rc_eof = ears.run_push_to_talk_loop(daemon=False)
+    assert rc_eof == 0
+    assert transcribe_calls["count"] == 0
+
+
+def test_cli_ears_daemon_flag_forwarded(monkeypatch):
+    from whole_body_compute.organs.ears import OrganEars
+
+    captured = {}
+
+    def _fake_loop(self, *, daemon: bool = False, retry_interval_s: float = 2.0) -> int:
+        captured["daemon"] = daemon
+        return 0
+
+    monkeypatch.setattr(OrganEars, "run_push_to_talk_loop", _fake_loop)
+    assert cli_main(["ears", "--daemon"]) == 0
+    assert captured["daemon"] is True
+

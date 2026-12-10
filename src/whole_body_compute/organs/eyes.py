@@ -8,7 +8,8 @@ Chromium, and native macOS applications (Claude, Muse, Grok, Arc, Chrome) with 0
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional, Union
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from whole_body_compute.integrations.foveal_vision import (
     AXElementNode,
@@ -20,7 +21,9 @@ from whole_body_compute.integrations.foveal_vision import (
     SpatialMotorCache,
     build_foveal_screen_context,
     capture_foveal_snapshot,
+    extract_sanitized_ocr_from_image,
     run_foveal_daemon,
+    sanitize_ocr_screen_text,
     send_foveal_socket_request,
 )
 from whole_body_compute.doctor import check_organ_the_eyes
@@ -62,14 +65,19 @@ class OrganEyes:
         pid: Optional[int] = None,
         title: Optional[str] = None,
         click: Optional[str] = None,
+        click_label: Optional[str] = None,
+        role: Optional[str] = None,
         click_xy: Optional[str] = None,
         hover: Optional[str] = None,
         right_click: Optional[str] = None,
         attach: Optional[str] = None,
         chain: Optional[Union[str, List[Union[str, Dict[str, Any]]]]] = None,
         type_text: Optional[str] = None,
+        type_into: Optional[tuple] = None,
         paste_text: Optional[str] = None,
         scroll: Optional[str] = None,
+        scroll_amount: Optional[int] = None,
+        scroll_target: Optional[str] = None,
         hotkey: Optional[str] = None,
         menu: Optional[str] = None,
         submit: bool = False,
@@ -92,14 +100,19 @@ class OrganEyes:
             include_floating=include_floating,
             include_status_bar=include_status_bar,
             click=click,
+            click_label=click_label,
+            role=role,
             click_xy=click_xy,
             hover=hover,
             right_click=right_click,
             attach=attach,
             chain=chain,
             type_text=type_text,
+            type_into=type_into,
             paste_text=paste_text,
             scroll=scroll,
+            scroll_amount=scroll_amount,
+            scroll_target=scroll_target,
             hotkey=hotkey,
             menu=menu,
             submit=submit,
@@ -113,14 +126,19 @@ class OrganEyes:
     def actuate(
         cls,
         click: Optional[str] = None,
+        click_label: Optional[str] = None,
+        role: Optional[str] = None,
         click_xy: Optional[str] = None,
         hover: Optional[str] = None,
         right_click: Optional[str] = None,
         attach: Optional[str] = None,
         chain: Optional[Union[str, List[Union[str, Dict[str, Any]]]]] = None,
         type_text: Optional[str] = None,
+        type_into: Optional[tuple] = None,
         paste_text: Optional[str] = None,
         scroll: Optional[str] = None,
+        scroll_amount: Optional[int] = None,
+        scroll_target: Optional[str] = None,
         hotkey: Optional[str] = None,
         menu: Optional[str] = None,
         submit: bool = False,
@@ -134,14 +152,19 @@ class OrganEyes:
         """Perform direct tactile actuation without re-inspecting."""
         return FovealVisionEngine.actuate(
             click=click,
+            click_label=click_label,
+            role=role,
             click_xy=click_xy,
             hover=hover,
             right_click=right_click,
             attach=attach,
             chain=chain,
             type_text=type_text,
+            type_into=type_into,
             paste_text=paste_text,
             scroll=scroll,
+            scroll_amount=scroll_amount,
+            scroll_target=scroll_target,
             hotkey=hotkey,
             menu=menu,
             submit=submit,
@@ -240,6 +263,42 @@ class OrganEyes:
             trusted_keys=trusted_keys,
         )
 
+    @classmethod
+    def sanitize_ocr(
+        cls,
+        raw_text: str,
+        *,
+        source: str = "foveal_ocr",
+        wrap_envelope: bool = True,
+        record_antigen: bool = False,
+    ) -> Tuple[str, List[Dict[str, Any]]]:
+        """Sanitize untruncated OCR screen text through redact_secrets and EpithelialScreenFilter."""
+        return sanitize_ocr_screen_text(
+            raw_text,
+            source=source,
+            wrap_envelope=wrap_envelope,
+            record_antigen=record_antigen,
+        )
+
+    @classmethod
+    def ocr_image(
+        cls,
+        image_path: Union[str, Path],
+        *,
+        source: str = "foveal_ocr",
+        wrap_envelope: bool = True,
+        record_antigen: bool = False,
+        accurate: bool = True,
+    ) -> Dict[str, Any]:
+        """Extract and sanitize screen text from an image via Apple Vision VNRecognizeTextRequest."""
+        return extract_sanitized_ocr_from_image(
+            image_path,
+            source=source,
+            wrap_envelope=wrap_envelope,
+            record_antigen=record_antigen,
+            accurate=accurate,
+        )
+
 
 def inspect_app(
     app: Optional[str] = None,
@@ -329,6 +388,8 @@ __all__ = [
     "SpatialMotorCache",
     "capture_foveal_snapshot",
     "build_foveal_screen_context",
+    "sanitize_ocr_screen_text",
+    "extract_sanitized_ocr_from_image",
     "run_foveal_daemon",
     "send_foveal_socket_request",
     "INTERACTIVE_AX_ROLES",

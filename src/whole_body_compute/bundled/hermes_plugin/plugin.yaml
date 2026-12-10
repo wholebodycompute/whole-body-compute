@@ -1,0 +1,7 @@
+name: wbc-shield
+version: "0.1.0"
+description: "Whole Body Compute Blood-Brain Barrier in-place output compactor for read_file and terminal tool results (<5ms AST/traceback slicing, fail-open)."
+author: "Whole Body Compute"
+provides_hooks:
+  - transform_tool_result
+  - transform_terminal_output

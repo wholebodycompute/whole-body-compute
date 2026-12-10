@@ -21,21 +21,30 @@ import io
 import json
 import os
 import re
+import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from whole_body_compute.finops_audit import calculate_csi, resolve_flush_step_interval
+from whole_body_compute.proxy.pricing import lookup_proxy_model_pricing
 from whole_body_compute.redaction import redact_secrets
 
 DEFAULT_MAX_CLOUD_EXPORT_BYTES = 256 * 1024 * 1024  # 256 MiB safety cap against zip/JSON bombs
 MAX_ADMIN_API_RESPONSE_BYTES = 16 * 1024 * 1024  # 16 MiB cap per API response
+MAX_ADMIN_API_PAGES = 20  # Bounded pagination guard per Admin API endpoint
 MAX_CONTEXT_WINDOW_TOKENS = 200_000
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+_RAW_KEY_LIKE_RE = re.compile(
+    r"(?i)\b(?:sk-[a-z0-9_.\-]*|rk-[a-z0-9_.\-]*|pk_(?:live|test)_[a-z0-9_.\-]*|"
+    r"sk_(?:live|test)_[a-z0-9_.\-]*|gh[pousr]_[a-z0-9_.\-]*|aiza[a-z0-9_.\-]{12,}|akia[0-9a-z]{12,})"
+)
+_HIGH_ENTROPY_KEY_RE = re.compile(r"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9+/=_.\-]{24,}$")
 
 
 def _get_max_export_bytes() -> int:
@@ -48,7 +57,24 @@ def _get_max_export_bytes() -> int:
 def _sanitize_terminal_text(val: Any) -> str:
     """Strip terminal escape/control sequences and scrub accidental API keys from status strings."""
     cleaned = _CONTROL_CHARS_RE.sub(" ", str(val or "")).strip()
-    return redact_secrets(cleaned)
+    redacted = redact_secrets(cleaned)
+    return _RAW_KEY_LIKE_RE.sub("[redacted]", redacted)
+
+
+def _sanitize_api_key_label(val: Any) -> str:
+    """Sanitize API key labels/names from CSV exports without ever leaking raw `sk-...` credentials."""
+    raw = _CONTROL_CHARS_RE.sub(" ", str(val or "")).strip()
+    if not raw:
+        return ""
+    if raw.lower().startswith("apikey_") and len(raw) > 16:
+        return raw[:13] + "..."
+    scrubbed = _sanitize_terminal_text(raw)
+    scrubbed = _RAW_KEY_LIKE_RE.sub("[redacted]", scrubbed)
+    if _HIGH_ENTROPY_KEY_RE.fullmatch(scrubbed):
+        return "[redacted]"
+    if len(scrubbed) > 36:
+        return scrubbed[:33] + "..."
+    return scrubbed
 
 
 def _parse_iso_datetime(raw: Any) -> Optional[dt.datetime]:
@@ -57,8 +83,15 @@ def _parse_iso_datetime(raw: Any) -> Optional[dt.datetime]:
     s = str(raw).strip()
     if not s:
         return None
+    if re.fullmatch(r"\d{9,11}(?:\.\d+)?", s):
+        try:
+            return dt.datetime.fromtimestamp(float(s), tz=dt.timezone.utc)
+        except Exception:
+            pass
     if s.endswith("Z"):
         s = s[:-1] + "+00:00"
+    elif s.upper().endswith(" UTC"):
+        s = s[:-4].strip() + "+00:00"
     try:
         parsed = dt.datetime.fromisoformat(s)
         if parsed.tzinfo is None:
@@ -74,6 +107,101 @@ def _parse_iso_datetime(raw: Any) -> Optional[dt.datetime]:
     return None
 
 
+def _classify_billing_csv_header(header_line: str, low_name: str) -> Optional[str]:
+    """Return `'csv_usage'`, `'csv_cost'`, or `None` for a candidate `.csv` header."""
+    cleaned_hdr = header_line.lstrip("\ufeff").strip()
+    if not cleaned_hdr:
+        return None
+    try:
+        raw_cols = next(csv.reader([cleaned_hdr]), [])
+    except Exception:
+        raw_cols = cleaned_hdr.split(",")
+    cols = {c.strip().strip('"').lower() for c in raw_cols if c and c.strip()}
+    if not cols:
+        return None
+
+    unambiguous_tok_cols = {
+        "input_tokens_no_cache",
+        "uncached_input_tokens",
+        "input_tokens_cache_read",
+        "cache_read_input_tokens",
+        "input_tokens_cache_create",
+        "input_tokens_cache_create_5m",
+        "input_tokens_cache_create_1h",
+        "cache_creation_input_tokens",
+        "n_context_tokens_total",
+    }
+    tok_in_cols = unambiguous_tok_cols | {"input_tokens", "prompt_tokens", "cached_input_tokens"}
+    explicit_cost_cols = {
+        "cost_usd",
+        "total_cost_usd",
+        "amount_usd",
+        "spend_usd",
+        "cost_cents",
+        "amount_cents",
+    }
+    generic_cost_cols = explicit_cost_cols | {"cost", "amount", "usd", "line_item_amount"}
+    tok_out_cols = {"output_tokens", "completion_tokens", "n_generated_tokens_total"}
+    llm_attr_cols = {
+        "usage_date_utc",
+        "model",
+        "model_version",
+        "model_id",
+        "model_name",
+        "snapshot_id",
+        "workspace",
+        "workspace_id",
+        "api_key",
+        "api_key_name",
+        "api_key_id",
+        "token_type",
+        "cost_type",
+        "service_tier",
+        "context_window",
+        "organization_id",
+        "project_id",
+        "line_item",
+        "time_bucket",
+        "bucket_start",
+    }
+    date_cols = {
+        "date",
+        "usage_date",
+        "usage_date_utc",
+        "timestamp",
+        "created_at",
+        "bucket_start",
+        "start_time",
+        "time_bucket",
+        "start_date",
+        "day",
+    }
+    has_vendor_name = any(
+        k in low_name
+        for k in ("anthropic", "claude", "openai", "api_cost", "api_usage", "cost_report", "usage_report")
+    )
+
+    has_tok = bool(cols & unambiguous_tok_cols) or (
+        bool(cols & tok_in_cols) and bool(cols & (tok_out_cols | generic_cost_cols))
+    )
+    has_cost_col = bool(cols & generic_cost_cols)
+    has_console_cost = has_cost_col and (
+        bool(cols & llm_attr_cols)
+        or (bool(cols & explicit_cost_cols) and bool(cols & date_cols))
+        or (has_vendor_name and bool(cols & date_cols))
+    )
+
+    if not (has_tok or has_console_cost):
+        return None
+    if has_tok and not has_cost_col:
+        return "csv_usage"
+    if has_console_cost and not has_tok:
+        return "csv_cost"
+    if "cost" in low_name and "usage" not in low_name:
+        return "csv_cost"
+    return "csv_usage"
+
+
 def discover_recent_cloud_exports(
     downloads_dir: Optional[Path] = None,
     max_age_days: int = 14,
@@ -81,7 +209,7 @@ def discover_recent_cloud_exports(
     """
     Opt-in helper (`--auto-downloads` / `--import auto`): locate recent Claude.ai data
     exports (`.zip` containing `conversations.json`, or `conversations.json`) and Anthropic
-    Console billing/usage `.csv` files in `~/Downloads` without decompressing unrelated archives.
+    Console / OpenAI billing & usage `.csv` files in `~/Downloads`.
     """
     env_dl = os.environ.get("WBC_DOWNLOADS_DIR", "").strip()
     dl_root = Path(downloads_dir or env_dl or (Path.home() / "Downloads")).expanduser()
@@ -91,7 +219,7 @@ def discover_recent_cloud_exports(
     now = time.time()
     max_age_sec = max(1, int(max_age_days)) * 86400.0
     max_bytes = _get_max_export_bytes()
-    candidates: List[tuple[float, Path]] = []
+    candidates: List[tuple[float, str, Path]] = []
 
     try:
         entries = list(dl_root.iterdir())
@@ -111,7 +239,7 @@ def discover_recent_cloud_exports(
             low_name = entry.name.lower()
             suf = entry.suffix.lower()
             if low_name == "conversations.json":
-                candidates.append((st.st_mtime, entry))
+                candidates.append((st.st_mtime, "claude_chat", entry))
             elif suf == ".zip":
                 try:
                     with zipfile.ZipFile(entry, "r") as zf:
@@ -121,34 +249,23 @@ def discover_recent_cloud_exports(
                             for n in zf.namelist()[:200]
                         )
                     if has_convs:
-                        candidates.append((st.st_mtime, entry))
+                        candidates.append((st.st_mtime, "claude_chat", entry))
                 except Exception:
                     continue
             elif suf == ".csv" and st.st_size <= 32 * 1024 * 1024:
                 with open(entry, "r", encoding="utf-8", errors="ignore") as fh:
-                    header_line = fh.readline(4096).lower()
-                cols = {c.strip().strip('"') for c in header_line.split(",") if c.strip()}
-                has_tok_cols = bool(
-                    cols & {"input_tokens", "uncached_input_tokens", "cache_read_input_tokens", "prompt_tokens"}
-                ) and bool(
-                    cols & {"output_tokens", "completion_tokens", "cost_usd", "total_cost_usd", "amount_usd", "cost", "amount"}
-                )
-                has_console_cost_cols = (
-                    any(k in low_name for k in ("anthropic", "claude"))
-                    and bool(cols & {"cost_usd", "total_cost_usd", "amount_usd", "cost", "amount", "usd"})
-                    and bool(cols & {"date", "usage_date", "timestamp", "created_at", "bucket_start", "day", "model", "workspace"})
-                )
-                if has_tok_cols or has_console_cost_cols:
-                    candidates.append((st.st_mtime, entry))
+                    header_line = fh.readline(4096)
+                csv_kind = _classify_billing_csv_header(header_line, low_name)
+                if csv_kind is not None:
+                    candidates.append((st.st_mtime, csv_kind, entry))
         except OSError:
             continue
 
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    # Keep at most the newest Claude export and newest billing CSV unless distinct types exist
+    candidates.sort(key=lambda item: (item[0], item[2].name), reverse=True)
+    # Keep newest Claude chat export plus newest Usage CSV and newest Cost CSV when distinct
     picked: List[Path] = []
     seen_kinds: set[str] = set()
-    for _mtime, path in candidates:
-        kind = "csv" if path.suffix.lower() == ".csv" else "claude_chat"
+    for _mtime, kind, path in candidates:
         if kind not in seen_kinds:
             seen_kinds.add(kind)
             picked.append(path)
@@ -386,34 +503,113 @@ def _parse_billing_csv(
     price_per_m: float = 5.0,
 ) -> Dict[str, Any]:
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=max(1, int(days)))
-    reader = csv.DictReader(io.StringIO(csv_text))
+    reader = csv.DictReader(io.StringIO(csv_text.lstrip("\ufeff")))
     rows_matched = 0
     input_tokens = 0
     output_tokens = 0
     cache_read_tokens = 0
     cache_create_tokens = 0
+    cache_create_5m_tokens = 0
+    cache_create_1h_tokens = 0
     explicit_cost_usd = 0.0
     has_explicit_cost = False
+    model_buckets: Dict[str, Dict[str, Any]] = {}
+    key_buckets: Dict[str, Dict[str, Any]] = {}
+    workspace_buckets: Dict[str, Dict[str, Any]] = {}
+
+    def _str_val(row: Dict[str, Any], keys: tuple[str, ...]) -> str:
+        for k in keys:
+            for rk, rv in row.items():
+                if rk and rk.strip().lower() == k and rv not in (None, ""):
+                    s = str(rv).strip()
+                    if s:
+                        return s
+        return ""
 
     def _num(row: Dict[str, Any], keys: tuple[str, ...]) -> float:
         for k in keys:
             for rk, rv in row.items():
                 if rk and rk.strip().lower() == k and rv not in (None, ""):
-                    cleaned = str(rv).strip().replace("$", "").replace(",", "")
+                    cleaned = re.sub(r"(?i)\b(?:usd|cents?)\b", "", str(rv)).strip()
+                    cleaned = cleaned.replace("$", "").replace(",", "").strip()
                     try:
                         return float(cleaned)
                     except ValueError:
                         return 0.0
         return 0.0
 
+    def _cost_val(row: Dict[str, Any]) -> tuple[float, bool]:
+        cents_v = _num(row, ("cost_cents", "amount_cents"))
+        if cents_v != 0.0:
+            return cents_v / 100.0, True
+        unit_hint = _str_val(row, ("unit", "currency_unit", "amount_unit")).lower()
+        usd_cols = ("cost_usd", "total_cost_usd", "amount_usd", "spend_usd")
+        for k in usd_cols:
+            for rk, rv in row.items():
+                if rk and rk.strip().lower() == k and rv not in (None, ""):
+                    v = _num(row, (k,))
+                    return v, True
+        generic_cols = ("cost", "amount", "usd", "line_item_amount")
+        for k in generic_cols:
+            for rk, rv in row.items():
+                if rk and rk.strip().lower() == k and rv not in (None, ""):
+                    v = _num(row, (k,))
+                    if unit_hint in ("cents", "cent", "usd_cents"):
+                        v = v / 100.0
+                    return v, True
+        return 0.0, False
+
     def _date_val(row: Dict[str, Any]) -> Optional[dt.datetime]:
-        for k in ("date", "usage_date", "timestamp", "created_at", "bucket_start", "day"):
+        date_keys = (
+            "usage_date_utc",
+            "date",
+            "usage_date",
+            "start_time",
+            "time_bucket",
+            "timestamp",
+            "created_at",
+            "bucket_start",
+            "start_date",
+            "day",
+        )
+        for k in date_keys:
             for rk, rv in row.items():
                 if rk and rk.strip().lower() == k and rv:
                     parsed = _parse_iso_datetime(rv)
                     if parsed is not None:
                         return parsed
         return None
+
+    output_price_per_m = price_per_m * 5.0
+
+    def _accum_bucket(
+        store: Dict[str, Dict[str, Any]],
+        name: str,
+        in_tok: int,
+        cr_tok: int,
+        cc_tok: int,
+        out_tok: int,
+        row_usd: float,
+    ) -> None:
+        if not name:
+            return
+        b = store.setdefault(
+            name,
+            {
+                "spend_usd": 0.0,
+                "input_tokens": 0,
+                "cache_read_tokens": 0,
+                "cache_create_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+            },
+        )
+        b["spend_usd"] += row_usd
+        b["input_tokens"] += in_tok
+        b["cache_read_tokens"] += cr_tok
+        b["cache_create_tokens"] += cc_tok
+        b["output_tokens"] += out_tok
+        b["total_tokens"] += in_tok + cr_tok + cc_tok + out_tok
 
     for row in reader:
         if not isinstance(row, dict):
@@ -422,20 +618,91 @@ def _parse_billing_csv(
         if row_dt is not None and row_dt < cutoff:
             continue
         rows_matched += 1
-        in_t = int(_num(row, ("input_tokens", "uncached_input_tokens", "prompt_tokens")))
-        out_t = int(_num(row, ("output_tokens", "completion_tokens")))
-        cr_t = int(_num(row, ("cache_read_input_tokens", "cached_input_tokens")))
-        cc_t = int(_num(row, ("cache_creation_input_tokens", "cache_write_input_tokens")))
-        cost_v = _num(row, ("cost_usd", "total_cost_usd", "cost", "amount_usd", "amount", "usd"))
+        in_t = int(
+            _num(
+                row,
+                (
+                    "input_tokens_no_cache",
+                    "uncached_input_tokens",
+                    "input_tokens",
+                    "prompt_tokens",
+                    "n_context_tokens_total",
+                ),
+            )
+        )
+        out_t = int(_num(row, ("output_tokens", "completion_tokens", "n_generated_tokens_total")))
+        cr_t = int(
+            _num(
+                row,
+                (
+                    "input_tokens_cache_read",
+                    "cache_read_input_tokens",
+                    "cached_input_tokens",
+                    "cache_read_tokens",
+                ),
+            )
+        )
+        cc_total = _num(
+            row,
+            (
+                "input_tokens_cache_create",
+                "cache_creation_input_tokens",
+                "cache_write_input_tokens",
+                "cache_create_tokens",
+            ),
+        )
+        cc_5m = int(
+            _num(
+                row,
+                (
+                    "input_tokens_cache_create_5m",
+                    "cache_creation_5m_input_tokens",
+                    "ephemeral_5m_input_tokens",
+                ),
+            )
+        )
+        cc_1h = int(
+            _num(
+                row,
+                (
+                    "input_tokens_cache_create_1h",
+                    "cache_creation_1h_input_tokens",
+                    "ephemeral_1h_input_tokens",
+                ),
+            )
+        )
+        cc_t = int(max(cc_total, float(cc_5m + cc_1h)))
+        cost_v, row_has_cost = _cost_val(row)
+
         input_tokens += in_t
         output_tokens += out_t
         cache_read_tokens += cr_t
         cache_create_tokens += cc_t
-        if cost_v > 0:
+        cache_create_5m_tokens += cc_5m
+        cache_create_1h_tokens += cc_1h
+        if row_has_cost and cost_v > 0:
             explicit_cost_usd += cost_v
             has_explicit_cost = True
 
-    output_price_per_m = price_per_m * 5.0
+        row_modeled_usd = (
+            (in_t / 1_000_000.0) * price_per_m
+            + (cc_t / 1_000_000.0) * (price_per_m * 1.25)
+            + (cr_t / 1_000_000.0) * (price_per_m * 0.1)
+            + (out_t / 1_000_000.0) * output_price_per_m
+        )
+        row_eff_usd = cost_v if (row_has_cost and cost_v > 0) else row_modeled_usd
+
+        raw_model = _str_val(row, ("model_version", "model", "model_id", "model_name", "snapshot_id"))
+        model_lbl = _sanitize_terminal_text(raw_model)[:48] if raw_model else ""
+        raw_key = _str_val(row, ("api_key_name", "api_key", "key_name", "api_key_id"))
+        key_lbl = _sanitize_api_key_label(raw_key) if raw_key else ""
+        raw_ws = _str_val(row, ("workspace", "workspace_name", "workspace_id", "project", "project_name", "project_id"))
+        ws_lbl = _sanitize_terminal_text(raw_ws)[:36] if raw_ws else ""
+
+        _accum_bucket(model_buckets, model_lbl, in_t, cr_t, cc_t, out_t, row_eff_usd)
+        _accum_bucket(key_buckets, key_lbl, in_t, cr_t, cc_t, out_t, row_eff_usd)
+        _accum_bucket(workspace_buckets, ws_lbl, in_t, cr_t, cc_t, out_t, row_eff_usd)
+
     modeled_in_usd = (
         (input_tokens / 1_000_000.0) * price_per_m
         + (cache_create_tokens / 1_000_000.0) * (price_per_m * 1.25)
@@ -443,12 +710,14 @@ def _parse_billing_csv(
     )
     modeled_out_usd = (output_tokens / 1_000_000.0) * output_price_per_m
     if has_explicit_cost:
-        spend_usd = round(explicit_cost_usd, 2)
+        spend_usd = round(explicit_cost_usd, 4 if 0 < explicit_cost_usd < 0.01 else 2)
     else:
         spend_usd = round(modeled_in_usd + modeled_out_usd, 2)
 
+    total_tokens = input_tokens + cache_create_tokens + cache_read_tokens + output_tokens
     tot_in_pool = input_tokens + cache_create_tokens + cache_read_tokens
     cache_hit_pct = round((cache_read_tokens / float(max(1, tot_in_pool))) * 100.0, 1) if tot_in_pool > 0 else 0.0
+    uncached_in_pct = round((input_tokens / float(max(1, tot_in_pool))) * 100.0, 1) if tot_in_pool > 0 else 0.0
     # Estimate WBC savings on Console API traffic: auto-ephemeral prompt caching on uncached input + BBB slicing
     if tot_in_pool > 0:
         in_share = modeled_in_usd / max(0.01, modeled_in_usd + modeled_out_usd)
@@ -458,21 +727,70 @@ def _parse_billing_csv(
     else:
         est_savable_usd = round(spend_usd * 0.35, 2) if spend_usd > 0 else 0.0
 
+    def _finalize_buckets(store: Dict[str, Dict[str, Any]], id_field: str) -> List[Dict[str, Any]]:
+        ranked = sorted(
+            store.items(),
+            key=lambda kv: (kv[1]["spend_usd"], kv[1]["total_tokens"], kv[0]),
+            reverse=True,
+        )[:5]
+        denom_usd = sum(v["spend_usd"] for v in store.values())
+        out_items: List[Dict[str, Any]] = []
+        for name, b in ranked:
+            b_in_pool = b["input_tokens"] + b["cache_read_tokens"] + b["cache_create_tokens"]
+            if denom_usd > 0:
+                share = round((b["spend_usd"] / denom_usd) * 100.0, 1)
+            elif total_tokens > 0:
+                share = round((b["total_tokens"] / float(total_tokens)) * 100.0, 1)
+            else:
+                share = 0.0
+            out_items.append(
+                {
+                    id_field: name,
+                    "spend_usd": round(b["spend_usd"], 4 if 0 < b["spend_usd"] < 0.01 else 2),
+                    "share_pct": share,
+                    "input_tokens": b["input_tokens"],
+                    "cache_read_tokens": b["cache_read_tokens"],
+                    "cache_create_tokens": b["cache_create_tokens"],
+                    "output_tokens": b["output_tokens"],
+                    "total_tokens": b["total_tokens"],
+                    "uncached_input_pct": round((b["input_tokens"] / float(max(1, b_in_pool))) * 100.0, 1)
+                    if b_in_pool > 0
+                    else 0.0,
+                }
+            )
+        return out_items
+
+    if total_tokens > 0 and has_explicit_cost:
+        csv_kind = "combined"
+    elif total_tokens > 0:
+        csv_kind = "usage"
+    elif has_explicit_cost:
+        csv_kind = "cost"
+    else:
+        csv_kind = "empty"
+
     return {
         "ok": True,
         "source": "billing_csv",
+        "csv_kind": csv_kind,
         "label": source_label,
         "window_days": days,
         "rows": rows_matched,
         "input_tokens": input_tokens,
         "cache_create_tokens": cache_create_tokens,
+        "cache_create_5m_tokens": cache_create_5m_tokens,
+        "cache_create_1h_tokens": cache_create_1h_tokens,
         "cache_read_tokens": cache_read_tokens,
         "output_tokens": output_tokens,
-        "total_tokens": input_tokens + cache_create_tokens + cache_read_tokens + output_tokens,
+        "total_tokens": total_tokens,
         "cache_hit_rate_pct": cache_hit_pct,
+        "uncached_input_pct": uncached_in_pct,
         "estimated_spend_usd": spend_usd,
         "estimated_wbc_savable_usd": est_savable_usd,
         "exact_cost_reported": has_explicit_cost,
+        "top_models": _finalize_buckets(model_buckets, "model"),
+        "top_keys": _finalize_buckets(key_buckets, "api_key"),
+        "top_workspaces": _finalize_buckets(workspace_buckets, "workspace"),
     }
 
 
@@ -552,15 +870,185 @@ def parse_cloud_export(
         return {"ok": False, "source": "import", "label": safe_label, "error": _sanitize_terminal_text(exc)}
 
 
+def _read_macos_keychain_admin_key(*, allow_under_test: bool = False) -> Optional[str]:
+    """
+    Read-only lookup of `ANTHROPIC_ADMIN_API_KEY` from the local macOS login Keychain.
+
+    Strictly local, read-only, bounded (`<= 1.5s`), and skipped when `WBC_TESTING=1`
+    (unless `allow_under_test=True` in isolated mocked unit tests) so automated test
+    runs never trigger a macOS Keychain dialog.
+    """
+    if sys.platform != "darwin":
+        return None
+    if not allow_under_test and os.environ.get("WBC_TESTING", "").strip().lower() in ("1", "true", "yes", "on"):
+        return None
+    try:
+        proc = subprocess.run(
+            ["security", "find-generic-password", "-s", "ANTHROPIC_ADMIN_API_KEY", "-w"],
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=1.5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            secret_val = (proc.stdout or "").strip()
+            if secret_val:
+                return secret_val
+    except Exception:
+        return None
+    return None
+
+
+def resolve_anthropic_admin_key(
+    explicit_key: Optional[str] = None,
+    *,
+    allow_keychain: bool = True,
+    allow_under_test: bool = False,
+) -> Optional[str]:
+    """
+    Resolve an Anthropic Organization Admin API key strictly locally without persisting it:
+      1. Explicit `--anthropic-admin-key` flag
+      2. `ANTHROPIC_ADMIN_API_KEY` environment variable
+      3. Optional read-only macOS Keychain (`security find-generic-password -s ANTHROPIC_ADMIN_API_KEY -w`)
+    """
+    direct = (explicit_key or "").strip()
+    if direct:
+        return direct
+    env_val = os.environ.get("ANTHROPIC_ADMIN_API_KEY", "").strip()
+    if env_val:
+        return env_val
+    if allow_keychain:
+        return _read_macos_keychain_admin_key(allow_under_test=allow_under_test)
+    return None
+
+
+def _parse_cost_report_item_usd(res: Dict[str, Any]) -> float:
+    """
+    Normalize a single `/v1/organizations/cost_report` result object into USD dollars.
+
+    Currency / unit conventions:
+      1. Explicit USD fields (`cost_usd`, `amount_usd`, `total_cost_usd`, `spend_usd`), `$`-prefixed
+         strings (`"$4.75"`), or explicit `unit="usd"` are treated directly as decimal USD dollars.
+      2. Explicit cents fields (`cost_cents`, `amount_cents`), `"cents"` strings, or `unit="cents"`
+         are divided by `100.0`.
+      3. Real Anthropic Cost API responses (`/v1/organizations/cost_report`, OpenAPI `2023-06-01`)
+         emit `{"currency": "USD", "amount": "123.45"}` where `amount` is denominated in the
+         lowest currency unit (USD cents, so `"123.45"` = `$1.2345` USD) -> divided by `100.0`.
+      4. Legacy / minimal untyped payloads without `"currency"` (e.g. `{"amount": "4.75"}` in
+         unit mocks) are treated directly as decimal USD dollars (`$4.75`).
+    """
+    def _to_float(val: Any) -> Optional[float]:
+        if val in (None, ""):
+            return None
+        try:
+            cleaned = re.sub(r"(?i)\b(?:usd|cents?)\b", "", str(val)).strip()
+            cleaned = cleaned.replace("$", "").replace(",", "").strip()
+            return float(cleaned) if cleaned else None
+        except (TypeError, ValueError):
+            return None
+
+    for usd_key in ("cost_usd", "amount_usd", "total_cost_usd", "spend_usd"):
+        if usd_key in res and res.get(usd_key) not in (None, ""):
+            fv = _to_float(res.get(usd_key))
+            return fv if fv is not None else 0.0
+
+    for cents_key in ("cost_cents", "amount_cents"):
+        if cents_key in res and res.get(cents_key) not in (None, ""):
+            fv = _to_float(res.get(cents_key))
+            return (fv / 100.0) if fv is not None else 0.0
+
+    raw_amt = res.get("amount") if res.get("amount") not in (None, "") else res.get("cost")
+    fv = _to_float(raw_amt)
+    if fv is None:
+        return 0.0
+
+    raw_str = str(raw_amt).strip()
+    low_str = raw_str.lower()
+    if "$" in raw_str or re.search(r"\busd\b", low_str):
+        return fv
+    if "cent" in low_str:
+        return fv / 100.0
+
+    unit = str(res.get("unit") or res.get("amount_unit") or res.get("currency_unit") or "").strip().lower()
+    if unit in ("cents", "cent", "usd_cents", "minor"):
+        return fv / 100.0
+    if unit in ("usd", "dollar", "dollars", "major"):
+        return fv
+
+    currency = str(res.get("currency") or "").strip().lower()
+    if currency in ("cents", "cent", "usd_cents"):
+        return fv / 100.0
+    if currency == "usd":
+        return fv / 100.0
+
+    return fv
+
+
+def _extract_cost_model_label(res: Dict[str, Any], known_models: Iterable[str]) -> str:
+    """Resolve a canonical model label from a `cost_report` item (`model` or `description`)."""
+    known_list = [m for m in known_models if m]
+
+    def _merge_with_known(candidate: str) -> str:
+        c_low = candidate.lower()
+        for km in known_list:
+            if km.lower() == c_low:
+                return km
+        prefix_hits = [km for km in known_list if km.lower().startswith(c_low) or c_low.startswith(km.lower())]
+        if len(prefix_hits) == 1:
+            return prefix_hits[0]
+        return candidate
+
+    raw_m = str(
+        res.get("model") or res.get("model_version") or res.get("model_id") or res.get("model_name") or ""
+    ).strip()
+    if raw_m:
+        return _merge_with_known(_sanitize_terminal_text(raw_m)[:48])
+
+    desc = str(res.get("description") or "").strip()
+    if not desc:
+        return ""
+
+    slug_m = re.search(r"\b(claude-[a-z0-9.\-]+)\b", desc.lower())
+    if slug_m:
+        return _merge_with_known(_sanitize_terminal_text(slug_m.group(1))[:48])
+
+    norm_desc = re.sub(r"[^a-z0-9]+", " ", desc.lower()).strip()
+    desc_tokens = set(norm_desc.split())
+    for km in known_list:
+        base_km = re.sub(r"-\d{8}$", "", km.lower())
+        km_tokens = [t for t in re.sub(r"[^a-z0-9]+", " ", base_km).split() if t]
+        if km_tokens and all(t in desc_tokens for t in km_tokens):
+            return km
+
+    fam_m = re.search(
+        r"\bclaude\s+(?:(\d+(?:\s+\d+)?)\s+)?(opus|sonnet|haiku)(?:\s+(\d+(?:\s+\d+)?))?\b",
+        norm_desc,
+    )
+    if fam_m:
+        pre_ver, fam, post_ver = fam_m.group(1), fam_m.group(2), fam_m.group(3)
+        if pre_ver:
+            slug = f"claude-{pre_ver.replace(' ', '-')}-{fam}"
+        elif post_ver:
+            slug = f"claude-{fam}-{post_ver.replace(' ', '-')}"
+        else:
+            slug = f"claude-{fam}"
+        return _merge_with_known(slug[:48])
+
+    return ""
+
+
 def fetch_anthropic_cloud_usage(
     admin_api_key: str,
     days: int = 30,
     timeout: float = 15.0,
+    *,
+    max_pages: int = MAX_ADMIN_API_PAGES,
 ) -> Dict[str, Any]:
     """
     Fetch organization-level cloud token usage & USD cost from Anthropic's Admin API:
-      - GET /v1/organizations/usage_report/messages
-      - GET /v1/organizations/cost_report
+      - GET /v1/organizations/usage_report/messages (paginated, `group_by[]=model`)
+      - GET /v1/organizations/cost_report (paginated, `group_by[]=description`)
     """
     key = (admin_api_key or "").strip()
     if not key:
@@ -571,9 +1059,10 @@ def fetch_anthropic_cloud_usage(
             "error": "Missing ANTHROPIC_ADMIN_API_KEY",
         }
 
+    page_cap = min(MAX_ADMIN_API_PAGES, max(1, int(max_pages)))
     now = dt.datetime.now(dt.timezone.utc)
     start = now - dt.timedelta(days=max(1, int(days)))
-    qs = urllib.parse.urlencode(
+    base_qs = urllib.parse.urlencode(
         {
             "starting_at": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "ending_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -586,6 +1075,12 @@ def fetch_anthropic_cloud_usage(
         "accept": "application/json",
     }
 
+    def _scrub_err(exc: BaseException) -> str:
+        raw_msg = str(exc or "")
+        if len(key) >= 4:
+            raw_msg = raw_msg.replace(key, "[redacted]")
+        return _sanitize_terminal_text(raw_msg)
+
     def _get_json(url: str) -> Dict[str, Any]:
         parsed_u = urllib.parse.urlparse(url)
         if parsed_u.scheme != "https" or parsed_u.hostname != "api.anthropic.com":
@@ -597,40 +1092,166 @@ def fetch_anthropic_cloud_usage(
             raise ValueError("Anthropic Admin API response exceeded safety limit")
         return json.loads(raw.decode("utf-8", errors="ignore"))
 
+    def _fetch_paginated_buckets(
+        endpoint_path: str,
+        group_by_field: str,
+        label_prefix: str,
+    ) -> Tuple[List[Dict[str, Any]], int, bool]:
+        buckets: List[Dict[str, Any]] = []
+        pages_fetched = 0
+        seen_cursors: set[str] = set()
+        page_token: Optional[str] = None
+        endpoint_ok = False
+        while pages_fetched < page_cap:
+            qs = f"{base_qs}&group_by[]={group_by_field}"
+            if page_token:
+                qs = f"{qs}&{urllib.parse.urlencode({'page': page_token})}"
+            try:
+                payload = _get_json(f"https://api.anthropic.com/v1/organizations/{endpoint_path}?{qs}")
+            except (urllib.error.URLError, urllib.error.HTTPError, Exception) as exc:
+                errors.append(f"{label_prefix}: {_scrub_err(exc)}")
+                break
+            endpoint_ok = True
+            pages_fetched += 1
+            data_items = payload.get("data", []) or []
+            if isinstance(data_items, list):
+                buckets.extend(b for b in data_items if isinstance(b, dict))
+            has_more = bool(payload.get("has_more"))
+            raw_next = payload.get("next_page")
+            next_cursor = str(raw_next).strip() if raw_next is not None else ""
+            if not has_more or not next_cursor:
+                break
+            if next_cursor in seen_cursors:
+                errors.append(f"{label_prefix}: duplicate pagination cursor halted")
+                break
+            if pages_fetched >= page_cap:
+                errors.append(f"{label_prefix}: capped at {page_cap} pages")
+                break
+            seen_cursors.add(next_cursor)
+            page_token = next_cursor
+        return buckets, pages_fetched, endpoint_ok
+
     input_tokens = 0
     cache_read_tokens = 0
+    cache_create_tokens = 0
+    cache_create_5m_tokens = 0
+    cache_create_1h_tokens = 0
     output_tokens = 0
+    modeled_in_usd = 0.0
+    modeled_out_usd = 0.0
     cost_usd = 0.0
+    unattributed_cost_usd = 0.0
+    has_explicit_cost = False
     errors: List[str] = []
+    model_buckets: Dict[str, Dict[str, Any]] = {}
 
-    try:
-        usage_data = _get_json(f"https://api.anthropic.com/v1/organizations/usage_report/messages?{qs}")
-        for bucket in usage_data.get("data", []) or []:
-            for res in bucket.get("results", [bucket]) or []:
-                if not isinstance(res, dict):
-                    continue
-                input_tokens += int(res.get("uncached_input_tokens", 0) or res.get("input_tokens", 0) or 0)
-                cache_read_tokens += int(res.get("cache_read_input_tokens", 0) or 0)
-                output_tokens += int(res.get("output_tokens", 0) or 0)
-    except (urllib.error.URLError, urllib.error.HTTPError, Exception) as exc:
-        errors.append(f"usage_report: {_sanitize_terminal_text(exc)}")
+    def _ensure_model_bucket(name: str) -> Dict[str, Any]:
+        return model_buckets.setdefault(
+            name,
+            {
+                "input_tokens": 0,
+                "cache_read_tokens": 0,
+                "cache_create_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0,
+                "modeled_usd": 0.0,
+                "exact_usd": 0.0,
+            },
+        )
 
-    try:
-        cost_data = _get_json(f"https://api.anthropic.com/v1/organizations/cost_report?{qs}")
-        for bucket in cost_data.get("data", []) or []:
-            for res in bucket.get("results", [bucket]) or []:
-                if not isinstance(res, dict):
-                    continue
-                amt = res.get("amount", 0)
-                try:
-                    # Anthropic cost_report returns decimal USD string or cents depending on version
-                    cost_usd += float(amt)
-                except (TypeError, ValueError):
-                    pass
-    except (urllib.error.URLError, urllib.error.HTTPError, Exception) as exc:
-        errors.append(f"cost_report: {_sanitize_terminal_text(exc)}")
+    usage_buckets, usage_pages, usage_ok = _fetch_paginated_buckets(
+        "usage_report/messages", "model", "usage_report"
+    )
+    for bucket in usage_buckets:
+        for res in bucket.get("results", [bucket]) or []:
+            if not isinstance(res, dict):
+                continue
+            if "uncached_input_tokens" in res and res.get("uncached_input_tokens") is not None:
+                r_in = max(0, int(res.get("uncached_input_tokens") or 0))
+            else:
+                r_in = max(0, int(res.get("input_tokens") or 0))
+            r_cr = max(0, int(res.get("cache_read_input_tokens") or 0))
+            cc_nested = res.get("cache_creation") if isinstance(res.get("cache_creation"), dict) else {}
+            r_cc_5m = max(
+                0,
+                int(
+                    cc_nested.get("ephemeral_5m_input_tokens")
+                    or res.get("ephemeral_5m_input_tokens")
+                    or res.get("cache_creation_5m_input_tokens")
+                    or 0
+                ),
+            )
+            r_cc_1h = max(
+                0,
+                int(
+                    cc_nested.get("ephemeral_1h_input_tokens")
+                    or res.get("ephemeral_1h_input_tokens")
+                    or res.get("cache_creation_1h_input_tokens")
+                    or 0
+                ),
+            )
+            r_cc_flat = max(
+                0,
+                int(
+                    res.get("cache_creation_input_tokens")
+                    or res.get("cache_write_input_tokens")
+                    or cc_nested.get("cache_creation_input_tokens")
+                    or 0
+                ),
+            )
+            r_cc = max(r_cc_flat, r_cc_5m + r_cc_1h)
+            r_out = max(0, int(res.get("output_tokens") or 0))
 
-    if len(errors) == 2:
+            input_tokens += r_in
+            cache_read_tokens += r_cr
+            cache_create_tokens += r_cc
+            cache_create_5m_tokens += r_cc_5m
+            cache_create_1h_tokens += r_cc_1h
+            output_tokens += r_out
+
+            raw_model = str(
+                res.get("model") or res.get("model_version") or res.get("model_id") or ""
+            ).strip()
+            model_lbl = _sanitize_terminal_text(raw_model)[:48] if raw_model else ""
+            m_in_rate, m_cw_rate, m_cr_rate, m_out_rate = lookup_proxy_model_pricing(model_lbl)
+            r_in_usd = (
+                (r_in / 1_000_000.0) * m_in_rate
+                + (r_cc / 1_000_000.0) * m_cw_rate
+                + (r_cr / 1_000_000.0) * m_cr_rate
+            )
+            r_out_usd = (r_out / 1_000_000.0) * m_out_rate
+            modeled_in_usd += r_in_usd
+            modeled_out_usd += r_out_usd
+
+            if model_lbl:
+                mb = _ensure_model_bucket(model_lbl)
+                mb["input_tokens"] += r_in
+                mb["cache_read_tokens"] += r_cr
+                mb["cache_create_tokens"] += r_cc
+                mb["output_tokens"] += r_out
+                mb["total_tokens"] += r_in + r_cr + r_cc + r_out
+                mb["modeled_usd"] += r_in_usd + r_out_usd
+
+    cost_buckets, cost_pages, cost_ok = _fetch_paginated_buckets(
+        "cost_report", "description", "cost_report"
+    )
+    for bucket in cost_buckets:
+        for res in bucket.get("results", [bucket]) or []:
+            if not isinstance(res, dict):
+                continue
+            item_usd = _parse_cost_report_item_usd(res)
+            if item_usd <= 0.0:
+                continue
+            cost_usd += item_usd
+            has_explicit_cost = True
+            cost_model = _extract_cost_model_label(res, model_buckets.keys())
+            if cost_model:
+                mb = _ensure_model_bucket(cost_model)
+                mb["exact_usd"] += item_usd
+            else:
+                unattributed_cost_usd += item_usd
+
+    if not usage_ok and not cost_ok:
         return {
             "ok": False,
             "source": "anthropic_admin_api",
@@ -639,34 +1260,132 @@ def fetch_anthropic_cloud_usage(
             "error": "; ".join(errors),
         }
 
-    tot_in_pool = input_tokens + cache_read_tokens
+    total_tokens = input_tokens + cache_create_tokens + cache_read_tokens + output_tokens
+    tot_in_pool = input_tokens + cache_create_tokens + cache_read_tokens
     cache_hit_pct = round((cache_read_tokens / float(max(1, tot_in_pool))) * 100.0, 1) if tot_in_pool > 0 else 0.0
+    uncached_in_pct = round((input_tokens / float(max(1, tot_in_pool))) * 100.0, 1) if tot_in_pool > 0 else 0.0
+
+    if has_explicit_cost:
+        spend_usd = round(cost_usd, 4 if 0 < cost_usd < 0.01 else 2)
+    elif total_tokens > 0:
+        spend_usd = round(modeled_in_usd + modeled_out_usd, 2)
+    else:
+        spend_usd = 0.0
+
+    if tot_in_pool > 0:
+        in_share = modeled_in_usd / max(0.01, modeled_in_usd + modeled_out_usd)
+        eff_in_spend = spend_usd * in_share
+        save_ratio = 0.62 if cache_hit_pct < 35.0 else 0.42
+        est_savable_usd = round(eff_in_spend * save_ratio, 2)
+    else:
+        est_savable_usd = round(spend_usd * 0.35, 2) if spend_usd > 0 else 0.0
+
+    # Resolve per-model USD attribution (`exact_usd` when available, otherwise proportional/modeled)
+    unmatched_models = [b for b in model_buckets.values() if b["exact_usd"] == 0.0 and b["modeled_usd"] > 0.0]
+    unmatched_modeled_total = sum(b["modeled_usd"] for b in unmatched_models)
+    resolved_models: List[Tuple[str, Dict[str, Any], float]] = []
+    for name, b in model_buckets.items():
+        if b["exact_usd"] > 0.0:
+            eff_usd = b["exact_usd"]
+        elif has_explicit_cost and unattributed_cost_usd > 0.0 and unmatched_modeled_total > 0.0:
+            eff_usd = unattributed_cost_usd * (b["modeled_usd"] / unmatched_modeled_total)
+        else:
+            eff_usd = b["modeled_usd"]
+        resolved_models.append((name, b, eff_usd))
+
+    resolved_models.sort(key=lambda item: (item[2], item[1]["total_tokens"], item[0]), reverse=True)
+    denom_model_usd = sum(item[2] for item in resolved_models)
+    top_models: List[Dict[str, Any]] = []
+    for name, b, eff_usd in resolved_models[:5]:
+        b_in_pool = b["input_tokens"] + b["cache_read_tokens"] + b["cache_create_tokens"]
+        if denom_model_usd > 0.0:
+            share = round((eff_usd / denom_model_usd) * 100.0, 1)
+        elif total_tokens > 0:
+            share = round((b["total_tokens"] / float(total_tokens)) * 100.0, 1)
+        else:
+            share = 0.0
+        top_models.append(
+            {
+                "model": name,
+                "spend_usd": round(eff_usd, 4 if 0 < eff_usd < 0.01 else 2),
+                "share_pct": share,
+                "input_tokens": b["input_tokens"],
+                "cache_read_tokens": b["cache_read_tokens"],
+                "cache_create_tokens": b["cache_create_tokens"],
+                "output_tokens": b["output_tokens"],
+                "total_tokens": b["total_tokens"],
+                "uncached_input_pct": round((b["input_tokens"] / float(max(1, b_in_pool))) * 100.0, 1)
+                if b_in_pool > 0
+                else 0.0,
+            }
+        )
 
     return {
         "ok": True,
         "source": "anthropic_admin_api",
         "label": "Anthropic Admin API",
         "window_days": days,
+        "usage_pages_fetched": usage_pages,
+        "cost_pages_fetched": cost_pages,
         "input_tokens": input_tokens,
+        "cache_create_tokens": cache_create_tokens,
+        "cache_creation_input_tokens": cache_create_tokens,
+        "cache_create_5m_tokens": cache_create_5m_tokens,
+        "cache_create_1h_tokens": cache_create_1h_tokens,
         "cache_read_tokens": cache_read_tokens,
         "output_tokens": output_tokens,
-        "total_tokens": input_tokens + cache_read_tokens + output_tokens,
+        "total_tokens": total_tokens,
         "cache_hit_rate_pct": cache_hit_pct,
-        "estimated_spend_usd": round(cost_usd, 2),
-        "exact_cost_reported": cost_usd > 0,
+        "uncached_input_pct": uncached_in_pct,
+        "estimated_spend_usd": spend_usd,
+        "estimated_wbc_savable_usd": est_savable_usd,
+        "exact_cost_reported": has_explicit_cost,
+        "top_models": top_models,
         "warnings": errors,
     }
+
+
+def reconcile_cloud_csv_sources(cloud_sources: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Prevent double-counting USD when both an Anthropic Console Cost CSV (`exact_cost_reported=True`)
+    and a token-only Usage CSV (`exact_cost_reported=False`, `total_tokens > 0`) are imported together.
+    """
+    exact_csvs = [
+        s
+        for s in cloud_sources
+        if s.get("ok") and s.get("source") == "billing_csv" and s.get("exact_cost_reported")
+    ]
+    if not exact_csvs:
+        return [dict(s) for s in cloud_sources]
+
+    cost_label = _sanitize_terminal_text(exact_csvs[0].get("label", "cost CSV"))
+    reconciled: List[Dict[str, Any]] = []
+    for s in cloud_sources:
+        item = dict(s)
+        if (
+            item.get("ok")
+            and item.get("source") == "billing_csv"
+            and not item.get("exact_cost_reported")
+            and int(item.get("total_tokens", 0)) > 0
+        ):
+            item["modeled_spend_usd"] = float(item.get("estimated_spend_usd", 0.0))
+            item["estimated_spend_usd"] = 0.0
+            item["estimated_wbc_savable_usd"] = 0.0
+            item["cost_covered_by"] = cost_label
+        reconciled.append(item)
+    return reconciled
 
 
 def format_cloud_audit_section(cloud_sources: List[Dict[str, Any]]) -> str:
     """Render opt-in cloud usage, CSI saturation & spend lines for `body audit` terminal output."""
     if not cloud_sources:
         return ""
+    normalized_sources = reconcile_cloud_csv_sources(cloud_sources)
     lines = [
         "",
         "☁️  Cloud & Anthropic Console Audit (Opt-In):",
     ]
-    for src in cloud_sources:
+    for src in normalized_sources:
         lbl = _sanitize_terminal_text(src.get("label", src.get("source", "cloud")))
         if not src.get("ok"):
             err_clean = _sanitize_terminal_text(src.get("error", "unknown error"))
@@ -681,9 +1400,14 @@ def format_cloud_audit_section(cloud_sources: List[Dict[str, Any]]) -> str:
         elif "rows" in src:
             extra = f" | {int(src['rows']):,} rows"
         cost_tag = "exact" if src.get("exact_cost_reported") else "est."
-        lines.append(
-            f"  • {lbl}: {tot_tok:,} tokens ({cost_tag} ${usd:,.2f}){extra}"
-        )
+        if src.get("cost_covered_by"):
+            lines.append(
+                f"  • {lbl}: {tot_tok:,} tokens (USD counted in {src['cost_covered_by']}){extra}"
+            )
+        elif tot_tok == 0 and src.get("exact_cost_reported"):
+            lines.append(f"  • {lbl}: exact ${usd:,.2f} billed{extra}")
+        else:
+            lines.append(f"  • {lbl}: {tot_tok:,} tokens ({cost_tag} ${usd:,.2f}){extra}")
         if src.get("source") == "claude_export_json" and int(src.get("conversations", 0)) > 0:
             bloat_pct = float(src.get("avoidable_bloat_pct", 0.0))
             q_mult = float(src.get("quota_stretch_multiple", 1.0))
@@ -701,13 +1425,82 @@ def format_cloud_audit_section(cloud_sources: List[Dict[str, Any]]) -> str:
                 lines.append(
                     f"       {idx}. [{tc['short_id']}] CSI {tc['csi']:.2f} ({tc['health_tier']}) • {tc['steps']} msgs • {tc['bloat_trigger']}{t_lbl}"
                 )
-        elif src.get("source") in ("billing_csv", "anthropic_admin_api") and "cache_hit_rate_pct" in src:
-            ch_pct = float(src.get("cache_hit_rate_pct", 0.0))
+        elif src.get("source") in ("billing_csv", "anthropic_admin_api"):
+            sub_lines: List[str] = []
             sav_note = f" • est. WBC save ~${sav_usd:,.2f}" if sav_usd > 0 else ""
-            lines.append(
-                f"    └─ Console Cache Efficiency: {ch_pct:.1f}% cached input hit rate{sav_note}"
-            )
+            if tot_tok > 0 and "cache_hit_rate_pct" in src:
+                ch_pct = float(src.get("cache_hit_rate_pct", 0.0))
+                unc_pct = float(src.get("uncached_input_pct", max(0.0, 100.0 - ch_pct)))
+                unc_note = f" ({unc_pct:.1f}% uncached input)" if "uncached_input_pct" in src else ""
+                sub_lines.append(
+                    f"Console Cache Efficiency: {ch_pct:.1f}% cached input hit rate{unc_note}{sav_note}"
+                )
+            elif sav_usd > 0:
+                sub_lines.append(f"Console Spend Opportunity: est. WBC save ~${sav_usd:,.2f}")
+
+            top_models = src.get("top_models") or []
+            if top_models:
+                m_parts = []
+                for tm in top_models[:3]:
+                    m_name = _sanitize_terminal_text(tm.get("model", "unknown"))
+                    m_usd = float(tm.get("spend_usd", 0.0))
+                    m_sh = float(tm.get("share_pct", 0.0))
+                    if src.get("cost_covered_by"):
+                        m_parts.append(f"{m_name} ({m_sh:.1f}% tok, {float(tm.get('uncached_input_pct', 0.0)):.0f}% uncached)")
+                    else:
+                        m_parts.append(f"{m_name} (${m_usd:,.2f}, {m_sh:.1f}%)")
+                sub_lines.append(f"Top Models: {' • '.join(m_parts)}")
+
+            top_keys = src.get("top_keys") or []
+            top_ws = src.get("top_workspaces") or []
+            if top_keys:
+                k_parts = []
+                for tk in top_keys[:3]:
+                    k_name = _sanitize_api_key_label(tk.get("api_key", "key"))
+                    k_usd = float(tk.get("spend_usd", 0.0))
+                    k_sh = float(tk.get("share_pct", 0.0))
+                    if src.get("cost_covered_by"):
+                        k_parts.append(f"{k_name} ({k_sh:.1f}% tok)")
+                    else:
+                        k_parts.append(f"{k_name} (${k_usd:,.2f}, {k_sh:.1f}%)")
+                sub_lines.append(f"Top API Keys: {' • '.join(k_parts)}")
+            elif top_ws:
+                w_parts = [
+                    f"{_sanitize_terminal_text(tw.get('workspace', 'default'))} (${float(tw.get('spend_usd', 0.0)):,.2f}, {float(tw.get('share_pct', 0.0)):.1f}%)"
+                    for tw in top_ws[:3]
+                ]
+                sub_lines.append(f"Top Workspaces: {' • '.join(w_parts)}")
+
+            for s_idx, s_txt in enumerate(sub_lines):
+                prefix = "    └─ " if s_idx == len(sub_lines) - 1 else "    ├─ "
+                lines.append(f"{prefix}{s_txt}")
     return "\n".join(lines)
+
+
+def _parse_edge_receipt_timestamp(raw_ts: Any) -> float | None:
+    """Parse an edge receipt `ts` (ISO-8601 string, epoch seconds, or epoch ms) into epoch seconds."""
+    if raw_ts is None or isinstance(raw_ts, bool):
+        return None
+    if isinstance(raw_ts, (int, float)):
+        val = float(raw_ts)
+        return val / 1000.0 if val > 1e12 else val
+    if isinstance(raw_ts, str):
+        s = raw_ts.strip()
+        if not s:
+            return None
+        try:
+            val = float(s)
+            return val / 1000.0 if val > 1e12 else val
+        except ValueError:
+            pass
+        try:
+            parsed = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=dt.timezone.utc)
+            return parsed.timestamp()
+        except ValueError:
+            return None
+    return None
 
 
 def sync_edge_proxy_receipts(
@@ -776,7 +1569,7 @@ def sync_edge_proxy_receipts(
             actual_usd=cost.actual_billed_usd,
             net_usd_saved=float(rec.get("saved_usd") if rec.get("saved_usd") is not None else cost.net_usd_saved),
             equivalent_input_tokens_saved=cost.equivalent_input_tokens_saved,
-            timestamp=(float(rec["ts"]) / 1000.0 if rec.get("ts") and float(rec["ts"]) > 1e12 else rec.get("ts")),
+            timestamp=_parse_edge_receipt_timestamp(rec.get("ts")),
         )
         if ok and rec.get("id"):
             synced_ids.append(str(rec["id"]))

@@ -10,17 +10,26 @@ let package = Package(
         .library(name: "WholeBodyComputeCore", targets: ["WholeBodyComputeCore"]),
         .executable(name: "WholeBodyCompute", targets: ["WholeBodyCompute"])
     ],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0")
+    ],
     targets: [
         .target(
             name: "WholeBodyComputeCore",
+            dependencies: [
+                .product(name: "Sparkle", package: "Sparkle")
+            ],
             path: "Sources/WholeBodyComputeCore",
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("CoreGraphics"),
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("Security"),
                 .linkedFramework("Speech"),
+                .linkedFramework("WebKit"),
                 .linkedFramework("Foundation")
             ]
         ),

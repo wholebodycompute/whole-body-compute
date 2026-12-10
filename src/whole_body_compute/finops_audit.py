@@ -23,6 +23,22 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from whole_body_compute.redaction import redact_secrets
 
+try:
+    from whole_body_compute.subagent_stats import (
+        get_subagent_stats as _get_subagent_stats,
+    )
+except Exception:  # noqa: BLE001
+    _get_subagent_stats = None  # type: ignore[assignment]
+
+
+def _safe_get_subagent_stats(days: int) -> dict[str, Any]:
+    if _get_subagent_stats is None:
+        return {}
+    try:
+        return dict(_get_subagent_stats(days=int(days)))
+    except Exception:  # noqa: BLE001
+        return {}
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_BRAIN_DIR = Path.home() / ".gemini" / "antigravity" / "brain"
@@ -1227,6 +1243,7 @@ def audit_turn0_static_overhead(
 
     # 1. Measure cached MCP schema JSONs on disk (e.g. ~/.gemini/antigravity/mcp/<server>/*.json)
     disk_schema_by_server: Dict[str, Tuple[int, int]] = {}
+    disk_schema_paths: Dict[str, str] = {}
     for schema_root in (
         h_dir / ".gemini" / "antigravity" / "mcp",
         ws_dir / ".mcp-schemas",
@@ -1254,6 +1271,7 @@ def audit_turn0_static_overhead(
                 if s_files > 0:
                     prev_f, prev_t = disk_schema_by_server.get(s_name, (0, 0))
                     disk_schema_by_server[s_name] = (prev_f + s_files, prev_t + s_toks)
+                    disk_schema_paths.setdefault(s_name, str(srv_dir))
         except OSError:
             continue
 
@@ -1275,11 +1293,32 @@ def audit_turn0_static_overhead(
         h_dir / ".gemini" / "settings.json",
         h_dir / ".codeium" / "windsurf" / "mcp_config.json",
     ]
+    plugins_root = h_dir / ".gemini" / "config" / "plugins"
+    if plugins_root.is_dir():
+        try:
+            for plug_dir in sorted(plugins_root.iterdir())[:64]:
+                if not plug_dir.is_dir() or plug_dir.name.startswith("."):
+                    continue
+                plug_manifest = plug_dir / "plugin.json"
+                if plug_manifest.is_file():
+                    try:
+                        pm = json.loads(plug_manifest.read_text(encoding="utf-8", errors="ignore"))
+                        if isinstance(pm, dict) and (
+                            pm.get("disabled") is True or pm.get("enabled") is False
+                        ):
+                            continue
+                    except Exception:
+                        pass
+                    mcp_config_candidates.append(plug_manifest)
+                plug_mcp = plug_dir / ".mcp.json"
+                if plug_mcp.is_file():
+                    mcp_config_candidates.append(plug_mcp)
+        except OSError:
+            pass
 
     mcp_servers_map: Dict[str, Dict[str, Any]] = {}
     seen_cfg_realpaths: set[str] = set()
     disabled_canonical_keys: set[str] = set()
-    agy_mcp_config_present = False
 
     def _canonical_mcp_key(name: str) -> str:
         norm = re.sub(r"[^a-z0-9]+", "", str(name or "").lower())
@@ -1330,13 +1369,10 @@ def audit_turn0_static_overhead(
                     "provenance": "calibrated_server_estimate",
                 }
 
-    agy_cfg_path = h_dir / ".gemini" / "antigravity" / "mcp_config.json"
     for cfg_p in mcp_config_candidates:
         try:
             if not cfg_p.is_file():
                 continue
-            if cfg_p == agy_cfg_path:
-                agy_mcp_config_present = True
             rp = os.path.realpath(cfg_p)
             if rp in seen_cfg_realpaths:
                 continue
@@ -1358,25 +1394,35 @@ def audit_turn0_static_overhead(
             continue
 
     canonical_seen = {_canonical_mcp_key(k) for k in mcp_servers_map}
+    orphaned_mcp_schema_dirs: List[Dict[str, Any]] = []
 
-    # Include any disk-cached MCP schema directories not listed in a separate mcp_config.json
-    # (Skip explicitly disabled servers, and skip orphan ~/.gemini/antigravity/mcp folders when mcp_config.json exists)
-    if not agy_mcp_config_present or (ws_dir / ".mcp-schemas").is_dir():
-        for s_name, (d_cnt, d_tok) in disk_schema_by_server.items():
-            c_key = _canonical_mcp_key(s_name)
-            if s_name in disabled_canonical_keys or c_key in disabled_canonical_keys:
-                continue
-            if agy_mcp_config_present and not (ws_dir / ".mcp-schemas" / s_name).is_dir():
-                continue
-            if s_name not in mcp_servers_map and c_key not in canonical_seen:
-                canonical_seen.add(c_key)
-                mcp_servers_map[s_name] = {
+    # Include any disk-cached MCP schema directories not listed in a separate mcp_config.json.
+    # Residual disk-cached schema dirs whose config is `disabled: true` are surfaced in
+    # `orphaned_mcp_schema_dirs` so callers can inspect or archive them.
+    for s_name, (d_cnt, d_tok) in disk_schema_by_server.items():
+        c_key = _canonical_mcp_key(s_name)
+        if s_name in mcp_servers_map or c_key in canonical_seen:
+            continue
+        if s_name in disabled_canonical_keys or c_key in disabled_canonical_keys:
+            orphaned_mcp_schema_dirs.append(
+                {
                     "name": s_name,
-                    "source": "~/.gemini/antigravity/mcp",
                     "schema_files": d_cnt,
-                    "tokens": d_tok,
-                    "provenance": "measured_disk_schema",
+                    "disk_tokens": d_tok,
+                    "path": disk_schema_paths.get(
+                        s_name, str(h_dir / ".gemini" / "antigravity" / "mcp" / s_name)
+                    ),
                 }
+            )
+            continue
+        canonical_seen.add(c_key)
+        mcp_servers_map[s_name] = {
+            "name": s_name,
+            "source": "~/.gemini/antigravity/mcp",
+            "schema_files": d_cnt,
+            "tokens": d_tok,
+            "provenance": "measured_disk_schema",
+        }
 
     skills_list, skills_turn0_tokens = _scan_turn0_installed_skills(ws_dir=ws_dir, h_dir=h_dir)
 
@@ -1452,6 +1498,7 @@ def audit_turn0_static_overhead(
         "mcp_estimated_unindexed_tokens": mcp_estimated_tokens,
         "mcp_turn0_tokens": mcp_turn0_tokens,
         "mcp_servers": mcp_servers_list,
+        "orphaned_mcp_schema_dirs": orphaned_mcp_schema_dirs,
         "total_turn0_tokens_per_session": total_turn0_per_session,
         "wbc_os_hook_active": wbc_hook_active,
         "wbc_os_hook_turn0_tokens": 0,
@@ -1485,6 +1532,10 @@ def audit_historical_spend(
     home_dir: Optional[Path] = None,
     import_paths: Optional[List[Any]] = None,
     include_benchmarks: bool = False,
+    grok_dir: Path | None = None,
+    opencode_db_path: Optional[Path] = None,
+    pi_sessions_dir: Optional[Path] = None,
+    omp_sessions_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
     Scan historical conversation transcripts over the given days window and compute
@@ -1646,13 +1697,18 @@ def audit_historical_spend(
             running_sliced_no_flush_ctx = 0
             running_flushed_sliced_ctx = 0
             running_tool_bloat_ctx = 0
+            running_shell_bloat_ctx = 0
+            running_read_bloat_ctx = 0
 
             conv_raw_unbounded_tok = 0
             conv_actual_input_tok = 0
             conv_output_tok = 0
             conv_tool_bloat_tok = 0
+            conv_shell_bloat_tok = 0
+            conv_read_bloat_tok = 0
             conv_quad_post_sat_tok = 0
             conv_flushed_sliced_cum_tok = 0
+            pending_step_tools: List[str] = []
 
             planner_turns = sum(1 for step in lines if step.get("type") == "PLANNER_RESPONSE")
             has_planner_turns = planner_turns > 0
@@ -1756,11 +1812,80 @@ def audit_historical_spend(
                                 output_usd=(est_out / 1_000_000.0) * tout_p,
                             )
 
-                if step_effective_bytes > 2000.0 or is_trunc:
-                    base_cap = min(step_tok, 500)
+                # Track tool names across PLANNER_RESPONSE -> GENERIC tool-result steps
+                raw_step_tc = step.get("tool_calls")
+                step_declared_tools: List[str] = []
+                if isinstance(raw_step_tc, list) and raw_step_tc:
+                    for tc in raw_step_tc:
+                        if isinstance(tc, dict):
+                            tn = tc.get("name") or tc.get("ToolName")
+                            if not tn and isinstance(tc.get("function"), dict):
+                                tn = tc.get("function", {}).get("name")
+                            if tn:
+                                step_declared_tools.append(str(tn).lower())
+                        elif isinstance(tc, str) and tc.strip():
+                            step_declared_tools.append(tc.strip().lower())
+                elif step.get("tool_name"):
+                    step_declared_tools.append(str(step.get("tool_name")).lower())
+
+                active_step_tool = ""
+                if stype == "PLANNER_RESPONSE":
+                    if step_declared_tools:
+                        pending_step_tools.extend(step_declared_tools)
+                elif stype == "USER_INPUT":
+                    pass
+                else:
+                    if step_declared_tools:
+                        active_step_tool = step_declared_tools[0]
+                    elif pending_step_tools:
+                        active_step_tool = pending_step_tools.pop(0)
+
+                shell_bloat_tok = 0
+                read_bloat_tok = 0
+                if stype in ("PLANNER_RESPONSE", "USER_INPUT"):
+                    # Never penalize model reasoning or user prompts as tool bloat
+                    compressed_tok = step_tok
+                    bloat_tok = 0
+                elif active_step_tool in (
+                    "read_file",
+                    "view_file",
+                    "read",
+                    "view_code_item",
+                    "cat",
+                ):
+                    # Normal targeted file reads (<=8KB / ~2K tok) are productive core context (0% bloat)
+                    if step_effective_bytes > 8000.0 or is_trunc:
+                        base_cap = min(step_tok, 1200)
+                        excess_tok = max(0, step_tok - base_cap)
+                        compressed_tok = base_cap + int(round(excess_tok * 0.45))
+                        bloat_tok = max(0, step_tok - compressed_tok)
+                        read_bloat_tok = bloat_tok
+                    else:
+                        compressed_tok = step_tok
+                        bloat_tok = 0
+                elif active_step_tool in (
+                    "run_command",
+                    "bash",
+                    "command_status",
+                    "terminal",
+                    "execute_command",
+                    "run_terminal_cmd",
+                ):
+                    if step_effective_bytes > 2000.0 or is_trunc:
+                        base_cap = min(step_tok, 500)
+                        excess_tok = max(0, step_tok - base_cap)
+                        compressed_tok = base_cap + int(round(excess_tok * 0.25))
+                        bloat_tok = max(0, step_tok - compressed_tok)
+                        shell_bloat_tok = bloat_tok
+                    else:
+                        compressed_tok = step_tok
+                        bloat_tok = 0
+                elif step_effective_bytes > 4000.0 or is_trunc:
+                    base_cap = min(step_tok, 800)
                     excess_tok = max(0, step_tok - base_cap)
-                    compressed_tok = base_cap + int(round(excess_tok * 0.10))
+                    compressed_tok = base_cap + int(round(excess_tok * 0.35))
                     bloat_tok = max(0, step_tok - compressed_tok)
+                    shell_bloat_tok = bloat_tok
                 else:
                     compressed_tok = step_tok
                     bloat_tok = 0
@@ -1775,17 +1900,19 @@ def audit_historical_spend(
                 running_tool_bloat_ctx = min(
                     MAX_CONTEXT_WINDOW_TOKENS, running_tool_bloat_ctx + bloat_tok
                 )
+                running_shell_bloat_ctx = min(
+                    MAX_CONTEXT_WINDOW_TOKENS, running_shell_bloat_ctx + shell_bloat_tok
+                )
+                running_read_bloat_ctx = min(
+                    MAX_CONTEXT_WINDOW_TOKENS, running_read_bloat_ctx + read_bloat_tok
+                )
 
-                if (
-                    idx > resolved_flush_steps
-                    and (idx - 1) % resolved_flush_steps == 0
-                ) or (
-                    full_bytes >= 120_000
-                    and steps <= resolved_flush_steps
-                    and idx > 25
-                    and (idx - 1) % 25 == 0
-                ):
-                    running_flushed_sliced_ctx = 450 + compressed_tok
+                # Realistic compaction/flush cadence (~45-50 steps) with a 2,500-token handoff capsule
+                flush_interval = max(45, resolved_flush_steps)
+                if idx > flush_interval and (idx - 1) % flush_interval == 0:
+                    running_flushed_sliced_ctx = min(
+                        running_sliced_no_flush_ctx, 2500 + compressed_tok
+                    )
                 else:
                     running_flushed_sliced_ctx = min(
                         MAX_CONTEXT_WINDOW_TOKENS, running_flushed_sliced_ctx + compressed_tok
@@ -1795,6 +1922,8 @@ def audit_historical_spend(
                     conv_raw_unbounded_tok += running_raw_unbounded_ctx
                     conv_actual_input_tok += running_unshielded_ctx
                     conv_tool_bloat_tok += running_tool_bloat_ctx
+                    conv_shell_bloat_tok += running_shell_bloat_ctx
+                    conv_read_bloat_tok += running_read_bloat_ctx
                     conv_quad_post_sat_tok += max(
                         0, running_sliced_no_flush_ctx - running_flushed_sliced_ctx
                     )
@@ -1804,6 +1933,8 @@ def audit_historical_spend(
                 conv_raw_unbounded_tok = max(1, int(round(conv_raw_unbounded_tok * 0.38)))
                 conv_actual_input_tok = max(1, int(round(conv_actual_input_tok * 0.38)))
                 conv_tool_bloat_tok = int(round(conv_tool_bloat_tok * 0.38))
+                conv_shell_bloat_tok = int(round(conv_shell_bloat_tok * 0.38))
+                conv_read_bloat_tok = int(round(conv_read_bloat_tok * 0.38))
                 conv_quad_post_sat_tok = int(round(conv_quad_post_sat_tok * 0.38))
                 conv_flushed_sliced_cum_tok = max(
                     1, int(round(conv_flushed_sliced_cum_tok * 0.38))
@@ -1814,14 +1945,12 @@ def audit_historical_spend(
                 conv_bbb_opt_tok = conv_actual_input_tok
                 conv_bbb_opt_out_tok = conv_output_tok
             else:
-                # Empirical SWE-bench Verified (k=3) context reduction (-32.4% -> 0.676x)
-                # combined with measured AST tool-output slicing and >25-step flush savings.
+                # Calibrated captureable savings without stacking an extra 0.676x multiplier
+                # on top of already-modeled tool slicing and marathon flush compaction.
                 conv_bbb_opt_tok = max(
-                    1, min(conv_actual_input_tok, int(round(conv_flushed_sliced_cum_tok * 0.676)))
+                    1, min(conv_actual_input_tok, conv_flushed_sliced_cum_tok)
                 )
-                conv_bbb_opt_out_tok = (
-                    max(1, int(round(conv_output_tok * 0.812))) if conv_output_tok > 0 else 0
-                )
+                conv_bbb_opt_out_tok = conv_output_tok
             conv_wasted_tok = max(0, conv_actual_input_tok - conv_bbb_opt_tok)
 
             raw_components = conv_quad_post_sat_tok + conv_tool_bloat_tok
@@ -1829,6 +1958,12 @@ def audit_historical_spend(
                 scale_c = float(conv_wasted_tok) / float(raw_components)
                 conv_quad_post_sat_tok = int(round(conv_quad_post_sat_tok * scale_c))
                 conv_tool_bloat_tok = max(0, conv_wasted_tok - conv_quad_post_sat_tok)
+                if (conv_shell_bloat_tok + conv_read_bloat_tok) > 0:
+                    t_scale = float(conv_tool_bloat_tok) / float(
+                        conv_shell_bloat_tok + conv_read_bloat_tok
+                    )
+                    conv_read_bloat_tok = int(round(conv_read_bloat_tok * t_scale))
+                    conv_shell_bloat_tok = max(0, conv_tool_bloat_tok - conv_read_bloat_tok)
                 conv_local_offload_tok = 0
             else:
                 conv_local_offload_tok = max(0, conv_wasted_tok - raw_components)
@@ -1932,6 +2067,8 @@ def audit_historical_spend(
                     "wasted_bloat_tokens": conv_wasted_tok,
                     "quadratic_post_saturation_tokens": conv_quad_post_sat_tok,
                     "unfiltered_tool_bloat_tokens": conv_tool_bloat_tok,
+                    "shell_dump_bloat_tokens": conv_shell_bloat_tok,
+                    "monster_read_bloat_tokens": conv_read_bloat_tok,
                     "bicameral_local_offload_tokens": conv_local_offload_tok,
                     "bbb_optimized_tokens": conv_bbb_opt_tok,
                     "bbb_optimized_output_tokens": conv_bbb_opt_out_tok,
@@ -2036,6 +2173,10 @@ def audit_historical_spend(
     aider_records: List[Dict[str, Any]] = []
     continue_records: List[Dict[str, Any]] = []
     zed_records: List[Dict[str, Any]] = []
+    grok_records: list[dict[str, Any]] = []
+    opencode_records: list[dict[str, Any]] = []
+    pi_records: list[dict[str, Any]] = []
+    omp_records: list[dict[str, Any]] = []
 
     default_agy_brain = (Path.home() / ".gemini" / "antigravity" / "brain").expanduser()
     has_custom_agy = bool(
@@ -2055,6 +2196,10 @@ def audit_historical_spend(
             aider_path,
             continue_dir,
             zed_dir,
+            grok_dir,
+            opencode_db_path,
+            pi_sessions_dir,
+            omp_sessions_dir,
         )
     ) or any(
         os.environ.get(k)
@@ -2070,6 +2215,14 @@ def audit_historical_spend(
             "CONTINUE_SESSIONS_DIR",
             "ZED_THREADS_DIR",
             "GEMINI_CLI_DIR",
+            "GROK_BOT_DIR",
+            "GROKBOT_DIR",
+            "WBC_OPENCODE_DB",
+            "PI_CODING_AGENT_DIR",
+            "PI_CONFIG_DIR",
+            "PI_SESSIONS_DIR",
+            "OMP_SESSIONS_DIR",
+            "OMP_CONFIG_DIR",
         )
     )
     is_isolated_agy_test = bool(has_custom_agy and not has_external_custom)
@@ -2286,6 +2439,68 @@ def audit_historical_spend(
                             include_benchmarks=eff_inc_bench,
                             excluded_stats=excluded_stats,
                         )
+                    if (
+                        not is_selective_custom
+                        or grok_dir is not None
+                        or os.environ.get("GROK_BOT_DIR")
+                        or os.environ.get("GROKBOT_DIR")
+                    ) and hasattr(mod, "scan_grok_bot_harness"):
+                        grok_records = mod.scan_grok_bot_harness(
+                            grok_dir,
+                            window_seconds,
+                            now,
+                            in_price_per_m,
+                            out_price_per_m,
+                            include_benchmarks=eff_inc_bench,
+                            excluded_stats=excluded_stats,
+                        )
+                    if (
+                        not is_selective_custom
+                        or opencode_db_path is not None
+                        or os.environ.get("WBC_OPENCODE_DB")
+                    ) and hasattr(mod, "scan_opencode_harness"):
+                        opencode_records = mod.scan_opencode_harness(
+                            opencode_db_path,
+                            window_seconds,
+                            now,
+                            in_price_per_m,
+                            out_price_per_m,
+                            include_benchmarks=eff_inc_bench,
+                            excluded_stats=excluded_stats,
+                        )
+                    if (
+                        not is_selective_custom
+                        or pi_sessions_dir is not None
+                        or os.environ.get("PI_SESSIONS_DIR")
+                        or os.environ.get("PI_CODING_AGENT_DIR")
+                        or os.environ.get("PI_CONFIG_DIR")
+                    ) and hasattr(mod, "scan_pi_family_harness"):
+                        pi_records = mod.scan_pi_family_harness(
+                            "pi",
+                            pi_sessions_dir,
+                            window_seconds,
+                            now,
+                            in_price_per_m,
+                            out_price_per_m,
+                            include_benchmarks=eff_inc_bench,
+                            excluded_stats=excluded_stats,
+                        )
+                    if (
+                        not is_selective_custom
+                        or omp_sessions_dir is not None
+                        or os.environ.get("OMP_SESSIONS_DIR")
+                        or os.environ.get("OMP_CONFIG_DIR")
+                    ) and hasattr(mod, "scan_pi_family_harness"):
+                        omp_records = mod.scan_pi_family_harness(
+                            "omp",
+                            omp_sessions_dir,
+                            window_seconds,
+                            now,
+                            in_price_per_m,
+                            out_price_per_m,
+                            include_benchmarks=eff_inc_bench,
+                            excluded_stats=excluded_stats,
+                        )
 
                     for extra_r in (
                         extra_agy_records
@@ -2299,6 +2514,10 @@ def audit_historical_spend(
                         + aider_records
                         + continue_records
                         + zed_records
+                        + grok_records
+                        + opencode_records
+                        + pi_records
+                        + omp_records
                     ):
                         total_steps += int(extra_r["steps"])
                         total_planner_turns += int(extra_r["planner_turns"])
@@ -2414,6 +2633,10 @@ def audit_historical_spend(
         "aider": _summarize_h("Aider CLI", aider_records),
         "continue_dev": _summarize_h("Continue.dev", continue_records),
         "zed": _summarize_h("Zed AI", zed_records),
+        "grok_bot": _summarize_h("xAI Grok Bot", grok_records),
+        "opencode": _summarize_h("OpenCode", opencode_records),
+        "pi": _summarize_h("Pi Coding Agent", pi_records),
+        "omp": _summarize_h("Oh My Pi (omp)", omp_records),
     }
     if claude_chat_records:
         harness_breakdown["claude_chat"] = _summarize_h(
@@ -2826,6 +3049,7 @@ def audit_historical_spend(
         "live_organ10_interceptions": live_organ10,
         "verified_handoff_lineage": verified_handoff_lineage,
         "autonomy_ratchet": autonomy_ratchet,
+        "subagent_stats": _safe_get_subagent_stats(int(days)),
         "top_bloated_conversations": top_threads,
         "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -3142,6 +3366,10 @@ def format_finops_audit_receipt(audit: Dict[str, Any]) -> str:
             "aider",
             "continue_dev",
             "zed",
+            "grok_bot",
+            "opencode",
+            "pi",
+            "omp",
         ):
             if h_key not in hb and h_key not in ("antigravity", "claude_code", "cursor", "goose"):
                 continue
@@ -3211,6 +3439,32 @@ def format_finops_audit_receipt(audit: Dict[str, Any]) -> str:
         if tot_opp >= 0.05:
             lines.append(
                 f"  • Combined Model-Fit Opportunity: ~${tot_opp:,.2f} / {days}d (~${yr_opp:,.0f}/yr per seat • strictly read-only)"
+            )
+
+    sub_stats = audit.get("subagent_stats")
+    if isinstance(sub_stats, dict) and int(sub_stats.get("mapped_calls", 0)) > 0:
+        s_mapped = int(sub_stats.get("mapped_calls", 0))
+        s_total = int(sub_stats.get("total_calls", s_mapped))
+        s_direct = int(sub_stats.get("total_direct_saved_tokens", 0))
+        s_snow = int(sub_stats.get("total_snowball_saved_tokens", 0))
+        s_usd = float(sub_stats.get("est_usd_saved_cached", 0.0))
+        lines.append("")
+        lines.append("🤖 Subagent Context Savings:")
+        lines.append(
+            f"  • Mapped Calls: {s_mapped:,} / {s_total:,} total | "
+            f"Direct 1-Turn Saved: {s_direct:,} tok | "
+            f"Snowball Saved: {s_snow:,} tok | "
+            f"Est. Cached $ Saved: ${s_usd:,.2f}"
+        )
+        for idx, sub in enumerate((sub_stats.get("by_type") or [])[:3], start=1):
+            m_str = ", ".join(
+                f"{m}:{c}" for m, c in sorted((sub.get("models") or {}).items())
+            )
+            lines.append(
+                f"  {idx}. {sub.get('agent_type', 'unknown'):<18} "
+                f"{int(sub.get('calls', 0)):>4} calls | "
+                f"Snowball: {int(sub.get('snowball_saved_tokens', 0)):>10,} tok | "
+                f"Models: {m_str or '-'}"
             )
 
     lines.append("")
@@ -3371,6 +3625,10 @@ def format_finops_markdown_receipt(audit: Dict[str, Any]) -> str:
             "aider",
             "continue_dev",
             "zed",
+            "grok_bot",
+            "opencode",
+            "pi",
+            "omp",
         ):
             if h_key not in hb and h_key not in ("antigravity", "claude_code", "cursor", "goose"):
                 continue
@@ -3688,6 +3946,17 @@ def format_unified_audit_markdown_receipt(audit: Dict[str, Any], show_team: bool
                 f"{int(c.get('planner_turns', 0)):,} | **${c_usd:,.2f}** | "
                 f"`{c.get('top_offender_tool', 'none')}` | `{c.get('bloat_trigger', 'ACTIVE')}` |"
             )
+
+    grok_telemetry = audit.get("grok_bot_telemetry")
+    if isinstance(grok_telemetry, dict) and (
+        grok_telemetry.get("installed") or grok_telemetry.get("active_bots") or grok_telemetry.get("weekly_usage")
+    ):
+        try:
+            from whole_body_compute.grok_audit import format_grok_audit_section
+
+            md.append(format_grok_audit_section(grok_telemetry, markdown=True))
+        except (ImportError, ValueError, TypeError) as exc:
+            logger.debug("Grok markdown section skipped: %s", exc)
 
     md.append("")
     return "\n".join(md)

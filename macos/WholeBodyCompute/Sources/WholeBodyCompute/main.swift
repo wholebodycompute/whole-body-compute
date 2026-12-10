@@ -7,6 +7,8 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
     private var statusBarController: StatusBarController?
     private var sigtermSource: DispatchSourceSignal?
     private var sigintSource: DispatchSourceSignal?
+    private var servicesStarted = false
+    private var pendingURLs: [URL] = []
 
     private let socketPathOverride: String?
     private let headlessMode: Bool
@@ -23,12 +25,48 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
         startServices()
     }
 
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard servicesStarted else {
+            pendingURLs.append(contentsOf: urls)
+            return
+        }
+        handleIncomingURLs(urls)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            if let minimized = sender.windows.first(where: { $0.isMiniaturized }) {
+                minimized.deminiaturize(nil)
+                minimized.makeKeyAndOrderFront(nil)
+            } else {
+                MainActor.assumeIsolated {
+                    DashboardWindowController.shared.showWindow()
+                }
+            }
+        }
+        sender.activate(ignoringOtherApps: true)
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         socketServer?.stop()
     }
 
     func startServices() {
+        if !headlessMode {
+            let blocked = MainActor.assumeIsolated {
+                FirstRunCoordinator.enforceApplicationsInstallIfNeeded(headlessMode: headlessMode)
+            }
+            if blocked {
+                exit(0)
+            }
+            if socketPathOverride == nil {
+                terminateOlderInstances()
+            }
+        }
+
         do {
+            try FirstRunCoordinator.ensureStateDirectory()
             let server = try SocketServer(
                 socketPath: socketPathOverride,
                 killSwitch: .shared,
@@ -49,11 +87,61 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
         if !headlessMode {
             EarsHighlightOverlay.shared.installKillSwitchObserver(killSwitch: .shared)
             MainActor.assumeIsolated {
-                self.statusBarController = StatusBarController(killSwitch: .shared)
+                let statusBar = StatusBarController(killSwitch: .shared)
+                self.statusBarController = statusBar
+                AppUpdater.shared.attachMenuItems(to: statusBar)
+                FirstRunCoordinator.shared.showSetupPanelIfNeeded(headlessMode: headlessMode)
             }
         }
 
         installSignalHandlers()
+        servicesStarted = true
+
+        if !pendingURLs.isEmpty {
+            let queued = pendingURLs
+            pendingURLs.removeAll()
+            handleIncomingURLs(queued)
+        }
+
+        if !headlessMode {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self else { return }
+                MainActor.assumeIsolated {
+                    LicenseActivator.shared.checkClipboardForLicenseOnLaunch(headlessMode: self.headlessMode)
+                }
+                FirstRunCoordinator.reconcileWiringAfterUpgradeIfNeeded(headlessMode: self.headlessMode)
+            }
+        }
+    }
+
+    private func handleIncomingURLs(_ urls: [URL]) {
+        for url in urls {
+            if let key = LicenseActivator.parseActivationKey(from: url) {
+                MainActor.assumeIsolated {
+                    LicenseActivator.shared.markDeepLinkHandled()
+                    LicenseActivator.shared.activate(key: key, source: "deep_link")
+                }
+                break
+            }
+        }
+    }
+
+    private func terminateOlderInstances() {
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.wholebodycompute.app"
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .filter { $0.processIdentifier != currentPID }
+        guard !others.isEmpty else { return }
+
+        for app in others {
+            app.terminate()
+        }
+        // Wait briefly for older instances to exit before binding the Unix socket
+        // so their applicationWillTerminate() does not unlink our new socket.
+        let deadline = Date().addingTimeInterval(0.75)
+        while Date() < deadline && others.contains(where: { !$0.isTerminated }) {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
     }
 
     private func installSignalHandlers() {
@@ -81,17 +169,38 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
 // MARK: - Entrypoint
 
 let args = CommandLine.arguments
+if args.contains("--supervise-daemon") {
+    DaemonSupervisor.runCLI(arguments: args)
+}
+
 if args.contains("--version") {
-    print("Whole Body Compute 0.1.6")
+    let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+        .flatMap { $0.isEmpty ? nil : $0 } ?? "0.1.11"
+    print("Whole Body Compute \(version)")
     exit(0)
+}
+
+if args.contains("--request-accessibility") {
+    let trusted = MainActor.assumeIsolated {
+        StatusBarController.requestAccessibilityPermission(openSettings: true)
+    }
+    exit(trusted ? 0 : 0)
 }
 
 if args.contains("--ears-mic") || args.contains("--ears-file") || args.contains("--mic") || args.contains("--file") {
     EarsEngine.runSpeechCLI(arguments: args)
 }
 
+if args.contains("--meeting-tap") {
+    MeetingTapEngine.runCLI(arguments: args)
+}
+
 if args.contains("--ears-hotkey-stream") {
     EarsEngine.runHotkeyStreamCLI()
+}
+
+if args.contains("--train-tap") {
+    TrainTapEngine.runTrainTapCLI(arguments: args)
 }
 
 var socketOverride: String?
@@ -120,7 +229,10 @@ if headlessMode {
     RunLoop.main.run()
 } else {
     let app = NSApplication.shared
-    app.setActivationPolicy(.accessory)
+    app.setActivationPolicy(.regular)
+    MainActor.assumeIsolated {
+        FirstRunCoordinator.installStandardMainMenuIfNeeded(on: app)
+    }
     app.delegate = delegate
     app.run()
 }

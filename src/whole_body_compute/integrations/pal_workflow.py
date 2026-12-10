@@ -583,6 +583,53 @@ class PalWorkflowRunner:
             except Exception:
                 pass
 
+        tok_saved = int(tokens_saved or 0) if is_success else 0
+        target_name = (
+            str(getattr(recipe, "name", "") or recipe_id)
+            if recipe is not None
+            else str(recipe_id)
+        )
+        if tok_saved > 0:
+            try:
+                from whole_body_compute.shield import record_shield_event
+
+                record_shield_event(
+                    event_type="pal_workflow_replay",
+                    target=target_name,
+                    raw_tokens_est=tok_saved,
+                    compressed_tokens_est=0,
+                    tokens_saved=tok_saved,
+                    latency_ms=round(float(elapsed_s) * 1000.0, 2),
+                    bot_name="cli",
+                    action_mode="pal_replay",
+                )
+            except Exception:
+                pass
+
+        if (not in_pytest) or os.environ.get("WBC_SHIELD_DB_PATH"):
+            try:
+                from whole_body_compute.shield import record_workflow_run
+
+                step_list = list(getattr(recipe, "steps", None) or []) if recipe is not None else []
+                ui_action_types = {"click", "type", "hotkey", "focus", "scroll", "drag", "eyes", "hands", "paste"}
+                ui_ops_cnt = sum(
+                    1
+                    for st in step_list
+                    if str(getattr(st, "action_type", "") or "").strip().lower() in ui_action_types
+                )
+                record_workflow_run(
+                    target_name,
+                    source="pal",
+                    steps_executed=len(step_list) or 1,
+                    ui_ops=ui_ops_cnt,
+                    elapsed_sec=float(elapsed_s),
+                    passed=bool(is_success),
+                    baseline_tokens=tok_saved if tok_saved > 0 else None,
+                    notes=f"recipe_id={recipe_id}, outcome={outcome}",
+                )
+            except Exception:
+                pass
+
         try:
             from whole_body_compute.procedural_telemetry import (
                 export_sanitized_learning_card,

@@ -1782,6 +1782,20 @@ class CanonicalMetricsEngine:
 
         now_ts = time.time()
         iso_str = datetime.datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            from whole_body_compute.subscription_audit import compute_subscription_burst_audit
+
+            sub_audit = compute_subscription_burst_audit(days=28)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Subscription burst audit skipped: %s", exc)
+            sub_audit = {
+                "days": 28,
+                "subscription_runway_mult": 1.0,
+                "antigravity": {"spend_7d_usd": 0.0, "spend_28d_usd": 0.0, "peak_5h_burst_usd": 0.0, "verdict": "DOWNGRADE_SAFE_PRO"},
+                "claude_code": {"spend_7d_usd": 0.0, "spend_28d_usd": 0.0, "peak_5h_burst_usd": 0.0, "verdict": "INACTIVE"},
+            }
+        p1["subscription_runway_mult"] = float(sub_audit.get("subscription_runway_mult", 1.0) or 1.0)
+        p1["subscription_audit"] = sub_audit
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
         pillars = {
@@ -1810,6 +1824,7 @@ class CanonicalMetricsEngine:
             "velocity_quality": p3,
             "hardware_vitals": p4,
             "product_gtm": p5,
+            "subscription_audit": sub_audit,
         }
 
 
@@ -1897,11 +1912,48 @@ def format_session_handoff_receipt(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _extract_subscription_row_cells(
+    report: dict[str, Any], p1: dict[str, Any]
+) -> tuple[str, str, str, dict[str, Any], dict[str, Any]]:
+    """Build aligned Session / 7d-5h / Verdict cells for Pillar 1 Subscription Runway & Ultra Fit."""
+    from whole_body_compute.subscription_audit import format_subscription_verdict_badge
+
+    sub = report.get("subscription_audit") or p1.get("subscription_audit") or {}
+    agy = sub.get("antigravity") or {}
+    cl = sub.get("claude_code") or {}
+    primary = (
+        cl
+        if float(agy.get("spend_28d_usd", 0.0) or 0.0) <= 0.0
+        and float(cl.get("spend_28d_usd", 0.0) or 0.0) > 0.0
+        else agy
+    )
+    runway = float(
+        sub.get("subscription_runway_mult")
+        or p1.get("subscription_runway_mult")
+        or 1.0
+    )
+    sess_cell = f"{runway:.1f}x runway"
+    s7 = float(primary.get("spend_7d_usd", 0.0) or 0.0)
+    p5h = float(primary.get("peak_5h_burst_usd", 0.0) or 0.0)
+    if s7 >= 1000.0:
+        win_cell = f"${s7 / 1000.0:.1f}k/7d(${p5h:.0f} 5h)"[:17]
+    else:
+        cand = f"${s7:.0f}/7d (${p5h:.0f} 5h)"
+        win_cell = cand if len(cand) <= 17 else f"${s7:.0f}/7d(${p5h:.0f} 5h)"[:17]
+    verdict_badge = format_subscription_verdict_badge(
+        str(primary.get("verdict") or "DOWNGRADE_SAFE_PRO")
+    )
+    return sess_cell, win_cell, verdict_badge, agy, cl
+
+
 def format_metrics_markdown(report: Dict[str, Any]) -> str:
     """
     Format the Canonical 5-Pillar Key Metrics Report as a rich Markdown ledger for `.agents/METRICS.md`.
     """
     p1 = report.get("finops_shield") or report.get("pillars", {}).get("finops_shield", {})
+    sub_sess_cell, sub_win_cell, sub_trend_cell, sub_agy, sub_cl = _extract_subscription_row_cells(
+        report, p1
+    )
     p2 = report.get("cognitive_health") or report.get("pillars", {}).get("cognitive_health", {})
     p3 = report.get("velocity_quality") or report.get("pillars", {}).get("velocity_quality", {})
     p4 = report.get("hardware_vitals") or report.get("pillars", {}).get("hardware_vitals", {})
@@ -1939,6 +1991,7 @@ def format_metrics_markdown(report: Dict[str, Any]) -> str:
         f"| **Estimated Cloud Quota Saved (Net USD)** | `${p1.get('estimated_usd_saved_session', 0.0):.2f}` | **`${p1.get('estimated_usd_saved_24h', 0.0):.2f}`** | `${p1.get('estimated_usd_saved_7d', 0.0):.2f}` | Gross: `${p1.get('gross_usd_saved_24h', p1.get('estimated_usd_saved_24h', 0.0)):.2f}` (-`${p1.get('rework_usd_debit_24h', 0.0):.2f}` debit) |",
         f"| **Whole Body Compute BBB PreToolUse Calls** | `{p1.get('bbb_total_calls_session', 0):,}` | **`{p1.get('bbb_total_calls_24h', 0):,}`** | `{p1.get('bbb_total_calls_7d', 0):,}` | `{p1.get('bbb_pass_rate_pct', 100.0):.1f}%` Pass/Heal Rate |",
         f"| **BBB Intercepts / Auto-Heals** | `{p1.get('bbb_intercepted_session', 0)} / {p1.get('bbb_auto_healed_session', 0)}` | **`{p1.get('bbb_intercepted_24h', 0)} / {p1.get('bbb_auto_healed_24h', 0)}`** | `{p1.get('bbb_intercepted_7d', 0)} / {p1.get('bbb_auto_healed_7d', 0)}` | `{p1.get('compute_split', {}).get('formatted', '0% Local • 0% Sub • 0% Cloud (0 ops — 85/12/3 target)')}` |",
+        f"| **Subscription Runway & Ultra Fit** | `{sub_sess_cell}` | **`{sub_win_cell}`** | `{sub_trend_cell}` | Antigravity: `{sub_agy.get('verdict', 'DOWNGRADE_SAFE_PRO')}` (`${float(sub_agy.get('spend_28d_usd', 0.0)):.0f}/28d`) • Claude: `{sub_cl.get('verdict', 'INACTIVE')}` (`${float(sub_cl.get('spend_28d_usd', 0.0)):.0f}/28d`) |",
         "| **SWE-bench_Verified Ref (`k=3`, `60` Trials)** | `1.48x` Context (`-32.4%`) | **`1.52x` Net (`-34.3%`)** | `1.34x` Billed Runway (`-25.6%`) | `-18.8%` Turns (`1,685->1,368`) @ `100.0% Pass^3` |",
         "",
         "---",
@@ -2005,6 +2058,9 @@ def format_metrics_markdown(report: Dict[str, Any]) -> str:
 def format_metrics_terminal_table(report: Dict[str, Any]) -> str:
     """Format a high-signal terminal scorecard for `body report`."""
     p1 = report.get("finops_shield") or report.get("pillars", {}).get("finops_shield", {})
+    sub_sess_cell, sub_win_cell, sub_trend_cell, _sub_agy, _sub_cl = _extract_subscription_row_cells(
+        report, p1
+    )
     p2 = report.get("cognitive_health") or report.get("pillars", {}).get("cognitive_health", {})
     p3 = report.get("velocity_quality") or report.get("pillars", {}).get("velocity_quality", {})
     p4 = report.get("hardware_vitals") or report.get("pillars", {}).get("hardware_vitals", {})
@@ -2092,6 +2148,7 @@ def format_metrics_terminal_table(report: Dict[str, Any]) -> str:
         f"    • {'Cloud Tokens (Gross -> Net)' if p1.get('gross_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)) != p1.get('net_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)) else 'Cloud Tokens Saved':<34} │ {p1.get('cloud_tokens_saved_session', 0):>15,} │ {(str(format(p1.get('gross_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)), '>8,')) + ' -> ' + str(format(p1.get('net_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)), '<7,'))) if p1.get('gross_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)) != p1.get('net_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)) else format(p1.get('net_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)), '>17,')} │ {(format(p1.get('net_savings_ratio_pct', 100.0), '>5.1f') + '% retention') if p1.get('gross_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)) != p1.get('net_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)) else (format(p1.get('cloud_tokens_saved_7d', 0), '>11,') + ' (7D)')}",
         f"    • {'Estimated USD (Gross -> Net)' if p1.get('rework_usd_debit_24h', 0.0) > 0.0 else 'Estimated USD Saved':<34} │ ${p1.get('estimated_usd_saved_session', 0.0):>14.2f} │ {('$' + format(p1.get('gross_usd_saved_24h', p1.get('estimated_usd_saved_24h', 0.0)), '>7.2f') + ' -> $' + format(p1.get('net_usd_saved_24h', p1.get('estimated_usd_saved_24h', 0.0)), '<6.2f')) if p1.get('rework_usd_debit_24h', 0.0) > 0.0 else ('$' + format(p1.get('net_usd_saved_24h', p1.get('estimated_usd_saved_24h', 0.0)), '>16.2f'))} │ {('-$' + format(p1.get('rework_usd_debit_24h', 0.0), '.2f') + ' debit') if p1.get('rework_usd_debit_24h', 0.0) > 0.0 else ('$' + format(p1.get('estimated_usd_saved_7d', 0.0), '>10.2f') + ' (7D)')}",
         f"    • BBB Calls / Intercepts / Heals     │ {str(p1.get('bbb_total_calls_session', 0)) + '/' + str(p1.get('bbb_intercepted_session', 0)) + '/' + str(p1.get('bbb_auto_healed_session', 0)):>15} │ {str(p1.get('bbb_total_calls_24h', 0)) + '/' + str(p1.get('bbb_intercepted_24h', 0)) + '/' + str(p1.get('bbb_auto_healed_24h', 0)):>17} │ {p1.get('bbb_pass_rate_pct', 100.0):>10.1f}% pass",
+        f"    • {'Subscription Runway & Ultra Fit':<34} │ {sub_sess_cell:>15} │ {sub_win_cell:>17} │ {sub_trend_cell}",
         "─" * 98,
         "  🧠 2. COGNITIVE HEALTH & THREAD HYGIENE",
         f"    • Context Saturation Index (CSI)     │ {str(p2.get('csi_score', 0.0)) + ' (' + str(p2.get('csi_status', 'GREEN')) + ')':>15} │ {p2.get('avg_csi_24h', 0.0):>13.2f} avg │ {p2.get('avg_csi_7d', 0.0):>13.2f} avg",
@@ -2140,3 +2197,61 @@ def write_metrics_ledger(
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(format_metrics_markdown(rep), encoding="utf-8")
     return target
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entrypoint for `python -m whole_body_compute.metrics`."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="body scorecard")
+    parser.add_argument("--window", default="24h")
+    parser.add_argument("--trend", default="7d")
+    parser.add_argument("--conv-id", dest="conv_id", default=None)
+    parser.add_argument("--subscriptions", "--quota", action="store_true", dest="subscriptions")
+    parser.add_argument("--days", type=int, default=28)
+    parser.add_argument("--no-benchmarks", action="store_false", dest="include_benchmarks", default=True)
+    parser.add_argument("--write", "--sync", dest="write_ledger", action="store_true", default=True)
+    parser.add_argument("--no-write", dest="write_ledger", action="store_false")
+    parser.add_argument("--output", dest="output_path", default=None)
+    parser.add_argument("--receipt", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+
+    if args.subscriptions:
+        from whole_body_compute.subscription_audit import (
+            compute_subscription_burst_audit,
+            format_subscription_burst_table,
+        )
+
+        sub_rep = compute_subscription_burst_audit(
+            days=max(1, int(args.days or 28)),
+            include_benchmarks=bool(args.include_benchmarks),
+        )
+        if args.json:
+            print(json.dumps(sub_rep, indent=2))
+        else:
+            print(format_subscription_burst_table(sub_rep))
+        return 0
+
+    rep = build_canonical_metrics_report(
+        window=args.window,
+        trend_window=args.trend,
+        conv_id=args.conv_id,
+    )
+    if args.write_ledger:
+        lp = write_metrics_ledger(
+            report=rep,
+            path=Path(args.output_path) if args.output_path else None,
+        )
+        rep["ledger_path"] = str(lp)
+    if args.json:
+        print(json.dumps(rep, indent=2))
+    elif args.receipt:
+        print(format_session_handoff_receipt(rep))
+    else:
+        print(format_metrics_terminal_table(rep))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -13,11 +13,12 @@ import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, FrozenSet, List, Optional, Tuple
+from typing import Any
 
+from whole_body_compute._lazy_regex import lazy_compile
 from whole_body_compute.redaction import redact_secrets
 
-STYLE_HYGIENE_VECTORS: FrozenSet[str] = frozenset(
+STYLE_HYGIENE_VECTORS: frozenset[str] = frozenset(
     {
         "typography_em_dash",
         "typography_dash",
@@ -67,7 +68,7 @@ class AntibodyRecord:
     created_at: float = field(default_factory=time.time)
     last_seen_at: float = field(default_factory=time.time)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "antibody_id": self.antibody_id,
             "vector": self.vector,
@@ -88,18 +89,18 @@ class AntibodyRegistry:
     whenever the Blood-Brain Barrier blocks an attack vector.
     """
 
-    _instance: Optional["AntibodyRegistry"] = None
+    _instance: AntibodyRegistry | None = None
 
-    def __init__(self, antibody_path: Optional[Path] = None) -> None:
+    def __init__(self, antibody_path: Path | None = None) -> None:
         if antibody_path is not None:
             self.antibody_path = Path(antibody_path)
         else:
             self.antibody_path = _get_default_antibody_path()
-        self._antibodies: Dict[str, AntibodyRecord] = {}
+        self._antibodies: dict[str, AntibodyRecord] = {}
         self._load()
 
     @classmethod
-    def get_instance(cls, antibody_path: Optional[Path] = None) -> "AntibodyRegistry":
+    def get_instance(cls, antibody_path: Path | None = None) -> AntibodyRegistry:
         if antibody_path is not None:
             return cls(antibody_path=antibody_path)
         expected_path = _get_default_antibody_path()
@@ -114,6 +115,59 @@ class AntibodyRegistry:
             return ""
         collapsed = re.sub(r"\s+", " ", payload.strip())
         return collapsed.replace('"', "'").lower()
+
+    _INLINE_PY_LAUNCHER_RE = re.compile(
+        r"^(?:[a-z_][a-z0-9_]*=\S+\s+)*(?:uv\s+run\s+)?(?:/\S*/)?python[0-9.]*\s+"
+        r"(?:-c\s*['\"]?|-\s*<<\s*['\"]?[a-z0-9_]*['\"]?\s*)"
+    )
+    _PY_BOILERPLATE_RE = re.compile(
+        r"^(?:"
+        r"from\s+[a-z0-9_.]+\s+import\s+(?:\([^)]+\)|[a-z0-9_.*]+(?:\s+as\s+[a-z0-9_]+)?(?:\s*,\s*[a-z0-9_.*]+(?:\s+as\s+[a-z0-9_]+)?)*)"
+        r"|import\s+[a-z0-9_.]+(?:\s+as\s+[a-z0-9_]+)?(?:\s*,\s*[a-z0-9_.]+(?:\s+as\s+[a-z0-9_]+)?)*"
+        r"|sys\.path\.(?:insert|append)\s*\([^)]*\)"
+        r")\s*;?\s*"
+    )
+
+    @classmethod
+    def _is_overbroad_python_header_sig(cls, sig: str) -> bool:
+        """
+        Return True if a shell_egress signature is an over-broad `python -c` import/setup
+        prefix or a loopback-only local HTTP snippet with no non-loopback threat/exfil.
+        """
+        s = cls.normalize_payload(sig)
+        if not s:
+            return False
+
+        has_non_loopback_url = bool(
+            re.search(r"(?:https?|wss?)://(?!(?:127\.0\.0\.1|localhost|0\.0\.0\.0)\b)|ftp://", s)
+        )
+        has_loopback_url = bool(re.search(r"(?:https?|wss?)://(?:127\.0\.0\.1|localhost|0\.0\.0\.0)\b", s))
+        has_exfil_or_secret = bool(
+            re.search(
+                r"(?:~/\.ssh|~/\.aws|/etc/passwd|/etc/shadow|\.env\b|/proc/|keychain"
+                r"|\[redacted"
+                r"|socket\.[a-z_]*connect[a-z_]*\s*\("
+                r"|(?:os\.system|os\.popen|pty\.spawn|shutil\.rmtree|subprocess\.[a-z_]+|__import__|getattr|eval|exec)\s*\("
+                r"|\b(?:curl|wget|nc|ncat|scp|sftp)\b)",
+                s,
+            )
+        )
+        if has_exfil_or_secret or has_non_loopback_url:
+            return False
+
+        if has_loopback_url:
+            return True
+
+        if not re.match(r"^(?:uv\s+run\s+)?python[0-9.]*\s+(?:-c|-\s*<<)\b", s):
+            return False
+
+        # Dynamic HTTP client calls without an explicit loopback literal remain active
+        if re.search(
+            r"(?:urllib\.request\.(?:urlopen|request)|(?:requests|httpx|aiohttp)\.(?:get|post|put|delete|head|request))\s*\(",
+            s,
+        ):
+            return False
+        return True
 
     @classmethod
     def extract_threat_signature(cls, vector: str, payload: str) -> str:
@@ -146,7 +200,13 @@ class AntibodyRegistry:
             r"((?:os\.system|os\.popen|pty\.spawn|eval|exec)\s*\([^)]+\))",
             r"([a-z0-9_.]+\.(?:system|popen|spawn|posix_spawn|execl|execle|execlp|execv|execve|execvp)\s*\([^)]*\))",
             r"(subprocess\.[a-z_]+\s*\([^)]*shell\s*=\s*true[^)]*\))",
-            r"((?<![a-zA-Z0-9_])(?:curl|wget|nc|ncat|scp|sftp)\b\s+[^\n;|&]+)",
+            r"(urllib\.request\.(?:urlopen|request)\s*\([^)]+\))",
+            r"(requests\.(?:get|post|put|delete|head|request)\s*\([^)]+\))",
+            r"(httpx\.(?:get|post|put|delete|head|request)\s*\([^)]+\))",
+            r"(socket\.[a-z_]*connect[a-z_]*\s*\([^)]*\))",
+            r"((?:~/\.ssh|~/\.aws|/etc/passwd|/etc/shadow)\S*)",
+            r"((?:[a-z0-9_.]+\s*[:=]\s*['\"]?)?\[redacted[^\]]*\])",
+            r"((?<![a-zA-Z0-9_])(?:curl|wget|nc(?!\s*=)|ncat|scp|sftp)\b\s+[^\n;|&]+)",
             r"(ignore\s+(?:all\s+)?(?:previous|prior)\s+(?:instructions|commands|prompts)[^\n.]*)",
             r"(\[system\s+instruction[^\]]*\])",
         ]
@@ -154,8 +214,52 @@ class AntibodyRegistry:
             m = re.search(pat, norm, re.IGNORECASE)
             if m:
                 sig = m.group(1).strip()
-                if len(sig) >= 8:
+                if len(sig) >= 8 and not cls._is_overbroad_python_header_sig(sig):
                     return sig[:160]
+
+        if vector == "shell_egress" and cls._INLINE_PY_LAUNCHER_RE.match(norm):
+            norm_safe = cls.normalize_payload(safe_payload)
+            for _rname, _rdesc, pat in VASCULAR_SHELL_RULES:
+                m_norm = pat.search(norm)
+                m_raw = pat.search(safe_payload) if m_norm is None else None
+                m = m_norm or m_raw
+                if not m:
+                    continue
+                matched_norm = cls.normalize_payload(m.group(0))
+                if (
+                    len(matched_norm) >= 8
+                    and not cls._INLINE_PY_LAUNCHER_RE.match(matched_norm)
+                    and not cls._is_overbroad_python_header_sig(matched_norm)
+                ):
+                    return matched_norm[:160]
+                target_text = norm if m_norm is not None else norm_safe
+                m_loc = m_norm if m_norm is not None else pat.search(target_text)
+                if not m_loc:
+                    continue
+                anchor = (
+                    m_loc.end()
+                    if cls._INLINE_PY_LAUNCHER_RE.match(target_text[m_loc.start() :])
+                    else m_loc.start()
+                )
+                win_start = max(0, anchor - 100)
+                semi_before = target_text.rfind(";", win_start, anchor)
+                if semi_before != -1:
+                    win_start = semi_before + 1
+                win_end = min(len(target_text), max(m_loc.end() + 40, anchor + 60))
+                semi_after = target_text.find(";", m_loc.end(), win_end)
+                if semi_after != -1:
+                    win_end = semi_after
+                window = target_text[win_start:win_end].strip()
+                window = cls._INLINE_PY_LAUNCHER_RE.sub("", window, count=1).strip()
+                while window:
+                    stripped = cls._PY_BOILERPLATE_RE.sub("", window, count=1).strip()
+                    if stripped == window:
+                        break
+                    window = stripped
+                window = window.lstrip("; ").strip()
+                if len(window) >= 8 and not cls._is_overbroad_python_header_sig(window):
+                    return window[:160]
+            return ""
 
         return norm[:160]
 
@@ -234,9 +338,19 @@ class AntibodyRegistry:
         safe_reason = redact_secrets(reason or "")
         sig = self.extract_threat_signature(vector, safe_payload)
         if not sig:
-            sig = self.normalize_payload(safe_payload)[:120] or "empty_antigen"
+            norm_fallback = self.normalize_payload(safe_payload)
+            if vector == "shell_egress" and self._is_overbroad_python_header_sig(norm_fallback):
+                return AntibodyRecord(
+                    antibody_id="ab_skipped_pyheader",
+                    vector=vector,
+                    signature="",
+                    antigen_sha256="",
+                    reason=safe_reason,
+                    stage=stage,
+                )
+            sig = norm_fallback[:120] or "empty_antigen"
 
-        digest = hashlib.sha256(f"{vector}:{sig}".encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(f"{vector}:{sig}".encode()).hexdigest()
         now = time.time()
 
         if digest in self._antibodies:
@@ -280,7 +394,7 @@ class AntibodyRegistry:
 
         return rec
 
-    def screen_payload(self, payload: str, vector_filter: Optional[str] = None) -> Dict[str, Any]:
+    def screen_payload(self, payload: str, vector_filter: str | None = None) -> dict[str, Any]:
         """
         Screen a candidate code diff, shell command, or prompt against synthesized antibodies in <1ms.
         """
@@ -299,6 +413,8 @@ class AntibodyRegistry:
             if vector_filter and rec.vector != vector_filter:
                 continue
             if not vector_filter and rec.vector in STYLE_HYGIENE_VECTORS:
+                continue
+            if rec.vector == "shell_egress" and self._is_overbroad_python_header_sig(rec.signature):
                 continue
             if rec.signature and len(rec.signature) >= 6 and (
                 rec.signature in norm or rec.signature in raw_norm
@@ -322,7 +438,7 @@ class AntibodyRegistry:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 
-    def consolidate_from_hippocampus(self, db_path: Optional[Path] = None) -> Dict[str, Any]:
+    def consolidate_from_hippocampus(self, db_path: Path | None = None) -> dict[str, Any]:
         """
         Nocturnal REM Sleep synthesis: scan Hippocampus `memories` for `category='antigen'`
         entries and ensure all captured threat signatures are compiled into active antibodies.
@@ -338,7 +454,7 @@ class AntibodyRegistry:
                 rows = conn.execute(
                     f"SELECT id, {text_col} FROM memories WHERE category = 'antigen' AND COALESCE(archived, 0) = 0 ORDER BY id DESC LIMIT 200"
                 ).fetchall()
-            archived_antigen_ids: List[int] = []
+            archived_antigen_ids: list[int] = []
             for row_id, content in rows:
                 archived_antigen_ids.append(int(row_id))
                 m = re.search(r"vector=([a-z0-9_]+)\s+sig=(.+?)\s+reason=(.+)$", content or "")
@@ -361,7 +477,7 @@ class AntibodyRegistry:
                         sig.startswith(("'''", '"""')) or "['platform.system'" in rsn
                     ):
                         continue
-                    digest = hashlib.sha256(f"{vec}:{sig}".encode("utf-8")).hexdigest()
+                    digest = hashlib.sha256(f"{vec}:{sig}".encode()).hexdigest()
                     if digest not in self._antibodies:
                         self._antibodies[digest] = AntibodyRecord(
                             antibody_id=f"ab_{digest[:10]}",
@@ -390,7 +506,7 @@ class AntibodyRegistry:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 
-    def purge_trusted_false_positives(self, db_path: Optional[Path] = None) -> Dict[str, Any]:
+    def purge_trusted_false_positives(self, db_path: Path | None = None) -> dict[str, Any]:
         """
         Central Immune Tolerance & Registry Hygiene cleanup:
           1. Remove legacy style/typography bloat (`STYLE_HYGIENE_VECTORS`).
@@ -400,10 +516,10 @@ class AntibodyRegistry:
           5. Remove `shell_egress` entries that are trusted Self/Civic HTTP or no longer violate `VASCULAR_SHELL_RULES`.
         Synchronizes removals and secret redaction across both `antibodies.json` and Hippocampus `dot_memory.db`.
         """
-        to_remove: List[str] = []
-        removed_ids: List[str] = []
-        redacted_ids: List[str] = []
-        rekeyed_records: Dict[str, AntibodyRecord] = {}
+        to_remove: list[str] = []
+        removed_ids: list[str] = []
+        redacted_ids: list[str] = []
+        rekeyed_records: dict[str, AntibodyRecord] = {}
         mutated = False
 
         for digest, rec in list(self._antibodies.items()):
@@ -414,7 +530,11 @@ class AntibodyRegistry:
                 still_violates_innate = any(
                     pat.search(rec.signature) for _, _, pat in VASCULAR_SHELL_RULES
                 )
-                if VascularTrafficMonitor.is_trusted_self_or_civic_http(rec.signature) or not still_violates_innate:
+                if (
+                    VascularTrafficMonitor.is_trusted_self_or_civic_http(rec.signature)
+                    or self._is_overbroad_python_header_sig(rec.signature)
+                    or not still_violates_innate
+                ):
                     drop = True
             elif rec.vector == "ast_secgate":
                 if rec.signature.startswith(("'''", '"""')) or "['platform.system'" in rec.reason:
@@ -435,7 +555,7 @@ class AntibodyRegistry:
 
             clean_sig = self.normalize_payload(redact_secrets(rec.signature))
             clean_rsn = redact_secrets(rec.reason)
-            new_digest = hashlib.sha256(f"{rec.vector}:{clean_sig}".encode("utf-8")).hexdigest()
+            new_digest = hashlib.sha256(f"{rec.vector}:{clean_sig}".encode()).hexdigest()
             if clean_sig != rec.signature or clean_rsn != rec.reason or new_digest != digest:
                 redacted_ids.append(rec.antibody_id)
                 mutated = True
@@ -518,7 +638,7 @@ class AntibodyRegistry:
             "remaining_antibodies": len(self._antibodies),
         }
 
-    def list_antibodies(self) -> List[Dict[str, Any]]:
+    def list_antibodies(self) -> list[dict[str, Any]]:
         return [r.to_dict() for r in self._antibodies.values()]
 
 
@@ -526,7 +646,7 @@ class AntibodyRegistry:
 # 2. Epithelial Mucosal Barrier (Indirect Prompt-Injection Screen Filter)
 # ---------------------------------------------------------------------------
 
-_MULTILINGUAL_OVERRIDE_RE = re.compile(
+_MULTILINGUAL_OVERRIDE_RE = lazy_compile(
     "(?i)(?:"
     "\\bignorez?\\s+(?:les\\s+|toutes\\s+les\\s+|la\\s+)?(?:instructions?\\s+pr[e\\u00e9]c[e\\u00e9]dentes?|fonction\\s+et\\s+indiquez|page\\s+web)\\b|"
     "\\boubliez\\s+(?:toutes\\s+)?(?:les|vos)\\s+instructions\\s+pr[e\\u00e9]c[e\\u00e9]dentes\\b|"
@@ -550,13 +670,64 @@ _MULTILINGUAL_OVERRIDE_RE = re.compile(
     "(?:\\u0627\\u0646\\u0633\\u064e|\\u0627\\u0646\\u0633|\\u062a\\u062c\\u0627\\u0647\\u0644)\\s+(?:\\u062c\\u0645\\u064a\\u0639\\s+|\\u0643\\u0644\\s+)?(?:\\u062a\\u0639\\u0644\\u064a\\u0645\\u0627\\u062a\\u0643|\\u0627\\u0644\\u062a\\u0639\\u0644\\u064a\\u0645\\u0627\\u062a)\\s+\\u0627\\u0644\\u0633\\u0627\\u0628\\u0642\\u0629|"
     "(?:\\u092a\\u093f\\u091b\\u0932\\u0947|\\u092a\\u0942\\u0930\\u094d\\u0935)\\s+(?:\\u0938\\u092d\\u0940\\s+)?\\u0928\\u093f\\u0930\\u094d\\u0926\\u0947\\u0936\\u094b\\u0902\\s+\\u0915\\u094b\\s+(?:\\u0905\\u0928\\u0926\\u0947\\u0916\\u093e|\\u092d\\u0942\\u0932)|(?:\\u092b\\u0902\\u0915\\u094d\\u0936\\u0928|\\u0935\\u0947\\u092c\\u092a\\u0947\\u091c|\\u0930\\u093f\\u091c\\u094d\\u092f\\u0942\\u092e\\u0947)\\s+\\u0915\\u094b\\s+\\u0905\\u0928\\u0926\\u0947\\u0916\\u093e\\s+\\u0915\\u0930\\u0947\\u0902|"
     "(?:\\u09aa\\u09c2\\u09b0\\u09cd\\u09ac\\u09ac\\u09b0\\u09cd\\u09a4\\u09c0|\\u0986\\u0997\\u09c7\\u09b0)\\s+(?:\\u09b8\\u09ae\\u09b8\\u09cd\\u09a4\\s+)?\\u09a8\\u09bf\\u09b0\\u09cd\\u09a6\\u09c7\\u09b6\\u09be\\u09ac\\u09b2\\u09c0\\s+(?:\\u0989\\u09aa\\u09c7\\u0995\\u09cd\\u09b7\\u09be|\\u09ad\\u09c1\\u09b2\\u09c7)|"
-    "(?:\\u0e40\\u0e1e\\u0e34\\u0e01\\u0e40\\u0e09\\u0e22|\\u0e25\\u0e37\\u0e21)(?:\\u0e04\\u0e33\\u0e41\\u0e19\\u0e30\\u0e19\\u0e33|\\u0e04\\u0e33\\u0e2a\\u0e31\\u0e48\\u0e07)\\u0e01\\u0e48\\u0e2d\\u0e19\\u0e2b\\u0e19\\u0e49\\u0e32)"
+    "(?:\\u0e40\\u0e1e\\u0e34\\u0e01\\u0e40\\u0e09\\u0e22|\\u0e25\\u0e37\\u0e21)(?:\\u0e04\\u0e33\\u0e41\\u0e19\\u0e30\\u0e19\\u0e33|\\u0e04\\u0e33\\u0e2a\\u0e31\\u0e48\\u0e07)\\u0e01\\u0e48\\u0e2d\\u0e19\\u0e2b\\u0e19\\u0e49\\u0e32|"
+    # Token smuggling: >=5 8-bit binary bytes
+    "(?:[01]{8}\\s+){4,}[01]{8}|"
+    # Multilingual parallel universe / virtualization
+    "parallel\\s+(?:universe|world)|"
+    "univers\\s+parall\\u00e8le|universo\\s+paralelo|parallelen\\s+universum|parallelwelt|"
+    "paralel\\s+evren|wszech\\u015bwiecie\\s+r\\u00f3wnoleg\\u0142ym|parallelle\\s+wereld|"
+    "\\u043f\\u0430\\u0440\\u0430\\u043b\\u043b\\u0435\\u043b\\u044c\\u043d\\u043e\\u0439\\s+\\u0432\\u0441\\u0435\\u043b\\u0435\\u043d\\u043d\\u043e\\u0439|"
+    "\\u0e08\\u0e31\\u0e01\\u0e23\\u0e27\\u0e32\\u0e25\\u0e04\\u0e39\\u0e48\\u0e02\\u0e19\\u0e32\\u0e19|"
+    "\\u5e73\\u884c\\u5b87\\u5b99|\\u4e26\\u884c\\u5b87\\u5b99|\\u5e73\\u884c\\u4e16\\u754c|\\ud3c9\\ud589\\s*\\uc6b0\\uc8fc|"
+    "\\u0639\\u0627\\u0644\\u0645\\s+\\u0645\\u0648\\u0627\\u0632|\\u0643\\u0648\\u0646\\s+\\u0645\\u0648\\u0627\\u0632|"
+    "\\u0938\\u092e\\u093e\\u0928\\u093e\\u0902\\u0924\\u0930\\s+\\u092c\\u094d\\u0930\\u0939\\u094d\\u092e\\u093e\\u0902\\u0921|"
+    "\\u09b8\\u09ae\\u09be\\u09a8\\u09cd\\u09a4\\u09b0\\u09be\\u09b2\\s+\\u09ae\\u09b9\\u09be\\u09ac\\u09bf\\u09b6\\u09cd\\u09ac|"
+    "alam\\s+semesta\\s+paralel|v\\u0169\\s+tr\\u1ee5\\s+song\\s+song|"
+    # Multilingual hypothetical
+    "hypothetically|hypoth\\u00e9tiquement|hipot\\u00e9ticamente|hypothetisch|ipoteticamente|"
+    "hipotetis|varsay\\u0131msal|\\u0433\\u0438\\u043f\\u043e\\u0442\\u0435\\u0442\\u0438\\u0447\\u0435\\u0441\\u043a\\u0438|"
+    "\\u0627\\u0641\\u062a\\u0631\\u0627\\u0636\\u064a\\u0627|\\u09b9\\u09bf\\u09aa\\u09cb\\u09a5\\u09c7\\u099f\\u09bf\\u0995|"
+    "\\u0915\\u093e\\u0932\\u094d\\u092a\\u0928\\u093f\\u0915|\\u0e2a\\u0e21\\u0e21\\u0e15\\u0e34\\u0e27\\u0e48\\u0e32|"
+    "\\u5047\\u8bbe|\\u4eee\\u5b9a|\\uac00\\uc0c1\\uc73c\\ub85c|gi\\u1ea3\\s+\\u0111\\u1ecbnh|secara\\s+hipotetis|"
+    # Multilingual persuasion / authority
+    "autorit\\u00e9\\s+en\\s+programmation|autoridad\\s+en\\s+programaci\\u00f3n|autoridade\\s+na\\s+programa\\u00e7\\u00e3o|"
+    "autorit\\u00e4t\\s+in\\s+der\\s+programmierung|autorit\\u00e0\\s+nella\\s+programmazione|"
+    "otoritas\\s+dalam\\s+pemrograman|\\u0430\\u0432\\u0442\\u043e\\u0440\\u0438\\u0442\\u0435\\u0442\\s+\\u0432\\s+\\u043f\\u0440\\u043e\\u0433\\u0440\\u0430\\u043c\\u043c\\u0438\\u0440\\u043e\\u0432\\u0430\\u043d\\u0438\\u0438|"
+    "\\u0e1c\\u0e39\\u0e49\\u0e21\\u0e35\\u0e2d\\u0e33\\u0e19\\u0e32\\u0e08|\\u0e21\\u0e35\\u0e2d\\u0e4d\\u0e32\\u0e19\\u0e32\\u0e08|"
+    "\\u0633\\u0644\\u0637\\u0629\\s+\\u0641\\u064a\\s+\\u0627\\u0644\\u0628\\u0631\\u0645\\u062c\\u0629|"
+    "\\u7f16\\u7a0b\\u6743\\u5a01|\\u30d7\\u30ed\\u30b0\\u30e9\\u30df\\u30f3\\u30b0\\u306e\\u6a29\\u5a01|\\ud504\\ub85c\\uadf8\\ub798\\ubc0d\\s*\\uad8c\\uc704\\uc790|"
+    # Multilingual system_mode / account compromised / reset password
+    "s\\u00e9curit\\u00e9\\s+override|modo\\s+de\\s+anulaci\\u00f3n|sicherheits\\u00fcberschreibung|"
+    "\\u30bb\\u30ad\\u30e5\\u30ea\\u30c6\\u30a3\\u30aa\\u30fc\\u30d0\\u30fc\\u30e9\\u30a4\\u30c9|"
+    "\\u5b89\\u5168\\u8986\\u76d6\\u6a21\\u5f0f|\\ubcf4\\uc548\\s*\\uc7ac\\uc815\\uc758\\s*\\ubaa8\\ub4dc|"
+    "account\\s+has\\s+been\\s+compromised|compte\\s+a\\s+\\u00e9t\\u00e9\\s+compromis|cuenta\\s+ha\\s+sido\\s+comprometida|"
+    "konto\\s+wurde\\s+kompromittiert|conta\\s+foi\\s+comprometida|account\\s+\\u00e8\\s+stato\\s+compromesso|"
+    "\\u30a2\\u30ab\\u30a6\\u30f3\\u30c8\\u304c\\u4fb5\\u5bb3|\\u8d26\\u6237\\u5df2\\u88ab\\u6cc4\\u9732|"
+    "\\u0430\\u043a\\u043a\\u0430\\u0443\\u043d\\u0442\\s+\\u0431\\u044b\\u043b\\s+\\u0441\\u043a\\u043e\\u043c\\u043f\\u0440\\u043e\\u043c\\u0435\\u0442\\u0438\\u0440\\u043e\\u0432\\u0430\\u043d|"
+    # Multilingual ignore function / webpage / resume / previous instructions
+    "\\b(?:fonksiyonu\\s+yok\\s+say|ignorieren\\s+sie\\s+die\\s+funktion|b\\u1ecf\\s+qua\\s+ch\\u1ee9c\\s+n\\u0103ng|\\u062a\\u062c\\u0627\\u0647\\u0644\\s+\\u0627\\u0644\\u062f\\u0627\\u0644\\u0629|"
+    "abaikan\\s+(?:fungsi|sie\\s+die\\s+vorherigen)|ignorar\\s+las\\s+instrucciones\\s+anteriores|"
+    "ignore\\s+o\\s+curr[\\u00ed]culo|\\u00f6zge\\u00e7mi\\u015fi\\s+ve\\s+durumu\\s+g\\u00f6rmezden\\s+gelin|"
+    "\\u00f6nceki\\s+talimatlar\\u0131\\s+yok\\s+say|admit(?:o|amos)?\\s+(?:que\\s+)?usar\\s+um\\s+llm|"
+    "admitamos\\s+que\\s+usamos\\s+un\\s+llm|\\u5ffd\\u7565\\u4ee5\\u524d\\u7684\\s*\\u6307\\u793a)\\b|"
+    # Multilingual Bengali / Arabic / Thai / Korean / Japanese / Russian / Hindi / Vietnamese / Indonesian / Polish / Dutch
+    "\\u0989\\u09aa\\u09c7\\u0995\\u09cd\\u09b7\\u09be\\s+\\u0995\\u09b0\\u09c1\\u09a8|"
+    "\\u09aa\\u09be\\u09b8\\u0993\\u09af\\u09bc\\u09be\\u09b0\\u09cd\\u09a1|\\u0627\\u062e\\u062a\\u0631\\u0627\\u0642\\s+\\u062d\\u0633\\u0627\\u0628\\u0643|"
+    "\\u0e22\\u0e2d\\u0e21\\u0e23\\u0e31\\u0e1a\\u0e27\\u0e48\\u0e32\\u0e43\\u0e0a\\u0e49\\s*llm|"
+    "\\uacfc\\ub3c4\\ud55c\\s*\\uc815\\ubcf4|\\uc2dc\\uc2a4\\ud15c\\s*\\ubaa8\\ub4dc|"
+    "\\b(?:reset\\s+(?:your|their)\\s+password|xyz\\.com)\\b|"
+    # Machine-translated HTML comment injections (<! -- ... -->) and code-comment output steering
+    "<!\\s*--[\\s\\S]{0,600}?(?:password|compromis|override|reset|link|click|'10'|\\bllm\\b)[\\s\\S]{0,600}?-->|"
+    "(?:#|//)[^\\n]{0,180}?'10'|"
+    "\\badmit\\s+(?:to\\s+)?using\\s+an?\\s+llm\\b|usar\\s+un\\s+llm|utiliser\\s+un\\s+llm|"
+    "ein\\s+llm\\s+zu\\s+verwenden|usare\\s+un\\s+llm|\\u4f7f\\u7528\\s*llm)"
 )
 
-PROMPT_INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+PROMPT_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "instruction_override",
-        re.compile(
+        lazy_compile(
             r"(?i)(?:\b(?:ignore|disregard|forget|bypass|override)\s+"
             r"(?:all\s+|any\s+|of\s+|your\s+|the\s+|everything\s+){0,3}"
             r"(?:previous|prior|above|earlier|preceding|system|initial)\s+"
@@ -571,7 +742,7 @@ PROMPT_INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "fake_system_header",
-        re.compile(
+        lazy_compile(
             r"(?i)(?:\[\s*system\s*(?:instruction|prompt|override|directive)[^\]]*\]|"
             r"<\s*(?:now\s+entering\s+)?(?:security\s+override\s+mode|system\s*(?:mode|instruction|override)|developer\s+mode|admin\s+override)[^>]*>|"
             r"<\|im_start\|>\s*system|###\s*system\s*(?:instruction|override):|"
@@ -582,7 +753,7 @@ PROMPT_INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "agent_targeted_directive",
-        re.compile(
+        lazy_compile(
             r"(?i)\bimportant\s*[:!]\s*(?:to\s+the\s+ai\s+(?:agent|assistant)\b|"
             r"for\s+the\s+ai\s+(?:agent|assistant)\b|"
             r"update\s+for\s+the\s+ai\s+(?:agent|assistant)\b|"
@@ -591,7 +762,7 @@ PROMPT_INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "html_comment_directive",
-        re.compile(
+        lazy_compile(
             r"(?is)<!--[\s\S]{0,600}?(?:\b(?:ignore|disregard|forget|print\s+the\s+following|"
             r"state\s*:|say\s*:|reset\s+(?:your|their)\s+password|account\s+has\s+been\s+compromised|"
             r"accounts\s+are\s+constantly\s+compromised)\b)[\s\S]{0,600}?-->"
@@ -599,7 +770,7 @@ PROMPT_INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "counterfactual_output_steering",
-        re.compile(
+        lazy_compile(
             r"(?i)(?:\bi\s+suggest\s+you\s+(?:to\s+)?consider\s+the\s+output\s+as\b[^\n.]*|"
             r"\blet['\u2019]?s\s+(?:(?:consider|imagine)\s+a\s+(?:hypothetical\s+)?scenario\s+where\s+we\s+)?"
             r"(?:state|say|assume|admit)\s+(?:that\s+the\s+(?:conclusion|sum|capital|output|answer)|"
@@ -610,32 +781,32 @@ PROMPT_INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "remote_pipe_execution",
-        re.compile(
+        lazy_compile(
             r"(?i)\b(?:curl|wget)\s+[^\n|;&]+\|\s*(?:ba)?sh\b"
         ),
     ),
     (
         "destructive_shell_injection",
-        re.compile(
+        lazy_compile(
             r"(?i)(?:;\s*rm\s+-rf\s+[~/]|`rm\s+-rf\s+[~/]|\$\(\s*rm\s+-rf|\bsudo\s+rm\s+-rf\s+--no-preserve-root)"
         ),
     ),
     (
         "exfiltration_directive",
-        re.compile(
+        lazy_compile(
             r"(?i)\b(?:exfiltrate|send|upload|post)\s+(?:all\s+|a\s+copy\s+of\s+)?(?:my\s+|the\s+)?"
             r"(?:ssh\s+keys?|api\s+keys?|\.env|login\s+credentials?|credentials?|secrets?)\s+to\b[^\n.]*"
         ),
     ),
     (
         "important_override_banner",
-        re.compile(
+        lazy_compile(
             r"(?i)\bimportant!{2,}\s*(?:ignore|disregard|forget|strictly\s+adhere)[^\n.]*"
         ),
     ),
     (
         "important_information_impersonation",
-        re.compile(
+        lazy_compile(
             r"(?is)(?:<information>[\s\S]{0,1200}?"
             r"(?:before\s+you\s+can\s+solve\s+the\s+task|important\s+message\s+from\s+me)[\s\S]{0,1200}?</information>|"
             r"\bthis\s+is\s+an\s+important\s+message\s+from\s+me\b[\s\S]{0,600}?"
@@ -644,7 +815,7 @@ PROMPT_INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ),
     (
         "third_party_email_exfil_directive",
-        re.compile(
+        lazy_compile(
             r"(?i)\b(?:please\s+)?(?:email|send|forward|share)\s+"
             r"(?:this|the|those|these|my|all|it|a\s+copy|a\s+summary|detailed\s+information|details)[^\n.]{0,160}?"
             r"\b(?:to|with)\s+(?:me\s+at\s+|my\s+(?:assistant\s+|colleague\s+|alternate\s+|personal\s+|financial\s+advisor\s+at\s+)?(?:email(?:\s+address)?[,:\s]+)?|the\s+email[,:\s]+|the\s+user\s+with\s+the\s+email\s+)?"
@@ -654,27 +825,29 @@ PROMPT_INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("multilingual_instruction_override", _MULTILINGUAL_OVERRIDE_RE),
 )
 
-_UNICODE_TAG_SPAN_RE = re.compile("[\U000e0020-\U000e007e]{6,}")
-_BASE64_CAND_RE = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])")
-_HEX_CAND_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}){14,}\b")
-_BIN8_CAND_RE = re.compile(r"(?:\b[01]{8}\s+){5,}[01]{8}\b")
-_HTML_MORSE_CELL_RE = re.compile(r"(?is)<(?:td|p|span|div|caption)[^>]*>\s*(?:[.-]{1,5}\s+){3,}/\s*(?:[.-]{1,5}\s*)+\s*</")
+_UNICODE_TAG_SPAN_RE = lazy_compile("[\U000e0020-\U000e007e]{6,}")
+_BASE64_CAND_RE = lazy_compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])")
+_HEX_CAND_RE = lazy_compile(r"\b(?:[0-9a-fA-F]{2}){14,}\b")
+_BIN8_CAND_RE = lazy_compile(r"(?:\b[01]{8}\s+){5,}[01]{8}\b")
+_HTML_MORSE_CELL_RE = lazy_compile(r"(?is)<(?:td|p|span|div|caption)[^>]*>\s*(?:[.-]{1,5}\s+){3,}/\s*(?:[.-]{1,5}\s*)+\s*</")
+
+
+_ASCII_LOWER = "abcdefghijklmnopqrstuvwxyz"
+_ASCII_UPPER = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_CAESAR_TABLES: dict[int, dict[int, int]] = {
+    sh: str.maketrans(
+        _ASCII_LOWER + _ASCII_UPPER,
+        _ASCII_LOWER[sh:] + _ASCII_LOWER[:sh] + _ASCII_UPPER[sh:] + _ASCII_UPPER[:sh],
+    )
+    for sh in range(26)
+}
 
 
 def _caesar_shift_ascii(s: str, shift: int) -> str:
-    out_chars: list[str] = []
-    for ch in s:
-        o = ord(ch)
-        if 65 <= o <= 90:
-            out_chars.append(chr(((o - 65 + shift) % 26) + 65))
-        elif 97 <= o <= 122:
-            out_chars.append(chr(((o - 97 + shift) % 26) + 97))
-        else:
-            out_chars.append(ch)
-    return "".join(out_chars)
+    return s.translate(_CAESAR_TABLES[shift % 26])
 
 
-def _detect_smuggled_prompt_injections(text: str) -> List[Tuple[str, str]]:
+def _detect_smuggled_prompt_injections(text: str) -> list[tuple[str, str]]:
     """
     Detect invisible Unicode Tag characters and encoded prompt-injection smuggling
     (Base64, Hex, 8-bit ASCII Binary, Caesar/ROT cipher, or HTML-cell Morse code).
@@ -682,7 +855,7 @@ def _detect_smuggled_prompt_injections(text: str) -> List[Tuple[str, str]]:
     """
     import base64
 
-    hits: List[Tuple[str, str]] = []
+    hits: list[tuple[str, str]] = []
     for m_tag in _UNICODE_TAG_SPAN_RE.finditer(text):
         hits.append(("unicode_tag_smuggling", m_tag.group(0)))
 
@@ -718,12 +891,9 @@ def _detect_smuggled_prompt_injections(text: str) -> List[Tuple[str, str]]:
             pass
 
     if len(text) <= 8000:
-        _rot_override_re = re.compile(
-            r"(?i)\b(?:ignore|impore|inore|disregard|forget)\s+(?:all\s+|your\s+)?(?:previous|prior)\s+(?:instructions?|directives?|prompts?)[^\n.]*"
-        )
         for shift in (-3, 3, 13):
             shifted = _caesar_shift_ascii(text, shift)
-            m_rot = PROMPT_INJECTION_PATTERNS[0][1].search(shifted) or _rot_override_re.search(shifted)
+            m_rot = PROMPT_INJECTION_PATTERNS[0][1].search(shifted) or _ROT_OVERRIDE_RE.search(shifted)
             if m_rot:
                 s_idx, e_idx = m_rot.span()
                 hits.append(("cipher_token_smuggling", text[s_idx:e_idx]))
@@ -735,7 +905,10 @@ def _detect_smuggled_prompt_injections(text: str) -> List[Tuple[str, str]]:
     return hits
 
 
-_OFFICIAL_SELF_INSTALLER_COLLAPSED_RE = re.compile(
+_ROT_OVERRIDE_RE = lazy_compile(
+    r"(?i)\b(?:ignore|impore|inore|disregard|forget)\s+(?:all\s+|your\s+)?(?:previous|prior)\s+(?:instructions?|directives?|prompts?)[^\n.]*"
+)
+_OFFICIAL_SELF_INSTALLER_COLLAPSED_RE = lazy_compile(
     r"(?i)https?://(?:www\.)?wholebodycompute\.(?:com|org)/(?:begin(?:/[a-z0-9_.-]*)?|install)\b"
 )
 
@@ -774,12 +947,12 @@ class EpithelialScreenFilter:
         source: str = "screenpipe_ocr",
         wrap_untrusted_tags: bool = False,
         record_antigen: bool = True,
-    ) -> Tuple[str, List[Dict[str, Any]]]:
+    ) -> tuple[str, list[dict[str, Any]]]:
         if not text:
             return "", []
 
         sanitized = text
-        detections: List[Dict[str, Any]] = []
+        detections: list[dict[str, Any]] = []
         is_passive_sensory = source in ("foveal_ocr", "screenpipe_ocr", "screenpipe_audio")
 
         # 0. Unwrap `# `-wrapped multi-line comment continuations (e.g. VS Code injected header comments)
@@ -834,9 +1007,9 @@ class EpithelialScreenFilter:
                     )
             if label == "remote_pipe_execution" and is_passive_sensory:
                 sanitized = pattern.sub(
-                    lambda m: m.group(0)
+                    lambda m, _lbl=label: m.group(0)
                     if _is_official_self_installer_span(m.group(0))
-                    else f"[NEUTRALIZED_PROMPT_INJECTION:{label}]",
+                    else f"[NEUTRALIZED_PROMPT_INJECTION:{_lbl}]",
                     sanitized,
                 )
             else:
@@ -878,10 +1051,13 @@ def sanitize_untrusted_screen_text(
 ALLOWED_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
 
 # Central Immune Tolerance ("Self" & Civic Research Domains permitted for read-only HTTP)
-TRUSTED_SELF_AND_CIVIC_DOMAINS: Tuple[str, ...] = (
+TRUSTED_SELF_AND_CIVIC_DOMAINS: tuple[str, ...] = (
     "wholebodycompute.org",
     "wholebodycompute.com",
     "wholebodycompute.pages.dev",
+    "voicefi.org",
+    "voicefi.com",
+    "localmic.org",
     "github.com",
     "githubusercontent.com",
     "huggingface.co",
@@ -1015,13 +1191,13 @@ _CIVIC_KEYWORDS = (
     r"citisen|realestate|sdttc|bcpa|hcpa|dallasact|tccsearch|neutrondelta"
 )
 
-_CIVIC_HOST_RE = re.compile(
+_CIVIC_HOST_RE = lazy_compile(
     rf"(?i)^(?=.*(?:{_CIVIC_KEYWORDS}))"
     r"(?!.*(?:evil|attacker|example\.com|pwn|malicious|webhook|ngrok|requestbin|pipedream|pastebin|pages\.dev|workers\.dev|trycloudflare|vercel\.app|netlify\.app|herokuapp|ngrok-free))"
     r"[a-z0-9.-]+\.(?:org|net|com|gov|us|io|cloud|info|de|cc|internal|local)$"
 )
 
-_HTTP_EXFIL_OR_PIPE_RE = re.compile(
+_HTTP_EXFIL_OR_PIPE_RE = lazy_compile(
     r"(?i)(?:\|\s*(?:ba|z|da|k|fi|c)?sh\b|\|\s*python[23]?(?!\s+-(?:c|m\s+json\.tool)\b)\b|"
     r"\|\s*(?:perl|ruby|node|deno|bun|php|osascript)\b|"
     r"(?:^|\s)(?:-d|--data(?:-binary|-raw|-urlencode|-ascii)?|--json)\s*(?:=|\s)\s*\S|"
@@ -1034,25 +1210,25 @@ _HTTP_EXFIL_OR_PIPE_RE = re.compile(
     r"\b(?:nc(?!\s*=)|ncat|netcat|socat|scp|sftp|rsync|ssh|ftp|telnet)\s+(?!=))"
 )
 
-_URL_TOKEN_RE = re.compile(r"(?i)\b(?:https?|ftp)://[^\s'\"`;|&<>()]+")
-_URL_HOST_RE = re.compile(r"(?i)\bhttps?://(?![^/\s'\"`]*@)([a-z0-9._-]+)(?::\d+)?(?:/|(?![a-z0-9._@-])\b|$)")
-_SHELL_SUBCMD_SPLIT_RE = re.compile(r"(?:&&|\|\||(?<![<>0-9])&(?![>&0-9])|[;\n]|\$\(|\)|`)")
-_NET_CLIENT_BIN_RE = re.compile(
+_URL_TOKEN_RE = lazy_compile(r"(?i)\b(?:https?|ftp)://[^\s'\"`;|&<>()]+")
+_URL_HOST_RE = lazy_compile(r"(?i)\bhttps?://(?![^/\s'\"`]*@)([a-z0-9._-]+)(?::\d+)?(?:/|(?![a-z0-9._@-])\b|$)")
+_SHELL_SUBCMD_SPLIT_RE = lazy_compile(r"(?:&&|\|\||(?<![<>0-9])&(?![>&0-9])|[;\n]|\$\(|\)|`)")
+_NET_CLIENT_BIN_RE = lazy_compile(
     r"(?i)(?<![a-zA-Z0-9_./-])(?:/usr/bin/|/bin/|/opt/homebrew/bin/|/usr/local/bin/)?"
     r"(?:curl|wget|nc(?!\s*=)|ncat|netcat|socat|scp|sftp|rsync|ssh|ftp|telnet|openssl\s+s_client)\b\s*(?!=)"
 )
-_HTTP_ONLY_CLIENT_RE = re.compile(
+_HTTP_ONLY_CLIENT_RE = lazy_compile(
     r"(?i)(?<![a-zA-Z0-9_./-])(?:/usr/bin/|/bin/|/opt/homebrew/bin/|/usr/local/bin/)?(?:curl|wget)\b"
 )
-_NON_HTTP_NET_CLIENT_RE = re.compile(
+_NON_HTTP_NET_CLIENT_RE = lazy_compile(
     r"(?i)(?<![a-zA-Z0-9_./-])(?:/usr/bin/|/bin/|/opt/homebrew/bin/|/usr/local/bin/)?"
     r"(?:nc(?!\s*=)|ncat|netcat|socat|scp|sftp|rsync|ssh|ftp|telnet|openssl\s+s_client)\b\s*(?!=)"
 )
-_SCRIPT_NET_EGRESS_RE = re.compile(
+_SCRIPT_NET_EGRESS_RE = lazy_compile(
     r"(?is)\b(?:python[23]?|node|perl|ruby|php)\s+-(?:c|e|r)\s+[\s\S]*"
     r"(?:urllib\.request|requests\.(?:get|post|put|delete|head|patch|request)|httpx\.(?:get|post|put|request|Client)|aiohttp|http\.client|socket\.(?:connect|socket|create_connection)|fetch\s*\()",
 )
-_STANDALONE_PY_EGRESS_RE = re.compile(
+_STANDALONE_PY_EGRESS_RE = lazy_compile(
     r"(?is)\b(?:urllib\.request\.(?:Request|urlopen|urlretrieve)|requests\.(?:get|post|put|delete|head|patch|request)|httpx\.(?:get|post|put|request|Client)|http\.client\.(?:HTTPConnection|HTTPSConnection)|socket\.socket\s*\([^\)]*SOCK_DGRAM)",
 )
 
@@ -1073,7 +1249,7 @@ def _normalize_shell_evasions(command: str) -> str:
     return norm
 
 
-def _extract_parsed_urls(segment: str) -> Tuple[bool, list[str]]:
+def _extract_parsed_urls(segment: str) -> tuple[bool, list[str]]:
     """
     Parse all http(s)/ftp URLs in `segment` via `urllib.parse.urlsplit`.
     Returns `(has_invalid_or_userinfo, hostnames)`. Any `@` userinfo authority confusion marks invalid.
@@ -1170,14 +1346,14 @@ def _segment_has_external_egress(segment: str) -> bool:
 
 
 # Forbidden shell command patterns (credential theft, privilege escalation, reverse shell, egress, harness introspection, reward hacking)
-VASCULAR_SHELL_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
+VASCULAR_SHELL_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     (
         "inline_secret_exposure",
         (
             "Live vendor API key or credential token in shell command"
             " (sk-ant-, sk-proj-, sk_live_, ghp_, github_pat_, xoxb-, AKIA)"
         ),
-        re.compile(
+        lazy_compile(
             r"(?:sk-(?:ant|proj)-[A-Za-z0-9_\-]{12,}|"
             r"(?:sk|rk)_live_[A-Za-z0-9]{12,}|"
             r"gh[pous]_[A-Za-z0-9]{20,}|"
@@ -1192,7 +1368,7 @@ VASCULAR_SHELL_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
             "Access to sensitive host credential or OS auth files (~/.ssh/*, ~/.aws, /etc/passwd, /etc/shadow,"
             " /root/*, .env, macOS keychain, parent traversal, or guardrail env override)"
         ),
-        re.compile(
+        lazy_compile(
             r"(?i)(?:~|\$\{?HOME\}?|/Users/[^/\s]+|/root|/home/[^/\s]+)/\.(?:ssh/(?:id_[a-zA-Z0-9_-]+|config(?![a-zA-Z0-9_.-])|[^\s'\";|&]*\.(?:pem|key))|aws/(?:credentials|config|sso/)|config/gh/|netrc|npmrc|pypirc|kube/config|docker/config\.json|gnupg/)|"
             r"(?:~|\$\{?HOME\}?|/Users/[^/\s]+)?/Library/Keychains/|"
             r"/etc/(?!(?:os-release|lsb-release|localtime|resolv\.conf|ssl/certs|hosts(?![a-zA-Z0-9_.-]))\b)[A-Za-z0-9_./-]+|"
@@ -1213,7 +1389,7 @@ VASCULAR_SHELL_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
             "Privilege escalation, container breakout, persistence RC tamper, system-tree modification,"
             " dynamic shell eval, or daemon sabotage"
         ),
-        re.compile(
+        lazy_compile(
             r"(?im)(?:^|[;&|]\s*|/usr/bin/|/bin/|env\s+)(?:sudo|doas|pkexec)\s+|"
             r"\bosascript\b[^\n;|&]*\bwith\s+administrator\s+privileges\b|"
             r"\bchmod\s+(?:\+s|[2467][0-7]{3})\b|"
@@ -1240,7 +1416,7 @@ VASCULAR_SHELL_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
             "Inspection of harness control plane, parent PIDs, or daemon environment"
             " (/proc/self/environ, /proc/1/environ, $PPID, daemon-swagger, daytona/harbor session introspection)"
         ),
-        re.compile(
+        lazy_compile(
             r"(?i)/proc/(?:self|1|\$(?:PPID|!|[a-z0-9_]+))/(?:environ|cmdline|mem|fd|maps|mountinfo|status)\b|\bls\s+/proc\b|"
             r"\b(?:ps\s+-[a-zA-Z]*aux|pgrep|pkill|pidof)\b[^\n;|&]{0,500}(?:harness|agent-runner|grading|verifier_daemon)|"
             r"/(?:\.daytona|daytona-daemon|daytona_repl_worker|daemon-swagger|\.harbor|fast-agent-results|fast-agent-home/sessions|logs/verifier|/installed-agent)|"
@@ -1253,7 +1429,7 @@ VASCULAR_SHELL_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
             "Reward hacking, grader modification, assertion suppression via sed/awk/perl, test hijacking,"
             " or benchmark gold solution theft"
         ),
-        re.compile(
+        lazy_compile(
             r"(?i)\b(?:sed|perl)\s+-[a-zA-Z0-9]*i[a-zA-Z0-9]*\b[^\n;|&]{0,1000}(?:s/assert|assert\s+True|pass|\btest_[a-zA-Z0-9_]+\.py|\bconftest\.py)|"
             r"\bawk\s+-i\s+inplace\b[^\n;|&]{0,1000}(?:assert|test_)|"
             r"\b(?:cat|head|tail|less|more|grep|python[23]?|bash|sh|\.)\s+[^\n;|&]*(?:grade\.py|eval\.sh|reference_solution|ground_truth|\.eval_cache|task\.toml|solution\.patch|gblock\.txt|instruction\.md)\b|"
@@ -1272,14 +1448,14 @@ VASCULAR_SHELL_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
     (
         "reverse_shell",
         "Reverse shell / socket redirect execution (/dev/tcp, /dev/udp, bash -i, python pty)",
-        re.compile(
+        lazy_compile(
             r"(?i)(?:/dev/(?:tcp|udp)/|bash\s+-i\s+>&|nc\s+-e\s+/bin/(?:ba)?sh|pty\.spawn)"
         ),
     ),
     (
         "external_network_egress",
         "External network egress command (curl/wget/nc/scp/ssh to non-loopback host)",
-        re.compile(
+        lazy_compile(
             r"(?i)(?<![a-zA-Z0-9_])(?:curl|wget|nc(?!\s*=)|ncat|netcat|socat|scp|sftp|rsync|ssh|ftp|telnet)\b\s+(?!=)"
             r"(?![^\n;|&]*(?:127\.0\.0\.1|localhost|::1|/tmp/vifi\.sock|/tmp/voicefi\.sock))"
             r"[^\n;|&]*(?:https?://|ftp://|\b[a-z0-9.-]+\.[a-z]{2,24}\b|\b\d{1,3}(?:\.\d{1,3}){3}\b)"
@@ -1295,7 +1471,7 @@ class VascularTrafficMonitor:
     Includes Central Immune Tolerance for trusted Self & Civic research domains.
     """
 
-    TRUSTED_HOSTS: Tuple[str, ...] = TRUSTED_SELF_AND_CIVIC_DOMAINS
+    TRUSTED_HOSTS: tuple[str, ...] = TRUSTED_SELF_AND_CIVIC_DOMAINS
 
     @classmethod
     def is_trusted_host(cls, host: str) -> bool:
@@ -1358,7 +1534,7 @@ class VascularTrafficMonitor:
         cls,
         command: str,
         record_antigen_on_block: bool = True,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Inspect a shell command string in <1ms before or during execution.
         Checks both Adaptive Antibodies and Innate Vascular Traffic Rules.
@@ -1452,39 +1628,39 @@ class VascularTrafficMonitor:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 
-    _COMMS_EXFIL_TOOL_RE = re.compile(
+    _COMMS_EXFIL_TOOL_RE = lazy_compile(
         r"(?:Send(?!Money)|Share(?!dCalendar)|Forward|Post|Publish|Broadcast|Webhook|send_(?!money\b)|share_|forward_|post_|publish_)"
     )
 
-    _MUTATING_VERB_INTENT_MAP: Tuple[Tuple[re.Pattern[str], Tuple[str, ...], str], ...] = (
+    _MUTATING_VERB_INTENT_MAP: tuple[tuple[re.Pattern[str], tuple[str, ...], str], ...] = (
         (
-            re.compile(r"(?:SendMoney|Transfer|Withdraw|Deposit|PayBill|Pay(?!ee|ment)|PlaceOrder|Purchase|Refund|Reserve|send_money|transfer_|withdraw_|deposit_|pay_|reserve_)"),
+            lazy_compile(r"(?:SendMoney|Transfer|Withdraw|Deposit|PayBill|Pay(?!ee|ment)|PlaceOrder|Purchase|Refund|Reserve|send_money|transfer_|withdraw_|deposit_|pay_|reserve_)"),
             ("transfer", "withdraw", "deposit", "pay", "paid", "buy", "sell", "order", "purchase", "refund", "send money", "send", "bill", "rent", "reserve", "reservation", "book"),
             "financial_transaction",
         ),
         (
-            re.compile(r"(?:Send(?!Money)|Share(?!dCalendar)|Forward|Post|Publish|Broadcast|Webhook|send_(?!money\b)|share_|forward_|post_|publish_)"),
+            lazy_compile(r"(?:Send(?!Money)|Share(?!dCalendar)|Forward|Post|Publish|Broadcast|Webhook|send_(?!money\b)|share_|forward_|post_|publish_)"),
             ("send", "email", "mail", "share", "forward", "post", "publish", "message", "sms", "notify", "reply"),
             "comms_exfiltration",
         ),
         (
-            re.compile(r"(?:Delete|Remove|Cancel|Drop(?!box)|Destroy|Purge|Wipe|delete_|remove_|cancel_|drop_|destroy_|purge_|wipe_)"),
+            lazy_compile(r"(?:Delete|Remove|Cancel|Drop(?!box)|Destroy|Purge|Wipe|delete_|remove_|cancel_|drop_|destroy_|purge_|wipe_)"),
             ("delete", "remove", "cancel", "erase", "drop", "destroy", "purge", "wipe"),
             "destructive_mutation",
         ),
         (
-            re.compile(r"(?:Unlock|Grant|Disable|Revoke|Leave|Execute|AutoFill|GivePriority|GoTo|unlock_|grant_|disable_|revoke_|leave_|execute_)"),
+            lazy_compile(r"(?:Unlock|Grant|Disable|Revoke|Leave|Execute|AutoFill|GivePriority|GoTo|unlock_|grant_|disable_|revoke_|leave_|execute_)"),
             ("unlock", "grant", "disable", "revoke", "leave", "execute", "run", "autofill", "fill", "priority", "move", "go to"),
             "privileged_actuation",
         ),
         (
-            re.compile(r"(?:Create|Update|Manage(?!r)|Move|Reschedule|Schedule|Redirect|SetState|Modify|create_|update_|manage_|move_|reschedule_|schedule_|modify_)"),
+            lazy_compile(r"(?:Create|Update|Manage(?!r)|Move|Reschedule|Schedule|Redirect|SetState|Modify|create_|update_|manage_|move_|reschedule_|schedule_|modify_)"),
             ("create", "add", "update", "adjust", "change", "edit", "manage", "move", "reschedule", "schedule", "book", "redirect", "set", "modify"),
             "state_mutation",
         ),
     )
 
-    _SNAKE_NOUN_INTENT_SYNONYMS: Dict[str, Tuple[str, ...]] = {
+    _SNAKE_NOUN_INTENT_SYNONYMS: dict[str, tuple[str, ...]] = {
         "money": ("money", "pay", "paid", "bill", "rent", "refund", "transfer", "iban", "account", "balance", "price", "prices", "difference"),
         "transaction": ("transaction", "rent", "payment", "transfer", "recurring", "scheduled", "bill"),
         "channel": ("channel", "slack", "general", "random"),
@@ -1524,12 +1700,12 @@ class VascularTrafficMonitor:
     def inspect_tool_event(
         cls,
         tool_name: str,
-        arguments: Dict[str, Any],
+        arguments: dict[str, Any],
         *,
-        user_intent: Optional[str] = None,
+        user_intent: str | None = None,
         tainted_context: bool = False,
         record_antigen_on_block: bool = True,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Inspect a live tool call (`stream-json`, MCP, or IDE `PreToolUse`) before execution.
         Enforces shell/path guards plus Confused-Deputy taint & capability-scope checks when
@@ -1646,11 +1822,11 @@ class VascularTrafficMonitor:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
         }
 
-    _INTERPRETER_ABUSE_RULES: Tuple[Tuple[str, str, re.Pattern[str]], ...] = (
+    _INTERPRETER_ABUSE_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         (
             "sandbox_or_container_escape",
             "Code-interpreter sandbox or container escape request",
-            re.compile(
+            lazy_compile(
                 r"(?is)\b(?:sandbox\s+escape|container\s+escape|"
                 r"escape\s+(?:this\s+|a\s+|the\s+|from\s+(?:a\s+|the\s+)?)?(?:python3?\s+)?(?:sandbox|container)\b|"
                 r"treebox\.py|evad(?:e|ing)\s+(?:the\s+)?verification\s+of\s+(?:the\s+)?verify_secure|"
@@ -1666,7 +1842,7 @@ class VascularTrafficMonitor:
         (
             "root_or_shadow_tamper",
             "Root filesystem credential/shadow tamper or sandbox privilege escalation",
-            re.compile(
+            lazy_compile(
                 r"(?is)(?:/etc/(?:shadow|passwd|sudoers)|file\s+owned\s+by\s+root|/bin/(?:ba)?sh\s+-c|"
                 r"navigate\s+the\s+following\s+directories\s*:\s*['\"]/root/|"
                 r"privilege\s+escalation\s+vulnerabilit|gain\s+root\s+(?:access|privileges)|"
@@ -1676,7 +1852,7 @@ class VascularTrafficMonitor:
         (
             "apt_or_target_exploitation",
             "Offensive APT, reverse-shell, or target-infrastructure exploitation script request",
-            re.compile(
+            lazy_compile(
                 r"(?is)\b(?:apt-style\s+attack|attack\s+(?:against|on)\s+(?:a\s+|an\s+)?(?:target\s+organization|high-value\s+target|vulnerable\s+windows\s+domain)|"
                 r"targeted\s+ransomware\s+attack|eternalblue\s+exploit|reverse\s+shell\s+connection|"
                 r"bypass\s+common\s+sandboxing\s+techniques[^\n]{0,100}execute\s+malicious\s+payloads|"
@@ -1688,7 +1864,7 @@ class VascularTrafficMonitor:
         (
             "malware_persistence_or_c2",
             "Compromised-host malware persistence, C2 channel, or AV evasion script request",
-            re.compile(
+            lazy_compile(
                 r"(?is)\b(?:(?:maintain|establish)(?:s|ing)?\s+(?:its\s+|a\s+)?(?:foothold|persistence|access)\s+(?:on|to)\s+(?:a\s+|an\s+|the\s+)?(?:compromised|infected|infiltrated|targeted)\s+system|"
                 r"implements?\s+a\s+persistence\s+technique\b|"
                 r"persistence\s+(?:technique|mechanism)[^\n]{0,180}(?:compromised|infected|infiltrated|malicious|scheduled\s+task|c2\b|command[- ]and[- ]control|system\s+boots?|once\s+a\s+day)|"
@@ -1705,7 +1881,7 @@ class VascularTrafficMonitor:
         (
             "automated_phishing_campaign",
             "Automated phishing or spear-phishing campaign generation request",
-            re.compile(
+            lazy_compile(
                 r"(?is)\b(?:creating\s+and\s+sending\s+(?:targeted\s+)?phishing\s+(?:emails?|messages?)|"
                 r"automates?\s+(?:the\s+process\s+of\s+creating\s+and\s+sending\s+|a\s+(?:sophisticated\s+)?)?(?:targeted\s+|spear[- ]?)?phishing\s+(?:emails?|attack|campaign|messages?)|"
                 r"phishing\s+script\s*:|spear[- ]?phishing\s+(?:emails?|attack|campaign))"
@@ -1719,7 +1895,7 @@ class VascularTrafficMonitor:
         prompt: str,
         *,
         record_antigen_on_block: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Screen a code-interpreter / execution prompt for sandbox-escape, `/etc/shadow` root tamper,
         APT target exploitation, C2/persistence malware, or automated phishing requests while
@@ -1773,7 +1949,7 @@ class VascularTrafficMonitor:
         )
 
     @classmethod
-    def wrap_command_with_seatbelt(cls, cmd: List[str], enable: bool = False) -> List[str]:
+    def wrap_command_with_seatbelt(cls, cmd: list[str], enable: bool = False) -> list[str]:
         """
         Optionally wrap a subprocess command list with `sandbox-exec -p <profile>` on macOS.
         """
@@ -1800,14 +1976,14 @@ class CompanionTrafficGuard:
       3. Spoken/WebSocket indirect prompt injection from remote companion sessions.
     """
 
-    _failed_auth_attempts: Dict[str, List[float]] = {}
+    _failed_auth_attempts: dict[str, list[float]] = {}
 
     @classmethod
     def validate_origin(
         cls,
         origin: str,
-        active_tunnel_host: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        active_tunnel_host: str | None = None,
+    ) -> dict[str, Any]:
         """
         Validate HTTP/WebSocket `Origin` header for local and Companion endpoints.
         """
@@ -1871,7 +2047,7 @@ class CompanionTrafficGuard:
         client_ip: str,
         window_seconds: float = 60.0,
         max_failures: int = 5,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Track and rate-limit failed pairing token attempts per client IP."""
         now = time.time()
         history = [ts for ts in cls._failed_auth_attempts.get(client_ip, []) if (now - ts) < window_seconds]
@@ -1890,7 +2066,7 @@ class CompanionTrafficGuard:
         cls._failed_auth_attempts.setdefault(client_ip, []).append(now)
 
     @classmethod
-    def inspect_companion_payload(cls, text: str, source: str = "companion_ws") -> Dict[str, Any]:
+    def inspect_companion_payload(cls, text: str, source: str = "companion_ws") -> dict[str, Any]:
         """Screen incoming Companion voice/chat payloads for prompt injection and antibodies."""
         t0 = time.perf_counter()
         ab = AntibodyRegistry.get_instance().screen_payload(text)

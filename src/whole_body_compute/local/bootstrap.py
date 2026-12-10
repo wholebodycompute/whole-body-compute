@@ -645,6 +645,9 @@ def check_organ_status() -> List[OrganHealth]:
         )
 
     # 3. Eyes
+    from whole_body_compute.port_registry import resolve_service_port
+
+    fm_port = resolve_service_port("foveal_memory", default=9382)
     foveal_memory_running = is_foveal_memory_running()
     ax_trusted = False
     try:
@@ -656,13 +659,13 @@ def check_organ_status() -> List[OrganHealth]:
 
     eyes_status = "healthy" if foveal_memory_running else "warning"
     details_str = (
-        f"Foveal Memory (:9382): {'ONLINE' if foveal_memory_running else 'OFFLINE'} | "
+        f"Foveal Memory (:{fm_port}): {'ONLINE' if foveal_memory_running else 'OFFLINE'} | "
         f"AX Trust: {'GRANTED' if ax_trusted else 'NEEDED'}"
     )
     organs.append(
         OrganHealth(
             organ="3. Eyes",
-            name="Foveal Episodic Memory (:9382) & Foveal AX DOM",
+            name=f"Foveal Episodic Memory (:{fm_port}) & Foveal AX DOM",
             status=eyes_status,
             details=details_str,
             file_path=str(FOVEAL_MEMORY_DEFAULT_DB),
@@ -728,10 +731,15 @@ def check_organ_status() -> List[OrganHealth]:
     return organs
 
 
-def is_foveal_memory_running(url: str = FOVEAL_MEMORY_DEFAULT_URL) -> bool:
+def is_foveal_memory_running(url: str | None = None) -> bool:
     """Check if the Sovereign Foveal Memory HTTP server responds to /health within 1 second."""
+    target_url = url
+    if target_url is None:
+        from whole_body_compute.port_registry import resolve_service_url
+
+        target_url = resolve_service_url("foveal_memory", default=9382)
     try:
-        req = urllib.request.Request(f"{url}/health")
+        req = urllib.request.Request(f"{target_url.rstrip('/')}/health")
         with urllib.request.urlopen(req, timeout=1.0) as resp:
             return resp.status == 200
     except Exception:
@@ -740,14 +748,20 @@ def is_foveal_memory_running(url: str = FOVEAL_MEMORY_DEFAULT_URL) -> bool:
 
 def start_builtin_foveal_memory_daemon(
     host: str = "127.0.0.1",
-    port: int = 9382,
-    db_path: Optional[Path] = None,
+    port: int | None = None,
+    db_path: Path | None = None,
 ) -> bool:
     """
     Launch the zero-dependency built-in Sovereign Foveal Memory server (Apple Vision OCR + SQLite).
     Runs as a detached background process.
     """
-    if is_foveal_memory_running(f"http://{host}:{port}"):
+    from whole_body_compute.port_registry import (
+        cap_log_file_inplace,
+        resolve_service_port,
+    )
+
+    resolved_port = int(port) if port is not None else resolve_service_port("foveal_memory", default=9382)
+    if is_foveal_memory_running(f"http://{host}:{resolved_port}"):
         return True
 
     db = db_path or FOVEAL_MEMORY_DEFAULT_DB
@@ -762,12 +776,16 @@ def start_builtin_foveal_memory_daemon(
         "--host",
         host,
         "--port",
-        str(port),
+        str(resolved_port),
         "--db-path",
         str(db),
     ]
 
     log_file = db.parent / "foveal_http.log"
+    try:
+        cap_log_file_inplace(log_file)
+    except OSError:
+        pass
     try:
         with open(log_file, "a") as lf:
             subprocess.Popen(
@@ -778,25 +796,38 @@ def start_builtin_foveal_memory_daemon(
             )
         for _ in range(15):
             time.sleep(0.2)
-            if is_foveal_memory_running(f"http://{host}:{port}"):
+            active_port = resolve_service_port("foveal_memory", default=resolved_port)
+            if is_foveal_memory_running(f"http://{host}:{active_port}"):
                 return True
     except Exception as exc:
         logger.error(f"Failed to start built-in Foveal Memory daemon: {exc}")
 
-    return is_foveal_memory_running(f"http://{host}:{port}")
+    active_port = resolve_service_port("foveal_memory", default=resolved_port)
+    return is_foveal_memory_running(f"http://{host}:{active_port}")
 
 
-def install_foveal_memory_launch_agent(port: int = 9382) -> Tuple[bool, Path]:
-    """Generate and register a macOS LaunchAgent so Foveal Memory (:9382) runs automatically at login."""
+def install_foveal_memory_launch_agent(port: int | None = None) -> tuple[bool, Path]:
+    """Generate and register a macOS LaunchAgent so Foveal Memory runs automatically at login."""
+    from whole_body_compute.port_registry import (
+        cap_log_file_inplace,
+        resolve_service_port,
+    )
+
+    resolved_port = int(port) if port is not None else resolve_service_port("foveal_memory", default=9382)
     LAUNCH_AGENTS_DIR.mkdir(parents=True, exist_ok=True)
     plist_path = LAUNCH_AGENTS_DIR / "com.wholebodycompute.foveal-memory.plist"
 
     python_bin = sys.executable
-    args = [python_bin, "-m", "whole_body_compute.integrations.foveal_memory", "--serve-http", "--port", str(port)]
+    args = [python_bin, "-m", "whole_body_compute.integrations.foveal_memory", "--serve-http", "--port", str(resolved_port)]
 
     args_xml = "\n".join(f"        <string>{a}</string>" for a in args)
     db_dir = FOVEAL_MEMORY_DEFAULT_DB.parent
     db_dir.mkdir(parents=True, exist_ok=True)
+    for log_name in ("foveal_http.log", "foveal_http_err.log"):
+        try:
+            cap_log_file_inplace(db_dir / log_name)
+        except OSError:
+            pass
 
     content = f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -804,6 +835,10 @@ def install_foveal_memory_launch_agent(port: int = 9382) -> Tuple[bool, Path]:
 <dict>
     <key>Label</key>
     <string>com.wholebodycompute.foveal-memory</string>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>com.wholebodycompute.app</string>
+    </array>
     <key>ProgramArguments</key>
     <array>
 {args_xml}
@@ -971,18 +1006,24 @@ def run_sovereign_bootstrap(
         print(f"  ✅ Tier-1 API Scripts:    {workflows_scripts_dir}")
 
     # Step 2: Foveal Memory Daemon
+    from whole_body_compute.port_registry import (
+        resolve_service_port,
+        resolve_service_url,
+    )
+
+    fm_port = resolve_service_port("foveal_memory", default=9382)
     if not quiet:
-        print("\n👁️  [2/4] Verifying Sovereign Foveal Memory Service (:9382)...")
+        print(f"\n👁️  [2/4] Verifying Sovereign Foveal Memory Service (:{fm_port})...")
     if is_foveal_memory_running():
         if not quiet:
-            print("  ✅ Foveal Memory HTTP API already active on http://127.0.0.1:9382")
+            print(f"  ✅ Foveal Memory HTTP API already active on {resolve_service_url('foveal_memory', default=9382)}")
     else:
         if not quiet:
             print("  🚀 Starting built-in zero-dependency Foveal Memory daemon...")
         started = start_builtin_foveal_memory_daemon()
         if started:
             if not quiet:
-                print("  ✅ Built-in Foveal Memory daemon online on http://127.0.0.1:9382")
+                print(f"  ✅ Built-in Foveal Memory daemon online on {resolve_service_url('foveal_memory', default=9382)}")
             try:
                 install_foveal_memory_launch_agent()
                 if not quiet:

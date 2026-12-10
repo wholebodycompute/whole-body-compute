@@ -102,8 +102,12 @@ body savings --leaderboard
 * **Why**: Whenever Blood-Brain Barrier compresses a verbose `pytest` or `git diff` dump, it stores a secret-redacted copy locally in `~/.whole_body_compute/airlock_blobs/` and tags the summary with `[BLOB:<id>]`.
 * **Do this instead**:
   ```bash
-  # Inspect recent Blood-Brain Barrier interceptions
-  body bbb --window 24h --tools
+  # Filter Blood-Brain Barrier receipts to 1 bot/source at a time (or `all`)
+  body bbb --bot agy --hooks          # Antigravity + expanded WBC pre/post hook trail
+  body bbb --bot claude --tools       # Claude Code tool breakdown
+  body bbb --bot claude-desktop       # Claude Desktop MCP scout digests
+  body bbb --bot api                  # Local FinOps API Proxy traffic
+  body bbb --bot all --hooks --window 24h
 
   # Recover exact raw lines in <5ms without re-running the test suite
   body bbb --blob <blob_id> --lines 120:180
@@ -137,6 +141,14 @@ body savings --leaderboard
   body skills prune-mcp --dry-run
   ```
 
+### Pro Tip #9: Connect Xcode Intelligence as a `$0` Local Harness (`:9379` / `:9380`)
+* **Tier**: `Pro` · **Impact**: Full offline Swift/Xcode agentic coding with zero cloud API keys.
+* **Why**: Xcode's built-in Intelligence panel acts as a native IDE agent harness (reading files, inspecting `xcodebuild` errors, and applying edits) over any OpenAI-compatible local server.
+* **Do this instead**:
+  1. Open **Xcode → Settings → Intelligence → Add a Chat Provider… → Locally Hosted**.
+  2. Set **Port** to `9379` (`body-coder-mlx` / `gemma4-2b`, continuous-batched) or `9380` (`gemma4-26b` for multi-file edits).
+  3. Add a label (e.g., `WBC Metal :9380`) and click **Add**.
+
 ---
 
 ## 3. Complete Tool Reference by Job-to-be-Done
@@ -160,7 +172,7 @@ body savings --leaderboard
 | | `body audit-spend --days 30` | Free | 30-day multi-harness spend & preventable context-tax invoice |
 | | `body scorecard --by-model` | Free | 5-Pillar KPI scorecard & empirical multi-model leaderboard (`alias: body report`) |
 | | `body context --insights` | Free | Context Saturation Index (`CSI`) & root-cause bloat debugger |
-| | `body bbb --blob <id>` | Free | Blood-Brain Barrier audit (`--tools`, `--blocked`) & lossless log line recovery |
+| | `body bbb --bot <bot> --hooks` | Free | Blood-Brain Barrier audit (`--bot agy\|claude\|claude-desktop\|api\|cursor\|codex\|all`, `--hooks`, `--tools`, `--blocked`, `--blob`) |
 | **Local Metal & Skills** | `body scout <target> -q "..."` | Free | `$0` Local Metal log/file pre-digest & `--slice file.py:Sym` AST slicer |
 | | `body implement <file> -i "..."` | Free | Surgical 1-file Local Metal edit + AST syntax check |
 | | `body skills audit` | Free | Audit & reversibly prune (`prune`, `prune-mcp`, `restore`) dormant skills/MCPs |

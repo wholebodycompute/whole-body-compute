@@ -16,8 +16,8 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
-from whole_body_compute.local.engine import LocalModelEngine, is_litert_available
-from whole_body_compute.local.scout import ReconScout, estimate_tokens
+from whole_body_compute.local.engine import LocalModelEngine, is_litert_available  # noqa: F401
+from whole_body_compute.local.scout import ReconScout, estimate_tokens  # noqa: F401
 
 logger = logging.getLogger("whole_body_compute.local.implementer")
 
@@ -54,6 +54,124 @@ def resolve_mlx_coder_cascade(total_ram_gb: float = 64.0) -> Dict[str, Any]:
         "heavy_fallback_draft_model": None,
         "heavy_fallback_num_draft_tokens": 0,
     }
+
+
+FAST_LOCAL_PATCH_EXTENSIONS = frozenset(
+    {".md", ".markdown", ".json", ".jsonl", ".yaml", ".yml", ".toml"}
+)
+
+
+def is_fast_local_patch_eligible(
+    target_path: Union[str, Path],
+    instruction: str = "",
+) -> Dict[str, Any]:
+    """Return whether a target file is eligible for fast local `body-coder-mlx` patching.
+
+    Mechanical documentation and structured config edits (`.md`, `.json`, `.yaml`, `.yml`,
+    `.toml`, `.jsonl`) are marked eligible for fast on-device `:9379` `body-coder-mlx`
+    patching without needing heavy cloud turns.
+    """
+    ext = Path(target_path).suffix.lower()
+    if ext in FAST_LOCAL_PATCH_EXTENSIONS:
+        return {
+            "eligible": True,
+            "extension": ext,
+            "recommended_model": "body-coder-mlx",
+            "reason": f"Mechanical {ext} edit is eligible for fast local body-coder-mlx patching.",
+        }
+    return {
+        "eligible": False,
+        "extension": ext,
+        "recommended_model": "auto",
+        "reason": f"Extension {ext or '<none>'} uses standard coder routing.",
+    }
+
+
+def _find_upward_marker(
+    start_dir: Path,
+    markers: Tuple[str, ...],
+    stop_dir: Optional[Path] = None,
+    max_depth: int = 8,
+) -> Optional[Path]:
+    """Walk upward from start_dir looking for any filename/suffix in markers."""
+    cur = start_dir
+    for _ in range(max_depth):
+        for marker in markers:
+            if marker.startswith("*"):
+                if any(cur.glob(marker)):
+                    return cur
+            elif (cur / marker).exists():
+                return cur
+        if stop_dir is not None and cur == stop_dir:
+            break
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
+def detect_verification_commands(
+    target_path: Union[str, Path],
+    workspace_root: Optional[Union[str, Path]] = None,
+) -> List[str]:
+    """Auto-detect local edit-verify commands for Kotlin/Android, Swift, and Python files.
+
+    - `.kt` / `.kts`: `["./gradlew testDebugUnitTest", "./gradlew compileDebugKotlin"]`
+    - `.swift`: `["swift test", "swift build"]`
+    - `.py`: `["uv run pytest -q"]` (or `["pytest -q"]` outside uv projects)
+    - `.md` / `.json` / `.yaml` / `.yml`: `[]` (mechanical doc/config edits)
+    """
+    path = Path(target_path)
+    ext = path.suffix.lower()
+    if ext in FAST_LOCAL_PATCH_EXTENSIONS:
+        return []
+
+    start_dir = path.parent if path.parent != Path("") else Path.cwd()
+    stop_dir = Path(workspace_root).resolve() if workspace_root else None
+    try:
+        start_resolved = start_dir.resolve()
+    except OSError:
+        start_resolved = start_dir
+
+    if ext in {".kt", ".kts"}:
+        gradle_root = _find_upward_marker(
+            start_resolved,
+            ("gradlew", "build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle"),
+            stop_dir=stop_dir,
+        )
+        if gradle_root is not None or ext == ".kt":
+            return ["./gradlew testDebugUnitTest", "./gradlew compileDebugKotlin"]
+        return ["./gradlew compileDebugKotlin"]
+
+    if ext == ".swift":
+        swift_root = _find_upward_marker(
+            start_resolved,
+            ("Package.swift", "*.xcodeproj", "*.xcworkspace"),
+            stop_dir=stop_dir,
+        )
+        if swift_root is not None or ext == ".swift":
+            return ["swift test", "swift build"]
+
+    if ext == ".py":
+        py_root = _find_upward_marker(
+            start_resolved,
+            ("uv.lock", "pyproject.toml"),
+            stop_dir=stop_dir,
+        )
+        if py_root is not None and (py_root / "uv.lock").exists():
+            return ["uv run pytest -q"]
+        return ["pytest -q"]
+
+    return []
+
+
+def detect_primary_verify_command(
+    target_path: Union[str, Path],
+    workspace_root: Optional[Union[str, Path]] = None,
+) -> Optional[str]:
+    """Return the primary auto-detected verification command for target_path, if any."""
+    cmds = detect_verification_commands(target_path, workspace_root=workspace_root)
+    return cmds[0] if cmds else None
 
 
 @dataclass
@@ -124,7 +242,7 @@ def apply_search_replace(
 
     # Fallback: line-by-line whitespace-tolerant match with indentation preservation
     raw_search_lines = search_clean.strip("\n").splitlines()
-    search_lines_stripped = [l.strip() for l in raw_search_lines]
+    search_lines_stripped = [ln.strip() for ln in raw_search_lines]
     if not any(search_lines_stripped):
         return content, False
 
@@ -159,6 +277,41 @@ def apply_search_replace(
 
             new_lines = content_lines[:i] + adjusted_rep + content_lines[i + n_search :]
             return "\n".join(new_lines) + ("\n" if content_clean.endswith("\n") else ""), True
+
+    # Fallback: single-line unique line-body match (e.g. small local models omitting trailing comma/semicolon)
+    rep_stripped = replace_clean.strip("\n")
+    search_core = search_stripped.strip()
+    rep_lines_single = rep_stripped.splitlines()
+    if (
+        len(raw_search_lines) == 1
+        and len(rep_lines_single) <= 1
+        and "\n" not in search_core
+        and len(search_core) >= 8
+    ):
+        rep_core = rep_lines_single[0].strip() if rep_lines_single else ""
+        matching_indices: list[tuple[int, str]] = []
+        for idx, line in enumerate(content_lines):
+            stripped_line = line.strip()
+            if stripped_line == search_core:
+                matching_indices.append((idx, ""))
+            elif stripped_line in (search_core + ",", search_core + ";"):
+                matching_indices.append((idx, stripped_line[-1]))
+        if len(matching_indices) == 1:
+            match_idx, trailing_punct = matching_indices[0]
+            orig_line = content_lines[match_idx]
+            leading_ws = orig_line[: len(orig_line) - len(orig_line.lstrip())]
+            if rep_core and trailing_punct and not rep_core.endswith(trailing_punct):
+                new_body = rep_core + trailing_punct
+            else:
+                new_body = rep_core
+            new_line = (leading_ws + new_body) if new_body else ""
+            new_lines = (
+                content_lines[:match_idx] + [new_line] + content_lines[match_idx + 1 :]
+            )
+            return (
+                "\n".join(new_lines) + ("\n" if content_clean.endswith("\n") else ""),
+                True,
+            )
 
     return content, False
 
@@ -446,9 +599,9 @@ def extract_deterministic_symbol_slice(
 
         memory_warnings: List[str] = []
         try:
-            from whole_body_compute.local.dot_memory import get_dot_store
+            import whole_body_compute.local.dot_memory as _dot_mem_mod
 
-            store = get_dot_store()
+            store = _dot_mem_mod.get_dot_store()
             fp_str = str(file_path) if file_path else ""
             mems = store.get_symbol_memories(fp_str, matched_symbol_names)
             for s_name in matched_symbol_names:
@@ -528,7 +681,7 @@ def apply_code_block_ast_fallback(
                 new_chunk = sub_lines[s_start:s_end]
                 indent_diff = target.col_offset - node.col_offset
                 if indent_diff > 0:
-                    new_chunk = [(" " * indent_diff + l) if l.strip() else l for l in new_chunk]
+                    new_chunk = [(" " * indent_diff + ln) if ln.strip() else ln for ln in new_chunk]
                 replacements.append((t_start, t_end, new_chunk))
 
     if not replacements:
@@ -559,6 +712,100 @@ def _is_tcp_port_open(host: str, port: int, timeout: float = 0.025) -> bool:
         return False
 
 
+def _strip_reasoning_tags(text: str) -> str:
+    """Strip a leading <think>...</think> CoT block without touching inline code literals."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"^\s*<think>.*?</think>\s*", "", text, count=1, flags=re.DOTALL)
+    return cleaned.strip()
+
+
+def is_8080_served_model(model_name: Optional[str]) -> bool:
+    """Return True if model_name targets the local :8080 MLX / inferssd OpenAI server."""
+    if not model_name:
+        return False
+    m = model_name.strip()
+    m_low = m.lower()
+    return (
+        m.startswith("mlx-community/")
+        or "Qwen3-Coder-30B-A3B" in m
+        or m_low.endswith(".gguf")
+        or "qwen3.8" in m_low
+        or "inferssd" in m_low
+    )
+
+
+def build_8080_chat_payload(
+    model_name: str,
+    messages: List[Dict[str, Any]],
+    max_tokens: int = 2048,
+    temperature: float = 0.2,
+) -> Tuple[Dict[str, Any], int]:
+    """Build payload and timeout for 8080 served models (MLX or GGUF)."""
+    payload: Dict[str, Any] = {
+        "model": model_name,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    }
+
+    is_gguf_8080 = model_name.lower().endswith(".gguf") or "qwen3.8" in model_name.lower()
+
+    if is_gguf_8080:
+        req_timeout = 300
+    else:
+        req_timeout = 60
+
+    env_timeout = os.environ.get("WBC_8080_TIMEOUT_SEC")
+    if env_timeout:
+        try:
+            parsed_timeout = int(env_timeout)
+            req_timeout = max(30, min(600, parsed_timeout))
+        except ValueError:
+            pass
+
+    if is_gguf_8080:
+        payload["chat_template_kwargs"] = {
+            "enable_thinking": os.environ.get("WBC_8080_ENABLE_THINKING") == "1"
+        }
+    else:
+        try:
+            from whole_body_compute.local.bootstrap import get_mlx_speculative_config
+            spec_cfg = get_mlx_speculative_config(model_name)
+            if spec_cfg.get("use_speculative") and spec_cfg.get("draft_model"):
+                payload["draft_model"] = spec_cfg["draft_model"]
+                payload["num_draft_tokens"] = spec_cfg["num_draft_tokens"]
+        except Exception:
+            pass
+
+    return payload, req_timeout
+
+
+def _probe_8080_served_model(timeout: float = 0.08) -> Optional[str]:
+    """Query GET http://127.0.0.1:8080/v1/models to discover an active MLX or inferssd GGUF model."""
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:8080/v1/models",
+            headers={"Accept": "application/json"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        data = payload.get("data")
+        if isinstance(data, list) and data:
+            first_id = str(data[0].get("id") or "").strip()
+            if first_id:
+                return first_id
+        models = payload.get("models")
+        if isinstance(models, list) and models:
+            first_name = str(models[0].get("name") or models[0].get("model") or "").strip()
+            if first_name:
+                return first_name
+    except Exception:
+        return None
+    return None
+
+
 def resolve_best_local_coder_endpoint(
     preferred_model: Optional[str] = None,
     timeout_sec: float = 0.025,
@@ -566,9 +813,10 @@ def resolve_best_local_coder_endpoint(
     """
     Fast (<30ms socket/HTTP probe) endpoint resolver checking live local coder endpoints
     in priority order:
-      1. :9380 (gemma4-26b)
-      2. :9379 (voicefi-coder-mlx)
-      3. :11434 Ollama (preferring gemma4, qwen2.5-coder:32b/14b/7b, llama3.3, voicefi-coder:1.5b
+      1. :8080 (Native MLX or inferssd SSD-streamed GGUF when online)
+      2. :9380 (gemma4-26b)
+      3. :9379 (voicefi-coder-mlx)
+      4. :11434 Ollama (preferring gemma4, qwen2.5-coder:32b/14b/7b, llama3.3, voicefi-coder:1.5b
          before falling back to qwen2.5-coder:1.5b)
     """
     t0 = time.perf_counter()
@@ -585,7 +833,7 @@ def resolve_best_local_coder_endpoint(
                 "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }
 
-    # If caller explicitly requested an MLX :8080 model (30B-A3B / 32B / 14B) or auto when :8080 is online
+    # If caller explicitly requested a :8080 model (MLX or inferssd GGUF) or auto when :8080 is online
     if _is_tcp_port_open("127.0.0.1", 8080, timeout=timeout_sec) and req_clean not in (
         "body-coder-mlx",
         "body-coder:1.5b",
@@ -593,14 +841,19 @@ def resolve_best_local_coder_endpoint(
         "gemma4-2b",
         "gemma4-26b",
     ):
-        chosen_mlx = (
-            req_clean
-            if req_clean and req_clean != "auto" and ("mlx" in req_clean or "Qwen" in req_clean)
-            else PRIMARY_FAST_MLX_CODER
-        )
+        if req_clean and req_clean not in ("auto", "inferssd") and (
+            is_8080_served_model(req_clean) or "Qwen" in req_clean
+        ):
+            chosen_mlx = req_clean
+        else:
+            chosen_mlx = (
+                _probe_8080_served_model(timeout=max(timeout_sec, 0.08))
+                or PRIMARY_FAST_MLX_CODER
+            )
+        provider_8080 = "inferssd_8080" if chosen_mlx.lower().endswith(".gguf") else "mlx_8080"
         return {
             "available": True,
-            "provider": "mlx_8080",
+            "provider": provider_8080,
             "endpoint": MLX_8080_SERVER_URL,
             "model": chosen_mlx,
             "fallback_model": HEAVY_FALLBACK_MLX_CODER,
@@ -843,18 +1096,9 @@ async def query_model(
         "temperature": temperature,
     }
 
-    # 1a. Query Native MLX :8080 server (Primary Fast: Qwen3-Coder-30B-A3B, Heavy Fallback: 32B + k=4 draft)
-    if model_name.startswith("mlx-community/") or "Qwen3-Coder-30B-A3B" in model_name:
-        mlx_payload = dict(payload)
-        try:
-            from whole_body_compute.local.bootstrap import get_mlx_speculative_config
-
-            spec_cfg = get_mlx_speculative_config(model_name)
-            if spec_cfg.get("use_speculative") and spec_cfg.get("draft_model"):
-                mlx_payload["draft_model"] = spec_cfg["draft_model"]
-                mlx_payload["num_draft_tokens"] = spec_cfg["num_draft_tokens"]
-        except Exception:
-            pass
+    # 1a. Query :8080 server (Native MLX or inferssd SSD-streamed GGUF MoE)
+    if is_8080_served_model(model_name):
+        mlx_payload, req_timeout = build_8080_chat_payload(model_name, messages, max_tokens=max_tokens, temperature=temperature)
         try:
             req = urllib.request.Request(
                 MLX_8080_SERVER_URL,
@@ -862,14 +1106,15 @@ async def query_model(
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 choices = data.get("choices", [])
                 if choices and "message" in choices[0]:
-                    return choices[0]["message"].get("content", "")
+                    raw_content = choices[0]["message"].get("content", "") or ""
+                    return _strip_reasoning_tags(raw_content)
         except Exception as e:
             logger.debug(
-                f"HTTP MLX :8080 server query failed for {model_name} ({e}), checking fallback."
+                f"HTTP :8080 server query failed for {model_name} ({e}), checking fallback."
             )
 
     # 1b. Query dedicated warm local Metal GPU HTTP servers (9379 for body-coder-mlx / voicefi-coder-mlx & 2b, 9380 for 26b)
@@ -1345,14 +1590,17 @@ class ReconImplementer:
         total_lines = len(lines)
 
         # -------------------------------------------------------------
-        # Phase 1: Scout (Deterministic AST Slicer -> LLM Fallback) for files > 80 lines
+        # Phase 1: Scout (Deterministic AST Slicer -> LLM Fallback)
+        # Large :8080 coders (177B GGUF / 30B-32B MLX) receive files <= 300 lines verbatim
+        # to avoid lossy 1.5B scout truncation; smaller coders slice above 80 lines.
         # -------------------------------------------------------------
         scout_start = time.perf_counter()
         scout_slice = original_content
         scout_findings = ""
         target_line_hint: Optional[int] = None
+        scout_line_threshold = 300 if is_8080_served_model(self.model_coder) else 80
 
-        if total_lines > 80:
+        if total_lines > scout_line_threshold:
             focused_slice = extract_line_hint_or_keyword_window(
                 original_content,
                 instruction,
@@ -1621,6 +1869,27 @@ class ReconImplementer:
             )
         except Exception:
             pass
+        if res.error is None:
+            try:
+                raw_est = int(res.input_tokens_est or 0) or max(1200, len(original_content) // 4)
+                comp_est = int(res.diff_tokens_est or 0) or max(120, len(diff_text) // 4)
+                saved_tok = int(res.tokens_saved or max(0, raw_est - comp_est))
+                if saved_tok > 0:
+                    from whole_body_compute.shield import record_shield_event
+
+                    record_shield_event(
+                        event_type="local_edit_offload",
+                        target=str(target_path),
+                        raw_tokens_est=raw_est,
+                        compressed_tokens_est=comp_est,
+                        tokens_saved=saved_tok,
+                        latency_ms=round(float(res.total_duration or 0.0) * 1000.0, 2),
+                        bot_name="cli",
+                        model_name=str(res.model_coder or ""),
+                        action_mode="local_metal_implement",
+                    )
+            except Exception:
+                pass
         try:
             from whole_body_compute.local.supervisor import default_supervisor
 
@@ -1670,9 +1939,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="Output result as JSON")
     args = parser.parse_args(argv)
 
-    probe = resolve_best_local_coder_endpoint(
-        None if args.model_coder == "auto" else args.model_coder
-    )
+    fast_patch = is_fast_local_patch_eligible(args.target, args.instruction)
+    requested_model = None if args.model_coder == "auto" else args.model_coder
+    if requested_model is None and fast_patch["eligible"] and _is_tcp_port_open("127.0.0.1", 9379):
+        requested_model = fast_patch["recommended_model"]
+
+    probe = resolve_best_local_coder_endpoint(requested_model)
     if not probe["available"]:
         msg = (
             "[Fast-Fail] No local coder endpoint (:9380, :9379, or :11434 Ollama) is online "

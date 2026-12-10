@@ -54,6 +54,154 @@ CHANNEL_KEYWORD_MAP: Dict[str, Tuple[str, ...]] = {
 }
 
 
+_PIPELINE_STATE_FENCE_RE = re.compile(
+    r"```yaml[ \t]+pipeline-state[ \t]*\r?\n(.*?)```",
+    re.DOTALL | re.IGNORECASE,
+)
+_PIPELINE_STATE_KNOWN_KEYS = frozenset(
+    {
+        "current_status_banner",
+        "active_next_items",
+        "last_completed_milestone",
+        "completed_milestones_count",
+        "next_resume_prompt",
+        "queued_resume_prompt",
+        "up_next_summary",
+    }
+)
+
+
+def _unquote_yaml_scalar(raw: str) -> Any:
+    val = raw.strip()
+    if not val:
+        return ""
+    if (val.startswith('"') and val.endswith('"') and len(val) >= 2) or (
+        val.startswith("'") and val.endswith("'") and len(val) >= 2
+    ):
+        inner = val[1:-1]
+        if val.startswith('"'):
+            inner = re.sub(
+                r'\\([\\n"])',
+                lambda m: {"\\": "\\", "n": "\n", '"': '"'}[m.group(1)],
+                inner,
+            )
+        else:
+            inner = inner.replace("''", "'")
+        return inner
+    if val in ("[]", "null", "None", "~"):
+        return [] if val == "[]" else ""
+    if re.fullmatch(r"-?\d+", val):
+        return int(val)
+    if val.lower() in ("true", "false"):
+        return val.lower() == "true"
+    return val
+
+
+def _parse_simple_yaml_mapping(raw_yaml: str) -> Optional[Dict[str, Any]]:
+    """Minimal stdlib YAML mapping parser for `yaml pipeline-state` when PyYAML is absent."""
+    result: Dict[str, Any] = {}
+    lines = raw_yaml.splitlines()
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        if line[0].isspace() or ":" not in line:
+            return None
+        key_part, val_part = line.split(":", 1)
+        key = key_part.strip()
+        if not key or not re.fullmatch(r"[A-Za-z0-9_]+", key):
+            return None
+        val_stripped = val_part.strip()
+        i += 1
+        if val_stripped in ("|", "|-", ">", ">-"):
+            block_lines: List[str] = []
+            block_indent: Optional[int] = None
+            while i < n:
+                nxt = lines[i]
+                if not nxt.strip():
+                    block_lines.append("")
+                    i += 1
+                    continue
+                indent = len(nxt) - len(nxt.lstrip(" "))
+                if indent == 0:
+                    break
+                if block_indent is None:
+                    block_indent = indent
+                block_lines.append(nxt[min(indent, block_indent) :])
+                i += 1
+            joiner = "\n" if val_stripped.startswith("|") else " "
+            result[key] = joiner.join(block_lines).strip()
+        elif not val_stripped:
+            items: List[str] = []
+            while i < n:
+                nxt = lines[i]
+                nxt_s = nxt.strip()
+                if not nxt_s or nxt_s.startswith("#"):
+                    i += 1
+                    continue
+                if nxt[0].isspace() and nxt_s.startswith("- "):
+                    items.append(str(_unquote_yaml_scalar(nxt_s[2:])))
+                    i += 1
+                elif not nxt[0].isspace():
+                    break
+                else:
+                    return None
+            result[key] = items
+        else:
+            result[key] = _unquote_yaml_scalar(val_stripped)
+    return result or None
+
+
+def parse_pipeline_state_block(text: str) -> Optional[Dict[str, Any]]:
+    """Parse ONLY the fenced ```yaml pipeline-state``` block from ACTIVE_PIPELINES.md.
+
+    Returns a validated dict of structured fields, or None if the block is absent
+    or invalid (signaling callers to fall back to the legacy regex parser).
+    """
+    m = _PIPELINE_STATE_FENCE_RE.search(text or "")
+    if not m:
+        return None
+    raw_yaml = m.group(1)
+    if not raw_yaml.strip():
+        return None
+
+    parsed: Any = None
+    try:
+        import yaml  # type: ignore[import-untyped]
+
+        parsed = yaml.safe_load(raw_yaml)
+    except ImportError:
+        parsed = _parse_simple_yaml_mapping(raw_yaml)
+    except Exception:
+        return None
+
+    if not isinstance(parsed, dict) or not parsed:
+        return None
+    if not any(k in _PIPELINE_STATE_KNOWN_KEYS for k in parsed):
+        return None
+
+    if "active_next_items" in parsed and parsed["active_next_items"] is not None:
+        if not isinstance(parsed["active_next_items"], list):
+            return None
+        if any(not isinstance(it, (str, int, float)) for it in parsed["active_next_items"]):
+            return None
+
+    if "completed_milestones_count" in parsed and parsed["completed_milestones_count"] is not None:
+        cnt = parsed["completed_milestones_count"]
+        if isinstance(cnt, bool):
+            return None
+        try:
+            int(cnt)
+        except (TypeError, ValueError):
+            return None
+
+    return parsed
+
+
 def _plural(count: int, singular: str, plural: Optional[str] = None) -> str:
     """Format a count + noun with proper singular/plural (never '(s)')."""
     n = int(count)
@@ -1025,42 +1173,102 @@ class SovereignDuetBriefingEngine:
 
         if pipelines_path.is_file():
             try:
+                t0_pipe = time.perf_counter()
                 content = pipelines_path.read_text(encoding="utf-8", errors="ignore")
-                m_status = re.search(r"-\s*\*\*Current Status\*\*:\s*`?([^\n`]+)`?", content)
-                if m_status:
-                    current_status_banner = redact_secrets(m_status.group(1).strip())
+                parsed_state = parse_pipeline_state_block(content)
+                if parsed_state is not None and parsed_state.get("completed_milestones_count") is not None:
+                    body_checked_count = len(
+                        re.findall(r"^\s*-\s*\[x\]\s*\*\*([^\n*]+)\*\*", content, re.MULTILINE)
+                    )
+                    if body_checked_count > int(parsed_state["completed_milestones_count"]):
+                        # Stale YAML block: newer milestones were checked off in markdown below
+                        parsed_state = None
+                if parsed_state is not None:
+                    if "PYTEST_CURRENT_TEST" not in os.environ or os.environ.get("WBC_SHIELD_DB_PATH"):
+                        try:
+                            from whole_body_compute.shield import record_shield_event
 
-                checked_titles = re.findall(r"^\s*-\s*\[x\]\s*\*\*([^\n*]+)\*\*", content, re.MULTILINE)
-                completed_milestones_count = len(checked_titles)
-                if checked_titles:
-                    # Extract short milestone label e.g. "Phase 18.12" or "Issue #4"
-                    for raw_t in reversed(checked_titles):
-                        m_ph = re.search(r"\b(Phase\s+\d+(?:\.\d+)?|18\.\d+|Issue\s*#\d+)\b", raw_t, re.IGNORECASE)
-                        if m_ph:
-                            tok = m_ph.group(1)
-                            last_completed_milestone = f"Phase {tok}" if re.match(r"^\d+\.\d+$", tok) else tok
-                            break
+                            m_blk = _PIPELINE_STATE_FENCE_RE.search(content)
+                            raw_bytes = len(content.encode("utf-8"))
+                            served_bytes = len(m_blk.group(0).encode("utf-8")) if m_blk else raw_bytes
+                            raw_tok = max(1, raw_bytes // 4)
+                            comp_tok = max(1, served_bytes // 4)
+                            saved_tok = max(0, raw_tok - comp_tok)
+                            if saved_tok > 0:
+                                record_shield_event(
+                                    event_type="structured_next_served",
+                                    target=str(pipelines_path),
+                                    raw_tokens_est=raw_tok,
+                                    compressed_tokens_est=comp_tok,
+                                    tokens_saved=saved_tok,
+                                    latency_ms=round((time.perf_counter() - t0_pipe) * 1000.0, 2),
+                                    action_mode="yaml_pipeline_state",
+                                )
+                        except Exception:  # noqa: BLE001, S110
+                            pass
+                    if parsed_state.get("current_status_banner"):
+                        current_status_banner = redact_secrets(
+                            str(parsed_state["current_status_banner"]).strip()
+                        )
+                    if parsed_state.get("completed_milestones_count") is not None:
+                        completed_milestones_count = int(parsed_state["completed_milestones_count"])
+                    if parsed_state.get("last_completed_milestone"):
+                        last_completed_milestone = redact_secrets(
+                            str(parsed_state["last_completed_milestone"]).strip()
+                        )
+                    if parsed_state.get("active_next_items"):
+                        for raw_it in parsed_state["active_next_items"]:
+                            cleaned_it = redact_secrets(str(raw_it).strip())
+                            if cleaned_it:
+                                active_next_items.append(cleaned_it)
+                    if parsed_state.get("next_resume_prompt"):
+                        next_resume_prompt = redact_secrets(
+                            str(parsed_state["next_resume_prompt"]).strip()
+                        )
+                    if parsed_state.get("queued_resume_prompt"):
+                        queued_resume_prompt = redact_secrets(
+                            str(parsed_state["queued_resume_prompt"]).strip()
+                        )
+                    if parsed_state.get("up_next_summary"):
+                        up_next_summary = redact_secrets(
+                            str(parsed_state["up_next_summary"]).strip()
+                        )
+                else:
+                    m_status = re.search(r"-\s*\*\*Current Status\*\*:\s*`?([^\n`]+)`?", content)
+                    if m_status:
+                        current_status_banner = redact_secrets(m_status.group(1).strip())
 
-                unchecked = re.findall(r"^\s*-\s*\[\s*\]\s*\*\*([^\n*]+)\*\*([^\n]*)", content, re.MULTILINE)
-                for title_part, rest_part in unchecked:
-                    item_str = redact_secrets(f"{title_part.strip()}{rest_part.strip()}")
-                    active_next_items.append(item_str)
+                    checked_titles = re.findall(r"^\s*-\s*\[x\]\s*\*\*([^\n*]+)\*\*", content, re.MULTILINE)
+                    completed_milestones_count = len(checked_titles)
+                    if checked_titles:
+                        # Extract short milestone label e.g. "Phase 18.12" or "Issue #4"
+                        for raw_t in reversed(checked_titles):
+                            m_ph = re.search(r"\b(Phase\s+\d+(?:\.\d+)?|18\.\d+|Issue\s*#\d+)\b", raw_t, re.IGNORECASE)
+                            if m_ph:
+                                tok = m_ph.group(1)
+                                last_completed_milestone = f"Phase {tok}" if re.match(r"^\d+\.\d+$", tok) else tok
+                                break
 
-                m_next = re.search(
-                    r"####\s*Next Resume Prompt[^\n]*\n+```(?:markdown|text|bash)?\n(.*?)```",
-                    content,
-                    re.DOTALL | re.IGNORECASE,
-                )
-                if m_next:
-                    next_resume_prompt = redact_secrets(m_next.group(1).strip())
+                    unchecked = re.findall(r"^\s*-\s*\[\s*\]\s*\*\*([^\n*]+)\*\*([^\n]*)", content, re.MULTILINE)
+                    for title_part, rest_part in unchecked:
+                        item_str = redact_secrets(f"{title_part.strip()}{rest_part.strip()}")
+                        active_next_items.append(item_str)
 
-                m_queued = re.search(
-                    r"####\s*Queued Resume Prompt[^\n]*\n+```(?:markdown|text|bash)?\n(.*?)```",
-                    content,
-                    re.DOTALL | re.IGNORECASE,
-                )
-                if m_queued:
-                    queued_resume_prompt = redact_secrets(m_queued.group(1).strip())
+                    m_next = re.search(
+                        r"####\s*Next Resume Prompt[^\n]*\n+```(?:markdown|text|bash)?\n(.*?)```",
+                        content,
+                        re.DOTALL | re.IGNORECASE,
+                    )
+                    if m_next:
+                        next_resume_prompt = redact_secrets(m_next.group(1).strip())
+
+                    m_queued = re.search(
+                        r"####\s*Queued Resume Prompt[^\n]*\n+```(?:markdown|text|bash)?\n(.*?)```",
+                        content,
+                        re.DOTALL | re.IGNORECASE,
+                    )
+                    if m_queued:
+                        queued_resume_prompt = redact_secrets(m_queued.group(1).strip())
             except Exception as exc:
                 logger.debug("ACTIVE_PIPELINES parse fallback: %s", exc)
 
@@ -1072,14 +1280,15 @@ class SovereignDuetBriefingEngine:
             scored.sort(reverse=True)
             active_next_items = [it for _, _, it in scored]
 
-        if next_resume_prompt:
-            up_next_summary = _summarize_roadmap_prompt(next_resume_prompt)
-        elif active_next_items:
-            up_next_summary = _summarize_roadmap_prompt(active_next_items[0])
-        elif queued_resume_prompt:
-            up_next_summary = _summarize_roadmap_prompt(queued_resume_prompt)
-        else:
-            up_next_summary = "Continue active workspace milestone"
+        if not up_next_summary:
+            if next_resume_prompt:
+                up_next_summary = _summarize_roadmap_prompt(next_resume_prompt)
+            elif active_next_items:
+                up_next_summary = _summarize_roadmap_prompt(active_next_items[0])
+            elif queued_resume_prompt:
+                up_next_summary = _summarize_roadmap_prompt(queued_resume_prompt)
+            else:
+                up_next_summary = "Continue active workspace milestone"
 
         return {
             "organ_id": "organ_09_workspace",

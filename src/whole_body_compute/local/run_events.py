@@ -255,6 +255,7 @@ def record_local_run_end(
     valid_guardrail: bool = True,
     tokens_saved_est: int = 0,
     sla_ms: float = 2000.0,
+    model: str | None = None,
     detail_ref: dict[str, Any] | None = None,
     runs_log_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -292,6 +293,8 @@ def record_local_run_end(
         "sla_ms": sla_val,
         "detail_ref": dict(detail_ref) if isinstance(detail_ref, dict) else {},
     }
+    if model and str(model).strip():
+        payload["model"] = str(model).strip()
     _append_event(payload, runs_log_path=runs_log_path)
     return payload
 
@@ -466,6 +469,11 @@ def _merge_runs_and_shadow(
             row["tokens_saved_est"] = int(
                 ev.get("tokens_saved_est", row["tokens_saved_est"]) or 0
             )
+            end_model = ev.get("model")
+            if not end_model and isinstance(ev.get("detail_ref"), dict):
+                end_model = ev["detail_ref"].get("model")
+            if isinstance(end_model, str) and end_model.strip():
+                row["model"] = end_model.strip()
             if isinstance(ev.get("detail_ref"), dict):
                 detail["detail_ref"].update(ev["detail_ref"])
 
@@ -478,11 +486,66 @@ def _merge_runs_and_shadow(
             if not _is_pid_alive(pid) or age_s > STALE_RUNNING_AGE_SECONDS:
                 row["status"] = "stale_interrupted"
 
+    # Index existing shadow-emitted lrun_* entries so legacy unlinked shadow rows
+    # (written before record_shadow_eval minted run_id up-front) don't double-count.
+    shadow_lrun_index: dict[tuple[str, str, str, float | None, bool], list[tuple[float, str]]] = {}
+    for rid, row in by_id.items():
+        if not (str(row.get("role") or "").startswith("Shadow: ") or row.get("mode") == "shadow"):
+            continue
+        ts_val = _parse_iso_ts(row.get("started_at")) or _parse_iso_ts(row.get("ended_at"))
+        if ts_val is None:
+            continue
+        lat_raw = row.get("latency_ms")
+        lat_key = round(float(lat_raw), 2) if isinstance(lat_raw, (int, float)) and not isinstance(lat_raw, bool) else None
+        key = (
+            str(row.get("task_type") or "unknown"),
+            str(row.get("model") or "unknown"),
+            str(row.get("engine") or "unknown"),
+            lat_key,
+            bool(row.get("valid_guardrail", True)),
+        )
+        shadow_lrun_index.setdefault(key, []).append((ts_val, rid))
+    consumed_lrun_ids: set[str] = set()
+
+    def _merge_shadow_extra(target_id: str, shadow_rec: dict[str, Any]) -> None:
+        target_detail = details_by_id.get(target_id)
+        if not isinstance(target_detail, dict):
+            return
+        extra_map = target_detail.setdefault("extra", {})
+        if not isinstance(extra_map, dict):
+            return
+        for k, v in shadow_rec.items():
+            if k not in {"timestamp", "task_type", "engine", "model", "latency_ms", "valid_guardrail", "run_id"}:
+                extra_map.setdefault(k, v)
+
     # Merge shadow evals from specialist_router_shadow.jsonl without duplicating run_ids.
     for raw_line, shadow in _read_jsonl(resolved_shadow):
         explicit_id = str(shadow.get("run_id") or "").strip()
         if explicit_id and explicit_id in by_id:
+            _merge_shadow_extra(explicit_id, shadow)
             continue
+
+        valid_guardrail = bool(shadow.get("valid_guardrail", True))
+        ts = shadow.get("timestamp")
+        task_name = str(shadow.get("task_type") or "unknown")
+        model_name = str(shadow.get("model") or "unknown")
+        engine_name = str(shadow.get("engine") or "unknown")
+        lat_raw = shadow.get("latency_ms")
+        lat_key = round(float(lat_raw), 2) if isinstance(lat_raw, (int, float)) and not isinstance(lat_raw, bool) else None
+
+        if not explicit_id:
+            shadow_ts = _parse_iso_ts(ts)
+            if shadow_ts is not None:
+                match_key = (task_name, model_name, engine_name, lat_key, valid_guardrail)
+                matched_id: str | None = None
+                for cand_ts, cand_id in shadow_lrun_index.get(match_key, ()):
+                    if cand_id not in consumed_lrun_ids and abs(shadow_ts - cand_ts) <= 2.0:
+                        matched_id = cand_id
+                        break
+                if matched_id is not None:
+                    consumed_lrun_ids.add(matched_id)
+                    _merge_shadow_extra(matched_id, shadow)
+                    continue
 
         order_seq += 1
         if explicit_id:
@@ -494,21 +557,18 @@ def _merge_runs_and_shadow(
         if shadow_id in by_id:
             continue
 
-        valid_guardrail = bool(shadow.get("valid_guardrail", True))
-        ts = shadow.get("timestamp")
-        task_name = str(shadow.get("task_type") or "unknown")
         by_id[shadow_id] = {
             "run_id": shadow_id,
             "pid": None,
             "role": str(shadow.get("role") or task_name),
             "task_type": task_name,
-            "model": str(shadow.get("model") or "unknown"),
-            "engine": str(shadow.get("engine") or "unknown"),
+            "model": model_name,
+            "engine": engine_name,
             "mode": "shadow",
             "status": "pass" if valid_guardrail else "guardrail_blocked",
             "started_at": ts,
             "ended_at": ts,
-            "latency_ms": shadow.get("latency_ms"),
+            "latency_ms": lat_raw,
             "sla_ms": float(shadow.get("sla_ms", 2000.0) or 2000.0),
             "valid_guardrail": valid_guardrail,
             "tokens_saved_est": int(shadow.get("tokens_saved_est", 0) or 0),
@@ -615,6 +675,8 @@ def list_merged_local_runs(
         sanitized_runs.append(clean_row)
 
     running_count = sum(1 for r in all_rows if r.get("status") == "running")
+    live_count = sum(1 for r in all_rows if r.get("mode") == "live")
+    shadow_count = sum(1 for r in all_rows if r.get("mode") == "shadow")
     pass_count = sum(1 for r in all_rows if r.get("status") == "pass")
     blocked_count = sum(1 for r in all_rows if r.get("status") == "guardrail_blocked")
     error_count = sum(1 for r in all_rows if r.get("status") == "error")
@@ -628,6 +690,8 @@ def list_merged_local_runs(
             "filtered_runs": len(filtered),
             "returned_runs": len(sanitized_runs),
             "running_count": running_count,
+            "live_count": live_count,
+            "shadow_count": shadow_count,
             "pass_count": pass_count,
             "blocked_count": blocked_count,
             "error_count": error_count,

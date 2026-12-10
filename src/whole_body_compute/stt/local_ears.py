@@ -24,7 +24,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 from whole_body_compute.stt.vocab_fusion import ASTSymbolSnapper, ASTVocabHydrator, SnapReceipt, VocabBundle
 
@@ -32,9 +32,11 @@ logger = logging.getLogger("whole_body_compute.stt.local_ears")
 
 DEFAULT_MLX_MODEL = "mlx-community/whisper-large-v3-turbo"
 DEFAULT_FASTER_WHISPER_MODEL = "base.en"
+_ANE_HELPER_VERSION = "2"
 
 # Embedded zero-download macOS Swift helper:
-# Supports both `--file <wav>` (offline file) and `--mic` (one-shot mic until silence/EOF),
+# Supports `--file <wav>` (offline file), `--mic` (one-shot mic until silence/EOF),
+# `--emit-rms` (~12 Hz live mic energy), and `--utterances` (continuous multi-utterance mode),
 # running strictly on Apple Neural Engine (`requiresOnDeviceRecognition = true`) with
 # `contextualStrings` injected from `symbols.db`. Zero audio files written to disk.
 _SWIFT_ANE_DICTATE_SOURCE = r"""
@@ -49,12 +51,14 @@ func emitJSON(_ obj: [String: Any]) {
     }
 }
 
-func parseArgs() -> (mode: String, filePath: String?, contextStrings: [String], silenceSec: Double, maxSec: Double) {
+func parseArgs() -> (mode: String, filePath: String?, contextStrings: [String], silenceSec: Double, maxSec: Double, emitRms: Bool, utterances: Bool) {
     var mode = "mic"
     var filePath: String? = nil
     var contextStrings: [String] = []
     var silenceSec: Double = 1.4
     var maxSec: Double = 30.0
+    var emitRms = false
+    var utterances = false
     let args = CommandLine.arguments
     var i = 1
     while i < args.count {
@@ -74,12 +78,16 @@ func parseArgs() -> (mode: String, filePath: String?, contextStrings: [String], 
             if i + 1 < args.count, let v = Double(args[i + 1]) { silenceSec = v; i += 1 }
         case "--max-seconds":
             if i + 1 < args.count, let v = Double(args[i + 1]) { maxSec = v; i += 1 }
+        case "--emit-rms":
+            emitRms = true
+        case "--utterances":
+            utterances = true
         default:
             break
         }
         i += 1
     }
-    return (mode, filePath, contextStrings, silenceSec, maxSec)
+    return (mode, filePath, contextStrings, silenceSec, maxSec, emitRms, utterances)
 }
 
 let rawArgs = CommandLine.arguments
@@ -167,29 +175,140 @@ if cfg.mode == "file", let path = cfg.filePath {
 
 // Live RAM-only microphone capture until silence timeout or SIGINT/SIGTERM
 let engine = AVAudioEngine()
-let req = SFSpeechAudioBufferRecognitionRequest()
-req.requiresOnDeviceRecognition = true
-req.shouldReportPartialResults = true
-if !cfg.contextStrings.isEmpty {
-    req.contextualStrings = Array(cfg.contextStrings.prefix(100))
+let stateQueue = DispatchQueue(label: "com.wholebodycompute.ane.accum", qos: .userInteractive)
+let contextualList = Array(cfg.contextStrings.prefix(100))
+let utterancesMode = cfg.utterances
+
+var activeReq: SFSpeechAudioBufferRecognitionRequest?
+var activeTask: SFSpeechRecognitionTask?
+var committedSegments: [String] = []
+var currentSegment = ""
+var currentSegUpdatedAt: TimeInterval = 0
+var lastSpeechTs = Date().timeIntervalSince1970
+var lastRmsEmitTs: TimeInterval = 0
+var heardSpeech = false
+let startTs = lastSpeechTs
+var finishRequested = false
+var finished = false
+var lastEmittedPartial = ""
+
+func rebuildBestTextLocked() -> String {
+    var parts = committedSegments
+    if !currentSegment.isEmpty {
+        parts.append(currentSegment)
+    }
+    bestText = parts.joined(separator: " ")
+    return bestText
+}
+
+func emitAndExitLocked() {
+    if finished { return }
+    finished = true
+    let out = rebuildBestTextLocked()
+    emitJSON(["type": "final", "text": out, "backend": "ane_sfspeech"])
+    fflush(stdout)
+    exit(0)
+}
+
+var startRecognitionSegmentLocked: (() -> Void)!
+
+func flushUtteranceAndRestartLocked() {
+    let segText = rebuildBestTextLocked().trimmingCharacters(in: .whitespacesAndNewlines)
+    committedSegments.removeAll()
+    currentSegment = ""
+    bestText = ""
+    lastEmittedPartial = ""
+    if !segText.isEmpty {
+        emitJSON(["type": "utterance", "text": segText, "backend": "ane_sfspeech"])
+        fflush(stdout)
+    }
+    activeReq?.endAudio()
+    activeTask?.cancel()
+    if !finishRequested && !finished {
+        startRecognitionSegmentLocked()
+    }
+}
+
+startRecognitionSegmentLocked = {
+    let newReq = SFSpeechAudioBufferRecognitionRequest()
+    newReq.requiresOnDeviceRecognition = true
+    newReq.shouldReportPartialResults = true
+    if !contextualList.isEmpty {
+        newReq.contextualStrings = contextualList
+    }
+    activeReq = newReq
+    activeTask = recognizer.recognitionTask(with: newReq) { res, err in
+        stateQueue.async {
+            if finished { return }
+            let now = Date().timeIntervalSince1970
+            if let res = res {
+                let raw = res.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+                if raw.isEmpty {
+                    if !currentSegment.isEmpty && !finishRequested {
+                        committedSegments.append(currentSegment)
+                        currentSegment = ""
+                    }
+                } else {
+                    if !currentSegment.isEmpty && currentSegment.count >= 10 && raw.count < Int(Double(currentSegment.count) * 0.60)
+                       && !raw.lowercased().hasPrefix(String(currentSegment.lowercased().prefix(3))) {
+                        committedSegments.append(currentSegment)
+                    }
+                    currentSegment = raw
+                    currentSegUpdatedAt = now
+                    _ = rebuildBestTextLocked()
+                }
+                if res.isFinal {
+                    if utterancesMode && !finishRequested {
+                        flushUtteranceAndRestartLocked()
+                    } else {
+                        emitAndExitLocked()
+                    }
+                } else if !bestText.isEmpty && bestText != lastEmittedPartial {
+                    lastEmittedPartial = bestText
+                    emitJSON(["type": "partial", "text": bestText, "backend": "ane_sfspeech"])
+                    fflush(stdout)
+                }
+            } else if err != nil {
+                if utterancesMode && !finishRequested {
+                    flushUtteranceAndRestartLocked()
+                } else {
+                    emitAndExitLocked()
+                }
+            }
+        }
+    }
 }
 
 let inputNode = engine.inputNode
 let format = inputNode.outputFormat(forBus: 0)
-var lastSpeechTs = Date().timeIntervalSince1970
-var heardSpeech = false
-let startTs = lastSpeechTs
+
+stateQueue.sync {
+    startRecognitionSegmentLocked()
+}
 
 inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in
-    req.append(buf)
+    stateQueue.async {
+        activeReq?.append(buf)
+    }
     if let ch = buf.floatChannelData?[0] {
         let frames = Int(buf.frameLength)
         var sumSq: Float = 0
         for idx in 0..<frames { sumSq += ch[idx] * ch[idx] }
         let rms = sqrt(sumSq / max(1, Float(frames)))
-        if rms > 0.015 {
+        let now = Date().timeIntervalSince1970
+        let isSpeech = rms > 0.015
+        if isSpeech {
             heardSpeech = true
-            lastSpeechTs = Date().timeIntervalSince1970
+            lastSpeechTs = now
+        }
+        if cfg.emitRms && (now - lastRmsEmitTs) >= 0.08 {
+            lastRmsEmitTs = now
+            stateQueue.async {
+                if !finished {
+                    emitJSON(["type": "rms", "rms": Double(rms), "speech": isSpeech])
+                    fflush(stdout)
+                }
+            }
         }
     }
 }
@@ -199,23 +318,17 @@ signal(SIGTERM, SIG_IGN)
 let sigSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global(qos: .userInteractive))
 let termSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInteractive))
 
-var finished = false
-var lastEmittedPartial = ""
-func emitAndExit() {
-    if finished { return }
-    finished = true
-    emitJSON(["type": "final", "text": bestText, "backend": "ane_sfspeech"])
-    fflush(stdout)
-    exit(0)
-}
-
 func finishMic() {
-    engine.stop()
-    inputNode.removeTap(onBus: 0)
-    req.endAudio()
-    // Give ANE recognizer up to 1.8s to deliver isFinal, then flush bestText
-    DispatchQueue.global().asyncAfter(deadline: .now() + 1.8) {
-        emitAndExit()
+    stateQueue.async {
+        if finishRequested || finished { return }
+        finishRequested = true
+        engine.stop()
+        inputNode.removeTap(onBus: 0)
+        activeReq?.endAudio()
+        // Give ANE recognizer up to 1.8s to deliver isFinal, then flush bestText
+        stateQueue.asyncAfter(deadline: .now() + 1.8) {
+            emitAndExitLocked()
+        }
     }
 }
 
@@ -232,41 +345,27 @@ do {
     exit(4)
 }
 
-var committedSegments: [String] = []
-var currentSegment = ""
-let _ = recognizer.recognitionTask(with: req) { res, err in
-    if let res = res {
-        let raw = res.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if raw.isEmpty {
-            if !currentSegment.isEmpty && !finished {
-                committedSegments.append(currentSegment)
-                currentSegment = ""
-            }
-        } else {
-            if !currentSegment.isEmpty && currentSegment.count >= 10 && raw.count < Int(Double(currentSegment.count) * 0.60)
-               && !raw.lowercased().hasPrefix(String(currentSegment.lowercased().prefix(3))) {
-                committedSegments.append(currentSegment)
-            }
-            currentSegment = raw
-            bestText = (committedSegments + [currentSegment]).joined(separator: " ")
-        }
-        if res.isFinal {
-            emitAndExit()
-        } else if !bestText.isEmpty && bestText != lastEmittedPartial {
-            lastEmittedPartial = bestText
-            emitJSON(["type": "partial", "text": bestText, "backend": "ane_sfspeech"])
-            fflush(stdout)
-        }
-    } else if err != nil {
-        emitAndExit()
-    }
-}
-
 DispatchQueue.global().async {
-    while !finished {
+    while true {
         Thread.sleep(forTimeInterval: 0.1)
         let now = Date().timeIntervalSince1970
-        if (heardSpeech && (now - lastSpeechTs) >= cfg.silenceSec) || (now - startTs) >= cfg.maxSec {
+        var shouldFinish = false
+        stateQueue.sync {
+            if finished || finishRequested {
+                shouldFinish = true
+                return
+            }
+            if utterancesMode {
+                let hasPending = !currentSegment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !committedSegments.isEmpty
+                if hasPending && (now - lastSpeechTs) >= 1.15 && (now - currentSegUpdatedAt) >= 0.45 {
+                    flushUtteranceAndRestartLocked()
+                }
+            }
+            if (!utterancesMode && heardSpeech && (now - lastSpeechTs) >= cfg.silenceSec) || (now - startTs) >= cfg.maxSec {
+                shouldFinish = true
+            }
+        }
+        if shouldFinish {
             finishMic()
             break
         }
@@ -431,28 +530,14 @@ def _build_app_icon_icns(resources_dir: Path) -> bool:
             pass
 
 
-def _get_ane_helper_binary() -> Optional[Path]:
-    """
-    Resolve the notarized `Whole Body Compute.app` binary (preferred - zero duplicate `.app`
-    bundles or ad-hoc wrappers), falling back to a standalone cached Swift ANE helper in
-    `~/.whole_body_compute/bin/` only when `Whole Body Compute.app` is not installed.
-    """
-    if platform.system() != "Darwin":
-        return None
-
-    try:
-        from whole_body_compute.daemon import resolve_wbc_eyes_app_executable
-
-        unified_bin = resolve_wbc_eyes_app_executable(auto_build=False)
-        if unified_bin is not None:
-            return unified_bin
-    except Exception:
-        pass
-
+def _compile_cached_ane_helper() -> Optional[Path]:
+    """Compile and cache the embedded Swift ANE helper in `~/.whole_body_compute/bin/`."""
     base_dir = Path.home() / ".whole_body_compute"
     bin_dir = base_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(_SWIFT_ANE_DICTATE_SOURCE.encode("utf-8")).hexdigest()[:12]
+    digest = hashlib.sha256(
+        f"{_ANE_HELPER_VERSION}:{_SWIFT_ANE_DICTATE_SOURCE}".encode("utf-8")
+    ).hexdigest()[:12]
     bin_path = bin_dir / f"wbc-ane-dictate-{digest}"
     if bin_path.is_file() and os.access(str(bin_path), os.X_OK):
         return bin_path
@@ -472,6 +557,53 @@ def _get_ane_helper_binary() -> Optional[Path]:
     except Exception as exc:
         logger.debug("ANE helper build skipped: %s", exc)
     return None
+
+
+def _binary_supports_flag(bin_path: Path, flag: str) -> bool:
+    """Fast binary inspection to verify if an installed executable supports a CLI flag."""
+    try:
+        needle = flag.encode("utf-8")
+        with bin_path.open("rb") as f:
+            while True:
+                chunk = f.read(262144)
+                if not chunk:
+                    return False
+                if needle in chunk:
+                    return True
+    except Exception:
+        return False
+
+
+def _get_ane_helper_binary(*, require_utterances: bool = False, require_rms: bool = False) -> Optional[Path]:
+    """
+    Resolve the notarized `Whole Body Compute.app` binary (preferred - zero duplicate `.app`
+    bundles or ad-hoc wrappers), falling back to a standalone cached Swift ANE helper in
+    `~/.whole_body_compute/bin/` when `Whole Body Compute.app` is not installed (or when an
+    older `.app` build lacks `--utterances` / `--emit-rms` support).
+    """
+    if platform.system() != "Darwin":
+        return None
+
+    unified_bin: Optional[Path] = None
+    try:
+        from whole_body_compute.daemon import resolve_wbc_eyes_app_executable
+
+        unified_bin = resolve_wbc_eyes_app_executable(auto_build=False)
+        if unified_bin is not None:
+            supports_needed = True
+            if require_utterances and not _binary_supports_flag(unified_bin, "--utterances"):
+                supports_needed = False
+            if require_rms and not _binary_supports_flag(unified_bin, "--emit-rms"):
+                supports_needed = False
+            if supports_needed:
+                return unified_bin
+    except Exception:
+        pass
+
+    compiled = _compile_cached_ane_helper()
+    if compiled is not None:
+        return compiled
+    return unified_bin
 
 
 def ensure_ears_app_executable() -> Optional[Path]:
@@ -628,35 +760,57 @@ class LocalEarsEngine:
         active_file: Optional[str] = None,
         max_sec: float = 90.0,
         on_partial: Optional[Any] = None,
+        on_rms: Optional[Callable[[float, bool], None]] = None,
+        on_utterance: Optional[Callable[[str], None]] = None,
+        emit_rms: bool = False,
+        utterances: bool = False,
     ) -> Optional["PTTSession"]:
         """
         Start a non-blocking RAM-only ANE mic session that records until `finish()`
-        is called (e.g. on `Fn` key release or `Fn+Space` second press).
-        If `on_partial(text: str)` is provided, streams live partial transcripts as you speak.
+        is called (e.g. on `Fn` key release or `Fn+Space` second press, or continuous
+        utterance streaming during standalone Training Mode).
         """
-        helper = _get_ane_helper_binary()
+        want_rms = bool(emit_rms or on_rms is not None)
+        want_utterances = bool(utterances or on_utterance is not None)
+        helper = _get_ane_helper_binary(
+            require_utterances=want_utterances,
+            require_rms=want_rms,
+        )
         if helper is None:
             return None
         t0 = time.perf_counter()
         bundle = self.hydrator.hydrate(active_file_override=active_file)
         ctx_json = json.dumps(bundle.to_ane_contextual_strings(limit=100))
+        cmd = [
+            str(helper),
+            "--mic",
+            "--context-json",
+            ctx_json,
+            "--silence",
+            str(max_sec),  # Controlled explicitly by key release / SIGINT
+            "--max-seconds",
+            str(max_sec),
+        ]
+        if want_rms:
+            cmd.append("--emit-rms")
+        if want_utterances:
+            cmd.append("--utterances")
         proc = subprocess.Popen(
-            [
-                str(helper),
-                "--mic",
-                "--context-json",
-                ctx_json,
-                "--silence",
-                str(max_sec),  # Controlled explicitly by key release / SIGINT
-                "--max-seconds",
-                str(max_sec),
-            ],
+            cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             bufsize=1,
         )
-        return PTTSession(engine=self, proc=proc, bundle=bundle, start_ts=t0, on_partial=on_partial)
+        return PTTSession(
+            engine=self,
+            proc=proc,
+            bundle=bundle,
+            start_ts=t0,
+            on_partial=on_partial,
+            on_rms=on_rms,
+            on_utterance=on_utterance,
+        )
 
     def _decode_mlx(self, audio_input: Any, bundle: VocabBundle) -> Tuple[str, Optional[str]]:
         try:
@@ -795,7 +949,7 @@ class LocalEarsEngine:
 
 
 class PTTSession:
-    """Handle for an in-flight push-to-talk RAM-only ANE recording session with live partial streaming."""
+    """Handle for an in-flight push-to-talk or continuous RAM-only ANE recording session."""
 
     def __init__(
         self,
@@ -805,12 +959,16 @@ class PTTSession:
         bundle: VocabBundle,
         start_ts: float,
         on_partial: Optional[Any] = None,
+        on_rms: Optional[Callable[[float, bool], None]] = None,
+        on_utterance: Optional[Callable[[str], None]] = None,
     ):
         self.engine = engine
         self.proc = proc
         self.bundle = bundle
         self.start_ts = start_ts
         self.on_partial = on_partial
+        self.on_rms = on_rms
+        self.on_utterance = on_utterance
         self._finished = False
         self._final_text: str = ""
         self._error: Optional[str] = None
@@ -830,10 +988,27 @@ class PTTSession:
                     except Exception:
                         continue
                     msg_type = data.get("type", "final")
-                    txt = str(data.get("text", "")).strip()
                     if data.get("error"):
                         self._error = str(data.get("error"))
-                    if msg_type == "partial" and txt:
+                    if msg_type == "rms":
+                        if self.on_rms:
+                            try:
+                                self.on_rms(
+                                    float(data.get("rms", 0.0)),
+                                    bool(data.get("speech", False)),
+                                )
+                            except Exception:
+                                pass
+                        continue
+                    txt = str(data.get("text", "")).strip()
+                    if msg_type == "utterance":
+                        self._final_text = ""
+                        if txt and self.on_utterance:
+                            try:
+                                self.on_utterance(txt)
+                            except Exception:
+                                pass
+                    elif msg_type == "partial" and txt:
                         self._final_text = txt
                         if self.on_partial:
                             try:

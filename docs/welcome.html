@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Welcome to Whole Body Compute Pro - Activate Your License</title>
+  <title>Welcome to Whole Body Compute Pro - Download &amp; Activate</title>
   <meta name="robots" content="noindex, nofollow" />
   <link rel="icon" type="image/svg+xml" href="assets/logo-wbc-character-light.svg" />
   <style>
@@ -14,7 +14,9 @@
       --muted: #5C5A54;
       --border: #E5E0D5;
       --accent: #D9381E;
+      --accent-hover: #BD2F18;
       --green: #059669;
+      --green-bg: rgba(5, 150, 105, 0.12);
       --term-bg: #121316;
       --term-fg: #F3F4F6;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -23,21 +25,46 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      background: var(--bg);
+      min-height: 100vh;
+      background:
+        radial-gradient(900px 420px at 50% -120px, rgba(5, 150, 105, 0.08), transparent 65%),
+        var(--bg);
       color: var(--ink);
       font-family: var(--sans);
       line-height: 1.55;
-      padding: 48px 20px 80px;
+      padding: 36px 20px 80px;
+      -webkit-font-smoothing: antialiased;
     }
     .wrap {
-      max-width: 680px;
+      max-width: 640px;
       margin: 0 auto;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 28px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      text-decoration: none;
+      color: var(--ink);
+      font-weight: 700;
+      font-size: 15px;
+      letter-spacing: -0.02em;
+    }
+    .brand img {
+      width: 28px;
+      height: 28px;
+      display: block;
     }
     .badge {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      background: rgba(5, 150, 105, 0.12);
+      background: var(--green-bg);
       color: var(--green);
       font-family: var(--mono);
       font-size: 12px;
@@ -48,10 +75,10 @@
       text-transform: uppercase;
     }
     h1 {
-      font-size: clamp(1.9rem, 4vw, 2.5rem);
+      font-size: clamp(1.9rem, 4.5vw, 2.55rem);
       letter-spacing: -0.03em;
-      margin: 14px 0 8px;
-      line-height: 1.15;
+      margin: 14px 0 10px;
+      line-height: 1.12;
     }
     p.lead {
       color: var(--muted);
@@ -62,16 +89,20 @@
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 16px;
-      padding: 22px 24px;
+      padding: 24px;
       margin-bottom: 18px;
       box-shadow: 0 2px 10px rgba(0, 0, 0, 0.03);
+    }
+    .step-card.primary-card {
+      border-color: rgba(217, 56, 30, 0.28);
+      box-shadow: 0 6px 24px rgba(217, 56, 30, 0.07);
     }
     .step-head {
       display: flex;
       justify-content: space-between;
       align-items: center;
       gap: 12px;
-      margin-bottom: 10px;
+      margin-bottom: 8px;
     }
     .step-num {
       font-family: var(--mono);
@@ -81,11 +112,121 @@
       text-transform: uppercase;
       letter-spacing: 0.05em;
     }
+    .step-meta {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
     .step-title {
       font-weight: 700;
-      font-size: 17px;
+      font-size: 18px;
       margin: 0 0 8px;
+      letter-spacing: -0.015em;
     }
+    .step-desc {
+      font-size: 14.5px;
+      color: var(--muted);
+      margin: 0 0 16px;
+    }
+    .btn-download {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      background: var(--accent);
+      color: #FFFFFF;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 16px;
+      padding: 15px 20px;
+      border-radius: 12px;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+    .btn-download:hover { background: var(--accent-hover); }
+    .btn-download:active { transform: scale(0.985); }
+    .btn-activate-app {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      background: var(--ink);
+      color: #FFFFFF;
+      text-decoration: none;
+      font-weight: 700;
+      font-size: 15.5px;
+      padding: 14px 20px;
+      border-radius: 12px;
+      margin-bottom: 14px;
+      transition: background 0.15s ease, transform 0.1s ease;
+    }
+    .btn-activate-app.visible { display: inline-flex; }
+    .btn-activate-app:hover { background: #2A2A28; }
+    .btn-activate-app:active { transform: scale(0.985); }
+    .clip-note {
+      display: none;
+      margin-top: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--green);
+      text-align: center;
+    }
+    .clip-note.visible { display: block; }
+    .install-hints {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-top: 14px;
+    }
+    @media (max-width: 560px) {
+      .install-hints { grid-template-columns: 1fr; }
+    }
+    .hint-pill {
+      background: #F8F6F1;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 13px;
+      color: var(--ink);
+    }
+    .hint-pill strong {
+      display: block;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      text-transform: uppercase;
+      margin-bottom: 2px;
+    }
+    details.cli-alt {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px 22px;
+      margin-bottom: 18px;
+      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.02);
+    }
+    details.cli-alt summary {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    details.cli-alt summary:hover { color: var(--ink); }
+    details.cli-alt .alt-body {
+      margin-top: 16px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+    }
+    details.cli-alt .alt-label {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink);
+      margin: 16px 0 8px;
+    }
+    details.cli-alt .alt-label:first-child { margin-top: 0; }
+    details.cli-alt .term-box { margin-top: 8px; }
     .key-input-row {
       display: flex;
       gap: 10px;
@@ -97,18 +238,22 @@
       min-width: 240px;
       font-family: var(--mono);
       font-size: 13.5px;
-      padding: 10px 12px;
+      padding: 11px 13px;
       border: 1px solid var(--border);
       border-radius: 10px;
       background: #F8F6F1;
       color: var(--ink);
+    }
+    .key-input:focus {
+      outline: 2px solid rgba(217, 56, 30, 0.25);
+      border-color: var(--accent);
     }
     .term-box {
       background: var(--term-bg);
       color: var(--term-fg);
       font-family: var(--mono);
       font-size: 13px;
-      padding: 14px 16px;
+      padding: 13px 15px;
       border-radius: 12px;
       display: flex;
       justify-content: space-between;
@@ -127,13 +272,36 @@
       padding: 6px 12px;
       cursor: pointer;
       white-space: nowrap;
+      text-decoration: none;
     }
     .copy-btn:hover { background: #353942; }
+    .secondary-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .btn-outline {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #F8F6F1;
+      color: var(--ink);
+      font-size: 13.5px;
+      font-weight: 600;
+      text-decoration: none;
+    }
+    .btn-outline:hover { background: #EFECE4; }
     .footer-nav {
       margin-top: 28px;
       display: flex;
       justify-content: space-between;
       align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
       font-size: 13.5px;
       color: var(--muted);
     }
@@ -146,61 +314,112 @@
 </head>
 <body>
   <main class="wrap">
-    <span class="badge" id="tierBadge">✓ Polar Checkout Complete</span>
-    <h1 id="welcomeHeading">Activate Whole Body Compute in 10 Seconds</h1>
+    <header class="topbar">
+      <a class="brand" href="/">
+        <img src="assets/logo-wbc-character-light.svg" alt="Whole Body Compute" />
+        <span>Whole Body Compute</span>
+      </a>
+      <span class="badge" id="tierBadge">✓ Checkout Complete</span>
+    </header>
+
+    <h1 id="welcomeHeading">You're in. Two quick steps.</h1>
     <p class="lead">
-      Your Polar.sh license key is in your confirmation email and Polar receipt page. Run the commands below in your terminal to unlock unlimited Blood-Brain Barrier shielding, <code>$0</code> skill promotion, and Pro daemons.
+      Download the Mac app, open it, and sign in with your email. No terminal commands or license keys required.
     </p>
 
-    <section class="step-card">
-      <div class="step-head"><span class="step-num">Step 1 &bull; Install or Upgrade CLI</span></div>
-      <div class="step-title">Make sure <code>whole-body-compute</code> is installed</div>
-      <div class="term-box">
-        <code id="installCmd">uv tool install --upgrade whole-body-compute &amp;&amp; body begin</code>
-        <button class="copy-btn" type="button" onclick="copyText('installCmd', this, 'welcome_install')">Copy</button>
+    <!-- STEP 1: DIRECT APP DOWNLOAD -->
+    <section class="step-card primary-card">
+      <div class="step-head">
+        <span class="step-num">Step 1 &bull; Download</span>
+        <span class="step-meta">macOS Apple Silicon &bull; Notarized .dmg</span>
       </div>
-    </section>
-
-    <section class="step-card">
-      <div class="step-head"><span class="step-num">Step 2 &bull; Activate Polar License Key</span></div>
-      <div class="step-title">Paste your Polar license key below (or directly in terminal)</div>
-      <div class="key-input-row">
-        <input
-          id="polarKeyInput"
-          class="key-input"
-          type="text"
-          placeholder="Paste Polar key here (e.g. WBC-PRO-XXXX-XXXX)"
-          autocomplete="off"
-          spellcheck="false"
-          oninput="updateActivateCmd()"
-        />
-      </div>
-      <div class="term-box">
-        <code id="activateCmd">body license --activate &lt;YOUR_POLAR_KEY&gt;</code>
-        <button class="copy-btn" type="button" onclick="copyActivateCmd(this)">Copy Command</button>
-      </div>
-    </section>
-
-    <section class="step-card">
-      <div class="step-head"><span class="step-num">Step 3 &bull; Verify Active Tier &amp; Pro Plugin</span></div>
-      <div class="step-title">Confirm your Pro / Team wheel and unlimited quotas</div>
-      <div class="term-box">
-        <code id="verifyCmd">body license</code>
-        <button class="copy-btn" type="button" onclick="copyText('verifyCmd', this, 'welcome_verify')">Copy</button>
-      </div>
-    </section>
-
-    <section class="step-card">
-      <div class="step-head"><span class="step-num">Step 4 &bull; Get 10x Leverage (3-Min Read)</span></div>
-      <div class="step-title">Explore the Tools &amp; Pro Tips Playbook</div>
-      <p style="font-size:14px;color:var(--muted);margin:0 0 12px;">
-        Learn the 8 highest-leverage workflows: <code>$0</code> <code>body commit</code>, zero-click <code>body flush --auto</code> chat handoffs, background Chrome/macOS control (<code>body eyes</code> / <code>hands</code>), and repo-aware voice dictation (<code>body ears</code>).
+      <div class="step-title">Download &amp; open Whole Body Compute</div>
+      <p class="step-desc">
+        One click to get the Mac app. It connects to Claude Code, Cursor, Codex, Antigravity, and Gemini CLI automatically.
       </p>
-      <div class="term-box">
-        <code id="tipsCmd">body tips</code>
-        <a href="/docs" class="copy-btn" style="text-decoration:none;display:inline-block;">Open Web Guide &rarr;</a>
+
+      <a
+        id="dmgDownloadBtn"
+        class="btn-download"
+        href="https://github.com/wholebodycompute/whole-body-compute/releases/latest/download/Whole-Body-Compute.dmg"
+        onclick="trackWelcomeDmg()"
+      >
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+          <polyline points="7 10 12 15 17 10"></polyline>
+          <line x1="12" y1="15" x2="12" y2="3"></line>
+        </svg>
+        <span>Download for macOS (.dmg)</span>
+      </a>
+      <div id="dmgClipNote" class="clip-note">✓ Pro license key copied to clipboard - the app will detect it automatically on launch.</div>
+
+      <div class="install-hints">
+        <div class="hint-pill"><strong>1. Open</strong>Double-click <code>Whole-Body-Compute.dmg</code></div>
+        <div class="hint-pill"><strong>2. Drag</strong>Drop the app into <strong>Applications</strong></div>
+        <div class="hint-pill"><strong>3. Launch</strong>Open it from Applications or Spotlight</div>
       </div>
     </section>
+
+    <!-- STEP 2: SIGN IN WITH EMAIL -->
+    <section class="step-card">
+      <div class="step-head">
+        <span class="step-num">Step 2 &bull; Sign In</span>
+        <span class="step-meta" id="keyStatusMeta">Takes 30 seconds</span>
+      </div>
+      <div class="step-title">Enter your email in the app</div>
+      <p class="step-desc" id="keyStepDesc">
+        When the setup window opens, enter the email you used at checkout and click <strong>Send Code</strong>. Enter the 6-digit code from your inbox - Pro unlocks and connects your AI tools in one click.
+      </p>
+      <a
+        id="deepLinkActivateBtn"
+        class="btn-activate-app"
+        href="#"
+        onclick="trackDeepLinkActivate()"
+      >
+        <span>Activate in Whole Body Compute App &rarr;</span>
+      </a>
+      <div class="secondary-actions">
+        <a href="/docs" class="btn-outline">Setup Guide &rarr;</a>
+        <a href="mailto:hello@wholebodycompute.com" class="btn-outline">Need help? Email us</a>
+      </div>
+    </section>
+
+    <!-- OPTIONAL POWER-USER / CLI / LINUX / MANUAL LICENSE KEY DRAWER -->
+    <details class="cli-alt">
+      <summary>Using Linux / Windows, Homebrew, or prefer a license key / CLI?</summary>
+      <div class="alt-body">
+        <div class="alt-label">Install via terminal or Homebrew</div>
+        <div class="term-box">
+          <code id="curlCmd">curl -fsSL https://wholebodycompute.com/begin | sh</code>
+          <button class="copy-btn" type="button" onclick="copyText('curlCmd', this, 'welcome_curl')">Copy</button>
+        </div>
+        <div class="term-box">
+          <code id="brewCmd">brew install --cask wholebodycompute/tap/whole-body-compute</code>
+          <button class="copy-btn" type="button" onclick="copyText('brewCmd', this, 'welcome_brew')">Copy</button>
+        </div>
+
+        <div class="alt-label">Activate with a Polar license key (CLI or manual paste)</div>
+        <p class="step-desc" style="margin-bottom: 10px;">
+          Paste the license key from your Polar confirmation email below to copy the 1-line terminal command, then run <code>body begin</code> to connect your AI tools:
+        </p>
+        <div class="key-input-row">
+          <input
+            id="polarKeyInput"
+            class="key-input"
+            type="text"
+            placeholder="Paste your Polar license key here"
+            autocomplete="off"
+            spellcheck="false"
+            oninput="updateActivateCmd()"
+          />
+          <button id="copyKeyOnlyBtn" class="copy-btn" type="button" onclick="copyKeyOnly(this)" style="padding:10px 14px;">Copy Key</button>
+        </div>
+        <div class="term-box">
+          <code id="activateCmd">body license --activate &lt;YOUR_POLAR_KEY&gt;</code>
+          <button class="copy-btn" type="button" onclick="copyActivateCmd(this)">Copy Command</button>
+        </div>
+      </div>
+    </details>
 
     <div class="footer-nav">
       <a href="/">&larr; Back to wholebodycompute.com</a>
@@ -213,10 +432,90 @@
     const tier = (params.get("tier") || "pro").toLowerCase();
     const checkoutId = params.get("checkout_id") || params.get("order_id") || undefined;
     const cohortId = params.get("cohort_id") || undefined;
+    const customerSessionToken = (params.get("customer_session_token") || "").trim();
+    const directKey = (params.get("license_key") || params.get("key") || "").trim();
 
     if (tier === "team" || tier === "enterprise") {
       const badge = document.getElementById("tierBadge");
-      if (badge) badge.textContent = "✓ Whole Body Compute " + tier.toUpperCase() + " Ready";
+      if (badge) badge.textContent = "✓ " + tier.toUpperCase() + " Ready";
+    }
+
+    function applyResolvedLicenseKey(keyVal, sourceLabel) {
+      const input = document.getElementById("polarKeyInput");
+      const meta = document.getElementById("keyStatusMeta");
+      const desc = document.getElementById("keyStepDesc");
+      if (input && keyVal) {
+        input.value = keyVal;
+        updateActivateCmd();
+      }
+      if (meta) {
+        meta.textContent = "✓ " + sourceLabel;
+        meta.style.color = "var(--green)";
+        meta.style.fontWeight = "700";
+      }
+      if (desc) {
+        desc.textContent = "Your Pro license is ready. Once the app is open, click below for 1-click activation - or simply enter your email inside the app:";
+      }
+      const deepBtn = document.getElementById("deepLinkActivateBtn");
+      if (deepBtn && keyVal) {
+        deepBtn.href = "wbc://activate?key=" + encodeURIComponent(keyVal);
+        deepBtn.classList.add("visible");
+      }
+    }
+
+    async function fetchPolarLicenseKey(sessionToken, attempt) {
+      const meta = document.getElementById("keyStatusMeta");
+      if (meta && attempt === 1) {
+        meta.textContent = "Loading your license key from Polar…";
+      }
+      try {
+        const res = await fetch("https://api.polar.sh/v1/customer-portal/license-keys/", {
+          method: "GET",
+          headers: {
+            "Authorization": "Bearer " + sessionToken,
+            "Accept": "application/json"
+          }
+        });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        const items = Array.isArray(data && data.items) ? data.items : [];
+        const granted = items.find(function (it) { return it && it.status === "granted" && it.key; }) || items.find(function (it) { return it && it.key; });
+        if (granted && granted.key) {
+          applyResolvedLicenseKey(String(granted.key).trim(), "Loaded automatically from Polar");
+          emitWelcomeEvent("wbc_welcome_key_autofilled", { attempt: attempt });
+          return;
+        }
+        if (attempt < 4) {
+          setTimeout(function () { fetchPolarLicenseKey(sessionToken, attempt + 1); }, 1500);
+          return;
+        }
+      } catch (_) {
+        if (attempt < 2) {
+          setTimeout(function () { fetchPolarLicenseKey(sessionToken, attempt + 1); }, 1200);
+          return;
+        }
+      }
+      if (meta) meta.textContent = "Takes 30 seconds";
+    }
+
+    function copyKeyOnly(btn) {
+      const raw = (document.getElementById("polarKeyInput").value || "").trim();
+      if (!raw) {
+        const input = document.getElementById("polarKeyInput");
+        if (input) input.focus();
+        return;
+      }
+      emitWelcomeEvent("wbc_web_install_copied", { command_tab: "welcome_key_only", key_entered: true });
+      navigator.clipboard.writeText(raw).then(function () {
+        btn.textContent = "Copied ✓";
+        setTimeout(function () { btn.textContent = "Copy Key"; }, 2000);
+      });
+    }
+
+    if (directKey) {
+      applyResolvedLicenseKey(directKey, "License key ready");
+    } else if (customerSessionToken) {
+      fetchPolarLicenseKey(customerSessionToken, 1);
     }
 
     function emitWelcomeEvent(eventName, extraProps) {
@@ -255,6 +554,26 @@
       } catch (_) {}
     }
 
+    function trackWelcomeDmg() {
+      emitWelcomeEvent("wbc_dmg_download_clicked", {
+        surface: "polar_welcome_page",
+        artifact: "Whole-Body-Compute.dmg"
+      });
+      const raw = (document.getElementById("polarKeyInput").value || "").trim();
+      if (raw && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(raw).then(function () {
+          const note = document.getElementById("dmgClipNote");
+          if (note) note.classList.add("visible");
+        }).catch(function () {});
+      }
+    }
+
+    function trackDeepLinkActivate() {
+      emitWelcomeEvent("wbc_welcome_deeplink_clicked", {
+        surface: "polar_welcome_page"
+      });
+    }
+
     // Emit wbc_checkout_completed once per session when landing from Polar checkout
     try {
       const dedupKey = "wbc_welcome_seen_" + (checkoutId || tier);
@@ -267,8 +586,19 @@
     function updateActivateCmd() {
       const raw = (document.getElementById("polarKeyInput").value || "").trim();
       const target = document.getElementById("activateCmd");
-      if (!target) return;
-      target.textContent = "body license --activate " + (raw || "<YOUR_POLAR_KEY>");
+      if (target) {
+        target.textContent = "body license --activate " + (raw || "<YOUR_POLAR_KEY>");
+      }
+      const deepBtn = document.getElementById("deepLinkActivateBtn");
+      if (deepBtn) {
+        if (raw) {
+          deepBtn.href = "wbc://activate?key=" + encodeURIComponent(raw);
+          deepBtn.classList.add("visible");
+        } else {
+          deepBtn.href = "#";
+          deepBtn.classList.remove("visible");
+        }
+      }
     }
 
     function copyActivateCmd(btn) {

@@ -117,11 +117,23 @@ except objc.nosuchclass_error:
                 self._levels = [0.25, 0.45, 0.35, 0.55, 0.25]
                 self._multipliers = [0.75, 1.25, 1.05, 1.35, 0.80]
                 self._is_speech = False
+                self._idle_ready = False
             return self
+
+        def setIdleReady_(self, ready: bool) -> None:
+            self._idle_ready = bool(ready)
+            if self._idle_ready:
+                self._is_speech = False
+                self._levels = [0.18, 0.22, 0.20, 0.22, 0.18]
+            self.setNeedsDisplay_(True)
 
         def tickPulse(self) -> None:
             self._phase = (self._phase + 0.35) % (2.0 * math.pi)
-            if not self._is_speech:
+            if self._idle_ready:
+                for i in range(len(self._levels)):
+                    idle_wave = 0.16 + 0.04 * math.sin(self._phase * 0.5 + i * 0.8)
+                    self._levels[i] = 0.8 * self._levels[i] + 0.2 * idle_wave
+            elif not self._is_speech:
                 for i in range(len(self._levels)):
                     idle_wave = 0.20 + 0.10 * math.sin(self._phase + i * 0.9)
                     self._levels[i] = 0.7 * self._levels[i] + 0.3 * idle_wave
@@ -146,30 +158,46 @@ except objc.nosuchclass_error:
             if w <= 10 or h <= 10:
                 return
 
-            # 1. Outer soft crimson halo + inner recording dot on the left (x=10, y=h/2)
+            # 1. Outer soft halo + inner status dot/ring on the left (x=10, y=h/2)
             cy = h / 2.0
             cx = 10.0
-            pulse = 0.5 + 0.5 * math.sin(self._phase)
-            halo_r = 5.5 + 2.5 * pulse
-            halo_alpha = 0.18 + 0.22 * pulse
-            halo_rect = NSRect(
-                NSPoint(cx - halo_r, cy - halo_r), NSSize(halo_r * 2.0, halo_r * 2.0)
-            )
-            halo_path = NSBezierPath.bezierPathWithOvalInRect_(halo_rect)
-            NSColor.colorWithCalibratedRed_green_blue_alpha_(
-                0.96, 0.22, 0.28, halo_alpha
-            ).setFill()
-            halo_path.fill()
+            if getattr(self, "_idle_ready", False):
+                ring_r = 4.4
+                ring_rect = NSRect(
+                    NSPoint(cx - ring_r, cy - ring_r), NSSize(ring_r * 2.0, ring_r * 2.0)
+                )
+                ring_path = NSBezierPath.bezierPathWithOvalInRect_(ring_rect)
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    0.20, 0.88, 0.56, 0.18
+                ).setFill()
+                ring_path.fill()
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    0.22, 0.90, 0.58, 0.92
+                ).setStroke()
+                ring_path.setLineWidth_(1.5)
+                ring_path.stroke()
+            else:
+                pulse = 0.5 + 0.5 * math.sin(self._phase)
+                halo_r = 5.5 + 2.5 * pulse
+                halo_alpha = 0.18 + 0.22 * pulse
+                halo_rect = NSRect(
+                    NSPoint(cx - halo_r, cy - halo_r), NSSize(halo_r * 2.0, halo_r * 2.0)
+                )
+                halo_path = NSBezierPath.bezierPathWithOvalInRect_(halo_rect)
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    0.96, 0.22, 0.28, halo_alpha
+                ).setFill()
+                halo_path.fill()
 
-            dot_r = 4.2
-            dot_rect = NSRect(
-                NSPoint(cx - dot_r, cy - dot_r), NSSize(dot_r * 2.0, dot_r * 2.0)
-            )
-            dot_path = NSBezierPath.bezierPathWithOvalInRect_(dot_rect)
-            NSColor.colorWithCalibratedRed_green_blue_alpha_(
-                0.98, 0.24, 0.30, 1.0
-            ).setFill()
-            dot_path.fill()
+                dot_r = 4.2
+                dot_rect = NSRect(
+                    NSPoint(cx - dot_r, cy - dot_r), NSSize(dot_r * 2.0, dot_r * 2.0)
+                )
+                dot_path = NSBezierPath.bezierPathWithOvalInRect_(dot_rect)
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    0.98, 0.24, 0.30, 1.0
+                ).setFill()
+                dot_path.fill()
 
             # 2. Mini 5-bar waveform on the right side of this view
             num_bars = len(self._levels)
@@ -178,7 +206,11 @@ except objc.nosuchclass_error:
             total_bars_w = num_bars * bar_w + (num_bars - 1) * bar_gap
             start_x = w - total_bars_w - 2.0
 
-            if self._is_speech:
+            if getattr(self, "_idle_ready", False):
+                bar_col = NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    0.52, 0.62, 0.72, 0.55
+                )
+            elif self._is_speech:
                 bar_col = NSColor.colorWithCalibratedRed_green_blue_alpha_(
                     0.20, 0.92, 0.58, 0.98
                 )
@@ -255,6 +287,31 @@ except objc.nosuchclass_error:
             self._title = title
             self.setNeedsDisplay_(True)
 
+        def setStyle_(self, style: str) -> None:
+            self._style = style
+            self.setNeedsDisplay_(True)
+
+        def isAccessibilityElement(self) -> bool:
+            return not bool(self.isHidden())
+
+        def accessibilityRole(self) -> str:
+            return "AXButton"
+
+        def accessibilityTitle(self) -> str:
+            return str(self._title or "")
+
+        def accessibilityLabel(self) -> str:
+            return str(self._title or "")
+
+        def accessibilityPerformPress(self) -> bool:
+            if self._callback:
+                try:
+                    self._callback()
+                except Exception:
+                    pass
+                return True
+            return False
+
         def drawRect_(self, dirtyRect: NSRect) -> None:
             bounds = self.bounds()
             w = float(bounds.size.width)
@@ -274,6 +331,19 @@ except objc.nosuchclass_error:
                 else:
                     NSColor.colorWithCalibratedRed_green_blue_alpha_(
                         0.13, 0.72, 0.41, 0.96
+                    ).setFill()
+                path.fill()
+                txt_col = NSColor.whiteColor()
+                font = NSFont.boldSystemFontOfSize_(11.5)
+            elif self._style == "record":
+                # Vibrant Crimson / Coral start-recording button
+                if self._hovered:
+                    NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                        0.96, 0.28, 0.34, 1.0
+                    ).setFill()
+                else:
+                    NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                        0.88, 0.22, 0.28, 0.96
                     ).setFill()
                 path.fill()
                 txt_col = NSColor.whiteColor()
@@ -584,6 +654,7 @@ class PalTrainingPanel:
         self._root_view: Optional[NSView] = None
         self._effect_view: Optional[NSVisualEffectView] = None
         self._pulse_view: Optional[Any] = None
+        self._rec_badge: Optional[NSTextField] = None
         self._timer_lbl: Optional[NSTextField] = None
         self._title_field: Optional[NSTextField] = None
         self._title_delegate: Optional[Any] = None
@@ -604,6 +675,11 @@ class PalTrainingPanel:
         self._steps: List[Dict[str, Any]] = []
         self._pending_voice_note: Optional[str] = None
         self._tick_timer: Optional[threading.Timer] = None
+
+        self._on_lobby_start: Optional[Callable[[str], None]] = None
+        self._on_lobby_close: Optional[Callable[[], None]] = None
+        self.on_save_complete: Optional[Callable[[Any], None]] = None
+        self.on_cancel_complete: Optional[Callable[[], None]] = None
 
         if not is_headless():
             if threading.current_thread() is threading.main_thread():
@@ -706,7 +782,7 @@ class PalTrainingPanel:
             self._root_view.addSubview_(self._pulse_view)
 
             rec_badge = NSTextField.alloc().initWithFrame_(
-                NSRect(NSPoint(36.0, top_bar_y + 2.0), NSSize(155.0, 16.0))
+                NSRect(NSPoint(36.0, top_bar_y + 2.0), NSSize(165.0, 16.0))
             )
             rec_badge.setStringValue_("PAL TEACH • CAPTURING")
             rec_badge.setFont_(NSFont.boldSystemFontOfSize_(10.0))
@@ -719,6 +795,7 @@ class PalTrainingPanel:
             rec_badge.setDrawsBackground_(False)
             rec_badge.setEditable_(False)
             rec_badge.setSelectable_(False)
+            self._rec_badge = rec_badge
             self._root_view.addSubview_(rec_badge)
 
             self._timer_lbl = NSTextField.alloc().initWithFrame_(
@@ -904,10 +981,15 @@ class PalTrainingPanel:
 
         total = len(self._steps)
         if self._subtitle_lbl:
-            if total == 0:
+            if self._mode == "lobby":
+                self._subtitle_lbl.setStringValue_(
+                    "Click title above to name your workflow before recording"
+                )
+            elif total == 0:
                 if self._pending_voice_note:
+                    note_preview = self._pending_voice_note[:42]
                     self._subtitle_lbl.setStringValue_(
-                        f"🎙️ Note queued: “{self._pending_voice_note[:42]}”"
+                        f"🎙️ Note queued: '{note_preview}'"
                     )
                 elif self._mode == "editing":
                     self._subtitle_lbl.setStringValue_(
@@ -928,6 +1010,69 @@ class PalTrainingPanel:
                     self._subtitle_lbl.setStringValue_(
                         f"{total} {plural} captured • Click title to rename or × to remove a step"
                     )
+
+        if self._mode == "lobby":
+            empty_box = NSView.alloc().initWithFrame_(
+                NSRect(NSPoint(0.0, 12.0), NSSize(fw, fh - 24.0))
+            )
+            empty_box.setWantsLayer_(True)
+            empty_box.layer().setCornerRadius_(10.0)
+            empty_box.layer().setBackgroundColor_(
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    0.16, 0.85, 0.54, 0.045
+                ).CGColor()
+            )
+            empty_box.layer().setBorderWidth_(1.0)
+            empty_box.layer().setBorderColor_(
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    0.22, 0.88, 0.56, 0.16
+                ).CGColor()
+            )
+
+            p1 = NSTextField.alloc().initWithFrame_(
+                NSRect(NSPoint(16.0, (fh - 24.0) / 2.0 + 14.0), NSSize(fw - 32.0, 20.0))
+            )
+            p1.setStringValue_("🎯 Ready to learn by demonstration")
+            p1.setAlignment_(NSTextAlignmentCenter)
+            p1.setFont_(NSFont.boldSystemFontOfSize_(12.5))
+            p1.setTextColor_(
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    0.88, 0.94, 0.92, 0.96
+                )
+            )
+            p1.setBezeled_(False)
+            p1.setDrawsBackground_(False)
+            p1.setEditable_(False)
+            p1.setSelectable_(False)
+            empty_box.addSubview_(p1)
+
+            p2 = NSTextField.alloc().initWithFrame_(
+                NSRect(NSPoint(18.0, (fh - 24.0) / 2.0 - 34.0), NSSize(fw - 36.0, 44.0))
+            )
+            p2.setStringValue_(
+                "Click Start Recording, then perform the steps on screen and explain aloud what you're doing. Your clicks and voice notes will log here live."
+            )
+            p2.setAlignment_(NSTextAlignmentCenter)
+            p2.setFont_(NSFont.systemFontOfSize_(11.0))
+            p2.setTextColor_(
+                NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                    0.62, 0.68, 0.76, 0.92
+                )
+            )
+            p2.setBezeled_(False)
+            p2.setDrawsBackground_(False)
+            p2.setEditable_(False)
+            p2.setSelectable_(False)
+            if hasattr(p2, "setUsesSingleLineMode_"):
+                p2.setUsesSingleLineMode_(False)
+            if hasattr(p2, "cell") and hasattr(p2.cell(), "setWraps_"):
+                p2.cell().setWraps_(True)
+            if hasattr(p2, "cell") and hasattr(p2.cell(), "setLineBreakMode_"):
+                p2.cell().setLineBreakMode_(NSLineBreakByWordWrapping)
+            empty_box.addSubview_(p2)
+
+            self._feed_container.addSubview_(empty_box)
+            return
 
         if total == 0:
             # Render clean Sovereign empty notepad state
@@ -1129,6 +1274,33 @@ class PalTrainingPanel:
             pass
 
     def _on_save_clicked(self) -> None:
+        if self._mode == "lobby":
+            wf_name = "New Workflow"
+            try:
+                if self._title_field:
+                    raw = str(self._title_field.stringValue() or "").strip()
+                    if raw:
+                        wf_name = raw
+                elif self._workflow_name and self._workflow_name.strip():
+                    wf_name = self._workflow_name.strip()
+            except Exception:
+                wf_name = (self._workflow_name or "New Workflow").strip() or "New Workflow"
+
+            start_cb = self._on_lobby_start
+            if start_cb is not None:
+                try:
+                    start_cb(wf_name)
+                except Exception:
+                    pass
+            else:
+                try:
+                    from whole_body_compute.integrations.pal_harness import PalHarness
+
+                    PalHarness.start_training(wf_name)
+                except Exception:
+                    self.show_training(wf_name)
+            return
+
         try:
             if self._title_field:
                 edited_name = str(self._title_field.stringValue() or "").strip()
@@ -1137,19 +1309,36 @@ class PalTrainingPanel:
         except Exception:
             pass
 
+        result: Any = None
         try:
             from whole_body_compute.integrations.pal_harness import PalHarness
 
             if PalHarness.is_editing_active():
-                PalHarness.stop_edit_mode()
+                result = PalHarness.stop_edit_mode()
             elif PalHarness.is_training_active():
-                PalHarness.stop_training()
+                result = PalHarness.stop_training()
             else:
                 self.hide()
         except Exception:
             self.hide()
 
+        if self.on_save_complete is not None:
+            try:
+                self.on_save_complete(result)
+            except Exception:
+                pass
+
     def _on_cancel_clicked(self) -> None:
+        if self._mode == "lobby":
+            close_cb = self._on_lobby_close
+            self.hide()
+            if close_cb is not None:
+                try:
+                    close_cb()
+                except Exception:
+                    pass
+            return
+
         try:
             from whole_body_compute.integrations.pal_harness import PalHarness
 
@@ -1162,9 +1351,78 @@ class PalTrainingPanel:
         except Exception:
             self.hide()
 
+        if self.on_cancel_complete is not None:
+            try:
+                self.on_cancel_complete()
+            except Exception:
+                pass
+
     # ------------------------------------------------------------------
     # Public Lifecycle API
     # ------------------------------------------------------------------
+
+    def show_lobby(
+        self,
+        default_name: str = "New Workflow",
+        on_start: Optional[Callable[[str], None]] = None,
+        on_close: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """Open the Sovereign floating notepad card in an idle 'Ready to Train' lobby state."""
+        self._mode = "lobby"
+        self._workflow_name = (default_name or "New Workflow").strip() or "New Workflow"
+        self._start_time = 0.0
+        self._steps = []
+        self._pending_voice_note = None
+        self._on_lobby_start = on_start
+        self._on_lobby_close = on_close
+        self._is_visible = True
+        self._stop_tick_loop()
+
+        if is_headless():
+            return
+
+        def _present():
+            if not self._panel:
+                self._init_window()
+            if not self._panel:
+                return
+            try:
+                self._panel.setFrame_display_(self._get_top_right_frame(), True)
+            except Exception:
+                pass
+            if self._pulse_view and hasattr(self._pulse_view, "setIdleReady_"):
+                self._pulse_view.setIdleReady_(True)
+            if self._rec_badge:
+                self._rec_badge.setStringValue_("○ READY")
+                self._rec_badge.setTextColor_(
+                    NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                        0.26, 0.88, 0.58, 0.95
+                    )
+                )
+            if self._title_field:
+                self._title_field.setStringValue_(self._workflow_name)
+            if self._timer_lbl:
+                self._timer_lbl.setStringValue_("00:00")
+            if self._save_btn:
+                self._save_btn.setStyle_("record")
+                self._save_btn.setTitle_("● Start Recording")
+            if self._cancel_btn:
+                self._cancel_btn.setStyle_("secondary")
+                self._cancel_btn.setTitle_("Close")
+            if self._new_change_btn:
+                self._new_change_btn.setHidden_(True)
+            if self._hint_lbl:
+                self._hint_lbl.setStringValue_("100% local on Mac")
+                self._hint_lbl.setHidden_(False)
+            self._rebuild_feed_ui()
+            self._panel.orderFrontRegardless()
+            self._panel.setAlphaValue_(1.0)
+            self._sync_ignore_rect()
+
+        if threading.current_thread() is threading.main_thread():
+            _present()
+        else:
+            AppHelper.callAfter(_present)
 
     def show_training(self, workflow_name: str) -> None:
         """Open the Sovereign training notepad card in the top-right corner."""
@@ -1188,19 +1446,29 @@ class PalTrainingPanel:
                 self._panel.setFrame_display_(self._get_top_right_frame(), True)
             except Exception:
                 pass
+            if self._pulse_view and hasattr(self._pulse_view, "setIdleReady_"):
+                self._pulse_view.setIdleReady_(False)
+            if self._rec_badge:
+                self._rec_badge.setStringValue_("● REC • PAL TEACH")
+                self._rec_badge.setTextColor_(
+                    NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                        0.98, 0.36, 0.40, 0.95
+                    )
+                )
             if self._title_field:
                 self._title_field.setStringValue_(self._workflow_name)
             if self._timer_lbl:
                 self._timer_lbl.setStringValue_("00:00")
             if self._save_btn:
-                self._save_btn._title = "✓ Save Workflow"
-                self._save_btn.setNeedsDisplay_(True)
+                self._save_btn.setStyle_("primary")
+                self._save_btn.setTitle_("✓ Save Workflow")
             if self._cancel_btn:
-                self._cancel_btn._title = "Cancel"
-                self._cancel_btn.setNeedsDisplay_(True)
+                self._cancel_btn.setStyle_("secondary")
+                self._cancel_btn.setTitle_("Cancel")
             if self._new_change_btn:
                 self._new_change_btn.setHidden_(True)
             if self._hint_lbl:
+                self._hint_lbl.setStringValue_("or say 'stop training'")
                 self._hint_lbl.setHidden_(False)
             self._rebuild_feed_ui()
             self._panel.orderFrontRegardless()
@@ -1234,18 +1502,27 @@ class PalTrainingPanel:
                 self._panel.setFrame_display_(self._get_top_right_frame(), True)
             except Exception:
                 pass
+            if self._pulse_view and hasattr(self._pulse_view, "setIdleReady_"):
+                self._pulse_view.setIdleReady_(False)
+            if self._rec_badge:
+                self._rec_badge.setStringValue_("● REC • LIVE EDIT")
+                self._rec_badge.setTextColor_(
+                    NSColor.colorWithCalibratedRed_green_blue_alpha_(
+                        0.28, 0.78, 0.98, 0.95
+                    )
+                )
             if self._title_field:
                 self._title_field.setStringValue_(self._workflow_name)
             if self._timer_lbl:
                 self._timer_lbl.setStringValue_("00:00")
             if self._save_btn:
-                self._save_btn._title = "✓ Done"
-                self._save_btn.setNeedsDisplay_(True)
+                self._save_btn.setStyle_("primary")
+                self._save_btn.setTitle_("✓ Done")
             if self._cancel_btn:
-                self._cancel_btn._title = "↩ Undo"
-                self._cancel_btn.setNeedsDisplay_(True)
+                self._cancel_btn.setStyle_("secondary")
+                self._cancel_btn.setTitle_("↩ Undo")
             if self._new_change_btn:
-                self._new_change_btn._title = "+ New Change (↵)"
+                self._new_change_btn.setTitle_("+ New Change (↵)")
                 self._new_change_btn.setHidden_(False)
                 self._new_change_btn.setNeedsDisplay_(True)
             if self._hint_lbl:
@@ -1400,6 +1677,26 @@ class PalTrainingPanel:
             except Exception:
                 pass
             self._tick_timer = None
+
+    def bring_to_front(self) -> None:
+        """Bring the floating training panel to the front if visible."""
+        if not self._is_visible or is_headless():
+            return
+
+        def _front():
+            if self._panel:
+                self._panel.orderFrontRegardless()
+                self._panel.setAlphaValue_(1.0)
+                self._sync_ignore_rect()
+
+        if threading.current_thread() is threading.main_thread():
+            _front()
+        else:
+            AppHelper.callAfter(_front)
+
+
+# Backward-compatibility alias for legacy tests
+GranolaTrainingPanel = PalTrainingPanel
 
 
 def _run_standalone_preview() -> None:

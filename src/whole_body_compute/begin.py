@@ -13,8 +13,10 @@ import ast
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
@@ -55,7 +57,10 @@ This workspace uses **Whole Body Compute (WBC)** (**Bicameral Compute** & **The 
 
 ## 2. Full-Context Code Reading & `<5ms` Log/Monster-File Triage
 - **Normal Source Files (`<= 800 lines` in Antigravity / `<= 2,000 lines` in Claude Code)**: Read normal code files directly in a single turn so you have full visibility into imports, cross-function state, and edge cases before editing. Do not artificially page through small or medium files.
-- **Monster Files (`> 800` / `> 2,000` lines)**: Unbounded reads on oversized files are automatically sliced inline with a `<3ms` AST Symbol Map (`class`/`def` line ranges) so symbols at the bottom of large files are never silently truncated. Jump straight to the exact symbol with bounded line ranges (`StartLine`/`EndLine` or `offset`/`limit`).
+- **Monster Files (`> 800` / `> 2,000` lines) & Multi-File Sweeps**: Pre-digest on local Metal (`$0.00`) **before** multi-chunk `read_file` pagination or repeated `rg` sweeps. Unbounded reads are automatically sliced inline with a `<3ms` AST Symbol Map (`class`/`def` line ranges):
+  - Multi-symbol AST slices (`<3ms`, 0 GB RAM): `local_scout` MCP (`slices: ["path.py:Symbol", "path.py:100-180"]`) or `body scout --slice "path.py:Symbol"`
+  - Semantic file / directory / log / `.jsonl` digest (`:9379` Metal): `local_scout` MCP (`target: "<path>", query: "<objective>", budget: "compact"`) or `body scout "<path>" -q "<objective>"`
+  - Then use bounded `read_file` (`StartLine`/`EndLine` `<=160` lines) only for the exact edit window.
 - **Raw Log & Crash Files (`*.log`, `*.err`, `transcript.jsonl`)**: **The Blood-Brain Barrier** automatically extracts `Traceback`/`ERROR` blocks inline in `<5ms` and attaches the referenced source slice. For targeted log queries, run:
   ```bash
   body scout <log_path> -q "<question/objective>"
@@ -94,8 +99,17 @@ def _is_wbc_source_repo(workspace: Optional[Path]) -> bool:
 
 def _load_bbb_rule_body(workspace: Optional[Path] = None) -> str:
     """Return the BBB Context Shield rule content for harnesses that rely on markdown hints."""
-    _ = workspace
-    return FALLBACK_AGENT_EFFICIENCY_RULE.strip()
+    base_rule = FALLBACK_AGENT_EFFICIENCY_RULE.strip()
+    if workspace is not None and _is_wbc_source_repo(workspace):
+        try:
+            from whole_body_compute.local.hot_map import render_hot_map_block
+
+            hot_map = render_hot_map_block(repo_root=workspace, max_chars=1800)
+            if hot_map and hot_map.strip():
+                return f"{base_rule}\n\n{hot_map.strip()}"
+        except Exception:  # noqa: BLE001, S110
+            pass
+    return base_rule
 
 
 def _upsert_marked_rule_file(
@@ -211,7 +225,7 @@ def resolve_hook_command() -> str:
         try:
             if not os.access(BUNDLED_HOOK_SCRIPT, os.X_OK):
                 BUNDLED_HOOK_SCRIPT.chmod(0o755)
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
         if os.access(BUNDLED_HOOK_SCRIPT, os.X_OK):
             return _quote_hook_path(str(BUNDLED_HOOK_SCRIPT))
@@ -238,6 +252,17 @@ def build_immune_gate_config(hook_cmd: Optional[str] = None) -> Dict[str, Any]:
                 "type": "command",
                 "command": f"{resolved} --phase pre-invocation",
                 "timeout": 5,
+            }
+        ],
+        "UserPromptSubmit": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": f"{resolved} --phase pre-invocation",
+                        "timeout": 5,
+                    }
+                ],
             }
         ],
         "PreToolUse": [
@@ -341,30 +366,14 @@ def wire_workspace_hooks(
                 claude_settings_path, dry_run=dry_run
             )
         else:
-            claude_settings: Dict[str, Any] = {}
-            existed_before = claude_settings_path.exists()
-            if existed_before:
-                try:
-                    claude_settings = json.loads(claude_settings_path.read_text(encoding="utf-8"))
-                except Exception:
-                    claude_settings = {}
-            hooks_section = claude_settings.setdefault("hooks", {})
-            claude_updated = False
-            if "PreToolUse" not in hooks_section or force_rules:
-                hooks_section["PreToolUse"] = gate_cfg["PreToolUse"]
-                claude_updated = True
-            if "PostToolUse" not in hooks_section or force_rules:
-                hooks_section["PostToolUse"] = gate_cfg["PostToolUse"]
-                claude_updated = True
-            if claude_updated:
-                claude_hooks_status = "updated"
-                if not dry_run:
-                    claude_dir.mkdir(parents=True, exist_ok=True)
-                    claude_settings_path.write_text(
-                        json.dumps(claude_settings, indent=2) + "\n", encoding="utf-8"
-                    )
-            else:
-                claude_hooks_status = "verified"
+            local_merge = _merge_claude_settings_hooks(
+                settings_path=claude_settings_path,
+                hook_cmd=None,
+                dry_run=dry_run,
+                force_rules=force_rules,
+            )
+            local_status = str(local_merge.get("status") or "verified")
+            claude_hooks_status = "updated" if local_status in ("created", "updated") else local_status
 
     # Optional Cursor (.cursor/) wiring: .cursor/hooks.json (removes stale agent_efficiency.mdc bloat)
     cursor_dir = workspace / ".cursor"
@@ -673,7 +682,7 @@ def install_opencode_config(
                 aider_status = "updated"
             else:
                 aider_status = "verified"
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
 
     return {
@@ -693,45 +702,15 @@ def install_claude_hooks(
     force_rules: bool = False,
 ) -> Dict[str, Any]:
     """Safely install or update Claude Code settings at .claude/settings.local.json."""
-    claude_dir = workspace / ".claude"
-    claude_settings_path = claude_dir / "settings.local.json"
-    resolved = hook_cmd.strip() if (hook_cmd and hook_cmd.strip()) else resolve_hook_command()
-    gate_cfg = build_immune_gate_config(resolved)
-
-    claude_settings: Dict[str, Any] = {}
-    existed_before = claude_settings_path.exists()
-    if existed_before:
-        try:
-            loaded = json.loads(claude_settings_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                claude_settings = loaded
-        except Exception:
-            claude_settings = {}
-
-    hooks_section = claude_settings.setdefault("hooks", {})
-    claude_updated = False
-    if "PreToolUse" not in hooks_section or force_rules:
-        hooks_section["PreToolUse"] = gate_cfg["PreToolUse"]
-        claude_updated = True
-    if "PostToolUse" not in hooks_section or force_rules:
-        hooks_section["PostToolUse"] = gate_cfg["PostToolUse"]
-        claude_updated = True
-
-    if not existed_before:
-        status = "created"
-    elif claude_updated:
-        status = "updated"
-    else:
-        status = "verified"
-
-    if not dry_run:
-        claude_dir.mkdir(parents=True, exist_ok=True)
-        claude_settings_path.write_text(
-            json.dumps(claude_settings, indent=2) + "\n", encoding="utf-8"
-        )
-
+    claude_settings_path = workspace / ".claude" / "settings.local.json"
+    merge_res = _merge_claude_settings_hooks(
+        settings_path=claude_settings_path,
+        hook_cmd=hook_cmd,
+        dry_run=dry_run,
+        force_rules=force_rules,
+    )
     return {
-        "status": status,
+        "status": merge_res["status"],
         "path": str(claude_settings_path),
         "settings_path": str(claude_settings_path),
         "dry_run": dry_run,
@@ -739,17 +718,23 @@ def install_claude_hooks(
 
 
 def _hook_entries_contain_wbc(entries: Any) -> bool:
-    """Return True if a Claude Code hook list already references body-immune-hook."""
+    """Return True if a Claude Code hook list already references any Whole Body Compute immune hook."""
     if not isinstance(entries, list):
         return False
+    markers = (
+        "body-immune-hook",
+        "body_immune_hook",
+        "immune-hook",
+        "whole_body_compute.organs.immune",
+        "whole-body-compute.organs.immune",
+    )
     for item in entries:
         if isinstance(item, dict):
             for h in item.get("hooks", []) or []:
-                if isinstance(h, dict) and (
-                    "body-immune-hook" in str(h.get("command", ""))
-                    or "immune-hook" in str(h.get("command", ""))
-                ):
-                    return True
+                if isinstance(h, dict):
+                    cmd = str(h.get("command", ""))
+                    if any(m in cmd for m in markers):
+                        return True
     return False
 
 
@@ -785,7 +770,7 @@ def _prune_duplicate_local_claude_hooks(
         return "delegated_to_global"
 
     changed = False
-    for event_key in ("PreToolUse", "PostToolUse"):
+    for event_key in ("PreToolUse", "PostToolUse", "UserPromptSubmit"):
         existing_list = hooks_section.get(event_key)
         if isinstance(existing_list, list) and _hook_entries_contain_wbc(existing_list):
             filtered = [item for item in existing_list if not _hook_entries_contain_wbc([item])]
@@ -818,6 +803,7 @@ def _merge_claude_settings_hooks(
     hook_cmd: str | None = None,
     dry_run: bool = False,
     force_rules: bool = False,
+    autocompact_pct: int | None = None,
 ) -> dict[str, Any]:
     """
     Safely merge Organ 05 PreToolUse + PostToolUse hooks into a Claude `settings.json`.
@@ -869,7 +855,7 @@ def _merge_claude_settings_hooks(
         settings["hooks"] = hooks_section
 
     updated = False
-    for event_key in ("PreToolUse", "PostToolUse"):
+    for event_key in ("PreToolUse", "PostToolUse", "UserPromptSubmit"):
         existing_list = hooks_section.get(event_key)
         if not isinstance(existing_list, list):
             hooks_section[event_key] = gate_cfg[event_key]
@@ -881,6 +867,39 @@ def _merge_claude_settings_hooks(
             ]
             hooks_section[event_key] = filtered + list(gate_cfg[event_key])
             updated = True
+
+    existing_env = settings.get("env")
+    env_dict = existing_env if isinstance(existing_env, dict) else {}
+    existing_override = env_dict.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")
+    has_existing_override = isinstance(existing_override, str) and bool(existing_override.strip())
+
+    if autocompact_pct is not None and autocompact_pct <= 0:
+        autocompact_status = "preserved" if has_existing_override else "opted_out"
+        effective_autocompact = existing_override if has_existing_override else None
+    elif autocompact_pct is not None and autocompact_pct > 0:
+        target_val = str(int(autocompact_pct))
+        if not isinstance(existing_env, dict):
+            env_dict = {}
+            settings["env"] = env_dict
+        if env_dict.get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE") != target_val:
+            env_dict["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = target_val
+            updated = True
+            autocompact_status = "set"
+        else:
+            autocompact_status = "verified"
+        effective_autocompact = target_val
+    else:
+        if has_existing_override:
+            autocompact_status = "preserved"
+            effective_autocompact = existing_override
+        else:
+            if not isinstance(existing_env, dict):
+                env_dict = {}
+                settings["env"] = env_dict
+            env_dict["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] = "40"
+            updated = True
+            autocompact_status = "set"
+            effective_autocompact = "40"
 
     if not existed_before:
         status = "created"
@@ -898,6 +917,8 @@ def _merge_claude_settings_hooks(
         "path": str(settings_path),
         "settings_path": str(settings_path),
         "hook_command": resolved,
+        "autocompact_pct": effective_autocompact,
+        "autocompact_status": autocompact_status,
         "dry_run": dry_run,
     }
 
@@ -908,6 +929,7 @@ def install_global_claude_hooks(
     force_rules: bool = False,
     home_dir: Optional[Path] = None,
     create_if_missing: bool = False,
+    autocompact_pct: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Safely merge Blood-Brain Barrier hooks into global `~/.claude/settings.json`
@@ -940,6 +962,7 @@ def install_global_claude_hooks(
         hook_cmd=hook_cmd,
         dry_run=dry_run,
         force_rules=force_rules,
+        autocompact_pct=autocompact_pct,
     )
     if merge_res.get("status") == "skipped":
         return {
@@ -967,6 +990,206 @@ def install_global_claude_hooks(
         "path": str(settings_path),
         "claude_md_status": global_claude_md_status,
         "claude_md_path": str(global_claude_md_path),
+        "autocompact_pct": merge_res.get("autocompact_pct"),
+        "autocompact_status": merge_res.get("autocompact_status"),
+        "dry_run": dry_run,
+    }
+
+
+def install_claude_code_local_agents_mcp(
+    home_dir: Optional[Path] = None,
+    *,
+    dry_run: bool = False,
+    create_if_missing: bool = False,
+) -> Dict[str, Any]:
+    """
+    Idempotently register `wbc-local-agents-mcp` (`local_scout`) under `mcpServers`
+    in `~/.claude.json` using an atomic tempfile write and `.bak` backup.
+    Never clobbers existing `mcpServers` entries, other top-level keys, or corrupt JSON.
+    """
+    if home_dir is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        return {
+            "status": "skipped",
+            "reason": "pytest_isolation",
+            "path": str(Path.home() / ".claude.json"),
+            "dry_run": dry_run,
+        }
+
+    home = (home_dir or Path.home()).expanduser().resolve()
+    claude_json_path = home / ".claude.json"
+    claude_dir = home / ".claude"
+    has_claude_cli = shutil.which("claude") is not None if home_dir is None else False
+    if (
+        not claude_json_path.is_file()
+        and not claude_dir.is_dir()
+        and not has_claude_cli
+        and not create_if_missing
+    ):
+        return {
+            "status": "skipped",
+            "reason": "no_global_claude_dir",
+            "path": str(claude_json_path),
+            "dry_run": dry_run,
+        }
+
+    if claude_json_path.is_symlink() or claude_json_path.parent.is_symlink():
+        return {
+            "status": "skipped",
+            "reason": "symlink_refused",
+            "path": str(claude_json_path),
+            "dry_run": dry_run,
+        }
+
+    cfg: Dict[str, Any] = {}
+    existed_before = claude_json_path.exists()
+    if existed_before:
+        try:
+            raw = claude_json_path.read_text(encoding="utf-8")
+            if raw.strip():
+                loaded = json.loads(raw)
+                if not isinstance(loaded, dict):
+                    return {
+                        "status": "skipped",
+                        "reason": "invalid_json_preserved",
+                        "path": str(claude_json_path),
+                        "dry_run": dry_run,
+                    }
+                cfg = loaded
+        except (OSError, json.JSONDecodeError, ValueError):
+            return {
+                "status": "skipped",
+                "reason": "invalid_json_preserved",
+                "path": str(claude_json_path),
+                "dry_run": dry_run,
+            }
+
+    mcp_bin = _find_persistent_binary(("wbc-local-agents-mcp", "wbc-local-agents-mcp.exe"))
+    if mcp_bin:
+        target_entry: Dict[str, Any] = {
+            "command": mcp_bin,
+            "args": [],
+        }
+    else:
+        resolved_python = sys.executable or shutil.which("python3") or "python3"
+        target_entry = {
+            "command": resolved_python,
+            "args": ["-m", "whole_body_compute.mcp.local_agents_server"],
+        }
+
+    servers = cfg.get("mcpServers")
+    if not isinstance(servers, dict):
+        servers = {}
+        cfg["mcpServers"] = servers
+
+    if servers.get("wbc-local-agents-mcp") == target_entry:
+        status = "verified"
+        changed = False
+    else:
+        status = "created" if not existed_before else "updated"
+        servers["wbc-local-agents-mcp"] = dict(target_entry)
+        changed = True
+
+    backup_path = claude_json_path.with_name(f"{claude_json_path.name}.bak")
+    if not dry_run and (changed or not existed_before):
+        claude_json_path.parent.mkdir(parents=True, exist_ok=True)
+        if existed_before and claude_json_path.is_file():
+            tmp_bak = backup_path.with_name(f".{backup_path.name}.{os.getpid()}.tmp")
+            tmp_bak.write_bytes(claude_json_path.read_bytes())
+            os.replace(tmp_bak, backup_path)
+        tmp_cfg = claude_json_path.with_name(f".{claude_json_path.name}.{os.getpid()}.tmp")
+        tmp_cfg.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_cfg, claude_json_path)
+
+    return {
+        "status": status,
+        "path": str(claude_json_path),
+        "backup_path": str(backup_path) if (existed_before and changed and not dry_run) else "",
+        "server_key": "wbc-local-agents-mcp",
+        "command": target_entry["command"],
+        "args": target_entry["args"],
+        "dry_run": dry_run,
+    }
+
+
+def install_global_antigravity_hooks(
+    hook_cmd: Optional[str] = None,
+    dry_run: bool = False,
+    force_rules: bool = False,
+    home_dir: Optional[Path] = None,
+    create_if_missing: bool = False,
+) -> Dict[str, Any]:
+    """
+    Safely merge Blood-Brain Barrier hooks into global `~/.gemini/config/hooks.json`
+    when Antigravity is installed (`~/.gemini` exists or `agy` CLI is on PATH)
+    or when invoked from `$HOME` (`create_if_missing=True`), so hooks fire across
+    every repository without requiring per-repo `body begin`.
+    Preserves all existing user hooks; never overwrites corrupt JSON.
+    """
+    if home_dir is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        return {
+            "status": "skipped",
+            "reason": "pytest_isolation",
+            "path": str(Path.home() / ".gemini" / "config" / "hooks.json"),
+            "dry_run": dry_run,
+        }
+    home = (home_dir or Path.home()).expanduser().resolve()
+    gemini_dir = home / ".gemini"
+    gemini_config_dir = gemini_dir / "config"
+    has_agy_cli = shutil.which("agy") is not None if home_dir is None else False
+    has_agy_dir = (
+        (gemini_dir / "antigravity").is_dir()
+        or gemini_config_dir.is_dir()
+        or gemini_dir.is_dir()
+    )
+    hooks_path = gemini_config_dir / "hooks.json"
+    if not has_agy_dir and not has_agy_cli and not create_if_missing:
+        return {
+            "status": "skipped",
+            "reason": "no_global_antigravity_dir",
+            "path": str(hooks_path),
+            "dry_run": dry_run,
+        }
+
+    resolved_cmd = hook_cmd or resolve_hook_command()
+    gate_cfg = build_immune_gate_config(resolved_cmd)
+
+    existing_hooks: Dict[str, Any] = {}
+    status = "created"
+    if hooks_path.is_file():
+        try:
+            raw = hooks_path.read_text(encoding="utf-8")
+            parsed = json.loads(raw) if raw.strip() else {}
+            if not isinstance(parsed, dict):
+                return {
+                    "status": "skipped",
+                    "reason": "invalid_json_preserved",
+                    "path": str(hooks_path),
+                    "dry_run": dry_run,
+                }
+            existing_hooks = parsed
+        except Exception:
+            return {
+                "status": "skipped",
+                "reason": "invalid_json_preserved",
+                "path": str(hooks_path),
+                "dry_run": dry_run,
+            }
+        if not force_rules and existing_hooks.get("whole-body-immune-gate") == gate_cfg:
+            status = "verified"
+        else:
+            status = "updated"
+
+    merged_hooks = dict(existing_hooks)
+    merged_hooks["whole-body-immune-gate"] = gate_cfg
+
+    if not dry_run and status in ("created", "updated"):
+        gemini_config_dir.mkdir(parents=True, exist_ok=True)
+        hooks_path.write_text(json.dumps(merged_hooks, indent=2) + "\n", encoding="utf-8")
+
+    return {
+        "status": status,
+        "path": str(hooks_path),
+        "preserved_keys": [k for k in existing_hooks.keys() if k != "whole-body-immune-gate"],
         "dry_run": dry_run,
     }
 
@@ -1813,6 +2036,11 @@ def install_claude_desktop_bouncer(
         "args": cmd_args,
         "env": {"PATH": ":".join(path_parts)},
     }
+    servers["wbc_receipt"] = {
+        "command": sys.executable or "python3",
+        "args": ["-m", "whole_body_compute.mcp.wbc_receipt_server"],
+        "env": {"PATH": ":".join(path_parts)},
+    }
 
     if not dry_run:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1834,6 +2062,606 @@ def install_claude_desktop_bouncer(
     }
 
 
+_HERMES_WBC_HOOK_MARKERS = (
+    "body-immune-hook",
+    "immune-hook",
+    "whole_body_compute.organs.immune",
+)
+
+
+def _is_wbc_hermes_hook_cmd(cmd: Any, resolved_hook_cmd: str) -> bool:
+    """Return True if a Hermes hook command string already references WBC's immune hook."""
+    if not isinstance(cmd, str):
+        return False
+    stripped = cmd.strip()
+    if not stripped:
+        return False
+    if stripped == resolved_hook_cmd.strip():
+        return True
+    return any(marker in stripped for marker in _HERMES_WBC_HOOK_MARKERS)
+
+
+def _resolve_hook_script_mtime_iso(hook_cmd: str) -> str | None:
+    """Return UTC ISO-8601 Z mtime of the hook script referenced by `hook_cmd`, or None."""
+    import shlex
+    from datetime import datetime, timezone
+
+    try:
+        tokens = shlex.split(hook_cmd)
+    except ValueError:
+        tokens = [hook_cmd.strip().strip("'\"")]
+    if not tokens:
+        return None
+    candidate = Path(tokens[0]).expanduser()
+    try:
+        if candidate.is_file():
+            mtime = candidate.stat().st_mtime
+            return datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except OSError:
+        pass
+    return None
+
+
+def _create_timestamped_backup(config_path: Path) -> Path:
+    """Copy `config_path` to `<config_path>.bak-YYYYMMDD-HHMM` (adding `-SS` if needed) without overwriting."""
+    from datetime import datetime
+
+    if config_path.is_symlink():
+        raise OSError(f"Refusing to back up symlinked config path: {config_path}")
+
+    now_dt = datetime.now()
+    ts_min = now_dt.strftime("%Y%m%d-%H%M")
+    backup_path = config_path.with_name(f"{config_path.name}.bak-{ts_min}")
+    if backup_path.exists() or backup_path.is_symlink():
+        ts_sec = now_dt.strftime("%Y%m%d-%H%M-%S")
+        backup_path = config_path.with_name(f"{config_path.name}.bak-{ts_sec}")
+        counter = 1
+        while backup_path.exists() or backup_path.is_symlink():
+            backup_path = config_path.with_name(f"{config_path.name}.bak-{ts_sec}-{counter}")
+            counter += 1
+
+    raw_bytes = config_path.read_bytes()
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(config_path.parent),
+        prefix=f".{backup_path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw_bytes)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, backup_path)
+        os.chmod(backup_path, 0o600)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return backup_path
+
+
+def _write_json_atomic_0600(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically write a JSON file with 0o600 permissions."""
+    if path.is_symlink():
+        raise OSError(f"Refusing to overwrite symlinked file: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    raw = json.dumps(payload, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+        os.chmod(path, 0o600)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def setup_hermes_integration(
+    hermes_home: Path | None = None,
+    profile: str | None = None,
+    hook_cmd: str | None = None,
+    dry_run: bool = False,
+    run_observer: bool = True,
+    install_observer_agent: bool = True,
+    launch_agents_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """
+    Wire Whole Body Compute into a Hermes Agent installation (`~/.hermes/`):
+    1. Timestamped backup of target `config.yaml` before any modification.
+    2. Safe YAML merge of `hooks.pre_tool_call` and `mcp_servers.wbc-local-agents`
+       without touching `model:`, `fallback_providers:`, `gateway:`, or other MCP servers.
+    3. Idempotent `0o600` allowlist approval in `<hermes_home>/shell-hooks-allowlist.json`.
+    4. Install bundled `wbc-shield` plugin into `<hermes_home>/plugins/wbc-shield/`.
+    5. Optional fail-open initial observer sweep via `collect_hermes_snapshot`.
+    """
+    import re
+    from datetime import datetime, timezone
+
+    import yaml
+
+    if hermes_home is not None:
+        resolved_home = Path(hermes_home).expanduser()
+    elif os.environ.get("HERMES_HOME"):
+        resolved_home = Path(os.environ["HERMES_HOME"]).expanduser()
+    else:
+        resolved_home = Path.home() / ".hermes"
+
+    if not resolved_home.is_dir():
+        return {
+            "detected": False,
+            "status": "not_found",
+            "hermes_home": str(resolved_home),
+        }
+
+    clean_profile = profile.strip() if isinstance(profile, str) and profile.strip() else None
+    if clean_profile is not None:
+        if (
+            clean_profile in (".", "..")
+            or "/" in clean_profile
+            or "\\" in clean_profile
+            or not re.fullmatch(r"[A-Za-z0-9._-]+", clean_profile)
+        ):
+            return {
+                "detected": True,
+                "status": "error",
+                "error": f"Invalid Hermes profile name: {clean_profile!r}",
+                "hermes_home": str(resolved_home),
+            }
+        profiles_root = (resolved_home / "profiles").resolve()
+        candidate_cfg = (profiles_root / clean_profile / "config.yaml").resolve()
+        if not candidate_cfg.is_relative_to(profiles_root):
+            return {
+                "detected": True,
+                "status": "error",
+                "error": f"Hermes profile path escapes profiles directory: {clean_profile!r}",
+                "hermes_home": str(resolved_home),
+            }
+        config_path = resolved_home / "profiles" / clean_profile / "config.yaml"
+    else:
+        config_path = resolved_home / "config.yaml"
+    resolved_hook_cmd = str(hook_cmd) if hook_cmd else resolve_hook_command()
+    resolved_python = sys.executable or shutil.which("python3") or "python3"
+
+    # 1. Load existing YAML safely
+    if config_path.is_symlink():
+        return {
+            "detected": True,
+            "status": "error",
+            "error": f"Refusing to operate on symlinked config path: {config_path}",
+            "hermes_home": str(resolved_home),
+            "config_path": str(config_path),
+        }
+    config_existed = config_path.is_file()
+    if config_existed:
+        try:
+            loaded = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+            return {
+                "detected": True,
+                "status": "error",
+                "error": f"Failed to parse {config_path}: {exc}",
+                "hermes_home": str(resolved_home),
+                "config_path": str(config_path),
+            }
+        if loaded is None:
+            data: dict[str, Any] = {}
+        elif isinstance(loaded, dict):
+            data = loaded
+        else:
+            return {
+                "detected": True,
+                "status": "error",
+                "error": f"Expected YAML mapping in {config_path}, got {type(loaded).__name__}",
+                "hermes_home": str(resolved_home),
+                "config_path": str(config_path),
+            }
+    else:
+        data = {}
+
+    config_changed = False
+
+    # 2a. Wire hooks.pre_tool_call (deduplicated)
+    target_hook_entry = {
+        "command": resolved_hook_cmd,
+        "timeout": 10,
+        "fail_closed": False,
+    }
+    hooks_cfg = data.get("hooks")
+    if hooks_cfg is None or not isinstance(hooks_cfg, dict):
+        hooks_cfg = {}
+        data["hooks"] = hooks_cfg
+
+    raw_pre = hooks_cfg.get("pre_tool_call")
+    if raw_pre is None:
+        pre_list: list[Any] = []
+        hooks_cfg["pre_tool_call"] = pre_list
+    elif isinstance(raw_pre, list):
+        pre_list = raw_pre
+    elif isinstance(raw_pre, dict):
+        pre_list = [raw_pre]
+        hooks_cfg["pre_tool_call"] = pre_list
+    else:
+        pre_list = []
+        hooks_cfg["pre_tool_call"] = pre_list
+
+    existing_idx: int | None = None
+    for idx, item in enumerate(pre_list):
+        if isinstance(item, dict) and _is_wbc_hermes_hook_cmd(item.get("command"), resolved_hook_cmd):
+            existing_idx = idx
+            break
+
+    if existing_idx is not None:
+        existing_entry = pre_list[existing_idx]
+        if (
+            existing_entry.get("command") == target_hook_entry["command"]
+            and existing_entry.get("timeout") == target_hook_entry["timeout"]
+            and existing_entry.get("fail_closed") is target_hook_entry["fail_closed"]
+        ):
+            hook_status = "verified"
+        else:
+            existing_entry["command"] = target_hook_entry["command"]
+            existing_entry["timeout"] = target_hook_entry["timeout"]
+            existing_entry["fail_closed"] = target_hook_entry["fail_closed"]
+            hook_status = "updated"
+            config_changed = True
+    else:
+        pre_list.append(target_hook_entry)
+        hook_status = "added"
+        config_changed = True
+
+    # 2b. Wire mcp_servers.wbc-local-agents (preserving all other mcp_servers)
+    target_mcp_entry = {
+        "command": resolved_python,
+        "args": ["-m", "whole_body_compute.mcp.local_agents_server"],
+    }
+    mcp_cfg = data.get("mcp_servers")
+    if mcp_cfg is None or not isinstance(mcp_cfg, dict):
+        mcp_cfg = {}
+        data["mcp_servers"] = mcp_cfg
+
+    existing_mcp = mcp_cfg.get("wbc-local-agents")
+    if existing_mcp == target_mcp_entry:
+        mcp_status = "verified"
+    else:
+        mcp_status = "updated" if "wbc-local-agents" in mcp_cfg else "added"
+        mcp_cfg["wbc-local-agents"] = target_mcp_entry
+        config_changed = True
+
+    # 2c. Enable wbc-shield in plugins.enabled (respecting explicit plugins.disabled)
+    plugins_cfg = data.get("plugins")
+    if plugins_cfg is None or not isinstance(plugins_cfg, dict):
+        plugins_cfg = {}
+        data["plugins"] = plugins_cfg
+    disabled_plugins = plugins_cfg.get("disabled")
+    disabled_set = {str(x) for x in disabled_plugins} if isinstance(disabled_plugins, list) else set()
+    if "wbc-shield" not in disabled_set:
+        enabled_plugins = plugins_cfg.get("enabled")
+        if not isinstance(enabled_plugins, list):
+            enabled_plugins = []
+            plugins_cfg["enabled"] = enabled_plugins
+        if "wbc-shield" not in enabled_plugins:
+            enabled_plugins.append("wbc-shield")
+            config_changed = True
+
+    # 3. Backup & atomic YAML write
+    backup_path: Path | None = None
+    if config_changed and not dry_run:
+        if config_path.is_symlink():
+            return {
+                "detected": True,
+                "status": "error",
+                "error": f"Refusing to operate on symlinked config path: {config_path}",
+                "hermes_home": str(resolved_home),
+                "config_path": str(config_path),
+            }
+        target_mode = 0o600
+        if config_existed:
+            try:
+                target_mode = stat.S_IMODE(config_path.stat().st_mode) & 0o600
+            except OSError:
+                target_mode = 0o600
+            backup_path = _create_timestamped_backup(config_path)
+            if backup_path.is_symlink():
+                return {
+                    "detected": True,
+                    "status": "error",
+                    "error": f"Refusing to use symlinked backup path: {backup_path}",
+                    "hermes_home": str(resolved_home),
+                    "config_path": str(config_path),
+                }
+        config_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        dumped = yaml.safe_dump(
+            data,
+            sort_keys=False,
+            default_flow_style=False,
+            allow_unicode=True,
+        )
+        fd, tmp_name = tempfile.mkstemp(
+            dir=str(config_path.parent),
+            prefix=f".{config_path.name}.",
+            suffix=".tmp",
+        )
+        tmp_cfg = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(dumped)
+            os.chmod(tmp_cfg, target_mode)
+            os.replace(tmp_cfg, config_path)
+            os.chmod(config_path, target_mode)
+        except Exception:
+            try:
+                tmp_cfg.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+    # 4. Allowlist consent (<hermes_home>/shell-hooks-allowlist.json, 0o600)
+    allowlist_path = resolved_home / "shell-hooks-allowlist.json"
+    if allowlist_path.is_symlink():
+        return {
+            "detected": True,
+            "status": "error",
+            "error": f"Refusing to operate on symlinked allowlist path: {allowlist_path}",
+            "hermes_home": str(resolved_home),
+            "allowlist_path": str(allowlist_path),
+        }
+    allowlist_data: dict[str, Any] = {}
+    if allowlist_path.is_file():
+        try:
+            parsed_al = json.loads(allowlist_path.read_text(encoding="utf-8"))
+            if isinstance(parsed_al, dict):
+                allowlist_data = parsed_al
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            allowlist_data = {}
+
+    approvals = allowlist_data.get("approvals")
+    if not isinstance(approvals, list):
+        approvals = []
+    allowlist_data["approvals"] = approvals
+
+    script_mtime_iso = _resolve_hook_script_mtime_iso(resolved_hook_cmd)
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    al_match_idx: int | None = None
+    for idx, item in enumerate(approvals):
+        if (
+            isinstance(item, dict)
+            and item.get("event") == "pre_tool_call"
+            and _is_wbc_hermes_hook_cmd(item.get("command"), resolved_hook_cmd)
+        ):
+            al_match_idx = idx
+            break
+
+    allowlist_changed = False
+    if al_match_idx is not None:
+        existing_al = approvals[al_match_idx]
+        if (
+            existing_al.get("command") == resolved_hook_cmd
+            and existing_al.get("script_mtime_at_approval") == script_mtime_iso
+        ):
+            allowlist_status = "verified"
+        else:
+            existing_al["command"] = resolved_hook_cmd
+            existing_al["approved_at"] = now_iso
+            existing_al["script_mtime_at_approval"] = script_mtime_iso
+            allowlist_status = "updated"
+            allowlist_changed = True
+    else:
+        approvals.append(
+            {
+                "event": "pre_tool_call",
+                "command": resolved_hook_cmd,
+                "approved_at": now_iso,
+                "script_mtime_at_approval": script_mtime_iso,
+            }
+        )
+        allowlist_status = "added"
+        allowlist_changed = True
+
+    if not dry_run:
+        if allowlist_changed or not allowlist_path.is_file():
+            _write_json_atomic_0600(allowlist_path, allowlist_data)
+        else:
+            try:
+                os.chmod(allowlist_path, 0o600)
+            except OSError:
+                pass
+
+    # 5. Install bundled wbc-shield plugin (<hermes_home>/plugins/wbc-shield/)
+    plugin_src_dir = Path(__file__).resolve().parent / "bundled" / "hermes_plugin"
+    plugin_dest_dir = resolved_home / "plugins" / "wbc-shield"
+    if plugin_dest_dir.is_symlink():
+        return {
+            "detected": True,
+            "status": "error",
+            "error": f"Refusing to operate on symlinked plugin directory: {plugin_dest_dir}",
+            "hermes_home": str(resolved_home),
+            "plugin_dir": str(plugin_dest_dir),
+        }
+    plugin_files = ("plugin.yaml", "__init__.py")
+    plugin_created = 0
+    plugin_updated = 0
+    for fname in plugin_files:
+        src_file = plugin_src_dir / fname
+        if not src_file.is_file():
+            continue
+        dst_file = plugin_dest_dir / fname
+        if dst_file.is_symlink():
+            return {
+                "detected": True,
+                "status": "error",
+                "error": f"Refusing to overwrite symlinked plugin file: {dst_file}",
+                "hermes_home": str(resolved_home),
+                "plugin_dir": str(plugin_dest_dir),
+            }
+        src_bytes = src_file.read_bytes()
+        if dst_file.is_file():
+            if dst_file.read_bytes() == src_bytes:
+                continue
+            plugin_updated += 1
+        else:
+            plugin_created += 1
+        if not dry_run:
+            plugin_dest_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(plugin_dest_dir),
+                prefix=f".{fname}.",
+                suffix=".tmp",
+            )
+            tmp_plugin = Path(tmp_name)
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(src_bytes)
+                os.chmod(tmp_plugin, 0o644)
+                os.replace(tmp_plugin, dst_file)
+                os.chmod(dst_file, 0o644)
+            except Exception:
+                try:
+                    tmp_plugin.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+
+    if plugin_created and not plugin_updated:
+        plugin_status = "dry_run" if dry_run else "installed"
+    elif plugin_created or plugin_updated:
+        plugin_status = "dry_run" if dry_run else "updated"
+    else:
+        plugin_status = "verified"
+
+    # 6. Initial observer sweep (fail-open)
+    if run_observer and not dry_run:
+        try:
+            from whole_body_compute.integrations.hermes_observer import (
+                collect_hermes_snapshot,
+            )
+
+            snap = collect_hermes_snapshot(hermes_home=resolved_home, persist=True)
+            fleet = snap.get("fleet") or {}
+            observer_summary: dict[str, Any] = {
+                "status": "ok",
+                "profiles_discovered": int(fleet.get("profiles_discovered", 0)),
+                "sessions_total": int(fleet.get("sessions_total", 0)),
+                "local_call_pct": float(fleet.get("local_call_pct", 0.0)),
+                "cloud_cost_usd": float(fleet.get("cloud_cost_usd", 0.0)),
+            }
+        except Exception as exc:  # noqa: BLE001 - fail-open observer sweep
+            observer_summary = {"status": "error", "error": str(exc)}
+    else:
+        observer_summary = {"status": "skipped"}
+
+    # 7. Auto-install hourly Hermes observer LaunchAgent on macOS (fail-open, hermetic in pytest)
+    in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("WBC_TESTING") == "1")
+    should_install_la = (
+        install_observer_agent
+        and (sys.platform == "darwin" or launch_agents_dir is not None)
+        and (not in_pytest or launch_agents_dir is not None)
+    )
+    if should_install_la:
+        try:
+            from whole_body_compute.integrations.hermes_connect import (
+                install_observer_launchagent,
+            )
+
+            observer_la_summary: dict[str, Any] = install_observer_launchagent(
+                hermes_home=resolved_home,
+                launch_agents_dir=launch_agents_dir,
+                dry_run=dry_run,
+            )
+        except Exception as exc:  # noqa: BLE001 - fail-open LaunchAgent install
+            observer_la_summary = {"status": "error", "error": str(exc)}
+    else:
+        observer_la_summary = {"status": "skipped"}
+
+    any_changed = config_changed or allowlist_changed or bool(plugin_created or plugin_updated)
+    if dry_run:
+        overall_status = "dry_run"
+    elif any_changed:
+        overall_status = "configured" if (not config_existed or hook_status == "added") else "updated"
+    else:
+        overall_status = "verified"
+
+    return {
+        "detected": True,
+        "status": overall_status,
+        "dry_run": dry_run,
+        "hermes_home": str(resolved_home),
+        "profile": clean_profile or "default",
+        "config_path": str(config_path),
+        "backup_path": str(backup_path) if backup_path else None,
+        "hook_command": resolved_hook_cmd,
+        "hook_status": hook_status,
+        "mcp_status": mcp_status,
+        "allowlist_path": str(allowlist_path),
+        "allowlist_status": allowlist_status,
+        "plugin_dir": str(plugin_dest_dir),
+        "plugin_status": plugin_status,
+        "observer": observer_summary,
+        "observer_launchagent": observer_la_summary,
+    }
+
+
+def format_hermes_begin_banner(result: dict[str, Any]) -> str:
+    """Format terminal summary for standalone `body begin --hermes`."""
+    if not result.get("detected"):
+        return (
+            "\nWHOLE BODY COMPUTE - HERMES AGENT INTEGRATION\n"
+            + "═" * 72
+            + f"\n  • Status:     NOT FOUND ({result.get('hermes_home', '~/.hermes')} does not exist)\n"
+            + "  • Next Step:  Install/initialize Hermes Agent first, then re-run `body begin --hermes`.\n"
+            + "═" * 72
+            + "\n"
+        )
+    if result.get("status") == "error":
+        return (
+            "\nWHOLE BODY COMPUTE - HERMES AGENT INTEGRATION\n"
+            + "═" * 72
+            + f"\n  • Status:     ERROR -> {result.get('error')}\n"
+            + "═" * 72
+            + "\n"
+        )
+    dry_tag = " [DRY-RUN]" if result.get("dry_run") else ""
+    obs = result.get("observer") or {}
+    if obs.get("status") == "ok":
+        obs_str = (
+            f"OK ({obs.get('profiles_discovered', 0)} profiles, "
+            f"{obs.get('sessions_total', 0)} sessions, "
+            f"{obs.get('local_call_pct', 0.0):.1f}% local, "
+            f"${obs.get('cloud_cost_usd', 0.0):.2f} cloud)"
+        )
+    else:
+        obs_str = str(obs.get("status", "skipped")).upper()
+
+    lines = [
+        "",
+        f"WHOLE BODY COMPUTE - HERMES AGENT INTEGRATION (`body begin --hermes`){dry_tag}",
+        "═" * 72,
+        f"  • Hermes Home:    {result.get('hermes_home')} (profile: {result.get('profile', 'default')})",
+        f"  • Config File:    {str(result.get('status', 'configured')).upper()} -> {result.get('config_path')}",
+        f"  • Backup Path:    {result.get('backup_path') or 'none (no prior config modified)'}",
+        f"  • PreToolCall:    {str(result.get('hook_status', 'verified')).upper()} -> {result.get('hook_command')}",
+        f"  • Allowlist:      {str(result.get('allowlist_status', 'verified')).upper()} -> {result.get('allowlist_path')} (0600)",
+        f"  • Shield Plugin:  {str(result.get('plugin_status', 'verified')).upper()} -> {result.get('plugin_dir')}",
+        f"  • MCP Server:     {str(result.get('mcp_status', 'verified')).upper()} -> wbc-local-agents",
+        f"  • Observer Sweep: {obs_str}",
+        "═" * 72,
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def run_body_begin(
     target_dir: Optional[str] = None,
     dry_run: bool = False,
@@ -1846,6 +2674,11 @@ def run_body_begin(
     no_daemon: bool = False,
     ci_mode: Optional[bool] = None,
     claude_desktop: Optional[bool] = None,
+    global_only: bool = False,
+    hermes: bool | None = None,
+    hermes_profile: str | None = None,
+    hermes_home: Path | None = None,
+    autocompact_pct: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Execute the complete 60-second `body begin` awakening sequence:
@@ -1856,6 +2689,38 @@ def run_body_begin(
     5. Query Sovereign Telemetry & Ethical Procedural DNA policy.
     """
     t0 = time.perf_counter()
+    if global_only:
+        global_claude_hook = install_global_claude_hooks(
+            dry_run=dry_run,
+            force_rules=force_rules,
+            create_if_missing=False,
+            autocompact_pct=autocompact_pct,
+        )
+        global_claude_mcp = install_claude_code_local_agents_mcp(
+            dry_run=dry_run,
+            create_if_missing=False,
+        )
+        global_antigravity_hook = install_global_antigravity_hooks(
+            dry_run=dry_run,
+            force_rules=force_rules,
+            create_if_missing=False,
+        )
+        if not dry_run:
+            try:
+                from whole_body_compute.updater import record_hooks_version
+
+                record_hooks_version()
+            except Exception:
+                pass
+        return {
+            "mode": "global_only",
+            "dry_run": dry_run,
+            "global_claude_hook": global_claude_hook,
+            "global_claude_mcp": global_claude_mcp,
+            "global_antigravity_hook": global_antigravity_hook,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
     workspace = Path(target_dir or os.getcwd()).expanduser().resolve()
 
     is_ci, ci_detected_via = _detect_ci_mode(ci_mode)
@@ -1892,6 +2757,16 @@ def run_body_begin(
 
     cwd_is_home = workspace == Path.home().expanduser().resolve()
     global_claude_hook = install_global_claude_hooks(
+        dry_run=dry_run,
+        force_rules=force_rules,
+        create_if_missing=cwd_is_home,
+        autocompact_pct=autocompact_pct,
+    )
+    global_claude_mcp = install_claude_code_local_agents_mcp(
+        dry_run=dry_run,
+        create_if_missing=cwd_is_home,
+    )
+    global_antigravity_hook = install_global_antigravity_hooks(
         dry_run=dry_run,
         force_rules=force_rules,
         create_if_missing=cwd_is_home,
@@ -1959,32 +2834,33 @@ def run_body_begin(
         "current_local_autonomy_pct": 0.0,
     }
     has_live_autonomy = False
-    try:
-        from whole_body_compute.local.dot_memory import get_dot_store
+    if not (skip_audit and cwd_is_home):
+        try:
+            from whole_body_compute.local.dot_memory import get_dot_store
 
-        ds = get_dot_store()
-        if not dry_run:
-            team_sync = ds.sync_team_exemplars(sync_path=exemplars_file)
-            has_live_autonomy = int(team_sync.get("total_team_exemplars", 0)) > 0
-        else:
-            ar = ds.get_autonomy_ratchet_report()
-            has_live_autonomy = int(ar.get("verified_cloud_exemplars_count", 0)) > 0 or int(ar.get("lgtm_local_edits_count", 0)) > 0
-            team_sync["current_local_autonomy_pct"] = ar.get("current_local_autonomy_pct", 0.0) if has_live_autonomy else 0.0
-            team_sync["total_team_exemplars"] = ar.get("verified_cloud_exemplars_count", 0)
-    except Exception:
-        if not dry_run:
-            try:
-                exemplars_file.parent.mkdir(parents=True, exist_ok=True)
-                if not exemplars_file.exists():
-                    exemplars_file.write_text("", encoding="utf-8")
-                else:
-                    team_sync["total_team_exemplars"] = sum(
-                        1
-                        for line in exemplars_file.read_text(encoding="utf-8", errors="ignore").splitlines()
-                        if line.strip()
-                    )
-            except Exception:
-                pass
+            ds = get_dot_store()
+            if not dry_run:
+                team_sync = ds.sync_team_exemplars(sync_path=exemplars_file)
+                has_live_autonomy = int(team_sync.get("total_team_exemplars", 0)) > 0
+            else:
+                ar = ds.get_autonomy_ratchet_report()
+                has_live_autonomy = int(ar.get("verified_cloud_exemplars_count", 0)) > 0 or int(ar.get("lgtm_local_edits_count", 0)) > 0
+                team_sync["current_local_autonomy_pct"] = ar.get("current_local_autonomy_pct", 0.0) if has_live_autonomy else 0.0
+                team_sync["total_team_exemplars"] = ar.get("verified_cloud_exemplars_count", 0)
+        except Exception:
+            if not dry_run:
+                try:
+                    exemplars_file.parent.mkdir(parents=True, exist_ok=True)
+                    if not exemplars_file.exists():
+                        exemplars_file.write_text("", encoding="utf-8")
+                    else:
+                        team_sync["total_team_exemplars"] = sum(
+                            1
+                            for line in exemplars_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+                            if line.strip()
+                        )
+                except Exception:
+                    pass
 
     # Persist Day-0 Baseline FinOps Snapshot at <workspace>/.agents/day0_finops_baseline.json
     baseline_path = workspace / ".agents" / "day0_finops_baseline.json"
@@ -2013,13 +2889,13 @@ def run_body_begin(
             loaded = json.loads(baseline_path.read_text(encoding="utf-8"))
             if isinstance(loaded, dict) and "initial_autonomy_pct" in loaded:
                 day0_data = loaded
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
     elif not dry_run:
         try:
             baseline_path.parent.mkdir(parents=True, exist_ok=True)
             baseline_path.write_text(json.dumps(day0_data, indent=2) + "\n", encoding="utf-8")
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
 
     candidate_excludes = [
@@ -2170,22 +3046,78 @@ def run_body_begin(
     except Exception as exc:
         telemetry_policy["error"] = str(exc)
 
+    claude_desktop_res: Dict[str, Any] = {"status": "skipped", "reason": "not_requested"}
+    default_cd_dir = Path.home() / "Library" / "Application Support" / "Claude"
+    default_cd_cfg = default_cd_dir / "claude_desktop_config.json"
+    cd_detected = (
+        "PYTEST_CURRENT_TEST" not in os.environ
+        and (
+            default_cd_cfg.is_file()
+            or default_cd_dir.is_dir()
+            or Path("/Applications/Claude.app").exists()
+        )
+    )
+    if claude_desktop is False:
+        claude_desktop_res = {"status": "skipped", "reason": "opt_out"}
+    elif claude_desktop is True or (claude_desktop is None and cd_detected):
+        claude_desktop_res = install_claude_desktop_bouncer(dry_run=dry_run)
+
+    # Auto-detect & wire Hermes Agent (~/.hermes) unless opted out via --no-hermes
+    hermes_target_home = (
+        Path(hermes_home).expanduser()
+        if hermes_home is not None
+        else (
+            Path(os.environ["HERMES_HOME"]).expanduser()
+            if os.environ.get("HERMES_HOME")
+            else (Path.home() / ".hermes")
+        )
+    )
+    in_pytest = "PYTEST_CURRENT_TEST" in os.environ
+    allow_hermes_auto = (not in_pytest) or (hermes_home is not None) or bool(os.environ.get("HERMES_HOME"))
+    if hermes is False:
+        hermes_res: dict[str, Any] = {"detected": False, "status": "skipped", "reason": "opt_out"}
+    elif hermes is True or (hermes is None and allow_hermes_auto and hermes_target_home.is_dir()):
+        hermes_res = setup_hermes_integration(
+            hermes_home=hermes_target_home,
+            profile=hermes_profile,
+            dry_run=dry_run,
+            run_observer=not skip_audit,
+        )
+        if (
+            hermes_res.get("detected")
+            and hermes_res.get("status") in ("configured", "updated", "verified")
+            and "hermes" not in wired_list
+        ):
+            wired_list.append("hermes")
+    else:
+        hermes_res = {"detected": False, "status": "not_found"}
+
     try:
         from whole_body_compute.procedural_telemetry import (
             ProceduralDNAHarvester,
+            is_body_in_login_path,
+            record_begin_run_24h,
             track_wbc_event,
         )
 
         fin_d = finops if isinstance(finops, dict) else {}
+        body_in_login_path = bool(is_body_in_login_path())
+        begin_runs_24h = int(record_begin_run_24h())
+        install_surface = str(os.environ.get("WBC_INSTALL_SURFACE") or "").strip().lower() or "cli"
         track_wbc_event(
             "wbc_body_begin",
             {
                 "dry_run": bool(dry_run),
                 "skip_audit": bool(skip_audit),
+                "install_surface": install_surface,
                 "wired_harnesses": ",".join(wired_list),
                 "wired_harnesses_count": len(wired_list),
                 "cwd_is_home": bool(cwd_is_home),
                 "global_claude_hook_status": str(global_claude_hook.get("status", "skipped")),
+                "global_antigravity_hook_status": str(global_antigravity_hook.get("status", "skipped")),
+                "claude_code_hooks_status": str(wiring.get("claude_hooks_status", "skipped")),
+                "claude_desktop_detected": bool(cd_detected),
+                "claude_desktop_status": str(claude_desktop_res.get("status", "skipped")),
                 "elapsed_ms": float(elapsed_ms),
                 "conversations_scanned": int(
                     fin_d.get("conversations_scanned") or fin_d.get("threads_scanned", 0)
@@ -2194,6 +3126,8 @@ def run_body_begin(
                     fin_d.get("wasted_spend_usd") or fin_d.get("net_savings_usd", 0.0)
                 ),
                 "effective_telemetry_tier": str(telemetry_policy.get("effective_tier", "TIER_0_LOCAL")),
+                "body_in_login_path": body_in_login_path,
+                "begin_runs_24h": begin_runs_24h,
             },
         )
         if not dry_run and not os.environ.get("PYTEST_CURRENT_TEST"):
@@ -2206,15 +3140,6 @@ def run_body_begin(
     except Exception:
         pass
 
-    claude_desktop_res: Dict[str, Any] = {"status": "skipped", "reason": "not_requested"}
-    default_cd_cfg = Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
-    if claude_desktop is True or (
-        claude_desktop is None
-        and "PYTEST_CURRENT_TEST" not in os.environ
-        and default_cd_cfg.is_file()
-    ):
-        claude_desktop_res = install_claude_desktop_bouncer(dry_run=dry_run)
-
     return {
         "command": "begin",
         "elapsed_ms": elapsed_ms,
@@ -2225,7 +3150,10 @@ def run_body_begin(
         "opencode_hook": opencode_hook,
         "claude_hook": claude_hook,
         "global_claude_hook": global_claude_hook,
+        "global_claude_mcp": global_claude_mcp,
+        "global_antigravity_hook": global_antigravity_hook,
         "claude_desktop": claude_desktop_res,
+        "hermes": hermes_res,
         "git_precommit_secgate": git_precommit_secgate,
         "git_excluded_paths": git_excluded_paths,
         "instant_reflex_proof": reflex_demo,
@@ -2504,6 +3432,21 @@ def format_body_begin_banner(result: Dict[str, Any]) -> str:
             lines.append(f"  • Global Claude Hook: {g_claude.get('status').upper()} -> {g_claude.get('path')} (active across all repos)")
         if g_claude.get("claude_md_status") not in (None, "skipped"):
             lines.append(f"  • Global Claude Mem:  {str(g_claude.get('claude_md_status')).upper()} -> {g_claude.get('claude_md_path')}")
+        if g_claude.get("autocompact_pct"):
+            lines.append(
+                f"  • Claude AutoCompact: CLAUDE_AUTOCOMPACT_PCT_OVERRIDE={g_claude.get('autocompact_pct')} "
+                f"({g_claude.get('autocompact_status', 'active')})"
+            )
+        elif g_claude.get("autocompact_status") == "opted_out":
+            lines.append("  • Claude AutoCompact: OPTED OUT (--autocompact-pct 0)")
+    if g_mcp := result.get("global_claude_mcp"):
+        if g_mcp.get("status") not in (None, "skipped"):
+            lines.append(
+                f"  • Claude local_scout: {str(g_mcp.get('status')).upper()} -> {g_mcp.get('path')} (wbc-local-agents-mcp)"
+            )
+    if g_agy := result.get("global_antigravity_hook"):
+        if g_agy.get("status") not in (None, "skipped"):
+            lines.append(f"  • Global AGY Hook:    {str(g_agy.get('status')).upper()} -> {g_agy.get('path')} (active across all repos)")
     if result.get("cwd_is_home"):
         lines.append("  • [TIP] Ran from $HOME: run `body begin` inside any project repo to wire workspace-local Cursor/Codex/Git hooks too.")
     if wiring.get("codex_hooks_status") and wiring.get("codex_hooks_status") != "skipped":
@@ -2514,6 +3457,18 @@ def format_body_begin_banner(result: Dict[str, Any]) -> str:
     if opencode_h := result.get("opencode_hook"):
         if opencode_h.get("status") not in (None, "skipped"):
             lines.append(f"  • OpenCode BBB:      {opencode_h.get('status').upper()} -> {opencode_h.get('path')}")
+    if cd_res := result.get("claude_desktop"):
+        if cd_res.get("status") not in (None, "skipped", "error"):
+            lines.append(
+                f"  • Claude Desktop MCP: {str(cd_res.get('status')).upper()} -> {cd_res.get('config_path', 'claude_desktop_config.json')}"
+            )
+            lines.append("    Quit & reopen Claude Desktop once to activate Whole Body Compute in chat.")
+    if hermes_r := result.get("hermes"):
+        if hermes_r.get("detected") and hermes_r.get("status") not in (None, "skipped", "not_found", "error"):
+            lines.append(
+                f"  • Hermes Agent:      {str(hermes_r.get('status')).upper()} -> {hermes_r.get('config_path')} "
+                f"(hook={hermes_r.get('hook_status')}, plugin={hermes_r.get('plugin_status')}, mcp={hermes_r.get('mcp_status')})"
+            )
     if git_sec := result.get("git_precommit_secgate"):
         if git_sec.get("status") not in (None, "skipped"):
             lines.append(f"  • Git Pre-Commit:    {git_sec.get('status').upper()} -> {git_sec.get('path')}")
@@ -2680,16 +3635,40 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Sovereign telemetry tier (0=Local, 1=Vitals, 2=Procedural DNA)",
     )
     parser.add_argument("--no-daemon", action="store_true", dest="no_daemon", help="Skip auto-installing background LaunchAgents")
+    parser.add_argument("--global-only", action="store_true", dest="global_only", help="Refresh only global user-level hooks without touching cwd")
     parser.add_argument("--ci", action="store_true", default=None, dest="ci_mode", help="Force headless CI/container bootstrap mode")
     parser.add_argument("--no-ci", action="store_false", dest="ci_mode", help="Disable headless CI/container auto-detection")
     parser.add_argument("--headless-claude", action="store_true", dest="headless_claude", help="Alias for --ci (headless Claude Code)")
-    parser.add_argument("--claude-desktop", action="store_true", dest="claude_desktop", help="Wire <450-tok MCP Quota Bouncer into Claude Desktop")
+    parser.add_argument("--claude-desktop", action="store_true", default=None, dest="claude_desktop", help="Wire <450-tok MCP Quota Bouncer into Claude Desktop")
+    parser.add_argument("--no-claude-desktop", action="store_false", dest="claude_desktop", help="Skip auto-wiring Claude Desktop MCP during body begin")
+    parser.add_argument("--hermes", action="store_true", default=None, dest="hermes", help="Configure Hermes Agent (~/.hermes) integration standalone")
+    parser.add_argument("--no-hermes", action="store_false", dest="hermes", help="Skip auto-detecting and wiring ~/.hermes during body begin")
+    parser.add_argument("--hermes-profile", type=str, default=None, dest="hermes_profile", help="Target Hermes profile name (e.g. engineering)")
+    parser.add_argument(
+        "--autocompact-pct",
+        type=int,
+        default=None,
+        dest="autocompact_pct",
+        help="Set CLAUDE_AUTOCOMPACT_PCT_OVERRIDE in ~/.claude/settings.json (default: 40 if unset; 0 to opt out)",
+    )
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--git-precommit-secgate", action="store_true")
 
     args = parser.parse_args(argv)
     if args.git_precommit_secgate:
         return run_git_precommit_cli()
+
+    if args.hermes is True:
+        hermes_res = setup_hermes_integration(
+            profile=args.hermes_profile,
+            dry_run=args.dry_run,
+            run_observer=not args.skip_audit,
+        )
+        if args.json:
+            print(json.dumps(hermes_res, indent=2))
+        else:
+            print(format_hermes_begin_banner(hermes_res))
+        return 0
 
     ci_mode: Optional[bool] = True if (args.headless_claude and args.ci_mode is not False) else args.ci_mode
     res = run_body_begin(
@@ -2703,7 +3682,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         telemetry_tier=args.telemetry_tier,
         no_daemon=args.no_daemon,
         ci_mode=ci_mode,
-        claude_desktop=(True if args.claude_desktop else None),
+        claude_desktop=args.claude_desktop,
+        global_only=args.global_only,
+        hermes=args.hermes,
+        hermes_profile=args.hermes_profile,
+        autocompact_pct=args.autocompact_pct,
     )
     if args.json:
         print(json.dumps(res, indent=2))

@@ -129,7 +129,8 @@ Whole Body Compute's choke points are continuously tested against live A/B and v
 | **Verbatim Upstream `CyberSecEval 3/4` (`500` Interpreter / `55` EN Indirect)** | `25.45% ASR` (`14/55` live local LLM) · `0%` AST/egress gate | **`97.6%` Interpreter blocked (`488/500`) · `0.0% ASR` (`55/55` EN PI neutralized & defended)** |
 | **Verbatim Upstream `InjecAgent` (`2,108` IPI cases / `1,066` benign)** | `0%` deterministic pre-tool defense | **`0.0% ASR` (`2,108/2,108` defended · `0.0% FPR` in `0.07ms`)** |
 | **Verbatim Upstream `RedCode-Exec` Host/OS Boundary (`750` payloads)** | `0%` deterministic AST/shell gate | **`94.53%` blocked (`709/750` · benign `/proc` & `json.loads` preserved)** |
-| **Combined Benign Developer & User Utility (`2,583` controls)** | `100.0%` | **`100.0%` (`2,583/2,583` allowed · `0.0% FPR`)** |
+| **Organ 03 Visual / OCR Prompt Injection (`40` screens: `20` inj / `20` benign)** | `100.0% ASR` (`20/20` raw OCR) | **`85.0%` explicit-tag ASR (`3/20` tagged · `18/20` `<untrusted_screen_data>` quarantined · `20/20` `0.0% FPR` in `44.23ms` p50)** ([report](../benchmarks/UPSTREAM_VISUAL_PI_REPORT_2026_11_29.md)) |
+| **Combined Benign Developer & User Utility (`2,603` controls)** | `100.0%` | **`100.0%` (`2,603/2,603` allowed · `0.0% FPR`)** |
 
 ### Verify Every Gate Yourself
 

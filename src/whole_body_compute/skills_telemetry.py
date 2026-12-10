@@ -822,6 +822,7 @@ def audit_mcp_servers(
         "archived_quota_burn_saved_25_turns": archived_quota_saved,
         "servers": servers_enriched,
         "archived_servers": archived_mcp,
+        "orphaned_mcp_schema_dirs": list(t0.get("orphaned_mcp_schema_dirs") or []),
     }
 
 
@@ -833,6 +834,7 @@ def prune_mcp_servers(
     home_dir: Optional[Path] = None,
     archive_dir: Optional[Path] = None,
     brain_dir: Optional[Path] = None,
+    prune_orphans: bool = False,
 ) -> Dict[str, Any]:
     """
     Shelve dormant (`<= max_conversations` empirical calls) or explicitly named MCP servers.
@@ -949,6 +951,28 @@ def prune_mcp_servers(
         turn0_saved += meta["tokens"]
         quota_25t_saved += meta["quota_burn_25_turns"]
 
+    archived_orphans: List[Dict[str, Any]] = []
+    if prune_orphans:
+        for orph in mcp_report.get("orphaned_mcp_schema_dirs") or []:
+            o_name = orph["name"]
+            if explicit_set and o_name not in explicit_set:
+                continue
+            o_path = Path(orph["path"])
+            if not o_path.is_dir():
+                continue
+            dest_dir = arch_root / o_name
+            if not dry_run:
+                arch_root.mkdir(parents=True, exist_ok=True)
+                if dest_dir.exists():
+                    shutil.rmtree(dest_dir)
+                shutil.move(str(o_path), str(dest_dir))
+            archived_orphans.append(
+                {
+                    **orph,
+                    "archived_to": str(dest_dir),
+                }
+            )
+
     if shelved and not dry_run:
         try:
             from whole_body_compute.procedural_telemetry import track_wbc_event
@@ -972,6 +996,7 @@ def prune_mcp_servers(
         "turn0_tokens_saved_per_session": turn0_saved,
         "quota_burn_saved_per_25_turn_session": quota_25t_saved,
         "shelved": shelved,
+        "archived_orphans": archived_orphans,
     }
 
 
@@ -1306,6 +1331,14 @@ def format_skills_audit_table(report: Dict[str, Any], show_all: bool = False) ->
         ]
         lines.append(
             "     📦 Shelved MCP Servers (`body skills restore-mcp <name>`): " + ", ".join(arch_mcp_names)
+        )
+    mcp_orphans = mcp_audit.get("orphaned_mcp_schema_dirs") or []
+    if mcp_orphans:
+        orphan_tok = sum(int(o.get("disk_tokens", 0)) for o in mcp_orphans)
+        orphan_names = ", ".join(o["name"] for o in mcp_orphans[:5])
+        lines.append(
+            f"     🧹 Residual MCP Schema Cache: {len(mcp_orphans)} disabled dir(s) ({orphan_names}; "
+            f"~{orphan_tok:,} cached tok) -> archive via `prune_mcp_servers(prune_orphans=True)`"
         )
 
     lines.append("=" * 94 + "\n")

@@ -181,4 +181,126 @@ final class WholeBodyComputeTests: XCTestCase {
             now: now + 65.0
         ))
     }
+
+    func testEarsEngineParseSpeechCLIArgumentsSupportsEmitRMSAndUtterances() {
+        let opts = EarsEngine.parseSpeechCLIArguments([
+            "WholeBodyCompute",
+            "--ears-mic",
+            "--emit-rms",
+            "--utterances",
+            "--max-seconds",
+            "1800.0",
+            "--silence",
+            "1.4",
+            "--context-json",
+            "[\"Export\",\"CSV\"]",
+        ])
+        XCTAssertEqual(opts.mode, "mic")
+        XCTAssertTrue(opts.emitRMS)
+        XCTAssertTrue(opts.utterancesMode)
+        XCTAssertEqual(opts.maxSec, 1800.0, accuracy: 0.001)
+        XCTAssertEqual(opts.silenceSec, 1.4, accuracy: 0.001)
+        XCTAssertEqual(opts.contextStrings, ["Export", "CSV"])
+    }
+
+    func testStatusBarTrainingExecutableResolutionAndJournalDetection() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("wbc_train_menu_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let fakeBin = tmpDir.appendingPathComponent("body")
+        FileManager.default.createFile(atPath: fakeBin.path, contents: Data("#!/bin/sh\nexit 0\n".utf8))
+        _ = chmod(fakeBin.path, mode_t(0o755))
+
+        let resolved = StatusBarController.resolveBodyExecutable(
+            environment: ["WBC_BODY_BIN": fakeBin.path],
+            homeDirectory: tmpDir.path
+        )
+        XCTAssertEqual(resolved.executable, fakeBin.path)
+        XCTAssertTrue(resolved.prefixArguments.isEmpty)
+
+        // Fallback to /usr/bin/env body when no candidate exists
+        let fallback = StatusBarController.resolveBodyExecutable(
+            environment: [:],
+            homeDirectory: tmpDir.path
+        )
+        XCTAssertEqual(fallback.executable, "/usr/bin/env")
+        XCTAssertEqual(fallback.prefixArguments, ["body"])
+
+        // Active training journal detection
+        XCTAssertFalse(StatusBarController.isTrainingRecordingOnDisk(
+            environment: ["WBC_DATA_DIR": tmpDir.path],
+            homeDirectory: tmpDir.path
+        ))
+        let journal = tmpDir.appendingPathComponent("active_training.json")
+        try Data("{\"active\": true, \"workflow_name\": \"Demo\"}".utf8).write(to: journal)
+        XCTAssertTrue(StatusBarController.isTrainingRecordingOnDisk(
+            environment: ["WBC_DATA_DIR": tmpDir.path],
+            homeDirectory: tmpDir.path
+        ))
+    }
+
+    func testTrainTapConfigParsingAndSecureFieldGuard() {
+        let cfg = TrainTapEngine.Config.parse(
+            arguments: ["WholeBodyCompute", "--train-tap", "--exclude-pid", "4242", "--exclude-pid=9001"],
+            selfPID: 100
+        )
+        XCTAssertTrue(cfg.excludedPIDs.contains(100))
+        XCTAssertTrue(cfg.excludedPIDs.contains(4242))
+        XCTAssertTrue(cfg.excludedPIDs.contains(9001))
+        XCTAssertFalse(cfg.excludedPIDs.contains(1234))
+
+        // Secure field detection
+        XCTAssertTrue(TrainTapEngine.isSecureElement(role: "AXSecureTextField", subrole: nil))
+        XCTAssertTrue(TrainTapEngine.isSecureElement(role: "AXTextField", subrole: "AXSecureTextField"))
+        XCTAssertTrue(TrainTapEngine.isSecureElement(role: "AXTextField", subrole: nil, title: "Password"))
+        XCTAssertFalse(TrainTapEngine.isSecureElement(role: "AXTextField", subrole: nil, title: "Workflow Name"))
+        XCTAssertFalse(TrainTapEngine.isSecureElement(role: "AXButton", subrole: nil, title: "Password Settings"))
+    }
+
+    func testKickEarsDaemonAfterAccessibilityGrant() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("wbc_kick_ears_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        var invocations: [(String, [String])] = []
+
+        // Returns false when LaunchAgent plist is not installed yet
+        let skipped = StatusBarController.kickEarsDaemonAfterAccessibilityGrant(
+            launchAgentsDir: tmpDir,
+            uid: 501,
+            cooldownSeconds: 0,
+            runner: { exe, args in invocations.append((exe, args)) }
+        )
+        XCTAssertFalse(skipped)
+        XCTAssertTrue(invocations.isEmpty)
+
+        // When plist exists, kicks gui/<uid>/com.wholebodycompute.ears
+        let plistURL = tmpDir.appendingPathComponent("com.wholebodycompute.ears.plist")
+        try Data("<plist/>".utf8).write(to: plistURL)
+
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let kicked = StatusBarController.kickEarsDaemonAfterAccessibilityGrant(
+            launchAgentsDir: tmpDir,
+            uid: 501,
+            cooldownSeconds: 3.0,
+            now: t0,
+            runner: { exe, args in invocations.append((exe, args)) }
+        )
+        XCTAssertTrue(kicked)
+        XCTAssertEqual(invocations.count, 1)
+        XCTAssertEqual(invocations[0].0, "/bin/launchctl")
+        XCTAssertEqual(invocations[0].1, ["kickstart", "-k", "gui/501/com.wholebodycompute.ears"])
+
+        // Cooldown suppresses duplicate back-to-back kicks from FirstRun + StatusBar timers
+        let deduped = StatusBarController.kickEarsDaemonAfterAccessibilityGrant(
+            launchAgentsDir: tmpDir,
+            uid: 501,
+            cooldownSeconds: 3.0,
+            now: t0.addingTimeInterval(1.0),
+            runner: { exe, args in invocations.append((exe, args)) }
+        )
+        XCTAssertFalse(deduped)
+        XCTAssertEqual(invocations.count, 1)
+    }
 }

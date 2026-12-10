@@ -9,29 +9,27 @@ Bridges Open-Core Pro stubs (`whole_body_compute.*`) to the proprietary
 from __future__ import annotations
 
 import base64
-import csv
 import functools
 import hashlib
 import importlib
-import importlib.metadata
-import importlib.util
 import io
 import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
-import sysconfig
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-import zipfile
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+
+from whole_body_compute._lazy_regex import lazy_compile
 
 PRO_PACKAGE_NAME = "whole-body-compute-pro"
 PRO_NAMESPACE = "whole_body_compute_pro"
@@ -74,9 +72,9 @@ UPGRADE_MESSAGE: str = (
 _LOADED_PRO_MODULES: dict[str, ModuleType] = {}
 _LICENSE_ACTIVE_CACHE: dict[tuple[str, str, str], tuple[int, bool]] = {}
 
-_SAFE_WHEEL_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+-[0-9][A-Za-z0-9._-]*-py3-none-any\.whl$")
-_DIST_INFO_DIR_RE = re.compile(r"^whole_body_compute_pro-[0-9][A-Za-z0-9._-]*\.dist-info$")
-_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_SAFE_WHEEL_NAME_RE = lazy_compile(r"^[A-Za-z0-9._-]+-[0-9][A-Za-z0-9._-]*-py3-none-any\.whl$")
+_DIST_INFO_DIR_RE = lazy_compile(r"^whole_body_compute_pro-[0-9][A-Za-z0-9._-]*\.dist-info$")
+_SHA256_HEX_RE = lazy_compile(r"^[0-9a-f]{64}$")
 
 
 class ProUpgradeRequiredError(NotImplementedError):
@@ -107,40 +105,96 @@ def validate_http_endpoint_url(url: str, label: str = "Endpoint URL") -> urllib.
     return parsed
 
 
-class _SafeWheelRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Prevent `https -> http` downgrades and strip license credentials on cross-origin redirects."""
+_SYSTEM_CA_BUNDLE_CANDIDATES: tuple[str, ...] = (
+    "/etc/ssl/cert.pem",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+)
 
-    def redirect_request(  # type: ignore[override]
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        orig = urllib.parse.urlsplit(req.full_url)
-        dest_full = urllib.parse.urljoin(req.full_url, newurl)
-        dest = validate_http_endpoint_url(dest_full, label="Redirect URL")
-        if orig.scheme.lower() == "https" and dest.scheme.lower() != "https":
-            raise urllib.error.URLError("Refusing HTTPS-to-HTTP downgrade redirect during wheel download.")
 
-        new_req = super().redirect_request(req, fp, code, msg, headers, dest_full)
-        if new_req is None:
+def build_fallback_ssl_context() -> ssl.SSLContext | None:
+    """Return an `ssl.SSLContext` backed by `certifi` or system CA bundles when Python's default store is empty.
+
+    macOS python.org installers ship OpenSSL with zero linked root CAs (`x509_ca == 0`) unless
+    `Install Certificates.command` was run or `SSL_CERT_FILE` is set. Returning `None` when
+    default CAs are already loaded preserves standard `urllib.request.urlopen` behavior and
+    existing test mocks.
+    """
+    try:
+        default_ctx = ssl.create_default_context()
+        if int(default_ctx.cert_store_stats().get("x509_ca", 0)) > 0:
             return None
+    except (OSError, ssl.SSLError, ValueError):
+        pass
 
-        if (orig.scheme.lower(), orig.netloc.lower()) != (dest.scheme.lower(), dest.netloc.lower()):
-            for sensitive in (
-                "Authorization",
-                "authorization",
-                "X-Polar-License-Key",
-                "x-polar-license-key",
-                "X-Polar-Activation-Id",
-                "x-polar-activation-id",
-            ):
-                new_req.headers.pop(sensitive, None)
-                new_req.unredirected_hdrs.pop(sensitive, None)
-        return new_req
+    ca_candidates: list[str] = []
+    try:
+        import certifi  # type: ignore[import-not-found]
+
+        certifi_path = certifi.where()
+        if certifi_path:
+            ca_candidates.append(str(certifi_path))
+    except (ImportError, OSError, AttributeError):
+        pass
+    ca_candidates.extend(_SYSTEM_CA_BUNDLE_CANDIDATES)
+
+    for ca_path in ca_candidates:
+        if not ca_path or not os.path.isfile(ca_path):
+            continue
+        try:
+            ctx = ssl.create_default_context(cafile=ca_path)
+            if int(ctx.cert_store_stats().get("x509_ca", 0)) > 0:
+                return ctx
+        except (OSError, ssl.SSLError, ValueError):
+            continue
+    return None
+
+
+def _build_safe_wheel_opener() -> Any:
+    """Lazily construct an `urllib.request.OpenerDirector` enforcing redirect safety."""
+    import urllib.error
+    import urllib.request
+
+    class _SafeWheelRedirectHandler(urllib.request.HTTPRedirectHandler):
+        """Prevent `https -> http` downgrades and strip license credentials on cross-origin redirects."""
+
+        def redirect_request(  # type: ignore[override]
+            self,
+            req: urllib.request.Request,
+            fp: Any,
+            code: int,
+            msg: str,
+            headers: Any,
+            newurl: str,
+        ) -> urllib.request.Request | None:
+            orig = urllib.parse.urlsplit(req.full_url)
+            dest_full = urllib.parse.urljoin(req.full_url, newurl)
+            dest = validate_http_endpoint_url(dest_full, label="Redirect URL")
+            if orig.scheme.lower() == "https" and dest.scheme.lower() != "https":
+                raise urllib.error.URLError("Refusing HTTPS-to-HTTP downgrade redirect during wheel download.")
+
+            new_req = super().redirect_request(req, fp, code, msg, headers, dest_full)
+            if new_req is None:
+                return None
+
+            if (orig.scheme.lower(), orig.netloc.lower()) != (dest.scheme.lower(), dest.netloc.lower()):
+                for sensitive in (
+                    "Authorization",
+                    "authorization",
+                    "X-Polar-License-Key",
+                    "x-polar-license-key",
+                    "X-Polar-Activation-Id",
+                    "x-polar-activation-id",
+                ):
+                    new_req.headers.pop(sensitive, None)
+                    new_req.unredirected_hdrs.pop(sensitive, None)
+            return new_req
+
+    handlers: list[Any] = [_SafeWheelRedirectHandler()]
+    fallback_ctx = build_fallback_ssl_context()
+    if fallback_ctx is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=fallback_ctx))
+    return urllib.request.build_opener(*handlers)
 
 
 _DEFAULT_PACKAGE_ROOT_STR = str(Path(__file__).resolve().parent)
@@ -259,6 +313,9 @@ def is_pro_license_active(
 
 def discover_pro_plugin_status() -> dict[str, Any]:
     """Inspect installed `whole-body-compute-pro` wheel metadata and entry points."""
+    import importlib.metadata
+    import importlib.util
+
     from whole_body_compute import __version__ as wbc_version
 
     _ensure_pro_install_paths()
@@ -341,6 +398,8 @@ def _is_missing_pro_package_error(exc: ModuleNotFoundError, module_key: str) -> 
 
 def _import_pro_backend_module(module_key: str) -> ModuleType | None:
     """Import `whole_body_compute_pro.<module_key>` via pinned entry points or direct namespace."""
+    import importlib.metadata
+
     _ensure_pro_install_paths()
     cached = _LOADED_PRO_MODULES.get(module_key)
     if cached is not None and getattr(cached, "__name__", "") in sys.modules:
@@ -413,6 +472,9 @@ def verify_pro_wheel_archive(wheel_path: Path) -> dict[str, Any]:
       2. Enforces strict namespace confinement (`whole_body_compute_pro/` + `whole_body_compute_pro-<ver>.dist-info/`).
       3. Verifies 100% PEP 427 `RECORD` coverage with non-empty `sha256=` digests and exact byte sizes.
     """
+    import csv
+    import zipfile
+
     with zipfile.ZipFile(wheel_path, "r") as zf:
         infos = zf.infolist()
         names = [info.filename for info in infos]
@@ -496,6 +558,8 @@ def verify_pro_wheel_archive(wheel_path: Path) -> dict[str, Any]:
 
 def _verify_and_extract_wheel_purelib(wheel_path: Path, target_dir: Path) -> None:
     """Validate PEP 427 RECORD SHA-256 digests and atomically extract a pure-Python Pro wheel."""
+    import zipfile
+
     verify_pro_wheel_archive(wheel_path)
     target_root = target_dir.resolve()
     target_root.mkdir(parents=True, exist_ok=True)
@@ -530,6 +594,9 @@ def install_pro_wheel(
     target_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     """Audit and install a `whole-body-compute-pro` `.whl` archive into the active environment."""
+    import sysconfig
+    import zipfile
+
     src_whl = Path(wheel_path).expanduser().resolve()
     if not src_whl.is_file():
         raise ValueError(f"Pro wheel file not found: {src_whl}")
@@ -680,7 +747,7 @@ def download_and_install_pro_wheel(
         headers["X-Polar-Activation-Id"] = str(activation_id).strip()
 
     req = urllib.request.Request(final_url, headers=headers, method="GET")
-    opener = urllib.request.build_opener(_SafeWheelRedirectHandler())
+    opener = _build_safe_wheel_opener()
 
     try:
         with opener.open(req, timeout=timeout) as resp:

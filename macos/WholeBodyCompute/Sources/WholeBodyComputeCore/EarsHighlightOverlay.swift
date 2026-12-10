@@ -411,6 +411,7 @@ public final class EarsHighlightOverlay: @unchecked Sendable {
     private static var unlockedPids: Set<pid_t> = []
 
     private static func unlockManualAXOnce(pid: pid_t, axApp: AXUIElement) {
+        guard pid != getpid() else { return }
         unlockedPidsLock.lock()
         let alreadyUnlocked = unlockedPids.contains(pid)
         if !alreadyUnlocked {
@@ -435,6 +436,9 @@ public final class EarsHighlightOverlay: @unchecked Sendable {
 
         let appName = front.localizedName ?? ""
         let bundleID = front.bundleIdentifier ?? ""
+        if front.processIdentifier == getpid() {
+            return ResolvedGeometry(kind: .blocked, quartzRect: .zero, appName: appName, role: "SELF_PROCESS_READONLY")
+        }
         if PrivacyBlindfold.checkApplication(appName: appName, bundleID: bundleID).blocked {
             return ResolvedGeometry(kind: .blocked, quartzRect: .zero, appName: appName, role: "BLOCKED")
         }

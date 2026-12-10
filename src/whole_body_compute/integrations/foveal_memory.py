@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import errno
 import json
 import logging
 import os
@@ -582,7 +583,16 @@ def capture_apple_vision_ocr(fast_level: int = 1) -> Optional[Tuple[str, str, st
                             lines.append(s)
                 full_text = strip_ui_chrome_from_ocr("\n".join(lines).strip())
                 if full_text:
-                    return (app_name, win_name, full_text)
+                    from whole_body_compute.integrations.foveal_vision import sanitize_ocr_screen_text
+
+                    sanitized_text, _ = sanitize_ocr_screen_text(
+                        full_text,
+                        source="foveal_ocr",
+                        wrap_envelope=False,
+                        record_antigen=False,
+                    )
+                    if sanitized_text:
+                        return (app_name, win_name, sanitized_text)
     except Exception:
         pass
     return None
@@ -791,11 +801,17 @@ def search_foveal_memory_sqlite(
     return records[:limit]
 
 
-def check_foveal_memory_health(base_url: str = DEFAULT_FOVEAL_MEMORY_URL, timeout: float = 1.5) -> bool:
-    """Return True if the local Foveal Memory HTTP service is responding on localhost:9382."""
+def check_foveal_memory_health(base_url: str | None = None, timeout: float = 1.5) -> bool:
+    """Return True if the local Foveal Memory HTTP service is responding on localhost."""
+    if base_url is None:
+        from whole_body_compute.port_registry import resolve_service_url
+
+        resolved_url = resolve_service_url("foveal_memory", default=9382)
+    else:
+        resolved_url = base_url
     for path in ("/health", "/search?limit=1"):
         try:
-            req = urllib.request.Request(f"{base_url.rstrip('/')}{path}", method="GET")
+            req = urllib.request.Request(f"{resolved_url.rstrip('/')}{path}", method="GET")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 if 200 <= resp.status < 300:
                     return True
@@ -810,16 +826,22 @@ def search_screen_content(
     app_name: Optional[str] = None,
     minutes_ago: Optional[int] = None,
     limit: int = 10,
-    base_url: str = DEFAULT_FOVEAL_MEMORY_URL,
+    base_url: str | None = None,
     db_path: Optional[Path] = None,
     capture_live_if_empty: bool = True,
 ) -> List[FovealMemoryRecord]:
     """
     Primary entry point for searching Sovereign Foveal visual & audio memory.
-    1. Queries `http://127.0.0.1:9382/search` if reachable.
+    1. Queries `http://127.0.0.1:<foveal_port>/search` if reachable.
     2. Falls back to (or merges with) `~/.whole_body/foveal_memory.sqlite`.
     3. Optionally captures live headless Terminal/iTerm2 content if no recent OCR frames match.
     """
+    if base_url is None:
+        from whole_body_compute.port_registry import resolve_service_url
+
+        resolved_base_url = resolve_service_url("foveal_memory", default=9382)
+    else:
+        resolved_base_url = base_url
     results: List[FovealMemoryRecord] = []
     cutoff_iso: Optional[str] = None
     if minutes_ago is not None and minutes_ago > 0:
@@ -841,7 +863,7 @@ def search_screen_content(
             qs = urllib.parse.urlencode(params)
             tok = get_or_create_foveal_http_token(create=False)
             hdrs = {"Authorization": f"Bearer {tok}"} if tok else {}
-            req = urllib.request.Request(f"{base_url.rstrip('/')}/search?{qs}", headers=hdrs, method="GET")
+            req = urllib.request.Request(f"{resolved_base_url.rstrip('/')}/search?{qs}", headers=hdrs, method="GET")
             with urllib.request.urlopen(req, timeout=1.5) as resp:
                 if resp.status == 200:
                     payload = json.loads(resp.read().decode("utf-8"))
@@ -1187,10 +1209,27 @@ class _FovealMemoryHTTPHandler(BaseHTTPRequestHandler):
 def serve_local_foveal_http(
     host: str = "127.0.0.1",
     port: int = 9382,
-    db_path: Optional[Path] = None,
+    db_path: Path | None = None,
     poll_windows: bool = True,
-) -> ThreadingHTTPServer:
-    """Start the zero-egress Sovereign Foveal Memory HTTP service on 127.0.0.1:9382."""
+) -> ThreadingHTTPServer | None:
+    """Start the zero-egress Sovereign Foveal Memory HTTP service on `host:port`."""
+    from whole_body_compute.port_registry import (
+        cap_log_file_inplace,
+        record_service_port,
+        select_or_step_bind_port,
+    )
+
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        for log_candidate in (
+            Path.home() / ".whole_body" / "foveal_http.log",
+            Path.home() / ".whole_body" / "foveal_http_err.log",
+            Path.home() / ".whole_body_compute" / "logs" / "foveal_http.log",
+        ):
+            try:
+                cap_log_file_inplace(log_candidate)
+            except OSError:
+                pass
+
     resolved_db = ensure_foveal_memory_db(db_path)
 
     class BoundHandler(_FovealMemoryHTTPHandler):
@@ -1198,7 +1237,27 @@ def serve_local_foveal_http(
 
     BoundHandler.db_path = resolved_db
     BoundHandler.auth_token = get_or_create_foveal_http_token(create=True)
-    server = ThreadingHTTPServer((host, port), BoundHandler)
+    try:
+        server = ThreadingHTTPServer((host, port), BoundHandler)
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        resolved_port, status = select_or_step_bind_port("foveal_memory", preferred_port=port, host=host)
+        if status == "already_running_same_uid":
+            print(
+                f"[FovealMemoryLocal] Already active on http://{host}:{resolved_port} "
+                f"(same UID {os.getuid()}) — exiting cleanly.",
+                flush=True,
+            )
+            return None
+        server = ThreadingHTTPServer((host, resolved_port), BoundHandler)
+
+    actual_port = int(server.server_address[1])
+    if actual_port > 0:
+        try:
+            record_service_port("foveal_memory", actual_port)
+        except OSError as rec_exc:
+            logger.debug("Failed recording foveal_memory port %s: %s", actual_port, rec_exc)
 
     if poll_windows:
         try:
@@ -1211,6 +1270,21 @@ def serve_local_foveal_http(
             last_seen: Dict[str, str] = {}
             last_window_sig: Tuple[str, str] = ("", "")
             sleep_sec: float = 15.0
+            last_feature_tag_ts: float = 0.0
+            feature_tag_thread: threading.Thread | None = None
+
+            def _run_bg_feature_tagger() -> None:
+                try:
+                    from whole_body_compute.features import (
+                        maybe_run_periodic_feature_tagger,
+                    )
+                except ImportError:
+                    return
+                try:
+                    maybe_run_periodic_feature_tagger(interval_seconds=1800.0)
+                except Exception as tag_exc:  # noqa: BLE001
+                    logger.debug("Periodic feature tagger skipped: %s", tag_exc)
+
             while True:
                 try:
                     cur_sig = get_frontmost_window_metadata()
@@ -1219,6 +1293,19 @@ def serve_local_foveal_http(
                     if is_mouse_button_down() or idle_sec < 2.0:
                         time.sleep(2.0)
                         continue
+
+                    now_ts = time.time()
+                    if (now_ts - last_feature_tag_ts) >= 1800.0 and (
+                        feature_tag_thread is None or not feature_tag_thread.is_alive()
+                    ):
+                        last_feature_tag_ts = now_ts
+                        feature_tag_thread = threading.Thread(
+                            target=_run_bg_feature_tagger,
+                            daemon=True,
+                            name="WBCFeatureAutoTagger",
+                        )
+                        feature_tag_thread.start()
+
                     # Skip expensive screencapture + Vision OCR when user is idle and window hasn't changed
                     if idle_sec >= 45.0 and cur_sig == last_window_sig and last_seen:
                         time.sleep(30.0)
@@ -2529,6 +2616,8 @@ def main() -> int:
         import signal as _signal
 
         server = serve_local_foveal_http(host=args.host, port=args.port, db_path=db_path)
+        if server is None:
+            return 0
 
         def _handle_sigterm(signum: int, frame: Any) -> None:
             try:
@@ -2541,7 +2630,8 @@ def main() -> int:
             raise SystemExit(0)
 
         _signal.signal(_signal.SIGTERM, _handle_sigterm)
-        print(f"[FovealMemoryLocal] Listening on http://{args.host}:{args.port} (db: {db_path})", flush=True)
+        bound_port = int(server.server_address[1])
+        print(f"[FovealMemoryLocal] Listening on http://{args.host}:{bound_port} (db: {db_path})", flush=True)
         try:
             server.serve_forever()
         except (KeyboardInterrupt, SystemExit):

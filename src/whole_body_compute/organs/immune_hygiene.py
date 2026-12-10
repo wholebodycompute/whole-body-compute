@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
+from whole_body_compute._lazy_regex import lazy_compile
 from whole_body_compute.organs.immune_vascular import AntibodyRegistry
 
 
@@ -39,48 +40,48 @@ WALKEN_DEBOUNCE_SEC = 2.0
 
 EM_DASH_CHAR = "\u2014"
 _EXTENDED_DASH_CHARS = ("\u2014", "\u2015", "\u2e3a", "\u2e3b")
-_EXTENDED_DASH_REPEAT_RE = re.compile(r"[\u2014\u2015\u2e3a\u2e3b]{2,}")
-_EXTENDED_DASH_LINE_START_RE = re.compile(r"(?:^|(?<=[\n\r]))[\u2014\u2015\u2e3a\u2e3b][ \t]*")
-_EXTENDED_DASH_INLINE_RE = re.compile(r"[ \t]*[\u2014\u2015\u2e3a\u2e3b][ \t]*")
-_HTML_EM_DASH_RE = re.compile(r"[ \t]*&(?:mdash|#8212|#x2014);?[ \t]*", re.IGNORECASE)
-_SPACED_EN_DASH_RE = re.compile(r"[ \t]+\u2013[ \t]+")
-_LINE_START_EN_DASH_RE = re.compile(r"(?:^|(?<=[\n\r]))\u2013[ \t]+")
-_REPEAT_EN_DASH_RE = re.compile(r"\u2013{2,}")
+_EXTENDED_DASH_REPEAT_RE = lazy_compile(r"[\u2014\u2015\u2e3a\u2e3b]{2,}")
+_EXTENDED_DASH_LINE_START_RE = lazy_compile(r"(?:^|(?<=[\n\r]))[\u2014\u2015\u2e3a\u2e3b][ \t]*")
+_EXTENDED_DASH_INLINE_RE = lazy_compile(r"[ \t]*[\u2014\u2015\u2e3a\u2e3b][ \t]*")
+_HTML_EM_DASH_RE = lazy_compile(r"[ \t]*&(?:mdash|#8212|#x2014);?[ \t]*", re.IGNORECASE)
+_SPACED_EN_DASH_RE = lazy_compile(r"[ \t]+\u2013[ \t]+")
+_LINE_START_EN_DASH_RE = lazy_compile(r"(?:^|(?<=[\n\r]))\u2013[ \t]+")
+_REPEAT_EN_DASH_RE = lazy_compile(r"\u2013{2,}")
 
-_INVISIBLE_MARKS_RE = re.compile(r"[\u200b\u200c\u200d\u2060\u00ad\ufeff]")
-_NARROW_NBSP_RE = re.compile(r"\u202f")
+_INVISIBLE_MARKS_RE = lazy_compile(r"[\u200b\u200c\u200d\u2060\u00ad\ufeff]")
+_NARROW_NBSP_RE = lazy_compile(r"\u202f")
 
 CODE_CONFIG_EXTENSIONS = {
     ".py", ".sh", ".bash", ".zsh", ".json", ".yaml", ".yml",
     ".toml", ".js", ".ts", ".tsx", ".jsx", ".css", ".sql",
 }
-_SMART_DOUBLE_QUOTES_RE = re.compile(r"[\u201c\u201d]")
-_SMART_SINGLE_QUOTES_RE = re.compile(r"[\u2018\u2019]")
+_SMART_DOUBLE_QUOTES_RE = lazy_compile(r"[\u201c\u201d]")
+_SMART_SINGLE_QUOTES_RE = lazy_compile(r"[\u2018\u2019]")
 
-_ANTITHESIS_RE = re.compile(
+_ANTITHESIS_RE = lazy_compile(
     r"\b(?:it['\u2019]?s|this\s+is|that['\u2019]?s)\s+not\s+just\s+(?:a\s+|an\s+|about\s+)?[^.!?\n,;]{2,50}?(?:,|\s+-\s+|\s*[\u2014\u2013]\s*|\s*;\s*)\s*it['\u2019]?s\s+",
     re.IGNORECASE,
 )
-_RLHF_SLOP_RE = re.compile(
+_RLHF_SLOP_RE = lazy_compile(
     r"\b(?:delve|delves|delving|tapestry|testament\s+to|multifaceted|symphony\s+of|beacon\s+of|in\s+today['\u2019]?s\s+fast-paced\s+world|let['\u2019]?s\s+dive\s+in)\b",
     re.IGNORECASE,
 )
-_CJK_TOKEN_LEAK_RE = re.compile(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+")
+_CJK_TOKEN_LEAK_RE = lazy_compile(r"[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+")
 
 LEXICAL_SLOP_REPLACEMENTS = [
-    (re.compile(r"\bdelve\s+into\b", re.IGNORECASE), "examine"),
-    (re.compile(r"\bdelves\s+into\b", re.IGNORECASE), "examines"),
-    (re.compile(r"\bdelving\s+into\b", re.IGNORECASE), "examining"),
-    (re.compile(r"\bdelve\b", re.IGNORECASE), "explore"),
-    (re.compile(r"\bdelves\b", re.IGNORECASE), "explores"),
-    (re.compile(r"\bdelving\b", re.IGNORECASE), "exploring"),
-    (re.compile(r"\btapestry\s+of\b", re.IGNORECASE), "mix of"),
-    (re.compile(r"\btestament\s+to\b", re.IGNORECASE), "proof of"),
-    (re.compile(r"\bmultifaceted\b", re.IGNORECASE), "complex"),
-    (re.compile(r"\bsymphony\s+of\b", re.IGNORECASE), "harmony of"),
-    (re.compile(r"\bbeacon\s+of\b", re.IGNORECASE), "example of"),
-    (re.compile(r"\bin\s+today['\u2019]?s\s+fast-paced\s+world\b", re.IGNORECASE), "today"),
-    (re.compile(r"\blet['\u2019]?s\s+dive\s+in\b", re.IGNORECASE), "here is how it works"),
+    (lazy_compile(r"\bdelve\s+into\b", re.IGNORECASE), "examine"),
+    (lazy_compile(r"\bdelves\s+into\b", re.IGNORECASE), "examines"),
+    (lazy_compile(r"\bdelving\s+into\b", re.IGNORECASE), "examining"),
+    (lazy_compile(r"\bdelve\b", re.IGNORECASE), "explore"),
+    (lazy_compile(r"\bdelves\b", re.IGNORECASE), "explores"),
+    (lazy_compile(r"\bdelving\b", re.IGNORECASE), "exploring"),
+    (lazy_compile(r"\btapestry\s+of\b", re.IGNORECASE), "mix of"),
+    (lazy_compile(r"\btestament\s+to\b", re.IGNORECASE), "proof of"),
+    (lazy_compile(r"\bmultifaceted\b", re.IGNORECASE), "complex"),
+    (lazy_compile(r"\bsymphony\s+of\b", re.IGNORECASE), "harmony of"),
+    (lazy_compile(r"\bbeacon\s+of\b", re.IGNORECASE), "example of"),
+    (lazy_compile(r"\bin\s+today['\u2019]?s\s+fast-paced\s+world\b", re.IGNORECASE), "today"),
+    (lazy_compile(r"\blet['\u2019]?s\s+dive\s+in\b", re.IGNORECASE), "here is how it works"),
 ]
 
 
@@ -166,6 +167,7 @@ def auto_heal_smart_quotes_in_code(text: str, file_path: str = "") -> Tuple[str,
         name = p.name.lower()
         if (
             name.endswith("immune.py")
+            or name.endswith("immune_entry.py")
             or name.endswith("immune_hygiene.py")
             or name.startswith("test_")
             or name.endswith("_test.py")
@@ -250,9 +252,45 @@ def auto_heal_cjk_token_leak(text: str) -> Tuple[str, int]:
     return healed, count
 
 
+def _auto_heal_em_dash_python_comments_only(text: str) -> tuple[str, int]:
+    """
+    In Python source files (.py / .pyi), scrub em-dashes and spaced en-dashes ONLY
+    inside `# ...` comments so string literals, regexes, and test fixtures stay untouched.
+    """
+    import io
+    import tokenize
+
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(text).readline))
+    except (tokenize.TokenError, IndentationError):
+        return text, 0
+
+    comment_toks = [t for t in tokens if t.type == tokenize.COMMENT]
+    if not comment_toks:
+        return text, 0
+
+    lines = text.splitlines(keepends=True)
+    total_cnt = 0
+    changed = False
+    for tok in reversed(comment_toks):
+        row_idx = tok.start[0] - 1
+        c_start, c_end = tok.start[1], tok.end[1]
+        if 0 <= row_idx < len(lines):
+            line = lines[row_idx]
+            healed_comment, cnt = auto_heal_em_dash(tok.string)
+            if cnt > 0 and healed_comment != tok.string:
+                lines[row_idx] = line[:c_start] + healed_comment + line[c_end:]
+                total_cnt += cnt
+                changed = True
+    return ("".join(lines), total_cnt) if changed else (text, 0)
+
+
 def auto_heal_machine_marks(
-    text: str, file_path: str = "", heal_lexical: bool = False
-) -> Dict[str, Any]:
+    text: str,
+    file_path: str = "",
+    heal_lexical: bool = False,
+    heal_dashes: bool = True,
+) -> dict[str, Any]:
     """
     Unified Multi-Vector Machine-Mark Auto-Heal:
     Coordinates extended dash healing, invisible watermark stripping, smart quote
@@ -270,8 +308,14 @@ def auto_heal_machine_marks(
             "triggers": [],
         }
 
-    triggers: List[str] = []
-    healed_text, dash_cnt = auto_heal_em_dash(text)
+    triggers: list[str] = []
+    is_py_code = bool(file_path and Path(file_path).suffix.lower() in (".py", ".pyi"))
+    if not heal_dashes:
+        healed_text, dash_cnt = text, 0
+    elif is_py_code and not heal_lexical:
+        healed_text, dash_cnt = _auto_heal_em_dash_python_comments_only(text)
+    else:
+        healed_text, dash_cnt = auto_heal_em_dash(text)
     if dash_cnt > 0:
         triggers.append("typography_dash")
 
@@ -292,6 +336,7 @@ def auto_heal_machine_marks(
         f_lower = Path(file_path).name.lower()
         if (
             f_lower.endswith("immune.py")
+            or f_lower.endswith("immune_entry.py")
             or f_lower.endswith("immune_hygiene.py")
             or f_lower in ("body-immune-hook", "body_immune_hook.sh", "body-immune-watchdog")
             or "editorial_carousel_studio.html" in f_lower

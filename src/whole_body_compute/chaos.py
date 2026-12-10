@@ -546,6 +546,22 @@ class ChaosOrganFuzzer:
                 )
             print("=" * 80 + "\n")
 
+        if not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("WBC_TESTING") != "1":
+            try:
+                from whole_body_compute.shield import record_workflow_run
+
+                record_workflow_run(
+                    "chaos_organ_fuzzer",
+                    source="script",
+                    steps_executed=max(1, total_count),
+                    ui_ops=0,
+                    elapsed_sec=round(elapsed_ms / 1000.0, 2),
+                    passed=all_passed,
+                    notes=f"pillars={passed_count}/{total_count}",
+                )
+            except Exception:  # noqa: BLE001, S110
+                pass
+
         return {
             "all_passed": all_passed,
             "passed_count": passed_count,

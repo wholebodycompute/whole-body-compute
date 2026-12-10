@@ -739,6 +739,7 @@ class OrganEars:
         except Exception:
             return False
 
+        interrupted = False
         try:
             assert proc.stdout is not None
             first = proc.stdout.readline().strip()
@@ -773,6 +774,7 @@ class OrganEars:
                         self._show_highlight(mode="hands_free", max_duration_s=180.0)
                         print("🔒 Hands-Free locked (tap Fn or Fn+Space to stop)...", flush=True)
         except KeyboardInterrupt:
+            interrupted = True
             print("\n🛑 body ears stopped.")
         finally:
             self._hide_highlight()
@@ -781,13 +783,15 @@ class OrganEars:
                 proc.wait(timeout=2.0)
             except Exception:
                 proc.kill()
-        return True
+        return interrupted
 
-    def run_push_to_talk_loop(self) -> int:
+    def run_push_to_talk_loop(self, *, daemon: bool = False, retry_interval_s: float = 2.0) -> int:
         """
-        Interactive foreground push-to-talk listener.
-        Uses native macOS Quartz CGEventTap for Hold `Fn` + `Fn+Space` hands-free (or `opt+space`);
-        falls back gracefully to Enter-triggered CLI dictation if Accessibility tap is unavailable.
+        Interactive foreground or background (`--daemon`) push-to-talk listener.
+        Uses native macOS Quartz CGEventTap for Hold `Fn` + `Fn+Space` hands-free (or `opt+space`).
+        In `--daemon` mode, automatically retries attaching the global hotkey tap every ~2s so
+        granting Accessibility permission takes effect immediately without restarting the app.
+        In interactive CLI mode, falls back gracefully to Enter-triggered dictation if unavailable.
         """
         st = self.status()
         fn_check = st.get("fn_key_check") or {}
@@ -799,6 +803,24 @@ class OrganEars:
             print(f"⚠️  macOS Fn key currently set to '{fn_check.get('label')}'.")
             print(f"   Tip: {fn_check['tip']}")
 
+        if daemon:
+            waited_logged = False
+            try:
+                while True:
+                    if self._run_quartz_event_tap():
+                        return 0
+                    if not waited_logged:
+                        print(
+                            "⏳ Waiting for Accessibility permission to attach global hotkey tap "
+                            f"(auto-retrying every {retry_interval_s:g}s — no restart needed)...",
+                            flush=True,
+                        )
+                        waited_logged = True
+                    time.sleep(max(0.1, float(retry_interval_s)))
+            except KeyboardInterrupt:
+                print("\n🛑 body ears stopped.")
+                return 0
+
         if self._run_quartz_event_tap():
             return 0
 
@@ -809,7 +831,9 @@ class OrganEars:
         print("   Press [Enter] to dictate a turn (or Ctrl+C to stop)...")
         try:
             while True:
-                sys.stdin.readline()
+                line = sys.stdin.readline()
+                if not line:
+                    break
                 print("🔴 Listening (RAM-only, zero disk audio)...", flush=True)
                 res = self.transcribe(paste=True)
                 if res.error:
@@ -823,3 +847,4 @@ class OrganEars:
         except KeyboardInterrupt:
             print("\n🛑 body ears stopped.")
             return 0
+        return 0

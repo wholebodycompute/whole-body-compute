@@ -29,13 +29,17 @@ TS="${TS_DAY%%|*}"
 TODAY_ISO="${TS_DAY#*|}"
 
 IS_CLAUDE=0
+IS_HERMES=0
 case "$PAYLOAD" in
   *'"toolCall"'*) IS_CLAUDE=0 ;;
+  *'"pre_tool_call"'*|*'"post_tool_call"'*|*'"pre_llm_call"'*|*'"pre_verify"'*|*'"harness":"hermes"'*|*'"harness": "hermes"'*) IS_HERMES=1 ;;
   *'"hook_event_name"'*|*'"hookEventName"'*|*'"transcript_path"'*) IS_CLAUDE=1 ;;
 esac
 
 ALLOW_JSON='{"decision": "allow"}'
-if [ "$IS_CLAUDE" = "1" ]; then
+if [ "$IS_HERMES" = "1" ]; then
+  ALLOW_JSON='{}'
+elif [ "$IS_CLAUDE" = "1" ]; then
   ALLOW_JSON='{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}'
 fi
 
@@ -68,7 +72,7 @@ ERR_LOG="${WBC_IMMUNE_ERR_LOG:-$WBC_RUN_DIR/immune_err.log}"
 write_dedup_cache() {
   _out_val="$1"
   [ -n "$PYTEST_CURRENT_TEST" ] && return 0
-  [ -n "$VOICEFI_IMMUNE_AUDIT_PATH" ] && return 0
+  [ -n "${WBC_IMMUNE_AUDIT_PATH:-$VOICEFI_IMMUNE_AUDIT_PATH}" ] && return 0
   case "$_out_val" in
     *'
 '*) return 0 ;;
@@ -326,7 +330,11 @@ if [ "${WBC_BENCHMARK_VANILLA_PASSTHROUGH:-0}" = "1" ]; then
   case "$REAL_CWD" in
     /tmp/*/wbc_vanilla_arm/*|/private/tmp/*/wbc_vanilla_arm/*)
       if [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ]; then
-        printf '{"injectSteps": []}\n'
+        if [ "$IS_HERMES" = "1" ] || [ "$IS_CLAUDE" = "1" ]; then
+          printf '{}\n'
+        else
+          printf '{"injectSteps": []}\n'
+        fi
       else
         printf '%s\n' "$ALLOW_JSON"
       fi
@@ -355,7 +363,11 @@ if [ -f "$VANILLA_CID_FILE" ] && [ ! -L "$VANILLA_CID_FILE" ]; then
   VAN_CID="$(printf '%s' "$VAN_CID" | tr -cd 'A-Za-z0-9_-' | cut -c 1-64)"
   if [ -n "$VAN_CID" ] && grep -Fxq -- "$VAN_CID" "$VANILLA_CID_FILE" 2>/dev/null; then
     if [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ]; then
-      printf '{"injectSteps": []}\n'
+      if [ "$IS_HERMES" = "1" ] || [ "$IS_CLAUDE" = "1" ]; then
+        printf '{}\n'
+      else
+        printf '{"injectSteps": []}\n'
+      fi
     else
       printf '%s\n' "$ALLOW_JSON"
     fi
@@ -366,7 +378,7 @@ fi
 # Deduplicate when both global (~/.gemini/config/hooks.json) and workspace (.agents/hooks.json)
 # trigger back-to-back on the exact same tool call payload within the same second
 DEDUP_FILE="${WBC_IMMUNE_DEDUP_FILE:-$WBC_RUN_DIR/immune_last_sig}"
-if [ -z "$PYTEST_CURRENT_TEST" ] && [ -z "$VOICEFI_IMMUNE_AUDIT_PATH" ]; then
+if [ -z "$PYTEST_CURRENT_TEST" ] && [ -z "${WBC_IMMUNE_AUDIT_PATH:-$VOICEFI_IMMUNE_AUDIT_PATH}" ]; then
   if [ -f "$DEDUP_FILE" ] && [ ! -L "$DEDUP_FILE" ]; then
     LAST_TS=""
     LAST_PHASE=""
@@ -375,7 +387,15 @@ if [ -z "$PYTEST_CURRENT_TEST" ] && [ -z "$VOICEFI_IMMUNE_AUDIT_PATH" ]; then
     if [ "$LAST_TS" = "$TS" ] && [ "$LAST_PHASE" = "$PHASE" ] && [ -n "$LAST_RES" ]; then
       LAST_PAYLOAD="$(sed -n '2,$p' "$DEDUP_FILE" 2>/dev/null || true)"
       if [ "$LAST_PAYLOAD" = "$PAYLOAD" ]; then
-        printf '%s\n' "$LAST_RES"
+        if [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ] || [ "$PHASE" = "pre_invocation" ]; then
+          if [ "$IS_HERMES" = "1" ] || [ "$IS_CLAUDE" = "1" ]; then
+            printf '{}\n'
+          else
+            printf '{"injectSteps": []}\n'
+          fi
+        else
+          printf '%s\n' "$LAST_RES"
+        fi
         exit 0
       fi
     fi
@@ -545,10 +565,13 @@ case "$WBC_AIRLOCK_MODE" in
                     ;;
                 esac
                 # Security invariant: NEVER fast-path allow symlinks, parent-directory symlinks to
-                # credential dirs, or unresolved targets (prevents symlink -> ~/.ssh / .env bypass).
+                # credential dirs, raw .log files (handled by Python digest/poll guard), or unresolved targets.
                 if [ -n "$RAW_TARGET" ] && [ ! -L "$RAW_TARGET" ] && [ -f "$RAW_TARGET" ]; then
                   REAL_PARENT="$(cd "$(dirname "$RAW_TARGET")" 2>/dev/null && pwd -P)"
                   SAFE_REAL_PARENT=1
+                  case "$RAW_TARGET" in
+                    *.log|*.LOG|*.out) SAFE_REAL_PARENT=0 ;;
+                  esac
                   case "$REAL_PARENT" in
                     ""|*'/.ssh'*|*'/.aws'*|*'/.kube'*|*'/.gnupg'*|*'/.config/gh'*|*'/.docker'*|*'/Library/Keychains'*|'/etc'|'/private/etc')
                       SAFE_REAL_PARENT=0
@@ -562,11 +585,30 @@ case "$WBC_AIRLOCK_MODE" in
                     esac
                     TARGET="$(printf '%s' "$RAW_TARGET" | tr '\n\r\t"\\`' '      ' | cut -c 1-220)"
                     resolve_cid_and_tp
-                    AUDIT_LOG="${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_IMMUNE_AUDIT_PATH:-$WBC_DIR/immune_audit.jsonl}}"
-                    printf '{"timestamp":%s.0,"phase":"pre","fast_path":true,"conversation_id":"%s","step_idx":0,"tool":"%s","target":"%s","decision":"allow","stage":0,"assert_delta":0,"latency_ms":1.8,"reason":"Blood-Brain Barrier sh bounded-read fast-path allow"}\n' "$TS" "${CID_VAL:-global}" "$TOOL_NAME" "$TARGET" >> "$AUDIT_LOG" 2>/dev/null || true
-                    write_dedup_cache "$ALLOW_JSON"
-                    printf '%s\n' "$ALLOW_JSON"
-                    exit 0
+                    # Duplicate unchanged slice check: if this exact (mtime:size:start:end:path) was
+                    # already read in this conversation, fall through to Python for a re-read nudge.
+                    DUP_SLICE_HIT=0
+                    if [ -n "$CID_VAL" ] && [ "$CID_VAL" != "global" ]; then
+                      SLICE_STAT="$(stat -f '%m:%z' "$RAW_TARGET" 2>/dev/null || stat -c '%Y:%s' "$RAW_TARGET" 2>/dev/null || true)"
+                      if [ -n "$SLICE_STAT" ]; then
+                        SLICE_KEY="${SLICE_STAT}:${START_LINE}:${END_LINE}:${RAW_TARGET}"
+                        SLICE_RUN_DIR="${WBC_DIR:-$HOME/.whole_body_compute}/run"
+                        SLICE_LOG="${SLICE_RUN_DIR}/read_slices_${CID_VAL}.tsv"
+                        if [ -f "$SLICE_LOG" ] && grep -Fqx "$SLICE_KEY" "$SLICE_LOG" 2>/dev/null; then
+                          DUP_SLICE_HIT=1
+                        else
+                          mkdir -p "$SLICE_RUN_DIR" 2>/dev/null || true
+                          printf '%s\n' "$SLICE_KEY" >> "$SLICE_LOG" 2>/dev/null || true
+                        fi
+                      fi
+                    fi
+                    if [ "$DUP_SLICE_HIT" = "0" ]; then
+                      AUDIT_LOG="${WBC_IMMUNE_AUDIT_PATH:-${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_DIR:-$HOME/.whole_body_compute}/immune_audit.jsonl}}"
+                      printf '{"timestamp":%s.0,"phase":"pre","fast_path":true,"conversation_id":"%s","step_idx":0,"tool":"%s","target":"%s","decision":"allow","stage":0,"assert_delta":0,"latency_ms":1.8,"reason":"Blood-Brain Barrier sh bounded-read fast-path allow"}\n' "$TS" "${CID_VAL:-global}" "$TOOL_NAME" "$TARGET" >> "$AUDIT_LOG" 2>/dev/null || true
+                      write_dedup_cache "$ALLOW_JSON"
+                      printf '%s\n' "$ALLOW_JSON"
+                      exit 0
+                    fi
                   fi
                 fi
               fi
@@ -656,7 +698,7 @@ case "$WBC_AIRLOCK_MODE" in
                         if [ "$SH_ACTION" = "allow_native" ]; then
                           TOOL_NAME="read_file"
                           [ "$IS_CLAUDE" = "1" ] && TOOL_NAME="Read"
-                          AUDIT_LOG="${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_IMMUNE_AUDIT_PATH:-$WBC_DIR/immune_audit.jsonl}}"
+                          AUDIT_LOG="${WBC_IMMUNE_AUDIT_PATH:-${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_DIR:-$HOME/.whole_body_compute}/immune_audit.jsonl}}"
                           printf '{"timestamp":%s.0,"phase":"pre","fast_path":true,"conversation_id":"%s","step_idx":0,"tool":"%s","target":"%s","decision":"allow","stage":0,"assert_delta":0,"latency_ms":2.4,"reason":"Blood-Brain Barrier sh under-ceiling allow"}\n' "$TS" "${CID_VAL:-global}" "$TOOL_NAME" "$TARGET" >> "$AUDIT_LOG" 2>/dev/null || true
                           write_dedup_cache "$ALLOW_JSON"
                           printf '%s\n' "$ALLOW_JSON"
@@ -721,12 +763,12 @@ case "$WBC_AIRLOCK_MODE" in
                             if [ ! -L "$_tmp_rslice" ] && printf '%s|%s|\n' "$TS" "$FBASE" > "$_tmp_rslice" 2>/dev/null; then
                               mv -f "$_tmp_rslice" "$WBC_RUN_DIR/recent_ast_slices" 2>/dev/null || rm -f "$_tmp_rslice" 2>/dev/null || true
                             fi
-                            AUDIT_LOG="${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_IMMUNE_AUDIT_PATH:-$WBC_DIR/immune_audit.jsonl}}"
+                            AUDIT_LOG="${WBC_IMMUNE_AUDIT_PATH:-${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_DIR:-$HOME/.whole_body_compute}/immune_audit.jsonl}}"
                             if [ "$SH_ACTION" = "slice_claude" ]; then
-                              SLICE_OUT="{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"allow\", \"updatedInput\": {\"file_path\": \"${FPATH_JSON}\", \"offset\": 1, \"limit\": 160}, \"additionalContext\": \"Blood-Brain Barrier Auto-Slice (\`${FBASE}\`, ${TOTAL_LINES} lines -> L1-160):\\nInstant AST / Section Map for \`${FBASE}\`:\\n${OUTLINE_ESC}\"}, \"reason\": \"Blood-Brain Barrier Auto-Slice (\`${FBASE}\`, ${TOTAL_LINES} lines -> L1-160)\"}"
+                              SLICE_OUT="{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"allow\", \"updatedInput\": {\"file_path\": \"${FPATH_JSON}\", \"offset\": 1, \"limit\": 160}, \"additionalContext\": \"Blood-Brain Barrier Auto-Slice (\`${FBASE}\`, ${TOTAL_LINES} lines -> L1-160):\\nInstant AST / Section Map for \`${FBASE}\`:\\n${OUTLINE_ESC}\\n💡 Multi-symbol slice (<3ms): uv run body scout --slice \\\"${FPATH_JSON}:<Symbol>\\\"\"}, \"reason\": \"Blood-Brain Barrier Auto-Slice (\`${FBASE}\`, ${TOTAL_LINES} lines -> L1-160)\"}"
                               printf '{"timestamp":%s.0,"phase":"pre","fast_path":true,"conversation_id":"%s","step_idx":0,"tool":"Read","target":"%s","decision":"allow","read_auto_sliced":true,"direct_tokens_saved":%s,"quadratic_tokens_saved":%s,"stage":0,"assert_delta":0,"latency_ms":4.2,"reason":"Blood-Brain Barrier sh AST auto-slice L1-160"}\n' "$TS" "${CID_VAL:-global}" "$TARGET" "$SAVED_TOK" "$QUAD_TOK" >> "$AUDIT_LOG" 2>/dev/null || true
                             else
-                              SLICE_OUT="{\"decision\": \"allow\", \"overwrite\": {\"StartLine\": 1, \"EndLine\": 160}, \"reason\": \"Blood-Brain Barrier Auto-Slice (\`${FBASE}\`, ${TOTAL_LINES} lines -> L1-160):\\nInstant AST / Section Map for \`${FBASE}\`:\\n${OUTLINE_ESC}\"}"
+                              SLICE_OUT="{\"decision\": \"allow\", \"overwrite\": {\"StartLine\": 1, \"EndLine\": 160}, \"reason\": \"Blood-Brain Barrier Auto-Slice (\`${FBASE}\`, ${TOTAL_LINES} lines -> L1-160):\\nInstant AST / Section Map for \`${FBASE}\`:\\n${OUTLINE_ESC}\\n💡 Multi-symbol slice (<3ms): uv run body scout --slice \\\"${FPATH_JSON}:<Symbol>\\\"\"}"
                               printf '{"timestamp":%s.0,"phase":"pre","fast_path":true,"conversation_id":"%s","step_idx":0,"tool":"read_file","target":"%s","decision":"allow","read_auto_sliced":true,"direct_tokens_saved":%s,"quadratic_tokens_saved":%s,"stage":0,"assert_delta":0,"latency_ms":4.2,"reason":"Blood-Brain Barrier sh AST auto-slice L1-160"}\n' "$TS" "${CID_VAL:-global}" "$TARGET" "$SAVED_TOK" "$QUAD_TOK" >> "$AUDIT_LOG" 2>/dev/null || true
                             fi
                             write_dedup_cache "$SLICE_OUT"
@@ -736,11 +778,17 @@ case "$WBC_AIRLOCK_MODE" in
                                 (
                                   H_NAME="antigravity"
                                   [ "$IS_CLAUDE" = "1" ] && H_NAME="claude_code"
+                                  [ "$IS_HERMES" = "1" ] && H_NAME="hermes"
                                   H_DIR="$(cd "$(dirname "$0")" && pwd)"
                                   R_ROOT="$(cd "$H_DIR/.." && pwd)"
-                                  IM_PY="$R_ROOT/src/whole_body_compute/organs/immune.py"
+                                  IM_PY="$R_ROOT/src/whole_body_compute/organs/immune_entry.py"
+                                  if [ ! -f "$IM_PY" ]; then
+                                    IM_PY="$R_ROOT/src/whole_body_compute/organs/immune.py"
+                                  fi
                                   PY_B="${WBC_PYTHON_BIN:-$R_ROOT/.venv/bin/python}"
-                                  if [ ! -f "$IM_PY" ] && [ -f "$H_DIR/../organs/immune.py" ]; then
+                                  if [ ! -f "$IM_PY" ] && [ -f "$H_DIR/../organs/immune_entry.py" ]; then
+                                    IM_PY="$(cd "$H_DIR/../organs" && pwd)/immune_entry.py"
+                                  elif [ ! -f "$IM_PY" ] && [ -f "$H_DIR/../organs/immune.py" ]; then
                                     IM_PY="$(cd "$H_DIR/../organs" && pwd)/immune.py"
                                   fi
                                   if [ ! -x "$PY_B" ]; then
@@ -775,7 +823,7 @@ if [ -n "$WBC_TRUNCATION_OFFENDERS_JSON" ]; then
   IS_SLOW=1
 elif [ "$PHASE" = "post" ]; then
   IS_SLOW=1
-  if [ -z "$PYTEST_CURRENT_TEST" ] && [ "$VOICEFI_STRICT_TEST_HOOK" != "1" ] && [ -z "$VOICEFI_IMMUNE_AUDIT_PATH" ] && [ -z "$WBC_POST_OUTPUT_SLICE" ]; then
+  if [ -z "$PYTEST_CURRENT_TEST" ] && [ "$VOICEFI_STRICT_TEST_HOOK" != "1" ] && [ -z "${WBC_IMMUNE_AUDIT_PATH:-$VOICEFI_IMMUNE_AUDIT_PATH}" ] && [ -z "$WBC_POST_OUTPUT_SLICE" ]; then
     POST_FAST_OK=0
     POST_TOOL=""
     case "$PAYLOAD" in
@@ -804,7 +852,9 @@ elif [ "$PHASE" = "post" ]; then
     fi
     if [ "$POST_FAST_OK" = "1" ]; then
       POST_OUT='{"injectSteps": []}'
-      [ "$IS_CLAUDE" = "1" ] && POST_OUT='{}'
+      if [ "$IS_HERMES" = "1" ] || [ "$IS_CLAUDE" = "1" ]; then
+        POST_OUT='{}'
+      fi
       POST_TARGET="fast-post"
       case "$PAYLOAD" in
         *'"Path"'*)
@@ -815,7 +865,7 @@ elif [ "$PHASE" = "post" ]; then
           ;;
       esac
       POST_TARGET="$(printf '%s' "$POST_TARGET" | tr '\n\r\t"\\`' '      ' | cut -c 1-80)"
-      AUDIT_LOG="${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_IMMUNE_AUDIT_PATH:-$WBC_DIR/immune_audit.jsonl}}"
+      AUDIT_LOG="${WBC_IMMUNE_AUDIT_PATH:-${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_DIR:-$HOME/.whole_body_compute}/immune_audit.jsonl}}"
       printf '{"timestamp":%s.0,"phase":"post","fast_path":true,"conversation_id":"global","step_idx":0,"tool":"%s","target":"%s","file_changed":false,"ast_syntax_valid":true,"assertions_preserved":true,"secret_in_output":false,"post_output_sliced":false,"direct_tokens_saved":0,"quadratic_tokens_saved":0,"latency_ms":0.8}\n' "$TS" "$POST_TOOL" "$POST_TARGET" >> "$AUDIT_LOG" 2>/dev/null || true
       write_dedup_cache "$POST_OUT"
       printf '%s\n' "$POST_OUT"
@@ -828,7 +878,7 @@ else
   PAYLOAD_LOWER="$(printf '%s' "$PAYLOAD" | tr '[:upper:]' '[:lower:]')"
   case "$PAYLOAD_LOWER" in
     # 1. Always route ALL shell execution, code/file edits, notebook mutations, search/DB/MCP tools, and read fallbacks to Python immune.py
-    *'"run_command"'*|*'"bash"'*|*'"execute_command"'*|*'"developer__shell"'*|*'"shell"'*|*'"edit_file"'*|*'"edit"'*|*'"multiedit"'*|*'"notebookedit"'*|*'"replace_file_content"'*|*'"multi_replace_file_content"'*|*'"developer__text_editor"'*|*'"str_replace"'*|*'"call_mcp_tool"'*|*'"mcp_'*|*'"execute_sql"'*|*'"query_database"'*|*'"grep"'*|*'"grep_search"'*|*'"glob"'*|*'"find_by_name"'*|*'"ls"'*|*'"list_dir"'*|*'"webfetch"'*|*'"read_resource"'*|*'"read"'*|*'"read_file"'*|*'"view_file"'*|*'"notebookread"'*|*'"beforereadfile"'*|*'"pre_read_code"'*|*'"manage_task"'*)
+    *'"run_command"'*|*'"bash"'*|*'"execute_command"'*|*'"developer__shell"'*|*'"shell"'*|*'"terminal"'*|*'"execute_code"'*|*'"edit_file"'*|*'"edit"'*|*'"multiedit"'*|*'"notebookedit"'*|*'"replace_file_content"'*|*'"multi_replace_file_content"'*|*'"developer__text_editor"'*|*'"str_replace"'*|*'"patch"'*|*'"call_mcp_tool"'*|*'"mcp_'*|*'"execute_sql"'*|*'"query_database"'*|*'"grep"'*|*'"grep_search"'*|*'"glob"'*|*'"find_by_name"'*|*'"search_files"'*|*'"ls"'*|*'"list_dir"'*|*'"webfetch"'*|*'"read_resource"'*|*'"read"'*|*'"read_file"'*|*'"view_file"'*|*'"notebookread"'*|*'"beforereadfile"'*|*'"pre_read_code"'*|*'"manage_task"'*)
       IS_SLOW=1
       ;;
     # 2. For write_file / Write: allow <1ms sh fast-path ONLY for clean prose (.md / .txt) outside protected/hidden paths
@@ -903,7 +953,7 @@ else
           ;;
       esac
       case "$PAYLOAD_LOWER" in
-        *"—"*|*"―"*|*"⸺"*|*"⸻"*|*"\u2014"*|*"\u2015"*|*"\u2e3a"*|*"\u2e3b"*|*" – "*|*"\u2013"*|*"&mdash"*|*"&#8212"*|*"&#x2014"*|*"​"*|*"‌"*|*"‍"*|*"⁠"*|*"﻿"*|*"\u200b"*|*"\u200c"*|*"\u200d"*|*"\u2060"*|*"\ufeff"*|*"body-immune-hook"*|*"body-immune-watchdog"*|*"hooks.json"*|*"mcp_config.json"*|*".env"*|*".pem"*|*".key"*|*"id_rsa"*|*"id_ed25519"*|*"credential"*|*"secret"*)
+        *"—"*|*"―"*|*"⸺"*|*"⸻"*|*"\u2014"*|*"\u2015"*|*"\u2e3a"*|*"\u2e3b"*|*" – "*|*"\u2013"*|*"&mdash"*|*"&#8212"*|*"&#x2014"*|*"​"*|*"‌"*|*"‍"*|*"⁠"*|*"﻿"*|*"\u200b"*|*"\u200c"*|*"\u200d"*|*"\u2060"*|*"\ufeff"*|*"body-immune-hook"*|*"body-immune-watchdog"*|*"immune.py"*|*"immune_entry.py"*|*"hooks.json"*|*"mcp_config.json"*|*".env"*|*".pem"*|*".key"*|*"id_rsa"*|*"id_ed25519"*|*"credential"*|*"secret"*)
           IS_SLOW=1
           ;;
       esac
@@ -918,9 +968,16 @@ if [ "$IS_SLOW" = "1" ]; then
   if [ -n "${WBC_PYTHON_BIN:-}" ]; then
     PYTHON_BIN="$WBC_PYTHON_BIN"
   fi
-  IMMUNE_PY="$REPO_ROOT/src/whole_body_compute/organs/immune.py"
-  if [ ! -f "$IMMUNE_PY" ] && [ -f "$HOOK_DIR/../organs/immune.py" ]; then
-    IMMUNE_PY="$(cd "$HOOK_DIR/../organs" && pwd)/immune.py"
+  IMMUNE_PY="$REPO_ROOT/src/whole_body_compute/organs/immune_entry.py"
+  if [ ! -f "$IMMUNE_PY" ]; then
+    IMMUNE_PY="$REPO_ROOT/src/whole_body_compute/organs/immune.py"
+  fi
+  if [ ! -f "$IMMUNE_PY" ] && { [ -f "$HOOK_DIR/../organs/immune_entry.py" ] || [ -f "$HOOK_DIR/../organs/immune.py" ]; }; then
+    if [ -f "$HOOK_DIR/../organs/immune_entry.py" ]; then
+      IMMUNE_PY="$(cd "$HOOK_DIR/../organs" && pwd)/immune_entry.py"
+    else
+      IMMUNE_PY="$(cd "$HOOK_DIR/../organs" && pwd)/immune.py"
+    fi
     # Resolve virtualenv python when installed inside lib/pythonX.Y/site-packages/whole_body_compute/bundled/
     if [ ! -x "$PYTHON_BIN" ]; then
       for rel_root in "$HOOK_DIR/../../../../.." "$HOOK_DIR/../../../.."; do
@@ -964,7 +1021,9 @@ if [ "$IS_SLOW" = "1" ]; then
   fi
 
   if [ $PY_STATUS -ne 0 ] || [ -z "$OUT" ]; then
-    if [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ] || [ "$PHASE" = "pre_invocation" ]; then
+    if [ "$IS_HERMES" = "1" ]; then
+      OUT='{}'
+    elif [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ] || [ "$PHASE" = "pre_invocation" ]; then
       OUT='{"injectSteps": []}'
     else
       OUT="$ALLOW_JSON"
@@ -995,7 +1054,7 @@ case "$PAYLOAD" in
     ;;
 esac
 TARGET="$(printf '%s' "$TARGET" | tr '\n\r\t"\\`' '      ' | cut -c 1-80)"
-AUDIT_LOG="${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_IMMUNE_AUDIT_PATH:-$WBC_DIR/immune_audit.jsonl}}"
+AUDIT_LOG="${WBC_IMMUNE_AUDIT_PATH:-${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_DIR:-$HOME/.whole_body_compute}/immune_audit.jsonl}}"
 printf '{"timestamp":%s.0,"phase":"pre","fast_path":true,"conversation_id":"global","step_idx":0,"tool":"%s","target":"%s","decision":"allow","stage":0,"assert_delta":0,"latency_ms":1.2,"reason":"Blood-Brain Barrier sh fast-path allow"}\n' "$TS" "$TOOL_NAME" "$TARGET" >> "$AUDIT_LOG" 2>/dev/null || true
 write_dedup_cache "$ALLOW_JSON"
 printf '%s\n' "$ALLOW_JSON"

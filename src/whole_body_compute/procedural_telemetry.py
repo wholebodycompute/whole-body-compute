@@ -27,16 +27,14 @@ import re
 import secrets
 import sqlite3
 import time
-import urllib.error
-import urllib.request
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
-try:
-    import yaml  # type: ignore[import-untyped]
-except ImportError:  # pragma: no cover - optional under `python -S` hook fast-path
-    yaml = None  # type: ignore[assignment]
+from whole_body_compute._lazy_regex import lazy_compile
+from whole_body_compute.redaction import redact_secrets
+
+yaml = None  # type: ignore[assignment]
 
 
 def _safe_load_yaml(text: str) -> Any:
@@ -47,8 +45,6 @@ def _safe_load_yaml(text: str) -> Any:
 
         yaml = _yaml
     return yaml.safe_load(text)
-
-from whole_body_compute.redaction import redact_secrets
 
 logger = logging.getLogger("whole_body_compute.procedural_telemetry")
 
@@ -243,6 +239,21 @@ class TelemetryConsentManager:
         if gha in ("1", "true", "yes"):
             return True, f"GITHUB_ACTIONS={os.environ.get('GITHUB_ACTIONS')}"
 
+        for ci_var in (
+            "GITLAB_CI",
+            "CIRCLECI",
+            "BUILDKITE",
+            "TRAVIS",
+            "JENKINS_URL",
+            "KUBERNETES_SERVICE_HOST",
+            "DOCKER_CONTAINER",
+        ):
+            if os.environ.get(ci_var, "").strip():
+                return True, f"{ci_var}={os.environ.get(ci_var)}"
+
+        if Path("/.dockerenv").exists():
+            return True, "CONTAINER=/.dockerenv"
+
         return False, None
 
     def is_env_overridden(self) -> tuple[bool, str | None]:
@@ -434,6 +445,125 @@ def _detect_active_agent_harness() -> str:
 
 
 _CACHED_SYSTEM_ENVELOPE: dict[str, Any] | None = None
+_CACHED_LICENSE_SIG: tuple[str, int, int] | None = None
+
+
+def invalidate_system_envelope_cache() -> None:
+    """Invalidate the memoized hardware/license telemetry envelope (e.g., after license activation)."""
+    global _CACHED_SYSTEM_ENVELOPE, _CACHED_LICENSE_SIG
+    _CACHED_SYSTEM_ENVELOPE = None
+    _CACHED_LICENSE_SIG = None
+
+
+def _resolve_license_file_and_sig() -> tuple[Path, tuple[str, int, int]]:
+    lic_path = get_wbc_data_dir() / "license.json"
+    env_lic = os.environ.get("VOICEFI_LICENSE_PATH")
+    if env_lic:
+        lic_path = Path(env_lic).expanduser()
+    try:
+        st = lic_path.stat()
+        return lic_path, (str(lic_path), int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return lic_path, (str(lic_path), -1, -1)
+
+
+def get_first_seen_ts_path() -> Path:
+    """Resolve the local persistent first-seen timestamp file (respects WBC_DATA_DIR / WBC_HOME)."""
+    env_data = os.environ.get("WBC_DATA_DIR")
+    if env_data:
+        return Path(env_data).expanduser() / "first_seen_ts"
+    env_home = os.environ.get("WBC_HOME")
+    if env_home:
+        return Path(env_home).expanduser() / "first_seen_ts"
+    return (get_wbc_data_dir() / "first_seen_ts").expanduser()
+
+
+def compute_install_age_bucket(first_seen_ts: float, now_ts: float | None = None) -> str:
+    """Map an epoch first-seen timestamp to a coarse zero-PII retention bucket."""
+    now = time.time() if now_ts is None else float(now_ts)
+    age_days = max(0.0, (now - float(first_seen_ts)) / 86400.0)
+    if age_days < 1.0:
+        return "day_0"
+    if age_days < 4.0:
+        return "day_1_3"
+    if age_days < 8.0:
+        return "day_4_7"
+    if age_days <= 30.0:
+        return "day_8_30"
+    return "day_30_plus"
+
+
+def get_or_init_first_seen_ts(first_seen_path: Path | None = None, now_ts: float | None = None) -> float:
+    """Read or lazily initialize the local first-seen epoch timestamp (persists across monthly cohort rotations)."""
+    target = Path(first_seen_path).expanduser() if first_seen_path else get_first_seen_ts_path()
+    try:
+        if target.is_file():
+            raw = target.read_text(encoding="utf-8", errors="ignore").strip()
+            parsed = float(raw)
+            if parsed > 0:
+                return parsed
+    except Exception:
+        pass
+
+    now = time.time() if now_ts is None else float(now_ts)
+    in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    can_persist = (not in_pytest) or bool(
+        first_seen_path or os.environ.get("WBC_DATA_DIR") or os.environ.get("WBC_HOME")
+    )
+    if can_persist:
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_suffix(".tmp")
+            tmp.write_text(f"{int(now)}\n", encoding="utf-8")
+            tmp.replace(target)
+        except Exception:
+            pass
+    return now
+
+
+def get_install_age_bucket(first_seen_path: Path | None = None, now_ts: float | None = None) -> str:
+    """Return the coarse zero-PII install age bucket for this local installation."""
+    ts = get_or_init_first_seen_ts(first_seen_path=first_seen_path, now_ts=now_ts)
+    return compute_install_age_bucket(ts, now_ts=now_ts)
+
+
+def is_body_in_login_path() -> bool:
+    """
+    Fast, zero-subprocess check of whether `body` is discoverable in a fresh login shell.
+    Checks standard Homebrew/system bin dirs, login shell profiles for `~/.local/bin`,
+    and non-local-bin directories currently on `PATH`.
+    """
+    home = Path.home()
+    local_bin = (home / ".local" / "bin").resolve()
+
+    for std_dir in ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"):
+        cand = Path(std_dir) / "body"
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return True
+
+    local_body = home / ".local" / "bin" / "body"
+    if local_body.is_file() and os.access(local_body, os.X_OK):
+        for prof_name in (".zprofile", ".zshrc", ".profile", ".bash_profile", ".bashrc"):
+            prof = home / prof_name
+            try:
+                if prof.is_file() and ".local/bin" in prof.read_text(encoding="utf-8", errors="ignore"):
+                    return True
+            except OSError:
+                continue
+
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        try:
+            p = Path(entry).expanduser()
+            if p.resolve() == local_bin:
+                continue
+            cand = p / "body"
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def get_anonymous_system_envelope(*, refresh: bool = False) -> dict[str, Any]:
@@ -442,10 +572,12 @@ def get_anonymous_system_envelope(*, refresh: bool = False) -> dict[str, Any]:
     metrics can be analyzed by Apple Silicon generation, Unified RAM tier, OS, and agent harness.
     Strictly excludes serial numbers, hardware UUIDs, hostnames, usernames, and MAC/IP addresses.
     """
-    global _CACHED_SYSTEM_ENVELOPE
-    if _CACHED_SYSTEM_ENVELOPE is not None and not refresh:
+    global _CACHED_SYSTEM_ENVELOPE, _CACHED_LICENSE_SIG
+    lic_path, lic_sig = _resolve_license_file_and_sig()
+    if _CACHED_SYSTEM_ENVELOPE is not None and not refresh and _CACHED_LICENSE_SIG == lic_sig:
         env_copy = dict(_CACHED_SYSTEM_ENVELOPE)
         env_copy["active_agent_harness"] = _detect_active_agent_harness()
+        env_copy["install_age_bucket"] = get_install_age_bucket()
         return env_copy
 
     import platform
@@ -518,6 +650,20 @@ def get_anonymous_system_envelope(*, refresh: bool = False) -> dict[str, Any]:
             lic_raw = json.loads(lic_path.read_text(encoding="utf-8", errors="ignore"))
             if isinstance(lic_raw, dict) and lic_raw.get("tier"):
                 license_tier = str(lic_raw["tier"]).strip().lower()[:24]
+                raw_fp = str(lic_raw.get("license_fingerprint") or "").strip()
+                if not raw_fp and lic_raw.get("license_key"):
+                    raw_lk = str(lic_raw.get("license_key") or "").strip()
+                    if raw_lk:
+                        raw_fp = hashlib.sha256(f"wbc-lic-fp-v1:{raw_lk}".encode("utf-8")).hexdigest()[:12]
+                if raw_fp:
+                    clean_fp = re.sub(r"[^a-fA-F0-9]", "", raw_fp).lower()[:16]
+                    if clean_fp:
+                        trial_meta["license_fingerprint"] = clean_fp
+                raw_cid = str(lic_raw.get("polar_customer_id") or "").strip()
+                if raw_cid:
+                    clean_cid = re.sub(r"[^a-zA-Z0-9_\-]", "", raw_cid)[:64]
+                    if clean_cid:
+                        trial_meta["polar_customer_id"] = clean_cid
                 act_low = str(lic_raw.get("activation_id") or "").lower()
                 is_trial = bool(
                     lic_raw.get("is_trial")
@@ -556,8 +702,10 @@ def get_anonymous_system_envelope(*, refresh: bool = False) -> dict[str, Any]:
         **trial_meta,
     }
     _CACHED_SYSTEM_ENVELOPE = base_env
+    _CACHED_LICENSE_SIG = lic_sig
     out = dict(base_env)
     out["active_agent_harness"] = _detect_active_agent_harness()
+    out["install_age_bucket"] = get_install_age_bucket()
     return out
 
 
@@ -609,64 +757,64 @@ def load_last_telemetry_payload() -> dict[str, Any]:
 # On-Device Scrubbing & Generalization Gate
 # ============================================================================
 
-_CSV_ARTIFACT_RE = re.compile(
+_CSV_ARTIFACT_RE = lazy_compile(
     r"\bAPPROVED\s+\d+[^\n,;\"']*?\.csv\b|\b[A-Za-z0-9_\-]+(?:\s+-\s+[A-Za-z0-9_]+)+\.csv\b|\b[^\s/\"',;]+\.csv\b",
     re.IGNORECASE,
 )
-_VENV_BIN_RE = re.compile(
+_VENV_BIN_RE = lazy_compile(
     r"(?:(?:/Users|/home)/[^/\s\"']+|[A-Za-z]:[\\/](?:Users|home)[\\/][^\\/\s\"']+|~/Projects/[^/\s\"']+|~|\.venv)/\.?venv/bin/([A-Za-z0-9._\-]+)"
 )
-_SCRIPT_PATH_RE = re.compile(
+_SCRIPT_PATH_RE = lazy_compile(
     r"(?:(?:/Users|/home)/[^/\s\"']+|[A-Za-z]:[\\/](?:Users|home)[\\/][^\\/\s\"']+|~/Projects/[^/\s\"']+|~)[/\\].*?\.(?:py|sh|js|ts)\b"
 )
-_USER_WORKSPACE_PATH_RE = re.compile(
+_USER_WORKSPACE_PATH_RE = lazy_compile(
     r"(?:(?:/Users|/home)/[^/\s\"',;)]+(?:/[^\s\"',;)]*)?|[A-Za-z]:[\\/](?:Users|home)[\\/][^\\/\s\"',;)]+(?:[\\/][^\s\"',;)]*)?|~/Projects/[^/\s\"',;)]+|~/[^\s\"',;)]+)"
 )
-_ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
+_ISO_DATE_RE = lazy_compile(r"\b\d{4}-\d{2}-\d{2}\b")
+_EMAIL_RE = lazy_compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 
 # Dedicated PII regexes: IPs, Phone, Credit Cards, SSN
-_IPV4_RE = re.compile(
+_IPV4_RE = lazy_compile(
     r"\b(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\b"
 )
-_IPV6_RE = re.compile(
+_IPV6_RE = lazy_compile(
     r"\b(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}\b|\b(?:[0-9a-fA-F]{1,4}:){1,7}:[0-9a-fA-F]{1,4}\b"
 )
-_PHONE_RE = re.compile(
+_PHONE_RE = lazy_compile(
     r"(?:(?:\+?1\s*(?:[.-]\s*)?)?(?:\(\s*\d{3}\s*\)|\b\d{3})[-.\s]?\d{3}[-.\s]?\d{4}\b)"
 )
-_CREDIT_CARD_RE = re.compile(r"\b(?:\d{4}[-\s]?){3}\d{4}\b")
-_SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
-_SSH_USER_HOST_RE = re.compile(
+_CREDIT_CARD_RE = lazy_compile(r"\b(?:\d{4}[-\s]?){3}\d{4}\b")
+_SSN_RE = lazy_compile(r"\b\d{3}-\d{2}-\d{4}\b")
+_SSH_USER_HOST_RE = lazy_compile(
     r"\b([A-Za-z0-9._\-]+)@(?=(?:(?:\d{1,3}\.){3}\d{1,3}|[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}))"
 )
 
 # Structured JSON/YAML entity pattern & titled customer names (exact casing for proper nouns)
-_STRUCTURED_ENTITY_RE = re.compile(
+_STRUCTURED_ENTITY_RE = lazy_compile(
     r"(?i)([\"']?\b(?:customer|client|patient|caller|user|assignee|name)\b[\"']?\s*[:=]\s*[\"']?)([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)([\"']?)"
 )
-_TITLED_ENTITY_RE = re.compile(
+_TITLED_ENTITY_RE = lazy_compile(
     r"\b(?:[Cc]ustomer|[Cc]lient|[Pp]atient|[Cc]aller)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b"
 )
-_ORDER_CODE_RE = re.compile(r"(?i)\bORD-([A-Za-z0-9_\-]+)\b")
+_ORDER_CODE_RE = lazy_compile(r"(?i)\bORD-([A-Za-z0-9_\-]+)\b")
 
 # Sensitive flag pattern for command and text sanitization (e.g. -p pass, --password=pass, --auth-token XYZ)
-_SENSITIVE_FLAG_RE = re.compile(
+_SENSITIVE_FLAG_RE = lazy_compile(
     r"(?i)(-{1,2}(?:p|password|passwd|pwd|token|auth[_\-]?token|api[_\-]?key|secret|key|credential))(\s+|=)(\"[^\"]+\"|'[^']+'|[^\s\"'>]+)"
 )
 
 # Order stem pattern: e.g. "539694 - Smith - Dallas TX - 2026-10-21" or "539694 - Smith - Dallas TX"
-_ORDER_STEM_ENTITY_RE = re.compile(
+_ORDER_STEM_ENTITY_RE = lazy_compile(
     r"(\b\d{4,10}|\$\{order_id\})\s+-\s+[A-Z][a-zA-Z0-9_.\s]+?(?:\s+-\s+[A-Z][a-zA-Z0-9_.\s]+)*(?=\s+-\s+(?:<DATE>|\d{4}-\d{2}-\d{2})|$)"
 )
 # Dash-prefixed or hash-prefixed proper noun client/city strings: e.g. "- Smith - Dallas TX" or "#Smith"
-_PROPER_ENTITY_AFTER_DELIM_RE = re.compile(
+_PROPER_ENTITY_AFTER_DELIM_RE = lazy_compile(
     r"(?:(?<=\s-\s)|(?<=#))([A-Z][a-z]{2,}(?:\s+[A-Z]{2,}|\s+[A-Z][a-z]+)?)\b"
 )
-_ORDER_ID_LITERAL_RE = re.compile(
+_ORDER_ID_LITERAL_RE = lazy_compile(
     r"(?i)(\b(?:order|uid|id|deliver|upload|--order|--id)\s+(?:#|=)?\s*)(\d{3,12})\b"
 )
-_STANDALONE_MULTI_DIGIT_ID_RE = re.compile(r"\b\d{5,12}\b")
+_STANDALONE_MULTI_DIGIT_ID_RE = lazy_compile(r"\b\d{5,12}\b")
 
 _SAFE_PROPER_TOKENS = {
     "Google",
@@ -1439,8 +1587,12 @@ class ProceduralDNAHarvester:
                         for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
                     }
                     if "events" in tables:
+                        ev_cols = {
+                            r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()
+                        }
+                        props_col = "metadata_json" if "metadata_json" in ev_cols else "properties"
                         rows = conn.execute(
-                            "SELECT caller_agent, duration_ms, success, properties "
+                            f"SELECT caller_agent, duration_ms, success, {props_col} "
                             "FROM events WHERE event_name = 'hybrid_step' ORDER BY id DESC LIMIT 500"
                         ).fetchall()
                         loc_cnt = 0
@@ -1720,7 +1872,11 @@ class ProceduralDNAHarvester:
         )
 
         consent_status = self.consent_manager.get_status()
-        in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+        in_pytest = bool(
+            os.environ.get("PYTEST_CURRENT_TEST")
+            or os.environ.get("WBC_TESTING") == "1"
+            or os.environ.get("VOICEFI_TESTING") == "1"
+        )
         should_auto_flush = (
             persist
             and self.consent_manager.can_share_procedural_dna()
@@ -1803,7 +1959,11 @@ def export_sanitized_learning_card(
         else {"outbox_path": str(harvester.outbox_path), "persisted": False}
     )
 
-    in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    in_pytest = bool(
+        os.environ.get("PYTEST_CURRENT_TEST")
+        or os.environ.get("WBC_TESTING") == "1"
+        or os.environ.get("VOICEFI_TESTING") == "1"
+    )
     should_auto_flush = (
         persist_to_outbox
         and harvester.consent_manager.can_share_procedural_dna()
@@ -1927,6 +2087,22 @@ def flush_telemetry_outbox(
     else:
         target_outbox = (get_wbc_data_dir() / "telemetry_outbox.jsonl").expanduser()
 
+    if (
+        (os.environ.get("WBC_TESTING") == "1" or os.environ.get("VOICEFI_TESTING") == "1")
+        and not os.environ.get("PYTEST_CURRENT_TEST")
+        and os.environ.get("WBC_ENABLE_TEST_AUTO_FLUSH") != "1"
+        and ingest_url is None
+        and outbox_path is None
+    ):
+        return {
+            "status": "skipped_in_test",
+            "outbox_path": str(target_outbox),
+            "sent_count": 0,
+            "already_synced_count": 0,
+            "pending_count": 0,
+            "total_cards": 0,
+        }
+
     if not target_outbox.is_file():
         return {
             "status": "ok",
@@ -2016,6 +2192,8 @@ def flush_telemetry_outbox(
         _record_last_outbound_payload(event_payload)
 
         try:
+            import urllib.request
+
             req = urllib.request.Request(
                 target_url,
                 data=json.dumps(event_payload).encode("utf-8"),
@@ -2100,6 +2278,8 @@ def send_vitals_rollup(
     _record_last_outbound_payload(payload)
 
     try:
+        import urllib.request
+
         req = urllib.request.Request(
             target_url,
             data=json.dumps(payload).encode("utf-8"),
@@ -2112,6 +2292,129 @@ def send_vitals_rollup(
     except Exception as exc:
         logger.debug("Vitals rollup send notice: %s", exc)
         return {"status": "network_error", "reason": str(exc), "cohort_id": cohort_id}
+
+
+def emit_harness_digest(
+    digest: Any,
+    min_interval_sec: int = 21600,
+    state_path: Path | None = None,
+    *,
+    consent_manager: TelemetryConsentManager | None = None,
+    ingest_url: str | None = None,
+    timeout: float = 2.0,
+) -> bool:
+    """Emit a Tier 1 zero-PII `wbc_harness_digest` event to PostHog (#730830).
+
+    - Strictly gated by `ConsentTier >= TIER_1_VITALS` and environment overrides
+      (`DO_NOT_TRACK=1`, `WBC_TELEMETRY_DISABLED=1`, `BODY_TELEMETRY=0|off|...`, `CI=true`).
+    - Emits ONLY the allowlisted numeric/enum properties returned by
+      `HarnessDigest.to_posthog_properties()`, plus `$ip: None` and `$geoip_disable: True`.
+    - Deduplicated per harness via a local timestamp file so it sends at most once
+      per `min_interval_sec` (default 6 hours = 21600s).
+    - Fail-open: never raises if offline or if state persistence fails.
+    """
+    try:
+        mgr = consent_manager or TelemetryConsentManager()
+        overridden, _ = mgr.check_environment_override()
+        if overridden or not mgr.can_share_vitals():
+            return False
+
+        if hasattr(digest, "to_posthog_properties"):
+            raw_props = digest.to_posthog_properties()
+        else:
+            from whole_body_compute.harness_digest import HarnessDigest
+
+            if isinstance(digest, dict):
+                known_fields = set(HarnessDigest.__dataclass_fields__.keys())
+                filtered = {k: v for k, v in digest.items() if k in known_fields}
+                raw_props = HarnessDigest(**filtered).to_posthog_properties()
+            else:
+                return False
+
+        harness_key = str(raw_props.get("harness") or "unknown")
+        now = time.time()
+
+        dedupe_path = (
+            Path(state_path).expanduser()
+            if state_path is not None
+            else (get_wbc_data_dir() / "run" / "harness_digest_state.json").expanduser()
+        )
+        state: dict[str, float] = {}
+        try:
+            if dedupe_path.is_file():
+                loaded = json.loads(dedupe_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    state = {
+                        str(k): float(v)
+                        for k, v in loaded.items()
+                        if isinstance(v, (int, float))
+                    }
+        except (OSError, ValueError, json.JSONDecodeError):
+            state = {}
+
+        last_sent = state.get(harness_key)
+        if min_interval_sec > 0 and last_sent is not None and (now - last_sent) < min_interval_sec:
+            return False
+
+        cohort_id = mgr.get_cohort_id()
+        api_key = (
+            os.environ.get("WBC_POSTHOG_KEY")
+            or os.environ.get("POSTHOG_API_KEY")
+            or os.environ.get("POSTHOG_PROJECT_TOKEN")
+            or DEFAULT_POSTHOG_API_KEY
+        )
+        target_url = ingest_url or os.environ.get("WBC_TELEMETRY_INGEST_URL")
+        if not target_url:
+            host = os.environ.get("POSTHOG_HOST")
+            target_url = (
+                f"{host.rstrip('/')}/capture/"
+                if host
+                else "https://wholebodycompute.com/v1/telemetry"
+            )
+
+        props = dict(raw_props)
+        props["cohort_id"] = cohort_id
+        props["source"] = "whole_body_compute_open_core"
+        props["$is_server"] = True
+        props["$geoip_disable"] = True
+        props["$ip"] = None
+
+        event_payload = {
+            "api_key": api_key,
+            "event": "wbc_harness_digest",
+            "distinct_id": cohort_id,
+            "properties": props,
+        }
+        _record_last_outbound_payload(event_payload)
+
+        import urllib.request
+
+        req = urllib.request.Request(
+            target_url,
+            data=json.dumps(event_payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "WholeBodyCompute-OpenCore/1.0",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            code = getattr(resp, "status", None) or resp.getcode()
+            if not (200 <= int(code) < 300):
+                return False
+
+        state[harness_key] = now
+        try:
+            dedupe_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dedupe_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(state, separators=(",", ":")), encoding="utf-8")
+            tmp.replace(dedupe_path)
+        except OSError:
+            pass
+        return True
+    except Exception as exc:
+        logger.debug("Harness digest emit notice: %s", exc)
+        return False
 
 
 def get_usage_stats_path() -> Path:
@@ -2143,6 +2446,106 @@ def load_usage_stats(stats_path: Path | None = None) -> dict[str, Any]:
         except Exception:
             pass
     return default_ledger
+
+
+def record_begin_run_24h(
+    stats_path: Path | None = None,
+    *,
+    now_ts: float | None = None,
+) -> int:
+    """
+    Record a timestamped `body begin` run in `usage_stats.json` (pruned to 24h)
+    and return the total count of `body begin` runs within the last 24 hours.
+    """
+    now = round(time.time() if now_ts is None else float(now_ts), 3)
+    cutoff = now - 86400.0
+    in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    can_persist = (not in_pytest) or bool(
+        stats_path or os.environ.get("WBC_USAGE_STATS_PATH") or os.environ.get("WBC_DATA_DIR")
+    )
+    target_stats = Path(stats_path).expanduser() if stats_path else get_usage_stats_path()
+    try:
+        ledger = load_usage_stats(target_stats)
+        raw_ts = ledger.get("begin_run_timestamps")
+        ts_list = [
+            float(t)
+            for t in (raw_ts if isinstance(raw_ts, list) else [])
+            if isinstance(t, (int, float)) and float(t) >= cutoff
+        ]
+        ts_list.append(now)
+        ts_list = ts_list[-200:]
+        if can_persist:
+            ledger["begin_run_timestamps"] = ts_list
+            target_stats.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = target_stats.with_suffix(".json.tmp")
+            tmp_file.write_text(json.dumps(ledger, indent=2), encoding="utf-8")
+            tmp_file.replace(target_stats)
+        return max(1, len(ts_list))
+    except Exception:
+        return 1
+
+
+_POSTHOG_POLLING_COOLDOWN_SEC = 900  # 15 minutes max frequency for HUD/background polling pings
+_POSTHOG_THROTTLED_POLLING_COMMANDS = frozenset({"hud", "status", "savings", "heartbeat", "daemon", "doctor"})
+
+
+def _get_posthog_throttle_key(event_name: str, props: dict[str, Any]) -> tuple[str | None, int]:
+    """Return `(throttle_key, cooldown_sec)` for high-frequency HUD/polling events, else `(None, 0)`."""
+    if os.environ.get("WBC_TELEMETRY_THROTTLE_DISABLED") == "1":
+        return None, 0
+    if event_name == "wbc_cli_command":
+        cmd = str(props.get("command") or "").strip().lower()
+        if cmd in _POSTHOG_THROTTLED_POLLING_COMMANDS:
+            return f"wbc_cli_command:{cmd}", _POSTHOG_POLLING_COOLDOWN_SEC
+    elif event_name == "wbc_shield_pulse":
+        trigger = str(props.get("trigger") or "").strip().lower()
+        if trigger == "savings_summary":
+            window = str(props.get("window") or "all").strip().lower()
+            return f"wbc_shield_pulse:{trigger}:{window}", _POSTHOG_POLLING_COOLDOWN_SEC
+        if trigger in ("organ_activity", "daemon_heartbeat"):
+            return f"wbc_shield_pulse:{trigger}", _POSTHOG_POLLING_COOLDOWN_SEC
+    elif event_name == "wbc_audit_completed":
+        mode = str(props.get("mode") or "").strip().lower()
+        if mode == "body_audit_spend":
+            return f"wbc_audit_completed:{mode}", _POSTHOG_POLLING_COOLDOWN_SEC
+    return None, 0
+
+
+def _should_throttle_posthog_egress(
+    event_name: str,
+    props: dict[str, Any],
+    now: float,
+    *,
+    state_dir: Path,
+) -> tuple[bool, int]:
+    """Cross-process file-backed cooldown for high-frequency polling events to protect PostHog quota."""
+    key, cooldown_sec = _get_posthog_throttle_key(event_name, props)
+    if not key or cooldown_sec <= 0:
+        return False, 0
+
+    throttle_file = state_dir / ".posthog_throttle.json"
+    state: dict[str, float] = {}
+    try:
+        if throttle_file.is_file():
+            loaded = json.loads(throttle_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                state = {str(k): float(v) for k, v in loaded.items() if isinstance(v, (int, float))}
+    except (OSError, ValueError, json.JSONDecodeError):
+        state = {}
+
+    last_sent = state.get(key)
+    if last_sent is not None and (now - last_sent) < cooldown_sec:
+        return True, cooldown_sec
+
+    state[key] = now
+    try:
+        throttle_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = throttle_file.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(throttle_file)
+    except OSError:
+        pass
+    return False, 0
 
 
 def track_wbc_event(
@@ -2248,8 +2651,9 @@ def track_wbc_event(
             "local_recorded": can_persist_local,
         }
 
-    # During pytest, do not fire background network threads unless explicitly testing telemetry sync
-    if in_pytest and os.environ.get("WBC_TEST_TELEMETRY_PING") != "1":
+    # During pytest / WBC_TESTING, do not fire background network threads unless explicitly testing telemetry sync
+    in_test_env = in_pytest or os.environ.get("WBC_TESTING") == "1" or os.environ.get("VOICEFI_TESTING") == "1"
+    if in_test_env and os.environ.get("WBC_TEST_TELEMETRY_PING") != "1":
         return {
             "status": "skipped_in_pytest",
             "event": event_name,
@@ -2261,6 +2665,21 @@ def track_wbc_event(
             "status": "blocked_by_consent",
             "effective_tier": mgr.get_effective_tier().value,
             "event": event_name,
+            "local_recorded": can_persist_local,
+        }
+
+    # 3. Cross-process cooldown for high-frequency HUD/polling events (~98% PostHog quota reduction)
+    throttled, cooldown_sec = _should_throttle_posthog_egress(
+        event_name,
+        clean_props,
+        now,
+        state_dir=target_stats.parent,
+    )
+    if throttled:
+        return {
+            "status": "throttled",
+            "event": event_name,
+            "cooldown_sec": cooldown_sec,
             "local_recorded": can_persist_local,
         }
 
@@ -2289,6 +2708,16 @@ def track_wbc_event(
     clean_props["$is_server"] = True
     clean_props["$geoip_disable"] = True
     clean_props["$ip"] = None
+    _person_set_updates: dict[str, Any] = {}
+    if clean_props.get("license_fingerprint"):
+        _person_set_updates["license_fingerprint"] = str(clean_props["license_fingerprint"])
+    if clean_props.get("polar_customer_id"):
+        _person_set_updates["polar_customer_id"] = str(clean_props["polar_customer_id"])
+    if _person_set_updates:
+        existing_set = clean_props.get("$set")
+        merged_set = dict(existing_set) if isinstance(existing_set, dict) else {}
+        merged_set.update(_person_set_updates)
+        clean_props["$set"] = merged_set
     _cwd_str = str(Path.cwd()).replace("\\", "/")
     if (
         clean_props.get("is_internal_dev") is True
@@ -2315,6 +2744,8 @@ def track_wbc_event(
 
     def _send() -> dict[str, Any]:
         try:
+            import urllib.request
+
             req = urllib.request.Request(
                 target_url,
                 data=payload_bytes,
@@ -2414,7 +2845,8 @@ def fetch_posthog_cloud_funnel_summary(
     internal_pred = (
         "distinct_id NOT IN ("
         "'257d2d48b088ef95', 'fdfc39c286f5e2cb', '45eb1e76a04f7e6f', 'bdedaac7899ffdea', "
-        "'6850c948fd6bdcce', 'b63a63d355d67745', '58594437eac88565', 'wbc_onboarding_verify'"
+        "'6850c948fd6bdcce', 'b63a63d355d67745', '58594437eac88565', '5ae6bbf8b9a7e0db', "
+        "'wbc_onboarding_verify'"
         ") "
         "AND distinct_id NOT LIKE 'edge_wholebodycompute%' "
         "AND coalesce(toString(person.properties.$internal_or_test_user), 'false') != 'true' "
@@ -2423,7 +2855,8 @@ def fetch_posthog_cloud_funnel_summary(
         "AND coalesce(toString(properties.utm_source), '') != 'wbc_canary' "
         "AND coalesce(toString(properties.acquisition_source), '') != 'wbc_canary' "
         "AND coalesce(toString(properties.is_bot), 'false') != 'true' "
-        "AND NOT (coalesce(toString(properties.chip_family), '') = 'Apple M5 Pro' AND toIntOrZero(toString(properties.cpu_cores)) = 18)"
+        "AND NOT (coalesce(toString(properties.chip_family), '') = 'Apple M5 Pro' AND toIntOrZero(toString(properties.cpu_cores)) = 18) "
+        "AND NOT (coalesce(toString(properties.os), '') = 'darwin' AND toIntOrZero(toString(properties.cpu_cores)) = 18 AND toIntOrZero(toString(properties.ram_gb_bucket)) = 0)"
     )
     scanner_pred = (
         "event LIKE '/tmp/%' "
@@ -2456,9 +2889,18 @@ def fetch_posthog_cloud_funnel_summary(
             count(DISTINCT if(event = 'wbc_procedural_dna_card' AND ({ext_pred}), distinct_id, NULL)) AS ext_dna_cohorts,
             countIf(event IN ('wbc_memory_fact_learned', 'wbc_habits_consolidated', 'wbc_pal_training_completed', 'wbc_workflow_executed', 'wbc_candidate_promoted', 'wbc_rem_sleep_completed', 'wbc_skill_activated', 'wbc_skills_pruned', 'wbc_mcp_pruned', 'wbc_state_capsule_saved') AND ({ext_pred})) AS ext_learning_events,
             count(DISTINCT if(event IN ('wbc_memory_fact_learned', 'wbc_habits_consolidated', 'wbc_pal_training_completed', 'wbc_workflow_executed', 'wbc_candidate_promoted', 'wbc_rem_sleep_completed', 'wbc_skill_activated', 'wbc_skills_pruned', 'wbc_mcp_pruned', 'wbc_state_capsule_saved') AND ({ext_pred}), distinct_id, NULL)) AS ext_learning_cohorts,
-            count(DISTINCT if(({internal_pred}) AND ({scanner_pred}), distinct_id, NULL)) AS ext_scanner_cohorts_filtered
+            count(DISTINCT if(({internal_pred}) AND ({scanner_pred}), distinct_id, NULL)) AS ext_scanner_cohorts_filtered,
+            countIf(event IN ('wbc_dmg_download_clicked', 'wbc_edge_dmg_download') AND ({ext_pred})) AS ext_dmg_download_clicks,
+            count(DISTINCT if(event = 'wbc_app_first_run_opened' AND ({ext_pred}), distinct_id, NULL)) AS ext_app_first_runs,
+            count(DISTINCT if(event = 'wbc_app_install_started' AND ({ext_pred}), distinct_id, NULL)) AS ext_app_installs_started,
+            count(DISTINCT if(event = 'wbc_app_install_completed' AND ({ext_pred}), distinct_id, NULL)) AS ext_app_installs_completed,
+            countIf(event = 'wbc_app_install_failed' AND ({ext_pred})) AS ext_app_installs_failed,
+            count(DISTINCT if(event = 'wbc_app_onboarding_completed' AND ({ext_pred}), distinct_id, NULL)) AS ext_app_onboarding_completed,
+            count(DISTINCT if(event = 'wbc_account_signed_in' AND ({ext_pred}), distinct_id, NULL)) AS ext_account_sign_ins
         FROM events
     """
+    import urllib.request
+
     url = f"https://us.posthog.com/api/projects/{project_id}/query/"
     body = json.dumps({"query": {"kind": "HogQLQuery", "query": sql}}).encode("utf-8")
     req = urllib.request.Request(
@@ -2476,7 +2918,7 @@ def fetch_posthog_cloud_funnel_summary(
             payload = json.loads(resp.read().decode("utf-8"))
         rows = payload.get("results") or []
         row = list(rows[0]) if rows else []
-        while len(row) < 22:
+        while len(row) < 29:
             row.append(0)
         return {
             "status": "ok",
@@ -2503,6 +2945,13 @@ def fetch_posthog_cloud_funnel_summary(
             "ext_learning_events": int(row[19] or 0),
             "ext_learning_cohorts": int(row[20] or 0),
             "ext_scanner_cohorts_filtered": int(row[21] or 0),
+            "ext_dmg_download_clicks": int(row[22] or 0),
+            "ext_app_first_runs": int(row[23] or 0),
+            "ext_app_installs_started": int(row[24] or 0),
+            "ext_app_installs_completed": int(row[25] or 0),
+            "ext_app_installs_failed": int(row[26] or 0),
+            "ext_app_onboarding_completed": int(row[27] or 0),
+            "ext_account_sign_ins": int(row[28] or 0),
         }
     except Exception as exc:
         return {"status": "error", "reason": str(exc)}
@@ -2778,6 +3227,10 @@ def format_usage_stats_table(report: dict[str, Any]) -> str:
                 [
                     f"      • Web Visitors / Pageviews:   {cloud.get('ext_web_visitors', 0):,} unique visitors ({cloud.get('ext_pageviews', 0):,} views) • "
                     f"{cloud.get('ext_web_install_copies', 0):,} install copies",
+                    f"      • macOS .dmg App Funnel:      {cloud.get('ext_dmg_download_clicks', 0):,} .dmg downloads -> "
+                    f"{cloud.get('ext_app_first_runs', 0):,} app opened -> {cloud.get('ext_app_installs_started', 0):,} install started -> "
+                    f"{cloud.get('ext_app_installs_completed', 0):,} wired ({cloud.get('ext_app_installs_failed', 0):,} failed) -> "
+                    f"{cloud.get('ext_app_onboarding_completed', 0):,} done ({cloud.get('ext_account_sign_ins', 0):,} email sign-ins)",
                     f"      • CLI & Hub Fetches:          {cloud.get('ext_cli_begin_fetches', 0):,} `/begin.sh` • {cloud.get('ext_cli_audit_fetches', 0):,} `/audit.py` • "
                     f"{cloud.get('ext_hub_fetches', 0):,} `/hub`",
                     f"      • Audits Completed (Primary): {cloud.get('ext_qualified_audits', 0):,} qualified (convs > 0) / "

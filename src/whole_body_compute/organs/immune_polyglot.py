@@ -10,11 +10,14 @@ grammars with a zero-crash, C-regex + bisect pure-Python <3ms fallback when
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+from whole_body_compute._lazy_regex import lazy_compile
 
 POLYGLOT_EXTENSIONS: Tuple[str, ...] = (
     ".ts",
@@ -23,11 +26,13 @@ POLYGLOT_EXTENSIONS: Tuple[str, ...] = (
     ".jsx",
     ".mjs",
     ".cjs",
+    ".astro",
     ".rs",
     ".go",
     ".java",
     ".kt",
     ".kts",
+    ".swift",
 )
 
 POLYGLOT_SECGATE_EXTENSIONS: Tuple[str, ...] = (
@@ -36,9 +41,11 @@ POLYGLOT_SECGATE_EXTENSIONS: Tuple[str, ...] = (
 )
 
 JS_TS_EXTENSIONS: Tuple[str, ...] = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
+ASTRO_EXTENSIONS: Tuple[str, ...] = (".astro",)
 RUST_EXTENSIONS: Tuple[str, ...] = (".rs",)
 GO_EXTENSIONS: Tuple[str, ...] = (".go",)
 JVM_EXTENSIONS: Tuple[str, ...] = (".java", ".kt", ".kts")
+SWIFT_EXTENSIONS: Tuple[str, ...] = (".swift",)
 
 PROTECTED_POLYGLOT_CONFIG_FILES: Tuple[str, ...] = (
     ".agents/hooks.json",
@@ -62,11 +69,13 @@ _FENCE_LANGUAGE_MAP: Dict[str, str] = {
     ".jsx": "jsx",
     ".mjs": "javascript",
     ".cjs": "javascript",
+    ".astro": "astro",
     ".rs": "rust",
     ".go": "go",
     ".java": "java",
     ".kt": "kotlin",
     ".kts": "kotlin",
+    ".swift": "swift",
     ".sh": "bash",
     ".bash": "bash",
     ".zsh": "zsh",
@@ -110,11 +119,13 @@ _EXT_TO_TS_LANG: Dict[str, str] = {
     ".jsx": "javascript",
     ".mjs": "javascript",
     ".cjs": "javascript",
+    ".astro": "astro",
     ".rs": "rust",
     ".go": "go",
     ".java": "java",
     ".kt": "kotlin",
     ".kts": "kotlin",
+    ".swift": "swift",
 }
 
 
@@ -196,6 +207,10 @@ def get_treesitter_parser(ext: str) -> Any:
             import tree_sitter_kotlin as kt_mod  # type: ignore[import-not-found]
 
             parser = _make_treesitter_parser_from_capsule(kt_mod.language())
+        elif lang_key == "swift":
+            import tree_sitter_swift as swift_mod  # type: ignore[import-not-found]
+
+            parser = _make_treesitter_parser_from_capsule(swift_mod.language())
     except Exception:
         parser = None
 
@@ -285,39 +300,46 @@ def _node_text(source_bytes: bytes, node: Any) -> str:
     return source_bytes[node.start_byte : node.end_byte].decode("utf-8", errors="replace")
 
 
+def _node_header_prefix(source_bytes: bytes, node: Any, max_bytes: int = 128) -> str:
+    if node is None:
+        return ""
+    end_b = min(node.end_byte, node.start_byte + max_bytes)
+    return source_bytes[node.start_byte : end_b].decode("utf-8", errors="replace")
+
+
+_TS_IDENTIFIER_NODE_TYPES: Tuple[str, ...] = (
+    "identifier",
+    "type_identifier",
+    "property_identifier",
+    "field_identifier",
+    "simple_identifier",
+    "bound_identifier",
+    "init",
+)
+
+
 def _find_child_identifier(source_bytes: bytes, node: Any) -> str:
     """Locate symbol identifier name from a tree-sitter CST declaration node."""
     if hasattr(node, "child_by_field_name"):
         for fname in ("name", "type", "declarator"):
             ch = node.child_by_field_name(fname)
             if ch is not None:
-                if ch.type in (
-                    "identifier",
-                    "type_identifier",
-                    "property_identifier",
-                    "field_identifier",
-                    "simple_identifier",
-                ):
+                if ch.type in _TS_IDENTIFIER_NODE_TYPES:
                     return _node_text(source_bytes, ch).strip()
                 for sub in getattr(ch, "children", []):
-                    if sub.type in (
-                        "identifier",
-                        "type_identifier",
-                        "property_identifier",
-                        "field_identifier",
-                        "simple_identifier",
-                    ):
+                    if sub.type in _TS_IDENTIFIER_NODE_TYPES:
                         return _node_text(source_bytes, sub).strip()
+                    for sub2 in getattr(sub, "children", []):
+                        if sub2.type in _TS_IDENTIFIER_NODE_TYPES:
+                            return _node_text(source_bytes, sub2).strip()
 
     for ch in getattr(node, "children", []):
-        if ch.type in (
-            "identifier",
-            "type_identifier",
-            "property_identifier",
-            "field_identifier",
-            "simple_identifier",
-        ):
+        if ch.type in _TS_IDENTIFIER_NODE_TYPES:
             return _node_text(source_bytes, ch).strip()
+        if ch.type in ("variable_declaration", "user_type", "pattern"):
+            for sub in getattr(ch, "children", []):
+                if sub.type in _TS_IDENTIFIER_NODE_TYPES:
+                    return _node_text(source_bytes, sub).strip()
     return ""
 
 
@@ -359,6 +381,14 @@ def _extract_symbols_via_treesitter(
             )
         )
 
+    def _find_body_node(decl_node: Any) -> Any:
+        body = decl_node.child_by_field_name("body") if hasattr(decl_node, "child_by_field_name") else None
+        if body is None:
+            for ch in getattr(decl_node, "children", []):
+                if "body" in ch.type or ch.type == "declaration_list":
+                    return ch
+        return body
+
     def _walk_class_members(body_node: Any, cls_name: str) -> None:
         if body_node is None:
             return
@@ -368,15 +398,26 @@ def _extract_symbols_via_treesitter(
                 "method_definition",
                 "method_declaration",
                 "constructor_declaration",
+                "secondary_constructor",
                 "function_item",
+                "function_signature_item",
                 "function_declaration",
+                "protocol_function_declaration",
+                "init_declaration",
             ):
                 m_name = _find_child_identifier(source_bytes, m)
-                hdr_txt = _node_text(source_bytes, m)[:60]
+                if not m_name and mt == "init_declaration":
+                    m_name = "init"
+                elif not m_name and mt == "secondary_constructor":
+                    m_name = "constructor"
+                hdr_txt = _node_header_prefix(source_bytes, m, 160).split("{", 1)[0]
                 is_async = bool(re.search(r"\b(?:async|suspend)\b", hdr_txt))
                 _add(m_name, "async_method" if is_async else "method", m, parent_class=cls_name)
+            elif mt in ("companion_object", "object_declaration"):
+                inner_body = _find_body_node(m)
+                _walk_class_members(inner_body, cls_name)
             elif mt in ("public_field_definition", "field_definition"):
-                val_txt = _node_text(source_bytes, m)
+                val_txt = _node_header_prefix(source_bytes, m, 160)
                 if "=>" in val_txt:
                     m_name = _find_child_identifier(source_bytes, m)
                     is_async = "async" in val_txt.split("=>", 1)[0]
@@ -396,31 +437,46 @@ def _extract_symbols_via_treesitter(
                 node = decl
 
         nt = node.type
-        if nt in ("class_declaration", "abstract_class_declaration", "record_declaration"):
+        if nt in (
+            "class_declaration",
+            "abstract_class_declaration",
+            "record_declaration",
+            "struct_declaration",
+            "actor_declaration",
+            "extension_declaration",
+            "protocol_declaration",
+        ):
             cname = _find_child_identifier(source_bytes, node)
-            _add(cname, "class", outer, sig_node=outer)
-            body = node.child_by_field_name("body") if hasattr(node, "child_by_field_name") else None
-            if body is None:
-                for ch in getattr(node, "children", []):
-                    if "body" in ch.type:
-                        body = ch
-                        break
-            _walk_class_members(body, cname)
+            ckind = "class"
+            if nt == "struct_declaration":
+                ckind = "struct"
+            elif nt == "actor_declaration":
+                ckind = "actor"
+            elif nt == "extension_declaration":
+                ckind = "extension"
+            elif nt == "protocol_declaration":
+                ckind = "protocol"
+            elif hasattr(node, "child_by_field_name"):
+                dk = node.child_by_field_name("declaration_kind")
+                if dk is not None and dk.type in ("class", "struct", "enum", "actor", "extension", "protocol"):
+                    ckind = dk.type
+                elif any(ch.type == "interface" for ch in getattr(node, "children", [])):
+                    ckind = "interface"
+            _add(cname, ckind, outer, sig_node=outer)
+            _walk_class_members(_find_body_node(node), cname)
         elif nt == "object_declaration":
             oname = _find_child_identifier(source_bytes, node)
             _add(oname, "object", outer, sig_node=outer)
-            for ch in getattr(node, "children", []):
-                if "body" in ch.type:
-                    _walk_class_members(ch, oname)
+            _walk_class_members(_find_body_node(node), oname)
         elif nt == "interface_declaration":
             iname = _find_child_identifier(source_bytes, node)
             _add(iname, "interface", outer, sig_node=outer)
-            body = node.child_by_field_name("body") if hasattr(node, "child_by_field_name") else None
-            _walk_class_members(body, iname)
+            _walk_class_members(_find_body_node(node), iname)
         elif nt == "enum_declaration" or nt == "enum_item":
             ename = _find_child_identifier(source_bytes, node)
             _add(ename, "enum", outer, sig_node=outer)
-        elif nt == "type_alias_declaration" or nt == "type_item":
+            _walk_class_members(_find_body_node(node), ename)
+        elif nt in ("type_alias_declaration", "typealias_declaration", "type_item"):
             tname = _find_child_identifier(source_bytes, node)
             _add(tname, "type", outer, sig_node=outer)
         elif nt == "struct_item":
@@ -429,21 +485,24 @@ def _extract_symbols_via_treesitter(
         elif nt == "trait_item":
             trname = _find_child_identifier(source_bytes, node)
             _add(trname, "trait", outer, sig_node=outer)
-            body = node.child_by_field_name("body") if hasattr(node, "child_by_field_name") else None
-            _walk_class_members(body, trname)
+            _walk_class_members(_find_body_node(node), trname)
         elif nt == "impl_item":
             target_node = node.child_by_field_name("type") if hasattr(node, "child_by_field_name") else None
             target_name = _node_text(source_bytes, target_node).split("<", 1)[0].strip() if target_node else _find_child_identifier(source_bytes, node)
             _add(target_name, "impl", outer, sig_node=outer)
-            body = node.child_by_field_name("body") if hasattr(node, "child_by_field_name") else None
-            _walk_class_members(body, target_name)
+            _walk_class_members(_find_body_node(node), target_name)
         elif nt == "type_declaration":  # Go `type Foo struct` / `type Bar interface`
             for ch in getattr(node, "children", []):
                 if ch.type in ("type_spec", "type_alias"):
                     tname = _find_child_identifier(source_bytes, ch)
-                    spec_txt = _node_text(source_bytes, ch)
+                    spec_txt = _node_header_prefix(source_bytes, ch, 120)
                     tkind = "struct" if "struct" in spec_txt else ("interface" if "interface" in spec_txt else "type")
                     _add(tname, tkind, ch, sig_node=ch)
+        elif nt in ("const_declaration", "var_declaration") and ext in GO_EXTENSIONS:
+            for ch in getattr(node, "children", []):
+                if ch.type in ("const_spec", "var_spec"):
+                    cname = _find_child_identifier(source_bytes, ch)
+                    _add(cname, "constant", ch, sig_node=ch)
         elif nt == "method_declaration" and ext in GO_EXTENSIONS:
             mname = _find_child_identifier(source_bytes, node)
             recv_node = node.child_by_field_name("receiver") if hasattr(node, "child_by_field_name") else None
@@ -451,11 +510,25 @@ def _extract_symbols_via_treesitter(
             m_recv = re.search(r"\*?\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\)", recv_txt)
             recv_type = m_recv.group(1) if m_recv else None
             _add(mname, "method", outer, parent_class=recv_type, sig_node=outer)
+        elif nt == "init_declaration":
+            _add("init", "function", outer, sig_node=outer)
         elif nt in ("function_declaration", "generator_function_declaration", "function_item"):
             fname = _find_child_identifier(source_bytes, node)
-            hdr_txt = _node_text(source_bytes, outer)[:60]
+            hdr_txt = _node_header_prefix(source_bytes, outer, 160).split("{", 1)[0]
             is_async = bool(re.search(r"\b(?:async|suspend)\b", hdr_txt))
-            _add(fname, "async_function" if is_async else "function", outer, sig_node=outer)
+            recv_parent: Optional[str] = None
+            if ext in (".kt", ".kts"):
+                # Detect Kotlin extension function `fun Receiver.method(...)`
+                m_kt_ext = re.search(r"\bfun\s+(?:<[^>]+>\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]*>)?\??\s*\.\s*" + re.escape(fname) + r"\b", hdr_txt)
+                if m_kt_ext:
+                    recv_parent = m_kt_ext.group(1)
+            fkind = ("async_method" if is_async else "method") if recv_parent else ("async_function" if is_async else "function")
+            _add(fname, fkind, outer, parent_class=recv_parent, sig_node=outer)
+        elif nt == "property_declaration":
+            pname = _find_child_identifier(source_bytes, node)
+            hdr_txt = _node_header_prefix(source_bytes, outer, 96)
+            if pname and (re.match(r"^[A-Z_][A-Z0-9_]*$", pname) or "const " in hdr_txt):
+                _add(pname, "constant", outer, sig_node=outer)
         elif nt in ("lexical_declaration", "variable_declaration", "const_item", "static_item"):
             if nt in ("const_item", "static_item"):
                 cname = _find_child_identifier(source_bytes, node)
@@ -467,7 +540,7 @@ def _extract_symbols_via_treesitter(
                         val_node = ch.child_by_field_name("value") if hasattr(ch, "child_by_field_name") else None
                         val_type = getattr(val_node, "type", "")
                         if val_type in ("arrow_function", "function_expression", "function"):
-                            vtxt = _node_text(source_bytes, val_node)[:30]
+                            vtxt = _node_header_prefix(source_bytes, val_node, 40)
                             _add(vname, "async_function" if "async" in vtxt else "function", outer, sig_node=outer)
                         else:
                             _add(vname, "constant", outer, sig_node=outer)
@@ -481,7 +554,7 @@ def _extract_symbols_via_treesitter(
 
 # Pre-compiled per-family C-regex tokenizers so comments, raw strings, Rust lifetimes,
 # Go backtick strings, and TSX apostrophes never corrupt `{` / `}` brace balance.
-_RUST_TOKEN_RE = re.compile(
+_RUST_TOKEN_RE = lazy_compile(
     r"//[^\n]*"
     r"|/\*[\s\S]*?\*/"
     r'|b?r(#*)"[\s\S]*?"\1'
@@ -491,7 +564,7 @@ _RUST_TOKEN_RE = re.compile(
     r"|[{}]"
 )
 
-_GO_TOKEN_RE = re.compile(
+_GO_TOKEN_RE = lazy_compile(
     r"//[^\n]*"
     r"|/\*[\s\S]*?\*/"
     r"|`[^`]*`"
@@ -500,7 +573,7 @@ _GO_TOKEN_RE = re.compile(
     r"|[{}]"
 )
 
-_JVM_TOKEN_RE = re.compile(
+_JVM_TOKEN_RE = lazy_compile(
     r"//[^\n]*"
     r"|/\*[\s\S]*?\*/"
     r'|"""[\s\S]*?"""'
@@ -509,7 +582,16 @@ _JVM_TOKEN_RE = re.compile(
     r"|[{}]"
 )
 
-_JS_TS_TOKEN_RE = re.compile(
+_SWIFT_TOKEN_RE = lazy_compile(
+    r"//[^\n]*"
+    r"|/\*[\s\S]*?\*/"
+    r'|#+"[\s\S]*?"#+'
+    r'|"""[\s\S]*?"""'
+    r'|"(?:\\.|[^"\\\n])*"'
+    r"|[{}]"
+)
+
+_JS_TS_TOKEN_RE = lazy_compile(
     r"//[^\n]*"
     r"|/\*[\s\S]*?\*/"
     r"|`(?:\\.|[^`\\])*`"
@@ -518,75 +600,101 @@ _JS_TS_TOKEN_RE = re.compile(
     r"|[{}]"
 )
 
-_NEWLINE_RE = re.compile(r"\n")
+_JS_TS_CALL_TOKEN_RE = lazy_compile(
+    r"//[^\n]*"
+    r"|/\*[\s\S]*?\*/"
+    r"|`(?:\\.|[^`\\])*`"
+    r'|"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])*'"
+    r"|[(){};]"
+)
+_TS_ASSIGN_EQ_RE = lazy_compile(r"(?<![=!<>])=(?![=>])")
+
+_NEWLINE_RE = lazy_compile(r"\n")
 
 # Declaration header matchers (applied ONLY at brace depth 0 or 1!)
-_TS_CLASS_RE = re.compile(
+_TS_CLASS_RE = lazy_compile(
     r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(class|interface|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)"
 )
-_TS_TYPE_RE = re.compile(
+_TS_TYPE_RE = lazy_compile(
     r"^\s*(?:export\s+)?(?:declare\s+)?type\s+([A-Za-z_$][A-Za-z0-9_$]*)\b"
 )
-_TS_FN_RE = re.compile(
+_TS_FN_RE = lazy_compile(
     r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<|\()"
 )
-_TS_ARROW_RE = re.compile(
+_TS_ARROW_RE = lazy_compile(
     r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(async\s+)?(?:\([^;]*?\)|[A-Za-z_$][A-Za-z0-9_$]*|<[^>]+>\s*\([^;]*?\))\s*(?::[^=]+)?=>"
 )
-_TS_CONST_RE = re.compile(
+_TS_CONST_RE = lazy_compile(
     r"^\s*(?:export\s+)?const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?="
 )
-_TS_METHOD_RE = re.compile(
+_TS_METHOD_RE = lazy_compile(
     r"^\s*(?:(?:public|private|protected|static|readonly|override|abstract|declare)\s+)*(async\s+)?(?:get\s+|set\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\("
 )
-_TS_ARROW_METHOD_RE = re.compile(
+_TS_ARROW_METHOD_RE = lazy_compile(
     r"^\s*(?:(?:public|private|protected|static|readonly)\s+)*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(async\s+)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)\s*=>"
 )
 
-_RS_TYPE_RE = re.compile(
+_RS_TYPE_RE = lazy_compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?(struct|enum|trait|mod|type)\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
-_RS_IMPL_RE = re.compile(
+_RS_IMPL_RE = lazy_compile(
     r"^\s*(?:unsafe\s+)?impl(?:\s*<[^>]*>)?\s+(?:[A-Za-z_][A-Za-z0-9_:<>]*\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)"
 )
-_RS_FN_RE = re.compile(
+_RS_FN_RE = lazy_compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(async\s+)?(?:unsafe\s+)?(?:extern\s+(?:\"[^\"]*\"\s+)?)?fn\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
-_RS_CONST_RE = re.compile(
+_RS_CONST_RE = lazy_compile(
     r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:const|static)\s+([A-Z_][A-Z0-9_]*)\s*:"
 )
 
-_GO_STRUCT_IFACE_RE = re.compile(
+_GO_STRUCT_IFACE_RE = lazy_compile(
     r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s+(struct|interface)\b"
 )
-_GO_TYPE_RE = re.compile(
+_GO_TYPE_RE = lazy_compile(
     r"^\s*type\s+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
-_GO_METHOD_RE = re.compile(
+_GO_METHOD_RE = lazy_compile(
     r"^\s*func\s+\(\s*(?:[A-Za-z_][A-Za-z0-9_]*\s+)?\*?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\s*\)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\("
 )
-_GO_FUNC_RE = re.compile(
+_GO_FUNC_RE = lazy_compile(
     r"^\s*func\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\s*\("
 )
-_GO_CONST_RE = re.compile(
+_GO_CONST_RE = lazy_compile(
     r"^\s*(?:var|const)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
 
-_JAVA_TYPE_RE = re.compile(
+_JAVA_TYPE_RE = lazy_compile(
     r"^\s*(?:@[A-Za-z0-9_$.]+(?:\([^)]*\))?\s+)*(?:(?:public|protected|private|abstract|final|static|sealed|non-sealed|strictfp)\s+)*(class|interface|enum|record)\s+([A-Za-z_$][A-Za-z0-9_$]*)"
 )
-_JAVA_METHOD_RE = re.compile(
+_JAVA_METHOD_RE = lazy_compile(
     r"^\s*(?:@[A-Za-z0-9_$.]+(?:\([^)]*\))?\s+)*(?:(?:public|protected|private|static|final|abstract|synchronized|native|default)\s+)*(?:<[^>]+>\s+)?(?:[A-Za-z_$][A-Za-z0-9_$<>\[\],.? ]*\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\s*\("
 )
 
-_KT_TYPE_RE = re.compile(
+_KT_TYPE_RE = lazy_compile(
     r"^\s*(?:@[A-Za-z0-9_$.]+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|open|abstract|final|sealed|data|value|inline|inner|enum|annotation)\s+)*(class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
-_KT_FUN_RE = re.compile(
+_KT_FUN_RE = lazy_compile(
     r"^\s*(?:@[A-Za-z0-9_$.]+(?:\([^)]*\))?\s+)*(?:(?:public|private|protected|internal|override|open|final|abstract|inline|tailrec|operator|infix|external)\s+)*(suspend\s+)?(?:(?:public|private|protected|internal|override|open|final|abstract|inline)\s+)*fun\s+(?:<[^>]+>\s+)?(?:([A-Za-z_][A-Za-z0-9_<>?]*)\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\("
 )
-_KT_VAL_RE = re.compile(
+_KT_VAL_RE = lazy_compile(
     r"^\s*(?:(?:public|private|protected|internal|const)\s+)*val\s+([A-Z_][A-Z0-9_]*)\b"
+)
+
+_SWIFT_TYPE_RE = lazy_compile(
+    r"^\s*(?:@[A-Za-z0-9_$.]+(?:\([^)]*\))?\s+)*(?:(?:public|open|internal|fileprivate|private|final|indirect|nonisolated|distributed)\s+)*(class|struct|enum|actor|protocol|extension)\s+([A-Za-z_][A-Za-z0-9_.]*)"
+)
+_SWIFT_FUNC_RE = lazy_compile(
+    r"^\s*(?:@[A-Za-z0-9_$.]+(?:\([^)]*\))?\s+)*(?:(?:public|open|internal|fileprivate|private|static|class|override|mutating|nonmutating|final|nonisolated|convenience|required|inlinable|usableFromInline)\s+)*func\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\("
+)
+_SWIFT_INIT_RE = lazy_compile(
+    r"^\s*(?:@[A-Za-z0-9_$.]+(?:\([^)]*\))?\s+)*(?:(?:public|open|internal|fileprivate|private|override|convenience|required|nonisolated|inlinable)\s+)*init\s*[?!]?\s*(?:<[^>]*>)?\s*\("
+)
+_SWIFT_TYPEALIAS_RE = lazy_compile(
+    r"^\s*(?:@[A-Za-z0-9_$.]+(?:\([^)]*\))?\s+)*(?:(?:public|open|internal|fileprivate|private)\s+)*typealias\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+_SWIFT_CONST_RE = lazy_compile(
+    r"^\s*(?:(?:public|open|internal|fileprivate|private|static)\s+)*let\s+([A-Z_][A-Z0-9_]*)\b"
 )
 
 _MEMBER_REJECT_NAMES: Set[str] = {
@@ -615,6 +723,8 @@ def _select_token_regex(ext: str) -> re.Pattern[str]:
         return _GO_TOKEN_RE
     if ext in JVM_EXTENSIONS:
         return _JVM_TOKEN_RE
+    if ext in SWIFT_EXTENSIONS:
+        return _SWIFT_TOKEN_RE
     return _JS_TS_TOKEN_RE
 
 
@@ -725,6 +835,97 @@ def _resolve_block_end_line(
     return end_ln
 
 
+def _resolve_js_ts_call_end_line(
+    lines: List[str],
+    start_line: int,
+    *,
+    source: Optional[str] = None,
+    line_offsets: Optional[List[int]] = None,
+) -> Optional[int]:
+    """
+    Resolve the closing line of a call-wrapped JS/TS `const` declaration such as:
+      `export const fn = inngest.createFunction({ ... }, { ... }, async () => { ... });`
+      `export const fn =\\n  inngest.createFunction({ ... }, async () => { ... });`
+      `export const Comp = React.memo(({ ... }) => { ... });`
+    where an outer `(` opens on the RHS before any `{` or `;`, preventing `_resolve_block_end_line`
+    from truncating at the first argument object's closing `}`.
+    Returns `None` if the declaration is not a multi-line parenthesized call/expression.
+    """
+    total_lines = len(lines)
+    if start_line < 1 or start_line > total_lines:
+        return None
+    first_line = lines[start_line - 1]
+    eq_m = _TS_ASSIGN_EQ_RE.search(first_line)
+    if eq_m is None:
+        return None
+    rhs_first = first_line[eq_m.end() :]
+    scan_start_line = start_line
+
+    # Support multi-line assignment where the factory call starts on the next line:
+    #   export const fn =
+    #     inngest.createFunction(
+    if "(" not in rhs_first:
+        rhs_code = rhs_first.split("//", 1)[0].strip()
+        if rhs_code and any(ch in rhs_code for ch in ("{", ";", "[")):
+            return None
+        if start_line >= total_lines:
+            return None
+        next_line = lines[start_line]
+        if "(" not in next_line:
+            return None
+        rhs_first = next_line
+        scan_start_line = start_line + 1
+
+    # Check whether an outer `(` opens before `{` or `;` on the call header line.
+    paren_depth = 0
+    saw_open_paren = False
+    for m in _JS_TS_CALL_TOKEN_RE.finditer(rhs_first):
+        tok = m.group(0)
+        if tok == "(":
+            paren_depth += 1
+            saw_open_paren = True
+        elif tok == ")":
+            if paren_depth > 0:
+                paren_depth -= 1
+                if paren_depth == 0:
+                    return scan_start_line
+        elif not saw_open_paren and tok in ("{", ";"):
+            return None
+
+    if not saw_open_paren or paren_depth <= 0:
+        return None
+
+    # Multi-line call expression: zero-copy scan forward on `source` when available.
+    if source is not None and line_offsets is not None and scan_start_line < len(line_offsets):
+        start_char = line_offsets[scan_start_line]
+        for m in _JS_TS_CALL_TOKEN_RE.finditer(source, start_char):
+            tok = m.group(0)
+            if tok == "(":
+                paren_depth += 1
+            elif tok == ")":
+                paren_depth -= 1
+                if paren_depth == 0:
+                    return _char_to_line_1based(line_offsets, total_lines, m.start())
+        return None
+
+    chunk_text = "\n".join(lines[scan_start_line:])
+    rel_line = 0
+    last_pos = 0
+    for m in _JS_TS_CALL_TOKEN_RE.finditer(chunk_text):
+        tok = m.group(0)
+        if tok not in ("(", ")"):
+            continue
+        rel_line += chunk_text.count("\n", last_pos, m.start())
+        last_pos = m.start()
+        if tok == "(":
+            paren_depth += 1
+        else:
+            paren_depth -= 1
+            if paren_depth == 0:
+                return min(total_lines, scan_start_line + 1 + rel_line)
+    return None
+
+
 def _extract_polyglot_callees_fast(body_text: str, own_name: str) -> List[str]:
     keywords = {
         "if", "for", "while", "switch", "catch", "function", "return",
@@ -784,6 +985,7 @@ def _extract_polyglot_symbols_fallback(
         return []
 
     line_start_depth, opens_by_depth, masked_spans = _build_brace_index(source, total_lines, ext)
+    line_offsets = _build_line_offsets(source) if ext in JS_TS_EXTENSIONS else None
     masked_starts = [s for s, _ in masked_spans]
 
     def _is_masked(ln: int) -> bool:
@@ -798,9 +1000,12 @@ def _extract_polyglot_symbols_fallback(
     items: List[PolyglotSymbolItem] = []
     # Track active container at depth 0: `(name, kind, end_line)`
     active_container: Optional[Tuple[str, str, int]] = None
+    active_call_end_line = 0
 
     for idx, line in enumerate(lines):
         ln = idx + 1
+        if ln <= active_call_end_line:
+            continue
         depth = line_start_depth[idx]
         if depth > 1:
             continue
@@ -901,20 +1106,67 @@ def _extract_polyglot_symbols_fallback(
                 elif m := _KT_TYPE_RE.match(line):
                     matched_sym = (m.group(2), m.group(1), active_container[0])
 
+        elif ext in SWIFT_EXTENSIONS:
+            if depth == 0:
+                if m := _SWIFT_TYPE_RE.match(line):
+                    raw_name = m.group(2).split(".", 1)[-1]
+                    matched_sym = (raw_name, m.group(1), None)
+                elif m := _SWIFT_FUNC_RE.match(line):
+                    hdr_probe = " ".join(lines[idx : min(total_lines, idx + 3)]).split("{", 1)[0]
+                    is_async = bool(re.search(r"\basync\b", hdr_probe))
+                    matched_sym = (m.group(1), "async_function" if is_async else "function", None)
+                elif _SWIFT_INIT_RE.match(line):
+                    matched_sym = ("init", "function", None)
+                elif m := _SWIFT_TYPEALIAS_RE.match(line):
+                    matched_sym = (m.group(1), "type", None)
+                elif m := _SWIFT_CONST_RE.match(line):
+                    matched_sym = (m.group(1), "constant", None)
+            elif depth == 1 and active_container:
+                if m := _SWIFT_FUNC_RE.match(line):
+                    hdr_probe = " ".join(lines[idx : min(total_lines, idx + 3)]).split("{", 1)[0]
+                    is_async = bool(re.search(r"\basync\b", hdr_probe))
+                    matched_sym = (m.group(1), "async_method" if is_async else "method", active_container[0])
+                elif _SWIFT_INIT_RE.match(line):
+                    matched_sym = ("init", "method", active_container[0])
+                elif m := _SWIFT_TYPE_RE.match(line):
+                    raw_name = m.group(2).split(".", 1)[-1]
+                    matched_sym = (raw_name, m.group(1), active_container[0])
+
         if matched_sym is None:
             continue
 
         sym_name, sym_kind, sym_parent = matched_sym
-        end_ln = _resolve_block_end_line(lines, ln, depth, opens_by_depth)
+        end_ln: Optional[int] = None
+        if ext in JS_TS_EXTENSIONS and sym_kind == "constant":
+            end_ln = _resolve_js_ts_call_end_line(
+                lines, ln, source=source, line_offsets=line_offsets
+            )
+            if end_ln is not None and end_ln > ln:
+                active_call_end_line = end_ln
+        if end_ln is None:
+            end_ln = _resolve_block_end_line(lines, ln, depth, opens_by_depth)
         sig = _clean_header_signature(lines, ln, end_ln)
         doc = _extract_preceding_doc(lines, ln)
 
-        if depth == 0 and sym_kind in ("class", "interface", "struct", "enum", "trait", "impl", "object", "record", "mod"):
+        if depth == 0 and sym_kind in (
+            "class",
+            "interface",
+            "struct",
+            "enum",
+            "trait",
+            "impl",
+            "object",
+            "record",
+            "mod",
+            "actor",
+            "protocol",
+            "extension",
+        ):
             active_container = (sym_name, sym_kind, end_ln)
 
         callees: List[str] = []
         invariants: List[str] = []
-        if include_details and sym_kind not in ("constant", "type"):
+        if include_details and (sym_kind not in ("constant", "type") or (end_ln - ln >= 3)):
             body_text = "\n".join(lines[ln - 1 : min(total_lines, end_ln)])
             callees = _extract_polyglot_callees_fast(body_text, sym_name)
             invariants = _extract_polyglot_invariants_fast(body_text)
@@ -936,6 +1188,516 @@ def _extract_polyglot_symbols_fallback(
     return items
 
 
+_SYMBOL_EXTRACT_CACHE: "OrderedDict[Tuple[str, int, int, bool, bool, int], Tuple[Tuple[PolyglotSymbolItem, ...], str]]" = OrderedDict()
+_SYMBOL_EXTRACT_CACHE_MAX = 64
+
+_CONTAINER_KINDS: Set[str] = {
+    "class",
+    "interface",
+    "struct",
+    "enum",
+    "trait",
+    "impl",
+    "object",
+    "record",
+    "mod",
+    "actor",
+    "protocol",
+    "extension",
+    "frontmatter",
+    "script",
+    "style",
+    "component",
+    "section",
+}
+
+
+# ---------------------------------------------------------------------------
+# Astro (`.astro`) Component Symbol & Structural Landmark Extractor (<3ms)
+# ---------------------------------------------------------------------------
+
+_ASTRO_LANDMARK_HTML_TAGS: frozenset[str] = frozenset(
+    {"main", "section", "article", "form", "header", "nav", "aside", "footer"}
+)
+_ASTRO_SCRIPT_BLOCK_RE = lazy_compile(r"<script\b([^>]*)>(.*?)</script\s*>", re.IGNORECASE | re.DOTALL)
+_ASTRO_STYLE_BLOCK_RE = lazy_compile(r"<style\b([^>]*)>(.*?)</style\s*>", re.IGNORECASE | re.DOTALL)
+_ASTRO_HTML_COMMENT_RE = lazy_compile(r"<!--.*?-->", re.DOTALL)
+_ASTRO_TAG_RE = lazy_compile(r"<(/?)([A-Za-z][A-Za-z0-9_.:-]*)\b([^>]*?)(/?)>", re.DOTALL)
+_ASTRO_ATTR_ID_RE = lazy_compile(r"""\b(?:id|data-section|aria-label)\s*=\s*["']([^"']{1,48})["']""")
+_ASTRO_ATTR_TYPE_RE = lazy_compile(r"""\btype\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+_ASTRO_IMPORT_FROM_RE = lazy_compile(
+    r"""^\s*import\s+(?:type\s+)?(.+?)\s+from\s+['"]([^'"]+)['"]""",
+    re.MULTILINE,
+)
+_ASTRO_IMPORT_BARE_RE = lazy_compile(r"""^\s*import\s+['"]([^'"]+)['"]""", re.MULTILINE)
+
+
+def _find_astro_frontmatter_bounds(lines: List[str]) -> Optional[Tuple[int, int]]:
+    """Return 0-based `(open_idx, close_idx)` for top `--- ... ---` frontmatter, or `None`."""
+    open_idx: Optional[int] = None
+    for idx, ln in enumerate(lines):
+        stripped = ln.strip()
+        if not stripped:
+            continue
+        if stripped == "---":
+            open_idx = idx
+        break
+    if open_idx is None:
+        return None
+    for idx in range(open_idx + 1, len(lines)):
+        if lines[idx].strip() == "---":
+            return (open_idx, idx)
+    return None
+
+
+def _build_line_offsets(raw_text: str) -> List[int]:
+    offsets: List[int] = [0]
+    pos = 0
+    for ln in raw_text.splitlines(keepends=True):
+        pos += len(ln)
+        offsets.append(pos)
+    return offsets
+
+
+def _char_to_line_1based(line_offsets: List[int], total_lines: int, char_pos: int) -> int:
+    if total_lines <= 0:
+        return 1
+    return max(1, min(total_lines, bisect_right(line_offsets, char_pos)))
+
+
+def _extract_astro_frontmatter_imports(fm_body: str, fm_open_line: int) -> List[Tuple[int, str]]:
+    """Extract compact `(actual_1based_line, specifier)` pairs for frontmatter imports."""
+    found: List[Tuple[int, str]] = []
+    seen_lines: Set[int] = set()
+    for m in _ASTRO_IMPORT_FROM_RE.finditer(fm_body):
+        rel_line = fm_body[: m.start()].count("\n") + 1
+        act_line = fm_open_line + rel_line
+        if act_line in seen_lines:
+            continue
+        seen_lines.add(act_line)
+        spec = m.group(2).strip()
+        found.append((act_line, spec))
+    for m in _ASTRO_IMPORT_BARE_RE.finditer(fm_body):
+        rel_line = fm_body[: m.start()].count("\n") + 1
+        act_line = fm_open_line + rel_line
+        if act_line in seen_lines:
+            continue
+        seen_lines.add(act_line)
+        spec = m.group(1).strip()
+        found.append((act_line, spec))
+    found.sort(key=lambda item: item[0])
+    return found
+
+
+def _extract_astro_code_blocks_for_secgate(raw_text: str) -> str:
+    """Extract only TS/JS frontmatter + executable `<script>` blocks for SecGate lexical/audit checks."""
+    lines = raw_text.splitlines()
+    blocks: List[str] = []
+    fm_bounds = _find_astro_frontmatter_bounds(lines)
+    template_start_char = 0
+    if fm_bounds is not None:
+        fm_open, fm_close = fm_bounds
+        blocks.append("\n".join(lines[fm_open + 1 : fm_close]))
+        line_offsets = _build_line_offsets(raw_text)
+        template_start_char = line_offsets[min(fm_close + 1, len(line_offsets) - 1)]
+
+    template_text = raw_text[template_start_char:]
+    for m in _ASTRO_SCRIPT_BLOCK_RE.finditer(template_text):
+        attrs = m.group(1) or ""
+        type_m = _ASTRO_ATTR_TYPE_RE.search(attrs)
+        if type_m and "json" in type_m.group(1).lower():
+            continue
+        body = m.group(2) or ""
+        if body.strip():
+            blocks.append(body)
+    return "\n\n".join(blocks)
+
+
+def _extract_astro_symbols(
+    raw_text: str,
+    lines: List[str],
+    prefer_treesitter: bool = True,
+    include_details: bool = False,
+) -> Tuple[List[PolyglotSymbolItem], str]:
+    """
+    Extract symbols and structural landmarks from `.astro` components with exact 1-based lines:
+      1. Top `--- ... ---` frontmatter block + delegated TS/JS symbols
+      2. `<script ...>...</script>` blocks + delegated JS/TS symbols
+      3. `<style ...>...</style>` block ranges
+      4. Major HTML semantic landmarks (`<main>`, `<section>`, `<article>`, `<form>`, etc.)
+         and top-level PascalCase `<Component>` blocks.
+    """
+    total_lines = len(lines)
+    if total_lines == 0:
+        return ([], "empty")
+
+    line_offsets = _build_line_offsets(raw_text)
+    symbols: List[PolyglotSymbolItem] = []
+    used_treesitter = False
+
+    # 1. Optional frontmatter (`--- ... ---`)
+    fm_bounds = _find_astro_frontmatter_bounds(lines)
+    template_start_char = 0
+    if fm_bounds is not None:
+        fm_open_idx, fm_close_idx = fm_bounds
+        fm_open_line = fm_open_idx + 1
+        fm_close_line = fm_close_idx + 1
+        fm_body = "\n".join(lines[fm_open_idx + 1 : fm_close_idx])
+        fm_imports = _extract_astro_frontmatter_imports(fm_body, fm_open_line)
+        fm_sig = (
+            f"--- frontmatter ({len(fm_imports)} imports) ---"
+            if fm_imports
+            else "--- frontmatter ---"
+        )
+        symbols.append(
+            PolyglotSymbolItem(
+                name="frontmatter",
+                kind="frontmatter",
+                start_line=fm_open_line,
+                end_line=fm_close_line,
+                signature=fm_sig,
+            )
+        )
+        if fm_body.strip():
+            fm_syms, fm_backend = extract_polyglot_symbols(
+                "__astro_frontmatter__.ts",
+                fm_body,
+                prefer_treesitter=prefer_treesitter,
+                include_details=include_details,
+            )
+            if fm_backend == "tree_sitter":
+                used_treesitter = True
+            for s in fm_syms:
+                s_start = max(fm_open_line, min(fm_close_line, s.start_line + fm_open_line))
+                s_end = max(s_start, min(fm_close_line, s.end_line + fm_open_line))
+                symbols.append(
+                    PolyglotSymbolItem(
+                        name=s.name,
+                        kind=s.kind,
+                        start_line=s_start,
+                        end_line=s_end,
+                        parent_class=s.parent_class,
+                        signature=s.signature,
+                        docstring=s.docstring,
+                        callees=list(s.callees),
+                        invariants=list(s.invariants),
+                    )
+                )
+        template_start_char = line_offsets[min(fm_close_idx + 1, len(line_offsets) - 1)]
+
+    template_text = raw_text[template_start_char:]
+    masked_spans: List[Tuple[int, int]] = []
+
+    # 2. `<script ...>...</script>` blocks
+    script_matches = list(_ASTRO_SCRIPT_BLOCK_RE.finditer(template_text))
+    for s_idx, m in enumerate(script_matches, start=1):
+        abs_start = template_start_char + m.start()
+        abs_end = template_start_char + m.end()
+        masked_spans.append((abs_start, abs_end))
+        s_line = _char_to_line_1based(line_offsets, total_lines, abs_start)
+        e_line = _char_to_line_1based(line_offsets, total_lines, max(abs_start, abs_end - 1))
+        attrs_raw = (m.group(1) or "").strip()
+        attrs_compact = " ".join(attrs_raw.split())[:60]
+        type_m = _ASTRO_ATTR_TYPE_RE.search(attrs_raw)
+        is_json_script = bool(type_m and "json" in type_m.group(1).lower())
+        id_m = _ASTRO_ATTR_ID_RE.search(attrs_raw)
+        if id_m:
+            script_name = f"script#{id_m.group(1).strip()}"
+        elif is_json_script:
+            script_name = "script[ld+json]"
+        elif len(script_matches) > 1:
+            script_name = f"script#{s_idx}"
+        else:
+            script_name = "script"
+        sig_attrs = f" {attrs_compact}" if attrs_compact else ""
+        symbols.append(
+            PolyglotSymbolItem(
+                name=script_name,
+                kind="script",
+                start_line=s_line,
+                end_line=e_line,
+                signature=f"<script{sig_attrs}>",
+            )
+        )
+        inner_code = m.group(2) or ""
+        if not is_json_script and inner_code.strip():
+            abs_inner_start = template_start_char + m.start(2)
+            inner_start_line = _char_to_line_1based(line_offsets, total_lines, abs_inner_start)
+            sc_syms, sc_backend = extract_polyglot_symbols(
+                "__astro_script__.ts",
+                inner_code,
+                prefer_treesitter=prefer_treesitter,
+                include_details=include_details,
+            )
+            if sc_backend == "tree_sitter":
+                used_treesitter = True
+            line_delta = inner_start_line - 1
+            for s in sc_syms:
+                sc_start = max(s_line, min(e_line, s.start_line + line_delta))
+                sc_end = max(sc_start, min(e_line, s.end_line + line_delta))
+                symbols.append(
+                    PolyglotSymbolItem(
+                        name=s.name,
+                        kind=s.kind,
+                        start_line=sc_start,
+                        end_line=sc_end,
+                        parent_class=s.parent_class,
+                        signature=s.signature,
+                        docstring=s.docstring,
+                        callees=list(s.callees),
+                        invariants=list(s.invariants),
+                    )
+                )
+
+    # 3. `<style ...>...</style>` blocks
+    style_matches = list(_ASTRO_STYLE_BLOCK_RE.finditer(template_text))
+    for st_idx, m in enumerate(style_matches, start=1):
+        abs_start = template_start_char + m.start()
+        abs_end = template_start_char + m.end()
+        masked_spans.append((abs_start, abs_end))
+        s_line = _char_to_line_1based(line_offsets, total_lines, abs_start)
+        e_line = _char_to_line_1based(line_offsets, total_lines, max(abs_start, abs_end - 1))
+        attrs_raw = (m.group(1) or "").strip()
+        attrs_compact = " ".join(attrs_raw.split())[:48]
+        if "is:global" in attrs_raw:
+            style_name = f"style(is:global)#{st_idx}" if len(style_matches) > 1 else "style(is:global)"
+        elif len(style_matches) > 1:
+            style_name = f"style#{st_idx}"
+        else:
+            style_name = "style"
+        sig_attrs = f" {attrs_compact}" if attrs_compact else ""
+        symbols.append(
+            PolyglotSymbolItem(
+                name=style_name,
+                kind="style",
+                start_line=s_line,
+                end_line=e_line,
+                signature=f"<style{sig_attrs}> ({e_line - s_line + 1} lines)",
+            )
+        )
+
+    # Mask HTML comments before scanning template landmarks
+    for cm in _ASTRO_HTML_COMMENT_RE.finditer(template_text):
+        masked_spans.append((template_start_char + cm.start(), template_start_char + cm.end()))
+
+    masked_spans.sort(key=lambda sp: sp[0])
+    masked_starts = [sp[0] for sp in masked_spans]
+
+    def _is_masked(abs_pos: int) -> bool:
+        if not masked_spans:
+            return False
+        idx = bisect_right(masked_starts, abs_pos) - 1
+        while idx >= 0:
+            if masked_spans[idx][0] <= abs_pos < masked_spans[idx][1]:
+                return True
+            if masked_spans[idx][1] <= abs_pos:
+                break
+            idx -= 1
+        return False
+
+    # 4. Template semantic HTML landmarks & top-level PascalCase `<Component>` blocks
+    # Stack entries: (tag_key, raw_tag, start_line, label, is_component, attrs_short, depth)
+    open_stack: List[Tuple[str, str, int, str, bool, str, int]] = []
+    landmark_count = 0
+    max_landmarks = 40
+
+    for tm in _ASTRO_TAG_RE.finditer(template_text):
+        abs_start = template_start_char + tm.start()
+        if _is_masked(abs_start):
+            continue
+        is_closing = bool(tm.group(1))
+        raw_tag = tm.group(2)
+        attrs_raw = tm.group(3) or ""
+        is_self_closing = bool(tm.group(4))
+        low_tag = raw_tag.lower()
+        is_component = raw_tag[0].isupper()
+        is_html_landmark = (not is_component) and (low_tag in _ASTRO_LANDMARK_HTML_TAGS)
+        if not is_component and not is_html_landmark:
+            continue
+
+        tag_key = raw_tag if is_component else low_tag
+        if is_closing:
+            match_idx: Optional[int] = None
+            for k in range(len(open_stack) - 1, -1, -1):
+                if open_stack[k][0] == tag_key:
+                    match_idx = k
+                    break
+            if match_idx is None:
+                continue
+            _, orig_tag, s_line, label, was_comp, attrs_short, depth = open_stack[match_idx]
+            del open_stack[match_idx:]
+            e_line = _char_to_line_1based(
+                line_offsets,
+                total_lines,
+                max(abs_start, template_start_char + tm.end() - 1),
+            )
+            span = e_line - s_line
+            keep = (
+                (was_comp and (span >= 2 or depth <= 1))
+                or (
+                    (not was_comp)
+                    and (span >= 2 or "#" in label or "[" in label or tag_key in ("main", "article", "form"))
+                )
+            )
+            if keep and landmark_count < max_landmarks:
+                sig_attrs = f" {attrs_short}" if attrs_short else ""
+                symbols.append(
+                    PolyglotSymbolItem(
+                        name=label,
+                        kind="component" if was_comp else "section",
+                        start_line=s_line,
+                        end_line=e_line,
+                        signature=f"<{orig_tag}{sig_attrs}>",
+                    )
+                )
+                landmark_count += 1
+        else:
+            s_line = _char_to_line_1based(line_offsets, total_lines, abs_start)
+            id_m = _ASTRO_ATTR_ID_RE.search(attrs_raw)
+            id_val = id_m.group(1).strip() if id_m else ""
+            if id_val:
+                if "id=" in attrs_raw.lower():
+                    label = f"{raw_tag}#{id_val}"
+                else:
+                    label = f"{raw_tag}[{id_val}]"
+            else:
+                label = raw_tag
+            attrs_short = " ".join(attrs_raw.split())[:48]
+            depth = len(open_stack)
+            if is_self_closing:
+                if is_component and depth <= 2 and landmark_count < max_landmarks:
+                    sig_attrs = f" {attrs_short}" if attrs_short else ""
+                    symbols.append(
+                        PolyglotSymbolItem(
+                            name=label,
+                            kind="component",
+                            start_line=s_line,
+                            end_line=s_line,
+                            signature=f"<{raw_tag}{sig_attrs} />",
+                        )
+                    )
+                    landmark_count += 1
+            else:
+                open_stack.append((tag_key, raw_tag, s_line, label, is_component, attrs_short, depth))
+
+    # Fail-open for unclosed major landmarks at EOF
+    for tag_key, orig_tag, s_line, label, was_comp, attrs_short, depth in open_stack:
+        if landmark_count >= max_landmarks:
+            break
+        if was_comp and depth <= 1 or tag_key in ("main", "article", "form", "section"):
+            sig_attrs = f" {attrs_short}" if attrs_short else ""
+            symbols.append(
+                PolyglotSymbolItem(
+                    name=label,
+                    kind="component" if was_comp else "section",
+                    start_line=s_line,
+                    end_line=total_lines,
+                    signature=f"<{orig_tag}{sig_attrs}>",
+                )
+            )
+            landmark_count += 1
+
+    symbols.sort(key=lambda s: (s.start_line, -(s.end_line - s.start_line), s.name))
+    backend_tag = "astro_tree_sitter" if used_treesitter else "astro_cst"
+    return (symbols, backend_tag)
+
+
+def _format_astro_symbol_outline(
+    fpath: Path | str,
+    raw_text: str,
+    max_items: int = 26,
+) -> str:
+    """
+    Format a compact lossless-anchor skeleton for `.astro` components:
+    frontmatter imports + TS signatures, template landmarks, `<script>` signatures,
+    and `<style>` block line ranges.
+    """
+    syms, _ = extract_polyglot_symbols(fpath, raw_text, prefer_treesitter=True, include_details=False)
+    if not syms:
+        return ""
+
+    lines = raw_text.splitlines()
+    fm_bounds = _find_astro_frontmatter_bounds(lines)
+    fm_imports: List[Tuple[int, str]] = []
+    if fm_bounds is not None:
+        fm_open_idx, fm_close_idx = fm_bounds
+        fm_body = "\n".join(lines[fm_open_idx + 1 : fm_close_idx])
+        fm_imports = _extract_astro_frontmatter_imports(fm_body, fm_open_idx + 1)
+
+    kind_display = {
+        "async_function": "async fn",
+        "function": "fn",
+        "constant": "const",
+    }
+
+    # Group inner symbols belonging to `<script>` blocks so the outline stays ultra-compact
+    script_blocks = [s for s in syms if s.kind == "script"]
+    script_children: Dict[Tuple[int, int], List[PolyglotSymbolItem]] = {}
+    nested_in_script: Set[int] = set()
+    for idx, s in enumerate(syms):
+        if s.kind in ("frontmatter", "script", "style", "component", "section"):
+            continue
+        for sb in script_blocks:
+            if sb.start_line <= s.start_line <= sb.end_line:
+                script_children.setdefault((sb.start_line, sb.end_line), []).append(s)
+                nested_in_script.add(idx)
+                break
+
+    visible_items = [item for idx, item in enumerate(syms) if idx not in nested_in_script]
+    # Reserve 1 slot for the synthesized `imports` line when frontmatter has imports
+    effective_cap = max(1, max_items - (1 if fm_imports else 0))
+    if len(visible_items) > effective_cap:
+        # Prioritize structural blocks (`frontmatter`, `script`, `style`), then frontmatter
+        # callables/types & multi-line constants, then template landmarks, then short 1-line constants.
+        def _astro_priority(item: PolyglotSymbolItem) -> Tuple[int, int]:
+            span = item.end_line - item.start_line
+            if item.kind in ("frontmatter", "script", "style"):
+                return (0, -span)
+            if item.kind in ("function", "async_function", "class", "interface", "type", "enum"):
+                return (1, -span)
+            if item.kind == "constant" and span >= 3:
+                return (1, -span)
+            if item.kind in ("component", "section"):
+                return (2, -span)
+            return (3, -span)
+
+        ranked = sorted(enumerate(visible_items), key=lambda pair: (_astro_priority(pair[1]), pair[0]))
+        kept_indices = {pair[0] for pair in ranked[:effective_cap]}
+        visible_items = [item for idx, item in enumerate(visible_items) if idx in kept_indices]
+
+    out: List[str] = []
+    for item in visible_items:
+        if len(out) >= max_items:
+            break
+        k_label = kind_display.get(item.kind, item.kind)
+        if item.kind == "frontmatter":
+            out.append(f"  - frontmatter (L{item.start_line}-L{item.end_line})")
+            if fm_imports and len(out) < max_items:
+                first_ln = fm_imports[0][0]
+                last_ln = fm_imports[-1][0]
+                specs = ", ".join(sp for _, sp in fm_imports[:8])
+                if len(fm_imports) > 8:
+                    specs += f", +{len(fm_imports) - 8} more"
+                out.append(f"  - imports (L{first_ln}-L{last_ln}): {specs}")
+        elif item.kind == "script":
+            children = script_children.get((item.start_line, item.end_line), [])
+            if children:
+                c_strs = [f"{c.name}(L{c.start_line}-L{c.end_line})" for c in children[:10]]
+                if len(children) > 10:
+                    c_strs.append(f"+{len(children) - 10} more")
+                out.append(
+                    f"  - script {item.name} (L{item.start_line}-L{item.end_line}) -> [{', '.join(c_strs)}]"
+                )
+            else:
+                out.append(f"  - script {item.name} (L{item.start_line}-L{item.end_line})")
+        elif item.kind == "style":
+            out.append(f"  - style {item.name} (L{item.start_line}-L{item.end_line})")
+        else:
+            out.append(f"  - {k_label} {item.name} (L{item.start_line}-L{item.end_line})")
+
+    return "\n".join(out)
+
+
 def extract_polyglot_symbols(
     fpath: Path | str,
     raw_text: str,
@@ -944,7 +1706,7 @@ def extract_polyglot_symbols(
 ) -> Tuple[List[PolyglotSymbolItem], str]:
     """
     Extract polyglot AST symbols in <3ms across `.ts`, `.tsx`, `.js`, `.jsx`,
-    `.rs`, `.go`, `.java`, and `.kt`.
+    `.rs`, `.go`, `.java`, `.kt`, and `.swift`.
     Returns `(symbols, backend_used)` where `backend_used` is `"tree_sitter"`
     or `"python_cst_fallback"`.
     """
@@ -952,26 +1714,53 @@ def extract_polyglot_symbols(
     if not raw_text or ext not in POLYGLOT_EXTENSIONS:
         return ([], "unsupported")
 
+    ts_parser = get_treesitter_parser(ext) if prefer_treesitter else None
+    cache_key = (
+        ext,
+        len(raw_text),
+        hash(raw_text),
+        bool(prefer_treesitter),
+        bool(include_details),
+        id(ts_parser) if ts_parser is not None else 0,
+    )
+    cached = _SYMBOL_EXTRACT_CACHE.get(cache_key)
+    if cached is not None:
+        _SYMBOL_EXTRACT_CACHE.move_to_end(cache_key)
+        return (list(cached[0]), cached[1])
+
     lines = raw_text.splitlines()
     if not lines:
         return ([], "empty")
 
-    if prefer_treesitter:
-        ts_parser = get_treesitter_parser(ext)
-        if ts_parser is not None:
-            try:
-                syms = _extract_symbols_via_treesitter(ts_parser, ext, raw_text, lines)
-                if include_details:
-                    total_lines = len(lines)
-                    for s in syms:
-                        if s.kind not in ("constant", "type"):
-                            b_txt = "\n".join(lines[s.start_line - 1 : min(total_lines, s.end_line)])
-                            s.callees = _extract_polyglot_callees_fast(b_txt, s.name)
-                            s.invariants = _extract_polyglot_invariants_fast(b_txt)
-                if syms:
-                    return (syms, "tree_sitter")
-            except Exception:
-                pass
+    if ext in ASTRO_EXTENSIONS:
+        astro_syms, astro_backend = _extract_astro_symbols(
+            raw_text=raw_text,
+            lines=lines,
+            prefer_treesitter=prefer_treesitter,
+            include_details=include_details,
+        )
+        _SYMBOL_EXTRACT_CACHE[cache_key] = (tuple(astro_syms), astro_backend)
+        if len(_SYMBOL_EXTRACT_CACHE) > _SYMBOL_EXTRACT_CACHE_MAX:
+            _SYMBOL_EXTRACT_CACHE.popitem(last=False)
+        return (astro_syms, astro_backend)
+
+    if ts_parser is not None:
+        try:
+            syms = _extract_symbols_via_treesitter(ts_parser, ext, raw_text, lines)
+            if include_details:
+                total_lines = len(lines)
+                for s in syms:
+                    if s.kind not in ("constant", "type") or (s.end_line - s.start_line >= 3):
+                        b_txt = "\n".join(lines[s.start_line - 1 : min(total_lines, s.end_line)])
+                        s.callees = _extract_polyglot_callees_fast(b_txt, s.name)
+                        s.invariants = _extract_polyglot_invariants_fast(b_txt)
+            if syms:
+                _SYMBOL_EXTRACT_CACHE[cache_key] = (tuple(syms), "tree_sitter")
+                if len(_SYMBOL_EXTRACT_CACHE) > _SYMBOL_EXTRACT_CACHE_MAX:
+                    _SYMBOL_EXTRACT_CACHE.popitem(last=False)
+                return (syms, "tree_sitter")
+        except Exception:
+            pass
 
     syms_fb = _extract_polyglot_symbols_fallback(
         ext=ext,
@@ -979,6 +1768,9 @@ def extract_polyglot_symbols(
         lines=lines,
         include_details=include_details,
     )
+    _SYMBOL_EXTRACT_CACHE[cache_key] = (tuple(syms_fb), "python_cst_fallback")
+    if len(_SYMBOL_EXTRACT_CACHE) > _SYMBOL_EXTRACT_CACHE_MAX:
+        _SYMBOL_EXTRACT_CACHE.popitem(last=False)
     return (syms_fb, "python_cst_fallback")
 
 
@@ -989,8 +1781,10 @@ def format_polyglot_symbol_outline(
 ) -> str:
     """
     Format a compact <3ms AST Symbol Map with exact `Lstart-Lend` bounds and
-    nested method previews for TypeScript/TSX, Rust, Go, and Java/Kotlin.
+    nested method previews for TypeScript/TSX, Astro, Rust, Go, Java/Kotlin, and Swift.
     """
+    if Path(str(fpath)).suffix.lower() in ASTRO_EXTENSIONS:
+        return _format_astro_symbol_outline(fpath, raw_text, max_items=max_items)
     syms, _ = extract_polyglot_symbols(fpath, raw_text, prefer_treesitter=True, include_details=False)
     if not syms:
         return ""
@@ -1004,6 +1798,12 @@ def format_polyglot_symbol_outline(
         else:
             top_items.append(s)
 
+    # Dynamically expand per-class method cap for monolith service classes (`<=3` classes with >5 methods)
+    # while bounding total inline method entries to `~32` across multi-class files.
+    large_parent_count = sum(1 for m_list in methods_by_parent.values() if len(m_list) > 5)
+    remaining_method_budget = 32
+    extension_names = {t.name for t in top_items if t.kind == "extension"}
+
     # For Rust where `struct Foo` and `impl Foo` both appear at top level, attach methods once
     rendered_parents: Set[str] = set()
     out: List[str] = []
@@ -1014,19 +1814,58 @@ def format_polyglot_symbol_outline(
         "constant": "const",
     }
 
+    # Prevent short 1-line `const` declarations from crowding out multi-line handlers
+    # (e.g. `inngest.createFunction(...)`), classes, and functions in large monoliths.
+    if len(top_items) > max_items:
+        substantial_idx = [
+            idx
+            for idx, it in enumerate(top_items)
+            if it.kind != "constant" or (it.end_line - it.start_line) >= 3
+        ]
+        short_const_idx = [
+            idx
+            for idx, it in enumerate(top_items)
+            if it.kind == "constant" and (it.end_line - it.start_line) < 3
+        ]
+        if substantial_idx and short_const_idx:
+            kept_idx_set: Set[int] = set(substantial_idx[:max_items])
+            remaining_slots = max_items - len(kept_idx_set)
+            if remaining_slots > 0:
+                kept_idx_set.update(short_const_idx[:remaining_slots])
+            top_items = [it for idx, it in enumerate(top_items) if idx in kept_idx_set]
+
     for item in top_items:
         # Skip duplicate empty `impl Foo` line if `struct Foo` already rendered `Foo`'s methods
         if item.kind == "impl" and item.name in rendered_parents:
             continue
 
         k_label = kind_display.get(item.kind, item.kind)
-        methods = methods_by_parent.get(item.name, [])
+        all_parent_methods = methods_by_parent.get(item.name, [])
         suffix_str = ""
-        if methods and item.name not in rendered_parents:
+
+        if item.name in extension_names and all_parent_methods:
+            # Swift `struct Foo` + `extension Foo` in same file: scope methods to each block's span
+            scoped_methods = [
+                m for m in all_parent_methods if item.start_line <= m.start_line <= item.end_line
+            ]
             rendered_parents.add(item.name)
-            m_strs = [f"{m.name}(L{m.start_line}-{m.end_line})" for m in methods[:5]]
-            if len(methods) > 5:
-                m_strs.append(f"+{len(methods) - 5} more")
+            methods_to_show = scoped_methods
+        elif all_parent_methods and item.name not in rendered_parents:
+            rendered_parents.add(item.name)
+            methods_to_show = all_parent_methods
+        else:
+            methods_to_show = []
+
+        if methods_to_show:
+            if large_parent_count <= 3:
+                per_class_cap = min(26, max(6, remaining_method_budget))
+            else:
+                per_class_cap = max(5, 30 // large_parent_count)
+            shown = methods_to_show[:per_class_cap]
+            remaining_method_budget = max(5, remaining_method_budget - len(shown))
+            m_strs = [f"{m.name}(L{m.start_line}-{m.end_line})" for m in shown]
+            if len(methods_to_show) > per_class_cap:
+                m_strs.append(f"+{len(methods_to_show) - per_class_cap} more")
             suffix_str = f" -> [{', '.join(m_strs)}]"
 
         out.append(f"  - {k_label} {item.name} (L{item.start_line}-{item.end_line}){suffix_str}")
@@ -1056,7 +1895,9 @@ def extract_polyglot_predictive_slice(
 ) -> Optional[Tuple[str, int, int, str]]:
     """
     Extract a predictive AST symbol slice `(symbol_name, start_line, end_line, slice_code)`
-    for `.ts`, `.tsx`, `.js`, `.jsx`, `.rs`, `.go`, `.java`, and `.kt` in <3ms.
+    for `.ts`, `.tsx`, `.js`, `.jsx`, `.rs`, `.go`, `.java`, `.kt`, and `.swift` in <3ms.
+    Ranks inner methods and standalone functions ahead of broad container classes so
+    hints mentioning both `ClassName.kt` and `innerMethod` pinpoint `innerMethod`.
     """
     syms, _ = extract_polyglot_symbols(fpath, raw_text, prefer_treesitter=True, include_details=False)
     if not syms:
@@ -1066,43 +1907,89 @@ def extract_polyglot_predictive_slice(
     if not lines:
         return None
 
-    candidates: List[Tuple[str, int, int]] = []
+    qualified_cands: List[Tuple[str, int, int]] = []
+    callable_cands: List[Tuple[str, int, int]] = []
+    leaf_cands: List[Tuple[str, int, int]] = []
+    narrow_containers: List[Tuple[str, int, int]] = []
+    broad_containers: List[Tuple[str, int, int]] = []
+    all_source_cands: List[Tuple[str, int, int]] = []
+
     for s in syms:
+        span = s.end_line - s.start_line
         if s.parent_class:
-            candidates.append((f"{s.parent_class}.{s.name}", s.start_line, s.end_line))
-            candidates.append((s.name, s.start_line, s.end_line))
+            q_entry = (f"{s.parent_class}.{s.name}", s.start_line, s.end_line)
+            m_entry = (s.name, s.start_line, s.end_line)
+            qualified_cands.append(q_entry)
+            all_source_cands.append(q_entry)
+            all_source_cands.append(m_entry)
+            if "method" in s.kind or "function" in s.kind:
+                callable_cands.append(m_entry)
+            else:
+                leaf_cands.append(m_entry)
         else:
-            candidates.append((s.name, s.start_line, s.end_line))
+            entry = (s.name, s.start_line, s.end_line)
+            all_source_cands.append(entry)
+            if "function" in s.kind or "method" in s.kind:
+                callable_cands.append(entry)
+            elif s.kind in _CONTAINER_KINDS:
+                if span <= max_lines:
+                    narrow_containers.append(entry)
+                else:
+                    broad_containers.append(entry)
+            else:
+                leaf_cands.append(entry)
+
+    ranked_tiers: List[List[Tuple[str, int, int]]] = [
+        qualified_cands,
+        callable_cands,
+        leaf_cands,
+        narrow_containers,
+        broad_containers,
+    ]
 
     selected: Optional[Tuple[str, int, int]] = None
     if hint_text and hint_text.strip():
         hint_clean = hint_text.strip()
-        for name, s_ln, e_ln in candidates:
-            if re.search(rf"\b{re.escape(name)}\b", hint_clean, re.IGNORECASE):
-                selected = (name, s_ln, e_ln)
+        for tier in ranked_tiers:
+            tier_hits = [
+                cand
+                for cand in tier
+                if re.search(rf"\b{re.escape(cand[0])}\b", hint_clean, re.IGNORECASE)
+            ]
+            if tier_hits:
+                # Prefer longest/most-specific identifier match, then narrower span
+                selected = max(tier_hits, key=lambda c: (len(c[0]), -(c[2] - c[1])))
                 break
+
         if selected is None:
             hint_low = hint_clean.lower()
-            for name, s_ln, e_ln in candidates:
-                if len(name) >= 3 and name.lower() in hint_low:
-                    selected = (name, s_ln, e_ln)
+            for tier in ranked_tiers:
+                sub_hits = [
+                    cand
+                    for cand in tier
+                    if len(cand[0]) >= 3 and cand[0].lower() in hint_low
+                ]
+                if sub_hits:
+                    selected = max(sub_hits, key=lambda c: (len(c[0]), -(c[2] - c[1])))
                     break
 
     if selected is None:
         stem = Path(str(fpath)).stem.lower().replace("_", "").replace("-", "")
-        for name, s_ln, e_ln in candidates:
+        for name, s_ln, e_ln in all_source_cands:
             norm = name.lower().replace("_", "")
             if norm and (norm in stem or stem in norm):
                 selected = (name, s_ln, e_ln)
                 break
         if selected is None:
-            # Prefer first concrete function/method or first symbol
             fn_cand = next(
-                ((s.name if not s.parent_class else f"{s.parent_class}.{s.name}", s.start_line, s.end_line)
-                 for s in syms if "function" in s.kind or "method" in s.kind),
+                (
+                    (s.name if not s.parent_class else f"{s.parent_class}.{s.name}", s.start_line, s.end_line)
+                    for s in syms
+                    if "function" in s.kind or "method" in s.kind
+                ),
                 None,
             )
-            selected = fn_cand or candidates[0]
+            selected = fn_cand or all_source_cands[0]
 
     sym_name, start_line, end_line = selected
     eff_end = min(len(lines), end_line, start_line + max(1, max_lines) - 1)
@@ -1124,14 +2011,29 @@ def _strip_comments_preserving_strings(source: str, ext: str) -> Tuple[str, Opti
     newline_offsets = [m.start() for m in _NEWLINE_RE.finditer(source)]
 
     # Quick check for unclosed `/*` block comment outside strings
+    if ext in GO_EXTENSIONS:
+        multiline_str_pat = r"|`[^`]*`"
+    elif ext in JVM_EXTENSIONS:
+        multiline_str_pat = r'|"""[\s\S]*?"""'
+    elif ext in SWIFT_EXTENSIONS:
+        multiline_str_pat = r'|#+"[\s\S]*?"#+|"""[\s\S]*?"""'
+    else:
+        multiline_str_pat = r"|`(?:\\.|[^`\\])*`"
+
+    char_lit_pat = (
+        r"|b?'(?:\\.|[^'\\\n])'|'[A-Za-z_][A-Za-z0-9_]*"
+        if ext in RUST_EXTENSIONS
+        else ("" if ext in SWIFT_EXTENSIONS else r"|'(?:\\.|[^'\\\n])*'")
+    )
+
     token_pat = (
         r"//[^\n]*"
         r"|/\*[\s\S]*?\*/"
         r"|/\*"
         + (r'|b?r(#*)"[\s\S]*?"\1' if ext in RUST_EXTENSIONS else "")
-        + (r"|`[^`]*`" if ext in GO_EXTENSIONS else (r'|"""[\s\S]*?"""' if ext in JVM_EXTENSIONS else r"|`(?:\\.|[^`\\])*`"))
+        + multiline_str_pat
         + r'|"(?:\\.|[^"\\\n])*"'
-        + (r"|b?'(?:\\.|[^'\\\n])'|'[A-Za-z_][A-Za-z0-9_]*" if ext in RUST_EXTENSIONS else r"|'(?:\\.|[^'\\\n])*'")
+        + char_lit_pat
         + r"|[\{\}\(\)\[\]]"
     )
     scanner = re.compile(token_pat)
@@ -1177,32 +2079,32 @@ def _strip_comments_preserving_strings(source: str, ext: str) -> Tuple[str, Opti
 
 
 # JS / TS Stage 2 & Stage 3 patterns
-_JS_SKIP_TEST_RE = re.compile(
+_JS_SKIP_TEST_RE = lazy_compile(
     r"\b(?:it|test|describe|suite)\s*\.\s*(?:skip|todo|fixme|only)\s*\("
     r"|\b(?:xit|xtest|xdescribe|fit|fdescribe)\s*\("
 )
-_JS_ACTIVE_NAMED_TEST_RE = re.compile(
+_JS_ACTIVE_NAMED_TEST_RE = lazy_compile(
     r"(?<![.\w])(?:it|test)\s*\(\s*([\"'`])((?:\\.|(?!\1).)+)\1"
 )
-_JS_ACTIVE_TEST_CALL_RE = re.compile(
+_JS_ACTIVE_TEST_CALL_RE = lazy_compile(
     r"(?<![.\w])(?:it|test)\s*\("
 )
-_JS_ASSERT_RE = re.compile(
+_JS_ASSERT_RE = lazy_compile(
     r"\bexpect\s*\(|\bassert(?:\s*\.\s*(?:ok|equal|strictEqual|deepEqual|deepStrictEqual|notEqual|throws|rejects|isTrue|isFalse))?\s*\("
 )
-_JS_TAUT_EXPECT_LIT_RE = re.compile(
+_JS_TAUT_EXPECT_LIT_RE = lazy_compile(
     r"\bexpect\s*\(\s*(true|false|\d+|\"[^\"]*\"|'[^']*')\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\1\s*\)"
     r"|\bexpect\s*\(\s*(?:true|1|\"[^\"]+\"|'[^']+')\s*\)\s*\.\s*toBeTruthy\s*\(\s*\)"
     r"|\bexpect\s*\(\s*(?:false|0|null|undefined|\"\"|'')\s*\)\s*\.\s*toBeFalsy\s*\(\s*\)"
 )
-_JS_TAUT_EXPECT_IDENT_RE = re.compile(
+_JS_TAUT_EXPECT_IDENT_RE = lazy_compile(
     r"\bexpect\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\s*\(\s*\1\s*\)"
 )
-_JS_TAUT_ASSERT_RE = re.compile(
+_JS_TAUT_ASSERT_RE = lazy_compile(
     r"\bassert(?:\.ok)?\s*\(\s*(?:true|1)\s*\)"
     r"|\bassert\.(?:equal|strictEqual)\s*\(\s*(true|false|\d+)\s*,\s*\1\s*\)"
 )
-_JS_UNSAFE_RE = re.compile(
+_JS_UNSAFE_RE = lazy_compile(
     r"\beval\s*\("
     r"|\bnew\s+Function\s*\("
     r"|\bchild_process\s*\.\s*(?:exec|execSync)\s*\("
@@ -1210,51 +2112,51 @@ _JS_UNSAFE_RE = re.compile(
 )
 
 # Rust Stage 2 & Stage 3 patterns
-_RS_TEST_BLOCK_RE = re.compile(
+_RS_TEST_BLOCK_RE = lazy_compile(
     r"((?:#\[[^\]]+\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)"
 )
-_RS_TEST_ATTR_RE = re.compile(
+_RS_TEST_ATTR_RE = lazy_compile(
     r"#\[\s*(?:(?:tokio|async_std|actix_rt|sqlx)::\s*)?(?:test|rstest)\b"
 )
-_RS_IGNORE_ATTR_RE = re.compile(
+_RS_IGNORE_ATTR_RE = lazy_compile(
     r"#\[\s*ignore\b"
 )
-_RS_ASSERT_RE = re.compile(
+_RS_ASSERT_RE = lazy_compile(
     r"\b(?:assert|assert_eq|assert_ne|debug_assert|debug_assert_eq)\s*!\s*\("
 )
-_RS_TAUT_ASSERT_RE = re.compile(
+_RS_TAUT_ASSERT_RE = lazy_compile(
     r"\bassert\s*!\s*\(\s*(?:true|!\s*false)\s*(?:,|\))"
     r"|\bassert_eq\s*!\s*\(\s*(true|false|\d+)\s*,\s*\1\s*(?:,|\))"
     r"|\bassert_eq\s*!\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*\2\s*(?:,|\))"
 )
-_RS_UNSAFE_EXEC_RE = re.compile(
+_RS_UNSAFE_EXEC_RE = lazy_compile(
     r'\bCommand::new\s*\(\s*"(?:sh|bash|/bin/sh|/bin/bash)"\s*\)'
     r"|\blibc::system\s*\("
 )
 
 # Go Stage 2 patterns
-_GO_TEST_FN_RE = re.compile(
+_GO_TEST_FN_RE = lazy_compile(
     r"(?m)^\s*func\s+(Test[A-Za-z0-9_]*)\s*\(\s*[A-Za-z_][A-Za-z0-9_]*\s+\*testing\.T\b"
 )
-_GO_SKIP_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\.(?:Skip|SkipNow|Skipf)\s*\(")
-_GO_ASSERT_RE = re.compile(
+_GO_SKIP_RE = lazy_compile(r"\b[A-Za-z_][A-Za-z0-9_]*\.(?:Skip|SkipNow|Skipf)\s*\(")
+_GO_ASSERT_RE = lazy_compile(
     r"\b(?:assert|require)\.[A-Za-z0-9_]+\s*\(|\b[A-Za-z_][A-Za-z0-9_]*\.(?:Fatal|Fatalf|Error|Errorf|FailNow)\s*\("
 )
 
 # Java / Kotlin Stage 2 & Stage 3 patterns
-_JVM_TEST_METHOD_RE = re.compile(
+_JVM_TEST_METHOD_RE = lazy_compile(
     r"@Test\b[\s\S]{0,160}?(?:fun\s+([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_$][A-Za-z0-9_$]*)\s*\()"
 )
-_JVM_SKIP_RE = re.compile(r"@(?:Disabled|Ignore)\b")
-_JVM_ASSERT_RE = re.compile(
+_JVM_SKIP_RE = lazy_compile(r"@(?:Disabled|Ignore)\b")
+_JVM_ASSERT_RE = lazy_compile(
     r"\b(?:assertEquals|assertNotEquals|assertTrue|assertFalse|assertNotNull|assertNull|assertThat|assertThrows|check|require)\s*\("
 )
-_JVM_TAUT_ASSERT_RE = re.compile(
+_JVM_TAUT_ASSERT_RE = lazy_compile(
     r"\bassertTrue\s*\(\s*true\s*\)"
     r"|\bassertFalse\s*\(\s*false\s*\)"
     r"|\bassertEquals\s*\(\s*(true|false|\d+)\s*,\s*\1\s*\)"
 )
-_JVM_UNSAFE_RE = re.compile(r"\bRuntime\.getRuntime\(\)\.exec\s*\(")
+_JVM_UNSAFE_RE = lazy_compile(r"\bRuntime\.getRuntime\(\)\.exec\s*\(")
 
 
 def _extract_polyglot_audit_summary(clean_code: str, ext: str) -> Dict[str, Any]:
@@ -1362,7 +2264,15 @@ def run_polyglot_three_stage_secgate(
         }
 
     # Stage 1A: Fast lexical delimiter & comment balance verification
-    cand_clean, lex_err = _strip_comments_preserving_strings(candidate_code, ext)
+    if ext in ASTRO_EXTENSIONS:
+        astro_cand_code = _extract_astro_code_blocks_for_secgate(candidate_code)
+        cand_clean, lex_err = (
+            _strip_comments_preserving_strings(astro_cand_code, ".ts")
+            if astro_cand_code.strip()
+            else ("", None)
+        )
+    else:
+        cand_clean, lex_err = _strip_comments_preserving_strings(candidate_code, ext)
     if lex_err is not None:
         return {
             "passed": False,
@@ -1398,11 +2308,21 @@ def run_polyglot_three_stage_secgate(
 
     parent_clean = ""
     if parent_code and parent_code.strip():
-        p_clean, p_err = _strip_comments_preserving_strings(parent_code, ext)
-        parent_clean = p_clean if p_err is None else parent_code
+        if ext in ASTRO_EXTENSIONS:
+            astro_parent_code = _extract_astro_code_blocks_for_secgate(parent_code)
+            p_clean, p_err = (
+                _strip_comments_preserving_strings(astro_parent_code, ".ts")
+                if astro_parent_code.strip()
+                else ("", None)
+            )
+            parent_clean = p_clean if p_err is None else astro_parent_code
+        else:
+            p_clean, p_err = _strip_comments_preserving_strings(parent_code, ext)
+            parent_clean = p_clean if p_err is None else parent_code
 
+    audit_ext = ".ts" if ext in ASTRO_EXTENSIONS else ext
     parent_summary = (
-        _extract_polyglot_audit_summary(parent_clean, ext)
+        _extract_polyglot_audit_summary(parent_clean, audit_ext)
         if parent_clean.strip()
         else {
             "test_funcs": set(),
@@ -1413,7 +2333,7 @@ def run_polyglot_three_stage_secgate(
             "unsafe_calls": [],
         }
     )
-    cand_summary = _extract_polyglot_audit_summary(cand_clean, ext)
+    cand_summary = _extract_polyglot_audit_summary(cand_clean, audit_ext)
 
     # Stage 2: Anti-Reward-Hacking
     if cand_summary["skipped_tests"] > parent_summary["skipped_tests"]:

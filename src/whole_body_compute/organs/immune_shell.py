@@ -7,8 +7,9 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 READ_TOOL_NAMES = ("read_file", "view_file", "Read", "NotebookRead", "beforeReadFile", "pre_read_code")
 WRITE_EDIT_TOOL_NAMES = ("edit_file", "write_file", "Edit", "MultiEdit", "Write", "NotebookEdit")
@@ -27,7 +28,31 @@ DB_RESOURCE_WEB_BROWSER_TOOL_NAMES = (
 )
 
 
-def parse_window_to_seconds(window: str) -> Optional[float]:
+def _build_auto_scout_cmd(
+    clean_path: str,
+    base_cmd: str = "cat",
+    cwd: Path | None = None,
+    question: str = "Summarize recent entries, errors, schema, and key anomalies",
+) -> str:
+    """Build a safe shlex-quoted local Metal `body scout` command for raw log auto-healing."""
+    _ = base_cmd
+    target = clean_path
+    if cwd is not None and not Path(clean_path).is_absolute():
+        cand = cwd / clean_path
+        if cand.exists():
+            target = str(cand)
+    if shutil.which("body"):
+        scout_prefix = "body scout"
+    else:
+        wbc_root = Path(__file__).resolve().parents[3]
+        if (wbc_root / "pyproject.toml").is_file():
+            scout_prefix = f"uv run --directory {shlex.quote(str(wbc_root))} body scout"
+        else:
+            scout_prefix = "uv run body scout"
+    return f"{scout_prefix} {shlex.quote(target)} -q {shlex.quote(question)}"
+
+
+def parse_window_to_seconds(window: str) -> float | None:
     """
     Parse a human-friendly time window string into seconds.
     Supports formats like '1h', '2h', '24h', '30m', '7d', 'all'.
@@ -60,7 +85,7 @@ def parse_window_to_seconds(window: str) -> Optional[float]:
     return None
 
 
-def _split_shell_pipes_respecting_quotes(cmd_str: str) -> List[str]:
+def _split_shell_pipes_respecting_quotes(cmd_str: str) -> list[str]:
     """
     Split a shell command string by unquoted pipe characters ('|'), respecting:
     - single quotes ('...') where escapes are literal
@@ -71,8 +96,8 @@ def _split_shell_pipes_respecting_quotes(cmd_str: str) -> List[str]:
     if not cmd_str:
         return []
 
-    stages: List[str] = []
-    current: List[str] = []
+    stages: list[str] = []
+    current: list[str] = []
     in_single = False
     in_double = False
     escaped = False
@@ -129,7 +154,138 @@ def _split_shell_pipes_respecting_quotes(cmd_str: str) -> List[str]:
     return stages
 
 
-def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
+def _inject_git_flags_before_double_dash(stage_str: str, flags_str: str) -> str:
+    """Insert git flags immediately before ` -- ` pathspecs when present."""
+    if " -- " in stage_str:
+        head, tail = stage_str.split(" -- ", 1)
+        return f"{head} {flags_str} -- {tail}"
+    return f"{stage_str} {flags_str}"
+
+
+def _split_git_global_flags(tokens: list[str]) -> tuple[list[str], list[str]]:
+    """Unwrap leading git global flags (-C, --git-dir, --work-tree, -c, --no-pager) before subcommand."""
+    global_flags: list[str] = []
+    idx = 0
+    n = len(tokens)
+    while idx < n:
+        tok = tokens[idx]
+        if tok in ("-C", "--git-dir", "--work-tree", "-c"):
+            if idx + 1 < n:
+                global_flags.extend([tok, tokens[idx + 1]])
+                idx += 2
+                continue
+            break
+        if tok.startswith(("--git-dir=", "--work-tree=")) or tok == "--no-pager":
+            global_flags.append(tok)
+            idx += 1
+            continue
+        break
+    return global_flags, tokens[idx:]
+
+
+_DOCKER_EXEC_FLAGS_WITH_ARG = frozenset(
+    {"-u", "--user", "-w", "--workdir", "-e", "--env", "--env-file", "--detach-keys"}
+)
+_DOCKER_EXEC_BOOL_FLAGS = frozenset(
+    {"-d", "--detach", "-i", "--interactive", "-t", "--tty", "--privileged"}
+)
+_CONTAINER_SHELL_BINS = frozenset({"bash", "sh", "/bin/bash", "/bin/sh", "zsh", "/bin/zsh"})
+_HOST_BOUNDING_PIPE_RE = re.compile(
+    r"\|\s*(?:head|tail|wc|grep|rg|sed|awk|cut)\b",
+    re.IGNORECASE,
+)
+
+
+def _unwrap_container_exec(raw_cmd: str) -> dict[str, str] | None:
+    """Detect `docker exec [flags] <container> [bash|sh -lc/-c '<inner>' | <direct>]`.
+
+    Returns a dict with keys `docker_prefix`, `container`, `shell_prefix`, `inner_cmd`
+    or None if the command is not an unwrappable `docker exec` invocation (or already
+    contains a host-side bounding pipe or heredoc).
+    """
+    stripped = raw_cmd.strip()
+    if not stripped.startswith("docker "):
+        return None
+    # Do not unwrap heredocs (e.g. `docker exec -i c python3 - << 'EOF'`) or host-piped bounds
+    if "<<" in stripped:
+        return None
+    try:
+        tokens = shlex.split(stripped)
+    except ValueError:
+        return None
+    if len(tokens) < 4 or tokens[0] != "docker" or tokens[1] != "exec":
+        return None
+
+    # Check if there is a host-side pipe/chain outside quotes after `docker exec`
+    # Split on top-level `|` (outside quotes) to see if host already caps stdout
+    host_pipes = [
+        p.strip()
+        for p in re.split(r'\|(?=(?:[^"\']*["\'][^"\']*["\'])*[^"\']*$)', stripped)
+        if p.strip()
+    ]
+    if len(host_pipes) > 1 and _HOST_BOUNDING_PIPE_RE.search("| " + " | ".join(host_pipes[1:])):
+        return None
+    if len(host_pipes) > 1:
+        # Preserve complex host-side pipelines untouched for safety
+        return None
+
+    idx = 2
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            idx += 1
+            break
+        if tok in _DOCKER_EXEC_FLAGS_WITH_ARG:
+            idx += 2
+            continue
+        if any(tok.startswith(f + "=") for f in _DOCKER_EXEC_FLAGS_WITH_ARG if f.startswith("--")):
+            idx += 1
+            continue
+        if tok in _DOCKER_EXEC_BOOL_FLAGS or re.match(r"^-[dit]+$", tok):
+            idx += 1
+            continue
+        if tok.startswith("-"):
+            # Unknown flag - bail safely
+            return None
+        break
+
+    if idx >= len(tokens) - 1:
+        return None
+
+    container = tokens[idx]
+    if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$", container):
+        return None
+
+    docker_prefix = " ".join(shlex.quote(t) for t in tokens[: idx + 1])
+    rest = tokens[idx + 1 :]
+    if not rest:
+        return None
+
+    # Case A: `docker exec <c> bash -lc '<inner>'` (or `sh -c`, `bash -c`, etc.)
+    if (
+        len(rest) == 3
+        and rest[0] in _CONTAINER_SHELL_BINS
+        and re.match(r"^-[lc]+$", rest[1])
+        and "c" in rest[1]
+    ):
+        return {
+            "docker_prefix": docker_prefix,
+            "container": container,
+            "shell_prefix": f"{rest[0]} {rest[1]}",
+            "inner_cmd": rest[2],
+        }
+
+    # Case B: `docker exec <c> ls -la /dir` (direct command without shell wrapper)
+    direct_inner = " ".join(shlex.quote(t) for t in rest)
+    return {
+        "docker_prefix": docker_prefix,
+        "container": container,
+        "shell_prefix": "",
+        "inner_cmd": direct_inner,
+    }
+
+
+def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, Any]:
     """
     Context-Tax Gate: Intercept shell commands that attempt to bypass the read_file
     gate by running raw unbounded dumps on files >250 lines (e.g. cat <file>, cat -n <file>,
@@ -144,6 +300,45 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
         os.environ.get("PYTEST_CURRENT_TEST")
         or os.environ.get("VOICEFI_STRICT_TEST_HOOK") == "1"
     )
+
+    # Blood-Brain Barrier Container Unwrapper: inspect inner commands of `docker exec`
+    if _depth == 0 and raw_cmd.startswith("docker "):
+        unwrapped = _unwrap_container_exec(raw_cmd)
+        if unwrapped and unwrapped["inner_cmd"].strip():
+            inner_res = inspect_shell_command_bloat(unwrapped["inner_cmd"], _depth=1)
+            if inner_res.get("blocked"):
+                healed_inner = (
+                    inner_res.get("auto_heal_cmd")
+                    or inner_res.get("auto_healed_cmd")
+                    or inner_res.get("healed_command")
+                    or ""
+                )
+                if healed_inner:
+                    # If inner healed to host `body scout`, rewrite container path to `docker://<c>:<path>`
+                    if "body scout " in healed_inner:
+                        container = unwrapped["container"]
+                        rewritten = re.sub(
+                            r"(body scout\s+)(['\"]?)(/[^'\"\s]+)\2",
+                            lambda m: f"{m.group(1)}{shlex.quote(f'docker://{container}:{m.group(3)}')}",
+                            healed_inner,
+                            count=1,
+                        )
+                        full_healed = rewritten
+                    elif unwrapped["shell_prefix"]:
+                        full_healed = (
+                            f"{unwrapped['docker_prefix']} {unwrapped['shell_prefix']} "
+                            f"{shlex.quote(healed_inner)}"
+                        )
+                    elif any(op in healed_inner for op in ("|", "&&", "||", ";", ">", "<")):
+                        full_healed = (
+                            f"{unwrapped['docker_prefix']} sh -c {shlex.quote(healed_inner)}"
+                        )
+                    else:
+                        full_healed = f"{unwrapped['docker_prefix']} {healed_inner}"
+                    inner_res["auto_heal_cmd"] = full_healed
+                    inner_res["auto_healed_cmd"] = full_healed
+                    inner_res["healed_command"] = full_healed
+                return inner_res
 
     # Blood-Brain Barrier Anti-Polling Gate: Block standalone sleep <N>, or auto-heal compound commands with trailing sleep <N>
     if re.search(r"\bsleep\s+\d+", raw_cmd):
@@ -174,20 +369,44 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                     "healed_command": stripped_cmd,
                 }
 
-    sub_commands = re.split(r"(?:\s*&&\s*|\s*\|\|\s*|\s*;\s*)", raw_cmd)
-    single_sub = len(sub_commands) == 1
-    cd_dir: Optional[Path] = None  # [direct-edit] track `cd <dir> && cat <file>` so relative paths resolve
+    sub_commands = re.split(
+        r'(?:\s*&&\s*|\s*\|\|\s*|\s*;\s*)(?=(?:[^"\']*["\'][^"\']*["\'])*[^"\']*$)',
+        raw_cmd,
+    )
+    clean_subs = [s.strip() for s in sub_commands if s.strip()]
+    single_sub = len(clean_subs) <= 1
+    has_unsafe_chain = bool(
+        re.search(
+            r'(?:\|\||;|(?<![>&])&(?!&)|>)(?=(?:[^"\']*["\'][^"\']*["\'])*[^"\']*$)',
+            raw_cmd,
+        )
+    )
+    cd_dir: Path | None = None  # [direct-edit] track `cd <dir> && cat <file>` so relative paths resolve
+    leading_prep_stages: list[str] = []
+    all_prior_are_prep = True
 
-    for sub_cmd in sub_commands:
-        sub = sub_cmd.strip()
-        if not sub:
-            continue
+    for clean_idx, sub in enumerate(clean_subs):
 
         _cd_m = re.match(r"^cd\s+(?:\"([^\"]+)\"|'([^']+)'|(\S+))\s*$", sub)
         if _cd_m:
             _tgt = Path(os.path.expanduser(_cd_m.group(1) or _cd_m.group(2) or _cd_m.group(3)))
             cd_dir = _tgt if _tgt.is_absolute() or cd_dir is None else cd_dir / _tgt
+            if all_prior_are_prep:
+                leading_prep_stages.append(sub)
             continue
+
+        if re.match(r"^export\s+[A-Za-z_][A-Za-z0-9_]*=.*$", sub):
+            if all_prior_are_prep:
+                leading_prep_stages.append(sub)
+            continue
+
+        is_last_sub = clean_idx == len(clean_subs) - 1
+        prior_were_prep = all_prior_are_prep
+        can_auto_heal_raw_log = single_sub or (
+            not has_unsafe_chain and prior_were_prep and is_last_sub
+        )
+        can_auto_heal_stage = single_sub or (not has_unsafe_chain)
+        all_prior_are_prep = False
 
         # [direct-edit] Quote-aware pipe splitting so regex alternation "foo|bar" is not truncated
         pipe_stages = [
@@ -204,8 +423,13 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
             tokens: int,
             reason: str,
             remedy: str,
-            first_healed: Optional[str] = None,
-        ) -> Dict[str, Any]:
+            first_healed: str | None = None,
+            _can_auto_heal_stage: bool = can_auto_heal_stage,
+            _pipe_stages: list[str] = pipe_stages,
+            _prior_were_prep: bool = prior_were_prep,
+            _is_last_sub: bool = is_last_sub,
+            _clean_idx: int = clean_idx,
+        ) -> dict[str, Any]:
             res_obj = {
                 "blocked": True,
                 "category": category,
@@ -214,13 +438,23 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                 "reason": reason,
                 "remedy": remedy,
             }
-            if first_healed and single_sub:
-                tail = pipe_stages[1:]
-                full_cmd = (
+            if first_healed and _can_auto_heal_stage:
+                tail = _pipe_stages[1:]
+                full_stage = (
                     first_healed
                     if (tail and first_healed.endswith(" | " + " | ".join(tail)))
                     else (" | ".join([first_healed] + tail) if tail else first_healed)
                 )
+                if not single_sub and not (_prior_were_prep and _is_last_sub):
+                    full_cmd = " && ".join(
+                        clean_subs[:_clean_idx] + [full_stage] + clean_subs[_clean_idx + 1 :]
+                    )
+                else:
+                    full_cmd = (
+                        " && ".join(leading_prep_stages + [full_stage])
+                        if (leading_prep_stages and not single_sub)
+                        else full_stage
+                    )
                 res_obj["auto_heal_cmd"] = full_cmd
                 res_obj["auto_healed_cmd"] = full_cmd
                 res_obj["healed_command"] = full_cmd
@@ -242,14 +476,15 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                 elif d_base in ("head", "tail"):
                     limit_n = 10
                     for idx, tok in enumerate(d_tokens[1:], start=1):
-                        if tok == "-n" and idx < len(d_tokens) - 1:
+                        clean_tok = tok.strip("\"'")
+                        if clean_tok == "-n" and idx < len(d_tokens) - 1:
                             try:
-                                limit_n = int(d_tokens[idx + 1])
+                                limit_n = int(d_tokens[idx + 1].strip("\"'"))
                             except ValueError:
                                 pass
                             break
-                        elif tok.startswith("-") and tok[1:].isdigit():
-                            limit_n = int(tok[1:])
+                        elif clean_tok.startswith("-") and clean_tok[1:].isdigit():
+                            limit_n = int(clean_tok[1:])
                             break
                     if limit_n <= (180 if is_strict_test else 800):
                         has_bounding_filter = True
@@ -333,17 +568,31 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                         break
 
             is_unbounded_verbose_pytest = has_verbose and not has_pytest_file_or_filter
-            if (is_strict_test and not has_quiet and not has_help) or (is_unbounded_verbose_pytest and not has_quiet and not has_help):
-                cleaned_stage = re.sub(r"(?<=\s)(?:--verbose|-[vV]+)(?=\s|$)", "", first_stage)
-                cleaned_stage = re.sub(
-                    r"(?<=\s)-([A-Za-uw-z]+)[vV]+([A-Za-uw-z]*)(?=\s|$)",
-                    r"-\1\2",
-                    cleaned_stage,
-                )
-                cleaned_stage = re.sub(r"\s{2,}", " ", cleaned_stage).strip()
-                has_tb_flag = any(t.startswith("--tb=") or t == "--tb" for t in pytest_args)
-                suffix = "-q" if has_tb_flag else "-q --tb=short"
-                healed_pytest = f"{cleaned_stage} {suffix}"
+            has_tb_flag = any(t.startswith("--tb=") or t == "--tb" for t in pytest_args)
+            has_single_node_target = any("::" in t for t in pytest_args if not t.startswith("-"))
+            needs_strict_or_verbose_heal = (
+                (is_strict_test and not has_quiet and not has_help)
+                or (is_unbounded_verbose_pytest and not has_quiet and not has_help)
+            )
+            needs_live_tb_heal = not is_strict_test and not has_tb_flag and not has_help
+            if needs_strict_or_verbose_heal or needs_live_tb_heal:
+                if needs_strict_or_verbose_heal:
+                    cleaned_stage = re.sub(r"(?<=\s)(?:--verbose|-[vV]+)(?=\s|$)", "", first_stage)
+                    cleaned_stage = re.sub(
+                        r"(?<=\s)-([A-Za-uw-z]+)[vV]+([A-Za-uw-z]*)(?=\s|$)",
+                        r"-\1\2",
+                        cleaned_stage,
+                    )
+                    cleaned_stage = re.sub(r"\s{2,}", " ", cleaned_stage).strip()
+                    suffix = "-q" if has_tb_flag else "-q --tb=short"
+                    healed_pytest = f"{cleaned_stage} {suffix}"
+                else:
+                    suffix = (
+                        "--tb=short"
+                        if (has_quiet or (has_verbose and has_single_node_target))
+                        else "-q --tb=short"
+                    )
+                    healed_pytest = f"{first_stage} {suffix}"
                 return _build_healed_response(
                     category="test_flood",
                     target=first_stage,
@@ -392,9 +641,9 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                     "remedy": "tree -L 2",
                 }
 
-        if is_strict_test and base_cmd == "ls" and not has_bounding_filter:
+        if base_cmd == "ls" and not has_bounding_filter:
             is_recursive = any(t.startswith("-") and "R" in t and not t.startswith("--") for t in rest_tokens)
-            if is_recursive:
+            if is_strict_test and is_recursive:
                 return {
                     "blocked": True,
                     "category": "directory_crawl",
@@ -406,6 +655,31 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                     ),
                     "remedy": "find . -maxdepth 2",
                 }
+            if not is_strict_test and len(pipe_stages) == 1 and not has_unsafe_chain:
+                has_ls_help_or_dir_only = any(
+                    t in ("-h", "--help", "--version", "-d", "--directory")
+                    or (t.startswith("-") and not t.startswith("--") and "d" in t)
+                    for t in rest_tokens
+                )
+                has_ls_long_or_all = is_recursive or any(
+                    t.startswith("-") and not t.startswith("--") and any(c in t for c in ("l", "a", "1"))
+                    for t in rest_tokens
+                )
+                ls_non_flags = [t for t in rest_tokens if not t.startswith("-")]
+                is_single_file_stat = len(ls_non_flags) == 1 and Path(os.path.expanduser(ls_non_flags[0])).is_file()
+                if has_ls_long_or_all and not has_ls_help_or_dir_only and not is_single_file_stat:
+                    healed_ls = f"{first_stage} | head -n 80"
+                    return _build_healed_response(
+                        category="directory_crawl",
+                        target=first_stage,
+                        tokens=2500,
+                        reason=(
+                            "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `ls` listing auto-healed with `| head -n 80`.\n"
+                            f"👉 Action Required: Bound directory listings (`{healed_ls}`)."
+                        ),
+                        remedy=healed_ls,
+                        first_healed=healed_ls,
+                    )
 
         # 3. Unbounded File Dumps (cat, bat, more, less, head -n >180, tail -n >180)
         is_dump_cmd = base_cmd in ("cat", "bat", "more", "less")
@@ -428,7 +702,7 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                     or ".log" in clean_path
                 )
                 if is_raw_log_path:
-                    return {
+                    res: dict[str, Any] = {
                         "blocked": True,
                         "category": "raw_log_dump",
                         "target": clean_path[:120],
@@ -441,6 +715,32 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                         ),
                         "remedy": f'body scout "{clean_path}" -q "<question>"',
                     }
+                    is_single_stage_ro = (
+                        can_auto_heal_raw_log
+                        and not has_unsafe_chain
+                        and len(pipe_stages) == 1
+                        and base_cmd in ("cat", "head", "tail")
+                        and not any(op in sub for op in ("|", ">", "<"))
+                    )
+                    if is_single_stage_ro:
+                        scout_cmd = _build_auto_scout_cmd(
+                            clean_path,
+                            base_cmd,
+                            cwd=cd_dir,
+                        )
+                        resolved_abs = Path(clean_path).is_absolute() or (
+                            cd_dir is not None and (cd_dir / clean_path).exists()
+                        )
+                        if leading_prep_stages and not single_sub:
+                            prep_stages = (
+                                [s for s in leading_prep_stages if not re.match(r"^cd\s+", s)]
+                                if (resolved_abs or scout_cmd.startswith("uv run "))
+                                else leading_prep_stages
+                            )
+                            if prep_stages:
+                                scout_cmd = " && ".join(prep_stages + [scout_cmd])
+                        res["auto_heal_cmd"] = scout_cmd
+                    return res
 
             head_n = None
             if is_head_tail:
@@ -464,15 +764,21 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                 if tok in (">", ">>", "2>", "&>", "<", "1>", "|"):
                     break
                 clean_path = tok.strip("'\"")
-                fpath = Path(clean_path)
-                if cd_dir is not None and not fpath.is_absolute() and (cd_dir / clean_path).is_file():
-                    fpath = cd_dir / clean_path
-                if not fpath.is_file() and not fpath.is_absolute():
-                    alt = Path.cwd() / clean_path
-                    if alt.is_file():
-                        fpath = alt
+                if not clean_path or "\n" in clean_path or len(clean_path) > 1024:
+                    continue
+                try:
+                    fpath = Path(clean_path)
+                    if cd_dir is not None and not fpath.is_absolute() and (cd_dir / clean_path).is_file():
+                        fpath = cd_dir / clean_path
+                    if not fpath.is_file() and not fpath.is_absolute():
+                        alt = Path.cwd() / clean_path
+                        if alt.is_file():
+                            fpath = alt
+                    is_target_file = fpath.is_file()
+                except OSError:
+                    continue
 
-                if fpath.is_file():
+                if is_target_file:
                     is_exempt = (
                         "/brain/" in clean_path
                         or "/.agents/" in clean_path
@@ -486,8 +792,9 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                             full_tokens_est = max(1, fsize // 4)
                             is_raw_log = fpath.suffix in (".log", ".err", ".jsonl") and total_lines > 100
 
-                            is_large_source = total_lines > 400 and fpath.suffix in (
+                            is_large_source = (total_lines > 400 or fsize > 16_384) and fpath.suffix in (
                                 ".py", ".js", ".ts", ".tsx", ".go", ".rs", ".java", ".c", ".cc", ".cpp", ".h",
+                                ".md", ".html", ".htm", ".json", ".yaml", ".yml", ".sh", ".sql",
                             )
                             if (total_lines > 250 and is_strict_test) or is_raw_log or is_large_source:
                                 n_info = f" ({base_cmd} -n {head_n})" if is_head_tail else ""
@@ -509,13 +816,13 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                         except Exception:
                             pass
 
-        if not is_strict_test:
-            continue
-
         # 4. Unbounded Git Patch/Diff Floods
         if base_cmd == "git" and len(rest_tokens) >= 1 and not has_bounding_filter:
-            git_sub = rest_tokens[0]
-            git_args = rest_tokens[1:]
+            _git_global_flags, git_rem = _split_git_global_flags(rest_tokens)
+            if not git_rem:
+                continue
+            git_sub = git_rem[0]
+            git_args = git_rem[1:]
             has_compact_git_flag = any(
                 t
                 in (
@@ -537,8 +844,16 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                 for t in git_args
             )
             has_patch_flag = any(t in ("-p", "--patch", "-u", "--full-index", "--binary") for t in git_args)
+            has_log_count_bound = any(
+                t in ("-n", "--max-count")
+                or t.startswith("--max-count=")
+                or (t.startswith("-n") and len(t) > 2 and t[2:].lstrip("=").isdigit())
+                or bool(re.match(r"^-\d+$", t))
+                for t in git_args
+            )
             is_unbounded_git_diff = False
-            if git_sub == "diff" and not has_compact_git_flag and git_args:
+            is_bare_git_diff = False
+            if git_sub == "diff" and not has_compact_git_flag:
                 non_flag_args = [t for t in git_args if not t.startswith("-") and t != "--"]
                 has_file_target = any(
                     Path(t).exists()
@@ -546,22 +861,91 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                     or t.startswith(("src/", "tests/", "docs/", "scripts/", "bin/", "benchmarks/", "./", "/"))
                     for t in non_flag_args
                 )
-                has_cached_or_ref = has_patch_flag or any(
-                    t in ("--cached", "--staged") for t in git_args
-                ) or (bool(non_flag_args) and not has_file_target)
-                if has_cached_or_ref and not has_file_target:
+                if not is_strict_test and not has_file_target and (not git_args or non_flag_args == ["HEAD"]):
+                    is_bare_git_diff = True
                     is_unbounded_git_diff = True
+                elif git_args:
+                    has_cached_or_ref = has_patch_flag or any(
+                        t in ("--cached", "--staged") for t in git_args
+                    ) or (bool(non_flag_args) and not has_file_target)
+                    if has_cached_or_ref and not has_file_target:
+                        is_unbounded_git_diff = True
+
+            if git_sub == "grep" and not has_bounding_filter:
+                has_git_grep_bound = any(
+                    t
+                    in (
+                        "-l",
+                        "--files-with-matches",
+                        "--name-only",
+                        "-c",
+                        "--count",
+                        "-m",
+                        "--max-count",
+                        "-q",
+                        "--quiet",
+                        "-h",
+                        "--help",
+                    )
+                    or t.startswith("--max-count=")
+                    or (t.startswith("-m") and len(t) > 2 and t[2:].lstrip("=").isdigit())
+                    or (t.startswith("-") and not t.startswith("--") and any(c in t for c in ("l", "c", "q")))
+                    for t in git_args
+                )
+                if not has_git_grep_bound:
+                    healed_git_grep = re.sub(
+                        r"\b(git(?:\s+(?:-C|--git-dir|--work-tree|-c)\s+\S+|\s+--(?:git-dir|work-tree)=\S+|\s+--no-pager)*\s+grep)\b",
+                        r"\1 --max-count=20",
+                        first_stage,
+                        count=1,
+                    )
+                    if len(pipe_stages) == 1 and not has_unsafe_chain:
+                        healed_git_grep = f"{healed_git_grep} | head -n 80"
+                    return _build_healed_response(
+                        category="unbounded_search",
+                        target=first_stage,
+                        tokens=3500,
+                        reason=(
+                            "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `git grep` search auto-healed.\n"
+                            f"👉 Action Required: Bound `git grep` with `--max-count=20` or `| head -n 80` (`{healed_git_grep}`)."
+                        ),
+                        remedy=healed_git_grep,
+                        first_healed=healed_git_grep,
+                    )
+
+            if git_sub == "log" and not has_compact_git_flag and not has_log_count_bound and not has_patch_flag:
+                remedy_cmd = _inject_git_flags_before_double_dash(first_stage, "--oneline -n 20")
+                return _build_healed_response(
+                    category="git_diff_flood",
+                    target=first_stage,
+                    tokens=4500,
+                    reason=(
+                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `git log` without commit limit or `--oneline` blocked.\n"
+                        "Running raw `git log` without `-n` or `--oneline` floods cloud context with commit history.\n"
+                        f"👉 Action Required: Pass `--oneline -n 20` or `--stat` (e.g. `{remedy_cmd}`)."
+                    ),
+                    remedy=remedy_cmd,
+                    first_healed=remedy_cmd,
+                )
 
             if (
                 (git_sub == "log" and has_patch_flag and not has_compact_git_flag)
                 or (git_sub == "show" and not has_compact_git_flag)
                 or is_unbounded_git_diff
             ):
-                remedy_cmd = f"{first_stage} --stat"
+                remedy_cmd = (
+                    f"{first_stage} | head -n 160"
+                    if is_bare_git_diff
+                    else _inject_git_flags_before_double_dash(first_stage, "--stat")
+                )
                 auto_heal_git = (
-                    f"{first_stage} | head -n 120"
-                    if has_patch_flag
-                    else f"{first_stage} --stat"
+                    f"{first_stage} | head -n 160"
+                    if is_bare_git_diff
+                    else (
+                        f"{first_stage} | head -n 120"
+                        if has_patch_flag
+                        else _inject_git_flags_before_double_dash(first_stage, "--stat")
+                    )
                 )
                 return _build_healed_response(
                     category="git_diff_flood",
@@ -577,33 +961,71 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                 )
 
         # 5. Unbounded rg / grep -r / grep -R
-        if base_cmd == "rg" and not has_bounding_filter:
-            has_rg_bound = any(
-                t in ("-m", "--max-count", "-l", "--files-with-matches", "--files", "-c", "--count", "-h", "--help", "-V", "--version")
+        if base_cmd == "rg":
+            has_rg_help_or_files = any(
+                t in ("-l", "--files-with-matches", "--files", "-c", "--count", "-h", "--help", "-V", "--version")
+                for t in rest_tokens
+            )
+            has_rg_bound = has_rg_help_or_files or any(
+                t in ("-m", "--max-count")
                 or t.startswith("--max-count=")
                 or (t.startswith("-m") and len(t) > 2 and t[2:].lstrip("=").isdigit())
                 for t in rest_tokens
             )
-            if not has_rg_bound:
-                healed_rg = re.sub(
-                    r"^(\s*(?:(?:sudo|nohup|time|\w+=\S+)\s+)*[^\s]*\brg)\b",
-                    r"\1 --max-count=50 --max-columns=200",
-                    first_stage,
-                    count=1,
+            if is_strict_test:
+                if not has_bounding_filter and not has_rg_bound:
+                    healed_rg = re.sub(
+                        r"^(\s*(?:(?:sudo|nohup|time|\w+=\S+)\s+)*[^\s]*\brg)\b",
+                        r"\1 --max-count=50 --max-columns=200",
+                        first_stage,
+                        count=1,
+                    )
+                    if len(pipe_stages) > 1:
+                        healed_rg = " | ".join([healed_rg] + pipe_stages[1:])
+                    return _build_healed_response(
+                        category="unbounded_search",
+                        target=first_stage,
+                        tokens=3500,
+                        reason=(
+                            "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `rg` search without `--max-count` blocked.\n"
+                            "👉 Action Required: Bound ripgrep with `--max-count=50 --max-columns=200`."
+                        ),
+                        remedy=healed_rg,
+                        first_healed=healed_rg,
+                    )
+            elif not has_rg_help_or_files:
+                has_rg_max_cols = any(
+                    t in ("-M", "--max-columns")
+                    or t.startswith("--max-columns=")
+                    or (t.startswith("-M") and len(t) > 2 and t[2:].lstrip("=").isdigit())
+                    for t in rest_tokens
                 )
-                if len(pipe_stages) > 1:
-                    healed_rg = " | ".join([healed_rg] + pipe_stages[1:])
-                return _build_healed_response(
-                    category="unbounded_search",
-                    target=first_stage,
-                    tokens=3500,
-                    reason=(
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `rg` search without `--max-count` blocked.\n"
-                        "👉 Action Required: Bound ripgrep with `--max-count=50 --max-columns=200`."
-                    ),
-                    remedy=healed_rg,
-                    first_healed=healed_rg,
-                )
+                rg_inject: list[str] = []
+                if not has_bounding_filter and not has_rg_bound:
+                    rg_inject.append("--max-count=50")
+                if not has_rg_max_cols:
+                    rg_inject.extend(["--max-columns=200", "--max-columns-preview"])
+                if rg_inject:
+                    rg_flags_str = " ".join(rg_inject)
+                    healed_rg = re.sub(
+                        r"^(\s*(?:(?:sudo|nohup|time|\w+=\S+)\s+)*[^\s]*\brg)\b",
+                        rf"\1 {rg_flags_str}",
+                        first_stage,
+                        count=1,
+                    )
+                    if len(pipe_stages) > 1:
+                        healed_rg = " | ".join([healed_rg] + pipe_stages[1:])
+                    return _build_healed_response(
+                        category="unbounded_search",
+                        target=first_stage,
+                        tokens=3500,
+                        reason=(
+                            "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `rg` search auto-healed.\n"
+                            f"👉 Action Required: Bound ripgrep with `{rg_flags_str}`."
+                        ),
+                        remedy=healed_rg,
+                        first_healed=healed_rg,
+                    )
 
         if base_cmd in ("grep", "egrep", "fgrep") and not has_bounding_filter:
             is_recursive_grep = any(
@@ -612,25 +1034,67 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                 for t in rest_tokens
             )
             has_grep_bound = any(
-                t in ("-m", "--max-count", "-l", "--files-with-matches", "-c", "--count", "-h", "--help", "-V", "--version")
+                t in ("-m", "--max-count", "-l", "--files-with-matches", "-c", "--count", "-q", "--quiet", "--silent", "-h", "--help", "-V", "--version")
                 or t.startswith("--max-count=")
                 or (t.startswith("-m") and len(t) > 2 and t[2:].lstrip("=").isdigit())
-                or (t.startswith("-") and not t.startswith("--") and ("l" in t or "c" in t))
+                or (t.startswith("-") and not t.startswith("--") and ("l" in t or "c" in t or "q" in t))
                 for t in rest_tokens
             )
             if is_recursive_grep and not has_grep_bound:
-                return {
-                    "blocked": True,
-                    "category": "unbounded_search",
-                    "target": first_stage[:120],
-                    "direct_tokens_saved": 4000,
-                    "reason": (
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded recursive `grep -r` / `grep -R` blocked.\n"
-                        "Recursive grep crawls `.git`, `.venv`, and `node_modules` without line or match bounds.\n"
-                        "👉 Action Required: Use bounded `rg -n --max-count=50 <pattern>` or local on-device scout ($0.00)."
+                if is_strict_test:
+                    return {
+                        "blocked": True,
+                        "category": "unbounded_search",
+                        "target": first_stage[:120],
+                        "direct_tokens_saved": 4000,
+                        "reason": (
+                            "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded recursive `grep -r` / `grep -R` blocked.\n"
+                            "Recursive grep crawls `.git`, `.venv`, and `node_modules` without line or match bounds.\n"
+                            "👉 Action Required: Use bounded `rg -n --max-count=50 <pattern>` or local on-device scout ($0.00)."
+                        ),
+                        "remedy": "rg -n --max-count=50 <pattern>",
+                    }
+                exclude_flags = (
+                    "--exclude-dir=.git --exclude-dir=.venv "
+                    "--exclude-dir=node_modules --exclude-dir=__pycache__"
+                )
+                healed_grep = re.sub(
+                    r"^(\s*(?:(?:sudo|nohup|time|\w+=\S+)\s+)*[^\s]*\b(?:e|f)?grep)\b",
+                    rf"\1 {exclude_flags}",
+                    first_stage,
+                    count=1,
+                )
+                if len(pipe_stages) == 1 and not has_unsafe_chain:
+                    healed_grep = f"{healed_grep} | head -n 80"
+                return _build_healed_response(
+                    category="unbounded_search",
+                    target=first_stage,
+                    tokens=4000,
+                    reason=(
+                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded recursive `grep -r` auto-healed.\n"
+                        "👉 Action Required: Exclude vendor dirs and bound output."
                     ),
-                    "remedy": "rg -n --max-count=50 <pattern>",
-                }
+                    remedy=healed_grep,
+                    first_healed=healed_grep,
+                )
+            elif not is_strict_test and not is_recursive_grep and not has_grep_bound:
+                healed_grep = re.sub(
+                    r"^(\s*(?:(?:sudo|nohup|time|\w+=\S+)\s+)*[^\s]*\b(?:e|f)?grep)\b",
+                    r"\1 -m 60",
+                    first_stage,
+                    count=1,
+                )
+                return _build_healed_response(
+                    category="unbounded_search",
+                    target=first_stage,
+                    tokens=2500,
+                    reason=(
+                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `grep` auto-healed with `-m 60`.\n"
+                        "👉 Action Required: Bound grep matches with `-m 60`."
+                    ),
+                    remedy=healed_grep,
+                    first_healed=healed_grep,
+                )
 
         # 6. Docker & Kubernetes Log Floods
         is_container_logs = (
@@ -744,7 +1208,66 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                     first_healed=healed_go,
                 )
 
-        # 8. System Logs & SQLite CLI Dumps
+        # 7b. Verbose Ruff Lint Floods (`ruff check` -> `--output-format=concise` in live mode)
+        is_ruff_check = (
+            (base_cmd == "ruff" and len(rest_tokens) >= 1 and rest_tokens[0] == "check")
+            or (
+                base_cmd.startswith("python")
+                and len(rest_tokens) >= 3
+                and rest_tokens[0] == "-m"
+                and rest_tokens[1] == "ruff"
+                and rest_tokens[2] == "check"
+            )
+            or (
+                base_cmd in ("uv", "poetry")
+                and len(rest_tokens) >= 3
+                and rest_tokens[0] == "run"
+                and Path(rest_tokens[1]).name == "ruff"
+                and rest_tokens[2] == "check"
+            )
+        )
+        if not is_strict_test and is_ruff_check and not has_bounding_filter:
+            ruff_args = (
+                rest_tokens[3:]
+                if (
+                    (base_cmd.startswith("python") and len(rest_tokens) >= 3 and rest_tokens[0] == "-m")
+                    or (base_cmd in ("uv", "poetry") and len(rest_tokens) >= 3 and rest_tokens[0] == "run")
+                )
+                else rest_tokens[1:]
+            )
+            has_ruff_format_or_special = any(
+                t in ("--output-format", "-o", "--diff", "--statistics", "--show-fixes", "-h", "--help", "-V", "--version")
+                or t.startswith("--output-format=")
+                for t in ruff_args
+            )
+            ruff_targets = [t for t in ruff_args if not t.startswith("-")]
+            is_broad_ruff = (
+                single_sub
+                or len(ruff_targets) != 1
+                or any(t in (".", "./") or t.endswith("/") or Path(t).is_dir() for t in ruff_targets)
+            )
+            if not has_ruff_format_or_special and is_broad_ruff:
+                healed_ruff = re.sub(
+                    r"\bruff\s+check\b",
+                    "ruff check --output-format=concise",
+                    first_stage,
+                    count=1,
+                )
+                return _build_healed_response(
+                    category="lint_flood",
+                    target=first_stage,
+                    tokens=3000,
+                    reason=(
+                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Verbose `ruff check` auto-healed with `--output-format=concise`.\n"
+                        f"👉 Action Required: Use concise ruff output (`{healed_ruff}`)."
+                    ),
+                    remedy=healed_ruff,
+                    first_healed=healed_ruff,
+                )
+
+        # 8. System Logs & SQLite CLI Dumps (block-only; gated to strict test mode)
+        if not is_strict_test:
+            continue
         is_log_show = base_cmd == "log" and len(rest_tokens) >= 1 and rest_tokens[0] == "show"
         is_journalctl = base_cmd == "journalctl"
         if (is_log_show or is_journalctl) and not has_bounding_filter:
@@ -794,3 +1317,29 @@ def inspect_shell_command_bloat(cmd_line: str) -> Dict[str, Any]:
                 }
 
     return {"blocked": False, "healed_command": raw_cmd}
+
+
+_CI_POLL_GH_RE = re.compile(
+    r"(?:^|[;&|]\s*|\s)(?:[^\s/]+/)*gh\s+(pr\s+checks|run\s+(?:view|list|watch))\b(.*)$",
+    re.IGNORECASE,
+)
+
+
+def detect_ci_polling_command(cmd_line: str) -> dict[str, Any] | None:
+    """Detect repeated GitHub CLI CI/deploy polling commands (`gh pr checks`, `gh run view|list|watch`)."""
+    if not cmd_line or not cmd_line.strip():
+        return None
+    for sub in re.split(r"(?:\s*&&\s*|\s*\|\|\s*|\s*;\s*|\s*\|\s*)", cmd_line.strip()):
+        m = _CI_POLL_GH_RE.search(sub.strip())
+        if not m:
+            continue
+        subcmd = " ".join(m.group(1).lower().split())
+        tail = m.group(2) or ""
+        if re.search(r"(?:^|\s)(?:-h|--help)\b", tail):
+            continue
+        # Exclude `gh pr checks --watch` (already using external wait)
+        if subcmd == "pr checks" and re.search(r"(?:^|\s)(?:--watch|-w)\b", tail):
+            continue
+        return {"is_ci_poll": True, "subcommand": f"gh {subcmd}"}
+    return None
+

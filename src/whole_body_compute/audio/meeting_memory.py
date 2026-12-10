@@ -70,6 +70,19 @@ BROWSER_CALL_KEYWORDS: Tuple[str, ...] = (
     "meeting",
 )
 
+NON_MEETING_MIC_APPS: Tuple[str, ...] = (
+    "antigravity",
+    "macos dictation",
+    "dictation",
+    "wispr",
+    "superwhisper",
+    "macwhisper",
+    "voicefi",
+    "siri",
+    "cursor",
+    "windsurf",
+)
+
 ACTION_ITEM_RE = re.compile(
     r"\b(?:"
     r"(?:action item|todo|follow[\s-]up|next step)|"
@@ -101,6 +114,7 @@ def _is_action_item(text: str) -> bool:
 _SWIFT_AUDIO_TAP_SOURCE = r"""
 import Foundation
 import AVFoundation
+import CoreGraphics
 import ScreenCaptureKit
 import CoreMedia
 import Speech
@@ -317,6 +331,18 @@ final class SystemAudioTapDelegate: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 }
 
+if let fifoIdx = CommandLine.arguments.firstIndex(of: "--output-fifo"),
+   fifoIdx + 1 < CommandLine.arguments.count {
+    let fifoPath = CommandLine.arguments[fifoIdx + 1]
+    if freopen(fifoPath, "w", stdout) != nil {
+        setbuf(stdout, nil)
+    }
+}
+if let pidIdx = CommandLine.arguments.firstIndex(of: "--pid-file"),
+   pidIdx + 1 < CommandLine.arguments.count {
+    let pidPath = CommandLine.arguments[pidIdx + 1]
+    try? "\(getpid())".write(toFile: pidPath, atomically: true, encoding: .utf8)
+}
 let captureSystemAudio = !CommandLine.arguments.contains("--mic-only")
 let meSegmenter = UtteranceSegmenter(speaker: "Me", rmsThreshold: 0.016)
 let themSegmenter = UtteranceSegmenter(speaker: "Them", rmsThreshold: 0.006)
@@ -324,50 +350,64 @@ let audioEngine = AVAudioEngine()
 var scStream: SCStream?
 var scDelegate: SystemAudioTapDelegate?
 
-do {
-    let inputNode = audioEngine.inputNode
-    let inputFormat = inputNode.outputFormat(forBus: 0)
-    if inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 {
-        inputNode.installTap(onBus: 0, bufferSize: 4096, format: nil) { buffer, _ in
-            meSegmenter.appendBuffer(buffer)
+if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+    do {
+        let inputNode = audioEngine.inputNode
+        let inputFormat = inputNode.outputFormat(forBus: 0)
+        if inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 {
+            inputNode.installTap(onBus: 0, bufferSize: 4096, format: nil) { buffer, _ in
+                meSegmenter.appendBuffer(buffer)
+            }
+            audioEngine.prepare()
+            try audioEngine.start()
         }
-        audioEngine.prepare()
-        try audioEngine.start()
+    } catch {
+        let errPayload = ["status": "mic_error", "detail": "\(error)"]
+        if let d = try? JSONSerialization.data(withJSONObject: errPayload), let s = String(data: d, encoding: .utf8) {
+            FileHandle.standardError.write((s + "\n").data(using: .utf8)!)
+        }
     }
-} catch {
-    let errPayload = ["status": "mic_error", "detail": "\(error)"]
+} else {
+    let errPayload = ["status": "mic_permission_missing", "detail": "AVCaptureDevice.authorizationStatus(for: .audio) is not authorized; skipping mic without prompting"]
     if let d = try? JSONSerialization.data(withJSONObject: errPayload), let s = String(data: d, encoding: .utf8) {
         FileHandle.standardError.write((s + "\n").data(using: .utf8)!)
     }
 }
 
 if captureSystemAudio {
-    Task {
-        do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-            if let display = content.displays.first {
-                let filter = SCContentFilter(display: display, excludingWindows: [])
-                let cfg = SCStreamConfiguration()
-                cfg.capturesAudio = true
-                cfg.excludesCurrentProcessAudio = true
-                cfg.sampleRate = 16000
-                cfg.channelCount = 1
-                cfg.width = 2
-                cfg.height = 2
-                cfg.minimumFrameInterval = CMTime(value: 10, timescale: 1)
+    if CGPreflightScreenCaptureAccess() {
+        Task {
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                if let display = content.displays.first {
+                    let filter = SCContentFilter(display: display, excludingWindows: [])
+                    let cfg = SCStreamConfiguration()
+                    cfg.capturesAudio = true
+                    cfg.excludesCurrentProcessAudio = true
+                    cfg.sampleRate = 16000
+                    cfg.channelCount = 1
+                    cfg.width = 2
+                    cfg.height = 2
+                    cfg.minimumFrameInterval = CMTime(value: 10, timescale: 1)
 
-                let delegate = SystemAudioTapDelegate(segmenter: themSegmenter)
-                scDelegate = delegate
-                let stream = SCStream(filter: filter, configuration: cfg, delegate: delegate)
-                try stream.addStreamOutput(delegate, type: .audio, sampleHandlerQueue: DispatchQueue(label: "com.wholebodycompute.scaudio"))
-                try await stream.startCapture()
-                scStream = stream
+                    let delegate = SystemAudioTapDelegate(segmenter: themSegmenter)
+                    scDelegate = delegate
+                    let stream = SCStream(filter: filter, configuration: cfg, delegate: delegate)
+                    try stream.addStreamOutput(delegate, type: .audio, sampleHandlerQueue: DispatchQueue(label: "com.wholebodycompute.scaudio"))
+                    try await stream.startCapture()
+                    scStream = stream
+                }
+            } catch {
+                let errPayload = ["status": "system_audio_unavailable", "detail": "\(error)"]
+                if let d = try? JSONSerialization.data(withJSONObject: errPayload), let s = String(data: d, encoding: .utf8) {
+                    FileHandle.standardError.write((s + "\n").data(using: .utf8)!)
+                }
             }
-        } catch {
-            let errPayload = ["status": "system_audio_unavailable", "detail": "\(error)"]
-            if let d = try? JSONSerialization.data(withJSONObject: errPayload), let s = String(data: d, encoding: .utf8) {
-                FileHandle.standardError.write((s + "\n").data(using: .utf8)!)
-            }
+        }
+    } else {
+        let errPayload = ["status": "system_audio_permission_missing", "detail": "CGPreflightScreenCaptureAccess is false; staying mic-only without prompting"]
+        if let d = try? JSONSerialization.data(withJSONObject: errPayload), let s = String(data: d, encoding: .utf8) {
+            FileHandle.standardError.write((s + "\n").data(using: .utf8)!)
         }
     }
 }
@@ -376,8 +416,10 @@ signal(SIGINT, SIG_IGN)
 signal(SIGTERM, SIG_IGN)
 
 let shutdown = {
-    audioEngine.stop()
-    audioEngine.inputNode.removeTap(onBus: 0)
+    if audioEngine.isRunning {
+        audioEngine.stop()
+        audioEngine.inputNode.removeTap(onBus: 0)
+    }
     meSegmenter.flush()
     themSegmenter.flush()
     if let s = scStream {
@@ -568,6 +610,14 @@ def detect_call_or_mic_trigger() -> Dict[str, Any]:
         app_name = str(ext_mic.get("app_name") or call_assertion or "Microphone")
         pid = ext_mic.get("pid")
         app_low = app_name.lower()
+        if not call_assertion and any(k in app_low for k in NON_MEETING_MIC_APPS):
+            return {
+                "active": False,
+                "is_known_call_app": False,
+                "app_name": "",
+                "pid": None,
+                "reason": "ignored_dictation_app",
+            }
         is_call = bool(call_assertion) or any(k in app_low for k in KNOWN_CALL_APPS)
         reason = "call_and_mic" if call_assertion else ("known_call_app_mic" if is_call else "mic_open")
         return {
@@ -633,6 +683,8 @@ def ensure_swift_audio_tap_binary(force_rebuild: bool = False) -> Optional[Path]
             "-framework",
             "AVFoundation",
             "-framework",
+            "CoreGraphics",
+            "-framework",
             "ScreenCaptureKit",
             "-framework",
             "CoreMedia",
@@ -657,6 +709,186 @@ def ensure_swift_audio_tap_binary(force_rebuild: bool = False) -> Optional[Path]
     tmp_bin.replace(bin_path)
     hash_path.write_text(expected_sha, encoding="utf-8")
     return bin_path
+
+
+def _resolve_wbc_app_meeting_tap() -> Optional[Path]:
+    """
+    Resolve an installed `Whole Body Compute.app` bundle whose `WholeBodyCompute` binary
+    supports `--meeting-tap` (binary capability discovery). Returns the `.app` Path or None.
+    """
+    if sys.platform != "darwin":
+        return None
+    if os.environ.get("WBC_DISABLE_MAIN_APP_MEETING_TAP", "").strip().lower() in ("1", "true", "yes"):
+        return None
+
+    candidates: List[Path] = []
+    env_app = os.environ.get("WBC_APP_PATH", "").strip()
+    if env_app:
+        candidates.append(Path(env_app).expanduser())
+    candidates.extend(
+        [
+            Path("/Applications/Whole Body Compute.app"),
+            Path.home() / "Applications" / "Whole Body Compute.app",
+        ]
+    )
+
+    for candidate in candidates:
+        exe = candidate / "Contents" / "MacOS" / "WholeBodyCompute"
+        try:
+            if not exe.is_file() or not os.access(exe, os.X_OK):
+                continue
+            if b"--meeting-tap" in exe.read_bytes():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _ensure_meeting_tap_app_bundle(bin_path: Path) -> Optional[Path]:
+    """
+    Wrap `wbc-meeting-tap` in `~/.whole_body_compute/Whole Body Compute Meeting Tap.app`
+    so LaunchServices (`open -n -a`) attributes macOS TCC Screen Recording & Microphone
+    permissions to "Whole Body Compute" instead of `python3.12`.
+    """
+    if sys.platform != "darwin":
+        return None
+    try:
+        app_dir = bin_path.parent.parent / "Whole Body Compute Meeting Tap.app"
+        contents_dir = app_dir / "Contents"
+        macos_dir = contents_dir / "MacOS"
+        res_dir = contents_dir / "Resources"
+        macos_dir.mkdir(parents=True, exist_ok=True)
+        res_dir.mkdir(parents=True, exist_ok=True)
+
+        dirty = False
+        exe_path = macos_dir / "wbc-meeting-tap"
+        if not exe_path.is_file() or exe_path.stat().st_mtime < bin_path.stat().st_mtime:
+            shutil.copy2(bin_path, exe_path)
+            exe_path.chmod(0o755)
+            dirty = True
+
+        plist_path = contents_dir / "Info.plist"
+        expected_plist = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+            '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+            '<plist version="1.0">\n<dict>\n'
+            '  <key>CFBundleExecutable</key><string>wbc-meeting-tap</string>\n'
+            '  <key>CFBundleIdentifier</key><string>com.wholebodycompute.meetingtap</string>\n'
+            '  <key>CFBundleName</key><string>Whole Body Compute Meeting Tap</string>\n'
+            '  <key>CFBundleDisplayName</key><string>Whole Body Compute Meeting Tap</string>\n'
+            '  <key>CFBundleIconFile</key><string>AppIcon</string>\n'
+            '  <key>CFBundlePackageType</key><string>APPL</string>\n'
+            '  <key>LSUIElement</key><true/>\n'
+            '  <key>NSMicrophoneUsageDescription</key>'
+            '<string>Whole Body Compute uses the microphone for local meeting memory.</string>\n'
+            '  <key>NSScreenCaptureUsageDescription</key>'
+            '<string>Whole Body Compute captures system audio for local meeting memory.</string>\n'
+            '</dict>\n</plist>\n'
+        )
+        if not plist_path.is_file() or plist_path.read_text(encoding="utf-8") != expected_plist:
+            plist_path.write_text(expected_plist, encoding="utf-8")
+            dirty = True
+
+        entitlements_path = contents_dir / "entitlements.plist"
+        expected_entitlements = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+            '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+            '<plist version="1.0">\n<dict>\n'
+            '  <key>com.apple.security.device.audio-input</key>\n'
+            '  <true/>\n'
+            '</dict>\n</plist>\n'
+        )
+        if not entitlements_path.is_file() or entitlements_path.read_text(encoding="utf-8") != expected_entitlements:
+            entitlements_path.write_text(expected_entitlements, encoding="utf-8")
+            dirty = True
+
+        icon_dst = res_dir / "AppIcon.icns"
+        if not icon_dst.is_file():
+            for candidate in (
+                Path.home() / "Applications" / "Whole Body Compute.app" / "Contents" / "Resources" / "AppIcon.icns",
+                Path("/Applications/Whole Body Compute.app/Contents/Resources/AppIcon.icns"),
+            ):
+                if candidate.is_file():
+                    shutil.copy2(candidate, icon_dst)
+                    dirty = True
+                    break
+
+        dev_identity = ""
+        try:
+            from whole_body_compute.daemon import _detect_developer_id_identity
+
+            dev_identity = _detect_developer_id_identity()
+        except Exception:
+            dev_identity = ""
+
+        needs_sign = dirty
+        if not needs_sign:
+            verify = subprocess.run(
+                ["codesign", "--verify", "--deep", "--strict", str(app_dir)],
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            if verify.returncode != 0:
+                needs_sign = True
+            elif dev_identity:
+                # Upgrade previously ad-hoc signed bundle once so TCC binds to Team ID
+                info = subprocess.run(
+                    ["codesign", "-dv", str(app_dir)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                sig_text = (info.stderr or "") + (info.stdout or "")
+                if "Signature=adhoc" in sig_text or "TeamIdentifier=not set" in sig_text:
+                    needs_sign = True
+                else:
+                    ent_info = subprocess.run(
+                        ["codesign", "-d", "--entitlements", "-", str(app_dir)],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    ent_text = (ent_info.stdout or "") + (ent_info.stderr or "")
+                    if "com.apple.security.device.audio-input" not in ent_text:
+                        needs_sign = True
+
+        if needs_sign:
+            signed = False
+            if dev_identity:
+                res = subprocess.run(
+                    [
+                        "codesign",
+                        "--force",
+                        "--deep",
+                        "--options",
+                        "runtime",
+                        "--entitlements",
+                        str(entitlements_path),
+                        "--sign",
+                        dev_identity,
+                        str(app_dir),
+                    ],
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
+                )
+                signed = res.returncode == 0
+            if not signed:
+                subprocess.run(
+                    ["codesign", "--force", "--deep", "--sign", "-", str(app_dir)],
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
+                )
+        return app_dir
+    except Exception as exc:
+        logger.debug("Failed to bundle wbc-meeting-tap.app: %s", exc)
+        return None
 
 
 def extract_structured_meeting_digest(
@@ -970,8 +1202,10 @@ def check_live_deja_vu(
         }
         if notify_hud and not os.environ.get("PYTEST_CURRENT_TEST"):
             try:
+                from whole_body_compute.port_registry import resolve_service_url
+
                 req = urllib.request.Request(
-                    "http://127.0.0.1:9383/hud/deja-vu",
+                    f"{resolve_service_url('telemetry', default=9383)}/hud/deja-vu",
                     data=json.dumps(card).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
@@ -1242,22 +1476,89 @@ class _EphemeralAudioTextTap:
 
     def start(self) -> bool:
         self._stop_event.clear()
+        args: List[str] = []
+        if not self._capture_system_audio:
+            args.append("--mic-only")
+        if os.environ.get("WBC_ANE_STT", "1") == "1":
+            args.append("--ane-stt")
+            bundle = _get_meeting_vocab_bundle()
+            if bundle is not None and bundle.all_symbols:
+                try:
+                    args.extend(["--context-json", json.dumps(bundle.to_ane_contextual_strings(limit=100))])
+                except Exception:
+                    pass
+
+        main_app = _resolve_wbc_app_meeting_tap()
+        if main_app is not None:
+            run_dir: Optional[Path] = None
+            try:
+                import tempfile
+
+                run_dir = Path(tempfile.mkdtemp(prefix="wbc_tap_"))
+                fifo_path = run_dir / "stdout.fifo"
+                pid_path = run_dir / "tap.pid"
+                os.mkfifo(fifo_path)
+                self._fifo_dir = run_dir
+                self._pid_path = pid_path
+                open_cmd = [
+                    "open",
+                    "-n",
+                    "-a",
+                    str(main_app),
+                    "--args",
+                    "--meeting-tap",
+                    *args,
+                    "--output-fifo",
+                    str(fifo_path),
+                    "--pid-file",
+                    str(pid_path),
+                ]
+                subprocess.Popen(open_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._fifo_stream = open(fifo_path, "r", encoding="utf-8", errors="replace")
+                self.backend_name = "wbc-app-meeting-tap"
+                self._reader_thread = threading.Thread(
+                    target=self._read_swift_stdout,
+                    daemon=True,
+                    name="WBCMeetingTapReader",
+                )
+                self._reader_thread.start()
+                return True
+            except Exception as exc:
+                logger.warning("Failed to launch Whole Body Compute.app --meeting-tap: %s", exc)
+                self._fifo_dir = None
+                self._pid_path = None
+                if run_dir is not None:
+                    shutil.rmtree(run_dir, ignore_errors=True)
+
         bin_path = ensure_swift_audio_tap_binary()
         if bin_path is not None:
-            cmd = [str(bin_path)]
-            if not self._capture_system_audio:
-                cmd.append("--mic-only")
-            if os.environ.get("WBC_ANE_STT", "1") == "1":
-                cmd.append("--ane-stt")
-                bundle = _get_meeting_vocab_bundle()
-                if bundle is not None and bundle.all_symbols:
-                    try:
-                        cmd.extend(["--context-json", json.dumps(bundle.to_ane_contextual_strings(limit=100))])
-                    except Exception:
-                        pass
+            app_bundle = _ensure_meeting_tap_app_bundle(bin_path)
+            if app_bundle is not None:
+                try:
+                    import tempfile
+
+                    run_dir = Path(tempfile.mkdtemp(prefix="wbc_tap_"))
+                    fifo_path = run_dir / "stdout.fifo"
+                    pid_path = run_dir / "tap.pid"
+                    os.mkfifo(fifo_path)
+                    self._fifo_dir = run_dir
+                    self._pid_path = pid_path
+                    open_cmd = ["open", "-n", "-a", str(app_bundle), "--args", *args, "--output-fifo", str(fifo_path), "--pid-file", str(pid_path)]
+                    subprocess.Popen(open_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    self._fifo_stream = open(fifo_path, "r", encoding="utf-8", errors="replace")
+                    self.backend_name = "wbc-tap-whisper-ram"
+                    self._reader_thread = threading.Thread(
+                        target=self._read_swift_stdout,
+                        daemon=True,
+                        name="WBCMeetingTapReader",
+                    )
+                    self._reader_thread.start()
+                    return True
+                except Exception as exc:
+                    logger.warning("Failed to launch wbc-meeting-tap via .app bundle: %s", exc)
             try:
                 self._proc = subprocess.Popen(
-                    cmd,
+                    [str(bin_path), *args],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     text=True,
@@ -1278,9 +1579,12 @@ class _EphemeralAudioTextTap:
         return self._start_python_whisper_fallback()
 
     def _read_swift_stdout(self) -> None:
-        proc = self._proc
-        if proc is None or proc.stdout is None:
-            return
+        stream = getattr(self, "_fifo_stream", None)
+        if stream is None:
+            proc = self._proc
+            if proc is None or proc.stdout is None:
+                return
+            stream = proc.stdout
         import base64
 
         np_mod = None
@@ -1294,7 +1598,7 @@ class _EphemeralAudioTextTap:
         vocab_bundle = _get_meeting_vocab_bundle()
 
         # Drain stdout completely through EOF so flushed SIGTERM utterances are never dropped
-        for raw_line in proc.stdout:
+        for raw_line in stream:
             line = raw_line.strip()
             if not line:
                 continue
@@ -1396,9 +1700,44 @@ class _EphemeralAudioTextTap:
                     proc.kill()
                 except Exception:
                     pass
+        pid_path = getattr(self, "_pid_path", None)
+        self._pid_path = None
+        if pid_path is not None and pid_path.is_file():
+            try:
+                tap_pid = int(pid_path.read_text(encoding="utf-8").strip())
+                if tap_pid > 1:
+                    os.kill(tap_pid, signal.SIGTERM)
+                    deadline = time.monotonic() + 3.0
+                    while time.monotonic() < deadline:
+                        try:
+                            os.kill(tap_pid, 0)
+                            time.sleep(0.1)
+                        except ProcessLookupError:
+                            break
+                    else:
+                        try:
+                            os.kill(tap_pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+            except Exception:
+                pass
         self._stop_event.set()
         if self._reader_thread is not None and self._reader_thread.is_alive():
             self._reader_thread.join(timeout=8.0)
+        fifo_stream = getattr(self, "_fifo_stream", None)
+        self._fifo_stream = None
+        if fifo_stream is not None:
+            try:
+                fifo_stream.close()
+            except Exception:
+                pass
+        fifo_dir = getattr(self, "_fifo_dir", None)
+        self._fifo_dir = None
+        if fifo_dir is not None:
+            try:
+                shutil.rmtree(fifo_dir, ignore_errors=True)
+            except Exception:
+                pass
 
 
 def get_active_meeting_journal_path() -> Path:
@@ -1843,7 +2182,9 @@ def _call_daemon_meeting_api(
     payload: Optional[Dict[str, Any]] = None,
     timeout: float = 12.0,
 ) -> Optional[Dict[str, Any]]:
-    url = f"http://127.0.0.1:9382{path}"
+    from whole_body_compute.port_registry import resolve_service_url
+
+    url = f"{resolve_service_url('foveal_memory', default=9382)}{path}"
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
     try:
@@ -2063,7 +2404,10 @@ def run_meeting_cli(args: Any) -> int:
             payload={"title": getattr(args, "title", None), "app_name": "Manual Meeting"},
         )
         if res is None:
-            err = {"ok": False, "error": "Foveal Memory daemon (:9382) is not running. Run `body daemon install` first."}
+            from whole_body_compute.port_registry import resolve_service_port
+
+            fm_port = resolve_service_port("foveal_memory", default=9382)
+            err = {"ok": False, "error": f"Foveal Memory daemon (:{fm_port}) is not running. Run `body daemon install` first."}
             print(json.dumps(err, indent=2) if is_json else f"\n⚠️  {err['error']}\n")
             return 1
         if is_json:
@@ -2075,7 +2419,10 @@ def run_meeting_cli(args: Any) -> int:
     if action == "stop":
         res = _call_daemon_meeting_api("/meeting/stop", method="POST", payload={})
         if res is None:
-            err = {"ok": False, "error": "Foveal Memory daemon (:9382) is not reachable."}
+            from whole_body_compute.port_registry import resolve_service_port
+
+            fm_port = resolve_service_port("foveal_memory", default=9382)
+            err = {"ok": False, "error": f"Foveal Memory daemon (:{fm_port}) is not reachable."}
             print(json.dumps(err, indent=2) if is_json else f"\n⚠️  {err['error']}\n")
             return 1
         if is_json:

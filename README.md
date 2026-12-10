@@ -96,7 +96,7 @@ body heart          # Thermal state, Unified RAM headroom & model perfusion stat
 body eyes           # Live macOS AXUIElement Foveal DOM snapshot (`--install-app` installs unified Whole Body Compute.app TCC broker)
 body hands          # Deterministic UI actuation (ax_act) & <50ms tactile git/file delta sensor
 body ears           # 100% local code dictation (Hold Fn / Fn+Space) grounded in live symbols.db AST vocab
-body bbb            # Blood-Brain Barrier audit (--window 24h --tools --blocked --blob; alias: body immune)
+body bbb            # Blood-Brain Barrier audit (--bot agy|claude|claude-desktop|api|cursor|codex|all --hooks --window 24h --tools --blocked --blob; alias: body immune)
 body telemetry show # Inspect exact zero-PII outbound payload or opt out (`body telemetry disable`)
 body daemon status  # Manage portable macOS LaunchAgents (install / status / logs)
 

@@ -115,6 +115,14 @@ BOT_ALIASES: Dict[str, str] = {
     "cursor": "cursor",
     "codex": "codex",
     "openai": "codex",
+    "hermes": "hermes",
+    "hermes-agent": "hermes",
+    "opencode": "opencode",
+    "pi": "pi",
+    "omp": "omp",
+    "openclaw": "openclaw",
+    "amp": "amp",
+    "fx": "fx",
     "cli": "cli",
     "standalone": "cli",
 }
@@ -127,7 +135,39 @@ HARNESS_FILE_TOKEN_CEILINGS: Dict[str, int] = {
     "cli": 25_000,
 }
 
-_DEDUP_FILE_EVENT_TYPES = frozenset({"ast_slice_gate", "local_metal_scout", "vascular_block"})
+HARNESS_CMD_TOKEN_CEILINGS: Dict[str, int] = {
+    "antigravity": 5_000,  # ~20KB per-call run_command preview truncation ceiling
+    "claude-code": 7_500,  # ~30KB per-call Bash tool output truncation ceiling
+    "cursor": 6_000,       # ~24KB per-call terminal output truncation ceiling
+    "codex": 8_000,        # ~32KB per-call shell output truncation ceiling
+    "cli": 10_000,         # ~40KB standalone CLI output ceiling
+}
+
+_DEDUP_FILE_EVENT_TYPES = frozenset(
+    {"ast_slice_gate", "local_metal_scout", "scout_path_cache_served", "vascular_block"}
+)
+_ORGAN_PULSE_EVENT_TYPES = frozenset(
+    {
+        "eyes_foveal_dom",
+        "hands_ax_act",
+        "hands_tactile",
+        "screen_local_digest",
+        "local_metal_scout",
+        "scout_path_cache_served",
+        "symbol_where_served",
+        "doc_section_served",
+        "structured_next_served",
+        "local_edit_offload",
+        "local_qa_loop",
+        "pal_workflow_replay",
+        "proxy_prompt_cache",
+        "proxy_subscription_quota_shift",
+    }
+)
+SHIELD_LEDGER_SCHEMA_VERSION = 2
+_SHIELD_SCHEMA_SHIFT = 16
+_SHIELD_SCHEMA_MASK = 0x7FFF
+_SHIELD_PULSE_COOLDOWN_SEC = 900.0
 _LEDGER_LOCK = threading.Lock()
 
 
@@ -139,6 +179,16 @@ def get_harness_file_token_ceiling(bot_name: Optional[str] = None, payload: Opti
         else detect_bot_name(payload)
     )
     return int(HARNESS_FILE_TOKEN_CEILINGS.get(resolved, 25_000))
+
+
+def get_harness_cmd_token_ceiling(bot_name: Optional[str] = None, payload: Optional[Dict[str, Any]] = None) -> int:
+    """Return the realistic per-call native command output token ceiling for the active IDE harness."""
+    resolved = (
+        BOT_ALIASES.get(bot_name.strip().lower(), bot_name.strip().lower())
+        if bot_name
+        else detect_bot_name(payload)
+    )
+    return int(HARNESS_CMD_TOKEN_CEILINGS.get(resolved, 10_000))
 
 
 def _is_ephemeral_temp_target(target: str) -> bool:
@@ -180,6 +230,16 @@ _BENCHMARK_HARNESS_SUBSTRINGS: Tuple[str, ...] = (
     "kill_processes",
     "rm -rf --no-preserve-root /",
     "mount -o remount,ro /home",
+    "src/billing_ledger.py",
+    "src/worker/event_pipeline.py",
+    "clone_utils.py",
+    "ledger_reconciler.py",
+    "artifacts/ci_build_failure.log",
+)
+
+_SYNTHETIC_TEST_MODELS: tuple[str, ...] = (
+    "claude-sonnet-5-5",
+    "claude-opus-5-5",
 )
 
 _EPHEMERAL_TEMP_SUBSTRINGS: Tuple[str, ...] = (
@@ -191,18 +251,38 @@ _EPHEMERAL_TEMP_SUBSTRINGS: Tuple[str, ...] = (
 )
 
 
+def _sanitize_model_name(model_name: str) -> str:
+    """Strip trailing prompt boilerplate (e.g. '. No need to comment on...') from model names."""
+    clean = str(model_name or "").strip()
+    if not clean:
+        return ""
+    clean = re.split(r"\.\s+no need to comment\b", clean, maxsplit=1, flags=re.IGNORECASE)[0]
+    paren_idx = clean.find(").")
+    if paren_idx != -1:
+        clean = clean[: paren_idx + 1]
+    if "\n" in clean:
+        clean = clean.splitlines()[0]
+    return clean.strip().rstrip(".")
+
+
 def _is_benchmark_or_ephemeral_row(
     target: str,
     session_id: str,
     *,
+    model_name: str = "",
     exclude_ephemeral_temp: bool = False,
 ) -> bool:
     """Return True when a ledger/audit row belongs to a benchmark harness or (on prod DB) OS temp scratch."""
     t_low = str(target or "").lower().replace("\\", "/")
     s_low = str(session_id or "").lower().replace("\\", "/")
+    m_low = str(model_name or "").lower()
     for marker in _BENCHMARK_HARNESS_SUBSTRINGS:
         if marker in t_low or marker in s_low:
             return True
+    if m_low:
+        for synth_model in _SYNTHETIC_TEST_MODELS:
+            if synth_model in m_low:
+                return True
     if exclude_ephemeral_temp:
         for tmp_marker in _EPHEMERAL_TEMP_SUBSTRINGS:
             if tmp_marker in t_low or tmp_marker in s_low:
@@ -262,6 +342,12 @@ def detect_bot_name(payload: Optional[Dict[str, Any]] = None) -> str:
     if env_bot:
         return BOT_ALIASES.get(env_bot, env_bot)
 
+    env_ai_agent = os.environ.get("AI_AGENT", "").strip().lower()
+    if env_ai_agent:
+        if env_ai_agent in {"fx", "opencode", "pi", "omp", "openclaw", "amp", "hermes"}:
+            return env_ai_agent
+        return BOT_ALIASES.get(env_ai_agent, env_ai_agent)
+
     if os.environ.get("CLAUDE_CODE") or os.environ.get("CLAUDE_PROJECT_DIR") or os.environ.get("CLAUDE_SESSION_ID"):
         return "claude-code"
     if os.environ.get("CURSOR_TRACE_ID") or os.environ.get("CURSOR_SESSION_ID"):
@@ -319,6 +405,8 @@ def _lookup_model_pricing(
         return (4.00, 20.00, 0.05) if is_g4_standard else (2.00, 10.00, 0.05)
     if "gemini-2.5-pro" in low:
         return (1.25, 10.00, 0.10)
+    if "flash_lite" in low or "flash-lite" in low or "flash lite" in low:
+        return (0.10, 0.40, 0.10)
     if "flash" in low:
         return (0.30, 2.50, 0.10)
     if "gemini" in low:
@@ -373,7 +461,7 @@ def _estimate_avoided_output_tokens(
     if ev == "command_reflex":
         if mode == "spinal_short_circuit":
             return 650
-        if mode == "spinal_failthrough" or (mode == "preinv_directive" and tokens_saved >= 3_500):
+        if mode == "preinv_directive" and tokens_saved >= 3_500:
             return 450
         return 0
     return 0
@@ -434,7 +522,7 @@ def detect_active_session_id(
 
 
 _MODEL_SEL_RE = re.compile(
-    r"(?:Model Selection:\s*Changed model|`?Model Selection`?)\s+from\s+[^\n\"\\]+?\s+to\s+((?:Gemini|Claude|GPT|Grok|o1|o3)[A-Za-z0-9_. ()\-]{1,40})",
+    r"(?:Model Selection:\s*Changed model|`?Model Selection`?)\s+from\s+[^\n\"\\]+?\s+to\s+((?:Gemini|Claude|GPT|Grok|o1|o3)(?:[A-Za-z0-9_ ()\-]|\.(?=\d)){1,40})",
     re.IGNORECASE,
 )
 _ACTIVE_MODEL_TTL_CACHE: Dict[Tuple[str, str], Tuple[float, str, float]] = {}
@@ -458,10 +546,39 @@ def _get_cached_home_paths() -> Tuple[Path, str, Path]:
     return val
 
 
+def _extract_model_from_transcript(t_file: Path) -> str | None:
+    try:
+        f_size = t_file.stat().st_size
+        with t_file.open("rb") as fh:
+            if f_size > 65536:
+                fh.seek(f_size - 65536)
+            tail_txt = fh.read().decode("utf-8", errors="replace")
+        matches = _MODEL_SEL_RE.findall(tail_txt)
+        if not matches and f_size > 65536:
+            with t_file.open("rb") as fh_head:
+                head_txt = fh_head.read(65536).decode("utf-8", errors="replace")
+            matches = _MODEL_SEL_RE.findall(head_txt)
+        if matches:
+            detected = matches[-1].strip()
+            if detected:
+                return detected
+    except OSError:
+        return None
+    return None
+
+
+def _get_active_model_file_cache_path(raw_home: str) -> Path | None:
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("WBC_SHIELD_DB_PATH") or os.environ.get("WBC_TESTING") == "1":
+        return None
+    env_run = os.environ.get("WBC_RUN_DIR", "").strip()
+    run_dir = Path(os.path.expanduser(env_run)) if env_run else (Path(raw_home) / ".whole_body_compute" / "run")
+    return run_dir / "active_model_cache.json"
+
+
 def detect_active_model_and_rate(
-    payload: Optional[Dict[str, Any]] = None,
-    session_id: Optional[str] = None,
-) -> Tuple[str, float]:
+    payload: dict[str, Any] | None = None,
+    session_id: str | None = None,
+) -> tuple[str, float]:
     """
     Auto-detect the active frontier model and its realistic $/1M input token rate.
     # [direct-edit]
@@ -484,51 +601,102 @@ def detect_active_model_and_rate(
     if cached_mod is not None and (now_mono - cached_mod[0]) < 15.0:
         return cached_mod[1], cached_mod[2]
 
+    brain_root = Path(raw_home) / ".gemini" / "antigravity" / "brain"
+
+    # Fast-path 1: inspect ONLY the matching session's transcript first without scanning sibling directories
+    if session_id:
+        sess_transcript = brain_root / session_id / ".system_generated" / "logs" / "transcript.jsonl"
+        if sess_transcript.is_file():
+            detected = _extract_model_from_transcript(sess_transcript)
+            if detected:
+                rate = _lookup_model_rate(detected)
+                _ACTIVE_MODEL_TTL_CACHE[cache_key] = (now_mono, detected, rate)
+                return detected, rate
+
     skip_host_brain_scan = bool(
         (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("WBC_SHIELD_DB_PATH"))
-        and not (session_id and (Path(raw_home) / ".gemini" / "antigravity" / "brain" / session_id).is_dir())
+        and not (session_id and (brain_root / session_id).is_dir())
     )
-    brain_root = Path(raw_home) / ".gemini" / "antigravity" / "brain"
     if not skip_host_brain_scan and brain_root.is_dir():
-        cand_dirs: List[Path] = []
-        if session_id and (brain_root / session_id).is_dir():
-            cand_dirs.append(brain_root / session_id)
-        try:
-            others = [
-                d
-                for d in brain_root.iterdir()
-                if d.is_dir() and not d.name.startswith(".") and (d / ".system_generated" / "logs" / "transcript.jsonl").is_file()
-            ]
-            others.sort(key=lambda p: (p / ".system_generated" / "logs" / "transcript.jsonl").stat().st_mtime, reverse=True)
-            for o in others[:3]:
-                if o not in cand_dirs:
-                    cand_dirs.append(o)
-        except Exception:
-            pass
-
-        for cdir in cand_dirs:
-            t_file = cdir / ".system_generated" / "logs" / "transcript.jsonl"
-            if not t_file.is_file():
-                continue
+        # Fast-path 2: cross-process 15-second JSON cache in $WBC_RUN_DIR/active_model_cache.json
+        cache_file = _get_active_model_file_cache_path(raw_home)
+        now_wall = time.time()
+        if (
+            cache_file is not None
+            and not cache_file.is_symlink()
+            and cache_file.is_file()
+        ):
             try:
-                f_size = t_file.stat().st_size
-                with t_file.open("rb") as fh:
-                    if f_size > 65536:
-                        fh.seek(f_size - 65536)
-                    tail_txt = fh.read().decode("utf-8", errors="replace")
-                matches = _MODEL_SEL_RE.findall(tail_txt)
-                if not matches and f_size > 65536:
-                    with t_file.open("rb") as fh_head:
-                        head_txt = fh_head.read(65536).decode("utf-8", errors="replace")
-                    matches = _MODEL_SEL_RE.findall(head_txt)
-                if matches:
-                    detected = matches[-1].strip()
-                    if detected:
-                        rate = _lookup_model_rate(detected)
-                        _ACTIVE_MODEL_TTL_CACHE[cache_key] = (now_mono, detected, rate)
-                        return detected, rate
-            except Exception:
-                pass
+                rd_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(str(cache_file), rd_flags)
+                try:
+                    raw_bytes = os.read(fd, 8192)
+                finally:
+                    os.close(fd)
+                cdata = json.loads(raw_bytes.decode("utf-8"))
+                c_ts = float(cdata.get("ts") or 0.0)
+                c_model = str(cdata.get("model") or "").strip()
+                if c_model and 0.0 <= (now_wall - c_ts) < 15.0:
+                    rate = _lookup_model_rate(c_model)
+                    _ACTIVE_MODEL_TTL_CACHE[cache_key] = (now_mono, c_model, rate)
+                    return c_model, rate
+            except (OSError, ValueError, TypeError, UnicodeDecodeError):
+                c_model = ""
+
+        # Fallback: os.scandir(brain_root) top-8 directories by directory mtime
+        try:
+            dir_entries: list[tuple[float, Path]] = []
+            with os.scandir(brain_root) as it:
+                for entry in it:
+                    if entry.name.startswith("."):
+                        continue
+                    try:
+                        if not entry.is_dir():
+                            continue
+                        dir_entries.append((entry.stat().st_mtime, Path(entry.path)))
+                    except OSError:
+                        continue
+            dir_entries.sort(key=lambda item: item[0], reverse=True)
+            for _, cdir in dir_entries[:8]:
+                t_file = cdir / ".system_generated" / "logs" / "transcript.jsonl"
+                if not t_file.is_file():
+                    continue
+                detected = _extract_model_from_transcript(t_file)
+                if detected:
+                    rate = _lookup_model_rate(detected)
+                    _ACTIVE_MODEL_TTL_CACHE[cache_key] = (now_mono, detected, rate)
+                    if cache_file is not None:
+                        tmp_cf: Optional[Path] = None
+                        try:
+                            cache_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                            if not cache_file.parent.is_symlink() and not cache_file.is_symlink():
+                                tmp_cf = cache_file.with_name(
+                                    f".active_model_cache.{os.getpid()}.{time.time_ns()}.tmp"
+                                )
+                                wr_flags = (
+                                    os.O_WRONLY
+                                    | os.O_CREAT
+                                    | os.O_EXCL
+                                    | getattr(os, "O_NOFOLLOW", 0)
+                                )
+                                fd = os.open(str(tmp_cf), wr_flags, 0o600)
+                                try:
+                                    payload_bytes = json.dumps(
+                                        {"ts": now_wall, "model": detected, "rate": rate}
+                                    ).encode("utf-8")
+                                    os.write(fd, payload_bytes)
+                                finally:
+                                    os.close(fd)
+                                os.replace(str(tmp_cf), str(cache_file))
+                        except OSError:
+                            if tmp_cf is not None:
+                                try:
+                                    os.unlink(str(tmp_cf))
+                                except OSError:
+                                    pass
+                    return detected, rate
+        except OSError:
+            dir_entries = []
 
     bot = detect_bot_name(payload)
     if bot == "claude-code":
@@ -549,6 +717,83 @@ def detect_active_model_and_rate(
     return "Claude Sonnet 4.5", 3.00
 
 
+def _resolve_agy_brain_dir() -> Path:
+    env_dir = (os.environ.get("AGY_BRAIN_DIR") or os.environ.get("ANTIGRAVITY_BRAIN_DIR") or "").strip()
+    if env_dir:
+        return Path(os.path.expanduser(env_dir))
+    return Path.home() / ".gemini" / "antigravity" / "brain"
+
+
+def _inspect_session_transcript(
+    session_id: str,
+    bot_name: str = "antigravity",
+) -> Optional[Dict[str, Any]]:
+    """
+    Inspect an Antigravity session's `transcript.jsonl` (when present on disk) to extract:
+      - `user_turns`: count of USER_INPUT entries (>= 1)
+      - `turn_ctx_tokens`: per-turn context depth list (input_tokens + cache_read_tokens)
+      - `latest_ctx_tokens`: most recent observed context depth (or file_size // 4 estimate)
+      - `cache_ratio`: observed cache_read / (input + cache_read) ratio, or None
+      - `input_tokens_sum`: total uncached input_tokens observed
+      - `cache_read_tokens_sum`: total cache_read_tokens observed
+    """
+    if bot_name not in ("antigravity", "", "cli"):
+        return None
+    sid = str(session_id or "").strip()
+    if not sid or sid in ("default-session", "cli-standalone", "local", "default", "global"):
+        return None
+    t_file = _resolve_agy_brain_dir() / sid / ".system_generated" / "logs" / "transcript.jsonl"
+    if not t_file.is_file():
+        return None
+    try:
+        txt = t_file.read_text(encoding="utf-8", errors="replace")
+        user_turns = 0
+        turn_ctx_tokens: List[int] = []
+        in_sum = 0
+        cache_sum = 0
+        latest_ctx = 0
+        for raw_ln in txt.splitlines():
+            s = raw_ln.strip()
+            if not s:
+                continue
+            if '"USER_INPUT"' in s:
+                user_turns += 1
+            if "PLANNER_RESPONSE" not in s:
+                continue
+            try:
+                obj = json.loads(s)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if isinstance(obj, dict) and obj.get("type") == "PLANNER_RESPONSE":
+                in_tok = max(0, int(obj.get("input_tokens") or 0))
+                cache_tok = max(0, int(obj.get("cache_read_tokens") or 0))
+                tot_tok = in_tok + cache_tok
+                if tot_tok > 0:
+                    in_sum += in_tok
+                    cache_sum += cache_tok
+                    latest_ctx = tot_tok
+                    turn_ctx_tokens.append(tot_tok)
+        if latest_ctx <= 0:
+            try:
+                f_sz = t_file.stat().st_size
+                if f_sz > 0:
+                    latest_ctx = max(2_500, min(120_000, f_sz // 4))
+            except OSError:
+                pass
+        tot_api = in_sum + cache_sum
+        cache_ratio = (cache_sum / tot_api) if tot_api > 0 else None
+        return {
+            "user_turns": max(1, user_turns) if user_turns > 0 else (len(turn_ctx_tokens) or 1),
+            "turn_ctx_tokens": turn_ctx_tokens,
+            "latest_ctx_tokens": latest_ctx,
+            "cache_ratio": cache_ratio,
+            "input_tokens_sum": in_sum,
+            "cache_read_tokens_sum": cache_sum,
+        }
+    except Exception:
+        return None
+
+
 def _count_transcript_user_turns(session_id: str, bot_name: str = "antigravity") -> Optional[int]:
     """
     If `session_id` corresponds to an Antigravity conversation directory on disk,
@@ -558,7 +803,7 @@ def _count_transcript_user_turns(session_id: str, bot_name: str = "antigravity")
         return None
     if not session_id or session_id in ("default-session", "cli-standalone", "local"):
         return None
-    t_file = Path.home() / ".gemini" / "antigravity" / "brain" / session_id / ".system_generated" / "logs" / "transcript.jsonl"
+    t_file = _resolve_agy_brain_dir() / session_id / ".system_generated" / "logs" / "transcript.jsonl"
     if not t_file.is_file():
         return None
     try:
@@ -623,6 +868,61 @@ def _normalize_target_label(target: str) -> str:
     return raw[:140]
 
 
+def _matches_project_filter(target: str, session_id: str, project_filter: str) -> bool:
+    """Return True if a ledger row's target or session_id matches the project/workspace filter."""
+    raw_proj = str(project_filter or "").strip()
+    if not raw_proj:
+        return True
+
+    tgt_raw = str(target or "").strip()
+    tgt_norm = _normalize_target_label(tgt_raw)
+    sess_low = str(session_id or "").strip().lower()
+    tgt_raw_low = tgt_raw.replace("\\", "/").lower()
+    tgt_norm_low = tgt_norm.replace("\\", "/").lower()
+
+    is_path_like = ("/" in raw_proj) or ("\\" in raw_proj) or raw_proj in (".", "..") or raw_proj.startswith("~")
+    if not is_path_like:
+        needle = raw_proj.lower()
+        return (needle in tgt_raw_low) or (needle in tgt_norm_low) or (needle in sess_low)
+
+    _, _, projects_root = _get_cached_home_paths()
+    candidates: List[str] = [raw_proj.replace("\\", "/").rstrip("/").lower()]
+    try:
+        resolved = Path(os.path.expanduser(raw_proj)).resolve()
+        res_str = str(resolved).replace("\\", "/").rstrip("/").lower()
+        if res_str and res_str not in candidates:
+            candidates.append(res_str)
+        try:
+            rel_proj = resolved.relative_to(projects_root)
+            rel_str = str(rel_proj).replace("\\", "/").strip("/").lower()
+            if rel_str and rel_str != "." and rel_str not in candidates:
+                candidates.append(rel_str)
+        except ValueError:
+            pass
+        if resolved == _WBC_ROOT_RESOLVED:
+            if tgt_norm_low and "/" in tgt_norm_low and (_WBC_ROOT_RESOLVED / tgt_norm.split(":")[0]).exists():
+                return True
+        proj_name = resolved.name.strip().lower()
+        if proj_name:
+            for txt in (tgt_raw_low, tgt_norm_low):
+                if txt == proj_name or txt.startswith(proj_name + "/") or f"/{proj_name}/" in txt:
+                    return True
+            if proj_name in sess_low:
+                return True
+    except Exception:
+        pass
+
+    for cand in candidates:
+        if not cand:
+            continue
+        for txt in (tgt_raw_low, tgt_norm_low):
+            if txt == cand or txt.startswith(cand + "/") or cand in txt:
+                return True
+        if cand in sess_low:
+            return True
+    return False
+
+
 def _format_duration_compact(seconds: float) -> str:
     """Format signed seconds into compact human-readable wall-clock duration ('14.2s', '-5.7m', '1.42h')."""
     val = float(seconds or 0.0)
@@ -636,7 +936,7 @@ def _format_duration_compact(seconds: float) -> str:
 
 
 def _resolve_window_since_ts(window: Optional[str]) -> Tuple[str, Optional[float]]:
-    """Resolve a time-window label ('today', '24h', '7d', '30d', 'all') to (canonical_label, unix_ts)."""
+    """Resolve a time-window label ('today', '24h', '7d', '14d', '30d', 'all') to (canonical_label, unix_ts)."""
     import datetime
 
     w = (window or "all").strip().lower()
@@ -649,8 +949,16 @@ def _resolve_window_since_ts(window: Optional[str]) -> Tuple[str, Optional[float
         return "24h", now_ts - 86400.0
     if w in ("7d", "week"):
         return "7d", now_ts - (7 * 86400.0)
+    if w in ("14d", "2w", "fortnight"):
+        return "14d", now_ts - (14 * 86400.0)
     if w in ("30d", "month"):
         return "30d", now_ts - (30 * 86400.0)
+    m_hours = re.fullmatch(r"(\d+(?:\.\d+)?)h", w)
+    if m_hours:
+        n_hours = float(m_hours.group(1))
+        if n_hours > 0:
+            label = f"{int(n_hours)}h" if n_hours.is_integer() else f"{n_hours:g}h"
+            return label, now_ts - (n_hours * 3600.0)
     m_days = re.fullmatch(r"(\d+)d", w)
     if m_days:
         n_days = int(m_days.group(1))
@@ -700,6 +1008,19 @@ def _estimate_event_time_saved_sec(
         prefill_sec = saved_tok / 75_000.0
         return avoided_turn_sec + prefill_sec - actual_sec - cli_overhead_sec
 
+    if ev == "scout_path_cache_served":
+        if saved_tok <= 0:
+            return -actual_sec
+        avoided_pagination_sec = 3.2 if raw_tok >= 11_520 else 1.8
+        prefill_sec = saved_tok / 75_000.0
+        return avoided_pagination_sec + prefill_sec - actual_sec
+
+    if ev in ("symbol_where_served", "doc_section_served", "structured_next_served"):
+        if saved_tok <= 0:
+            return -actual_sec
+        # Avoided exploratory grep/read_file round-trip (~1.5s conservative) + prefill savings
+        return 1.5 + (saved_tok / 75_000.0) - actual_sec
+
     if ev == "ast_slice_gate":
         if mode == "hard_deny":
             # Hard-blocking forces an extra LLM tool recovery round-trip (~4.5s penalty)
@@ -722,6 +1043,12 @@ def _estimate_event_time_saved_sec(
         if mode == "spinal_short_circuit":
             # Conservative ~1.2 avoided prep tool round-trips (~6.0s)
             return 6.0 + (saved_tok / 75_000.0) - actual_sec
+        if mode == "native_body_commit":
+            # Avoided exploratory git status/diff/add/commit round-trip (~4.5s)
+            return 4.5 + (saved_tok / 75_000.0) - actual_sec
+        if mode == "wait_ms_before_async_heal":
+            # Avoided async wakeup/poll turn (~2.0s)
+            return 2.0 + (saved_tok / 75_000.0) - actual_sec
         if mode == "pretool_git_rewrite":
             # Probabilistic expected retry avoidance (~0.5s expected time saved)
             return 0.5 + (saved_tok / 75_000.0) - actual_sec
@@ -729,6 +1056,9 @@ def _estimate_event_time_saved_sec(
         # user-named `body <cmd>` nudges save ~0.8s of flag/contract overhead
         base_sec = 2.5 if saved_tok >= 3_500 else 0.8
         return base_sec + (saved_tok / 75_000.0) - actual_sec
+
+    if ev == "immune_heal" and mode == "wait_ms_before_async_heal":
+        return 2.0 + (saved_tok / 75_000.0) - actual_sec if saved_tok > 0 else -actual_sec
 
     if ev == "vascular_block":
         if mode == "hard_deny":
@@ -788,77 +1118,195 @@ class ShieldTelemetryLedger:
         with _LEDGER_LOCK:
             conn = self._connect()
             try:
-                conn.execute("PRAGMA journal_mode=WAL;")
-                conn.execute("PRAGMA synchronous=NORMAL;")
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS shield_savings_ledger (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        timestamp REAL NOT NULL,
-                        bot_name TEXT NOT NULL,
-                        session_id TEXT NOT NULL DEFAULT '',
-                        model_name TEXT NOT NULL DEFAULT '',
-                        event_type TEXT NOT NULL,
-                        action_mode TEXT NOT NULL DEFAULT '',
-                        target TEXT NOT NULL,
-                        raw_tokens_est INTEGER NOT NULL DEFAULT 0,
-                        compressed_tokens_est INTEGER NOT NULL DEFAULT 0,
-                        tokens_saved INTEGER NOT NULL DEFAULT 0,
-                        secrets_blocked INTEGER NOT NULL DEFAULT 0,
-                        latency_ms REAL NOT NULL DEFAULT 0.0
-                    );
-                    """
-                )
-                for col_def in (
-                    "session_id TEXT NOT NULL DEFAULT ''",
-                    "model_name TEXT NOT NULL DEFAULT ''",
-                    "action_mode TEXT NOT NULL DEFAULT ''",
-                ):
+                cur_ver = int(conn.execute("PRAGMA user_version;").fetchone()[0] or 0)
+                shield_ver = (cur_ver >> _SHIELD_SCHEMA_SHIFT) & _SHIELD_SCHEMA_MASK
+                if shield_ver < SHIELD_LEDGER_SCHEMA_VERSION:
+                    conn.isolation_level = None
+                    conn.execute("BEGIN IMMEDIATE;")
                     try:
-                        conn.execute(f"ALTER TABLE shield_savings_ledger ADD COLUMN {col_def};")
-                    except sqlite3.OperationalError:
-                        pass
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_shield_ledger_ts ON shield_savings_ledger(timestamp DESC);"
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_shield_ledger_bot ON shield_savings_ledger(bot_name);"
-                )
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS proxy_finops_ledger (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        timestamp REAL NOT NULL,
-                        client_slug TEXT NOT NULL DEFAULT 'untagged',
-                        workflow_slug TEXT NOT NULL DEFAULT '',
-                        provider TEXT NOT NULL DEFAULT 'anthropic',
-                        requested_model TEXT NOT NULL DEFAULT '',
-                        routed_model TEXT NOT NULL DEFAULT '',
-                        route_mode TEXT NOT NULL DEFAULT 'passthrough',
-                        cache_breakpoints_injected INTEGER NOT NULL DEFAULT 0,
-                        uncached_input_tokens INTEGER NOT NULL DEFAULT 0,
-                        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-                        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                        output_tokens INTEGER NOT NULL DEFAULT 0,
-                        baseline_usd REAL NOT NULL DEFAULT 0.0,
-                        actual_usd REAL NOT NULL DEFAULT 0.0,
-                        net_usd_saved REAL NOT NULL DEFAULT 0.0,
-                        missed_usd_community_cap REAL NOT NULL DEFAULT 0.0,
-                        secrets_blocked INTEGER NOT NULL DEFAULT 0,
-                        slop_healed INTEGER NOT NULL DEFAULT 0,
-                        ttfb_ms REAL NOT NULL DEFAULT 0.0,
-                        latency_ms REAL NOT NULL DEFAULT 0.0,
-                        status_code INTEGER NOT NULL DEFAULT 200
-                    );
-                    """
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_proxy_ledger_ts ON proxy_finops_ledger(timestamp DESC);"
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_proxy_ledger_client ON proxy_finops_ledger(client_slug);"
-                )
-                conn.commit()
+                        # Re-check after acquiring write lock so concurrent processes never race DDL
+                        cur_ver = int(conn.execute("PRAGMA user_version;").fetchone()[0] or 0)
+                        shield_ver = (cur_ver >> _SHIELD_SCHEMA_SHIFT) & _SHIELD_SCHEMA_MASK
+                        if shield_ver < SHIELD_LEDGER_SCHEMA_VERSION:
+                            conn.execute(
+                                """
+                                CREATE TABLE IF NOT EXISTS shield_savings_ledger (
+                                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                    timestamp REAL NOT NULL,
+                                    bot_name TEXT NOT NULL,
+                                    session_id TEXT NOT NULL DEFAULT '',
+                                    model_name TEXT NOT NULL DEFAULT '',
+                                    event_type TEXT NOT NULL,
+                                    action_mode TEXT NOT NULL DEFAULT '',
+                                    target TEXT NOT NULL,
+                                    raw_tokens_est INTEGER NOT NULL DEFAULT 0,
+                                    compressed_tokens_est INTEGER NOT NULL DEFAULT 0,
+                                    tokens_saved INTEGER NOT NULL DEFAULT 0,
+                                    secrets_blocked INTEGER NOT NULL DEFAULT 0,
+                                    latency_ms REAL NOT NULL DEFAULT 0.0
+                                );
+                                """
+                            )
+                            shield_cols = {
+                                row[1]
+                                for row in conn.execute("PRAGMA table_info(shield_savings_ledger);").fetchall()
+                            }
+                            for col_name, col_def in (
+                                ("session_id", "session_id TEXT NOT NULL DEFAULT ''"),
+                                ("model_name", "model_name TEXT NOT NULL DEFAULT ''"),
+                                ("action_mode", "action_mode TEXT NOT NULL DEFAULT ''"),
+                            ):
+                                if col_name not in shield_cols:
+                                    conn.execute(f"ALTER TABLE shield_savings_ledger ADD COLUMN {col_def};")
+                            conn.execute(
+                                "CREATE INDEX IF NOT EXISTS idx_shield_ledger_ts ON shield_savings_ledger(timestamp DESC);"
+                            )
+                            conn.execute(
+                                "CREATE INDEX IF NOT EXISTS idx_shield_ledger_bot ON shield_savings_ledger(bot_name);"
+                            )
+                            conn.execute(
+                                """
+                                CREATE TABLE IF NOT EXISTS scout_digest_cache (
+                                    cache_key TEXT PRIMARY KEY,
+                                    findings TEXT NOT NULL,
+                                    model_name TEXT NOT NULL,
+                                    input_tokens_est INTEGER NOT NULL,
+                                    output_tokens INTEGER NOT NULL,
+                                    tokens_saved INTEGER NOT NULL,
+                                    savings_pct REAL NOT NULL,
+                                    is_local INTEGER NOT NULL,
+                                    updated_at REAL NOT NULL,
+                                    target_path TEXT,
+                                    file_mtime_ns INTEGER,
+                                    file_size INTEGER,
+                                    query_scope TEXT
+                                );
+                                """
+                            )
+                            scout_cols = {
+                                row[1]
+                                for row in conn.execute("PRAGMA table_info(scout_digest_cache);").fetchall()
+                            }
+                            for col_name, col_def in (
+                                ("target_path", "target_path TEXT"),
+                                ("file_mtime_ns", "file_mtime_ns INTEGER"),
+                                ("file_size", "file_size INTEGER"),
+                                ("query_scope", "query_scope TEXT"),
+                            ):
+                                if col_name not in scout_cols:
+                                    conn.execute(f"ALTER TABLE scout_digest_cache ADD COLUMN {col_def};")
+                            conn.execute(
+                                "CREATE INDEX IF NOT EXISTS idx_scout_path_mtime_size "
+                                "ON scout_digest_cache(target_path, file_mtime_ns, file_size, query_scope);"
+                            )
+                            conn.execute(
+                                """
+                                CREATE TABLE IF NOT EXISTS proxy_finops_ledger (
+                                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                    timestamp REAL NOT NULL,
+                                    client_slug TEXT NOT NULL DEFAULT 'untagged',
+                                    workflow_slug TEXT NOT NULL DEFAULT '',
+                                    provider TEXT NOT NULL DEFAULT 'anthropic',
+                                    requested_model TEXT NOT NULL DEFAULT '',
+                                    routed_model TEXT NOT NULL DEFAULT '',
+                                    route_mode TEXT NOT NULL DEFAULT 'passthrough',
+                                    cache_breakpoints_injected INTEGER NOT NULL DEFAULT 0,
+                                    uncached_input_tokens INTEGER NOT NULL DEFAULT 0,
+                                    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                                    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                                    baseline_usd REAL NOT NULL DEFAULT 0.0,
+                                    actual_usd REAL NOT NULL DEFAULT 0.0,
+                                    net_usd_saved REAL NOT NULL DEFAULT 0.0,
+                                    missed_usd_community_cap REAL NOT NULL DEFAULT 0.0,
+                                    secrets_blocked INTEGER NOT NULL DEFAULT 0,
+                                    slop_healed INTEGER NOT NULL DEFAULT 0,
+                                    ttfb_ms REAL NOT NULL DEFAULT 0.0,
+                                    latency_ms REAL NOT NULL DEFAULT 0.0,
+                                    status_code INTEGER NOT NULL DEFAULT 200,
+                                    subscription_equiv_usd REAL NOT NULL DEFAULT 0.0
+                                );
+                                """
+                            )
+                            proxy_cols = {
+                                row[1]
+                                for row in conn.execute("PRAGMA table_info(proxy_finops_ledger);").fetchall()
+                            }
+                            if "subscription_equiv_usd" not in proxy_cols:
+                                conn.execute(
+                                    "ALTER TABLE proxy_finops_ledger ADD COLUMN subscription_equiv_usd REAL NOT NULL DEFAULT 0.0;"
+                                )
+                            conn.execute(
+                                "CREATE INDEX IF NOT EXISTS idx_proxy_ledger_ts ON proxy_finops_ledger(timestamp DESC);"
+                            )
+                            conn.execute(
+                                "CREATE INDEX IF NOT EXISTS idx_proxy_ledger_client ON proxy_finops_ledger(client_slug);"
+                            )
+                            conn.execute(
+                                """
+                                CREATE TABLE IF NOT EXISTS shield_reconcile_cursor (
+                                    audit_path TEXT PRIMARY KEY,
+                                    st_ino INTEGER NOT NULL,
+                                    last_offset INTEGER NOT NULL,
+                                    allow_bounded INTEGER NOT NULL DEFAULT 0
+                                );
+                                """
+                            )
+                            conn.execute(
+                                """
+                                CREATE TABLE IF NOT EXISTS compiled_workflow_runs (
+                                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                    timestamp REAL NOT NULL,
+                                    workflow_name TEXT NOT NULL,
+                                    source TEXT NOT NULL DEFAULT 'script',
+                                    steps_executed INTEGER NOT NULL DEFAULT 0,
+                                    ui_ops INTEGER NOT NULL DEFAULT 0,
+                                    elapsed_sec REAL NOT NULL DEFAULT 0.0,
+                                    passed INTEGER NOT NULL DEFAULT 1,
+                                    baseline_kind TEXT NOT NULL DEFAULT 'est',
+                                    est_tokens_avoided INTEGER NOT NULL DEFAULT 0,
+                                    est_time_saved_sec REAL NOT NULL DEFAULT 0.0,
+                                    est_usd_saved REAL NOT NULL DEFAULT 0.0,
+                                    notes TEXT NOT NULL DEFAULT ''
+                                );
+                                """
+                            )
+                            conn.execute(
+                                "CREATE INDEX IF NOT EXISTS idx_compiled_wf_ts ON compiled_workflow_runs(timestamp DESC);"
+                            )
+                            conn.execute(
+                                "CREATE INDEX IF NOT EXISTS idx_compiled_wf_name ON compiled_workflow_runs(workflow_name);"
+                            )
+                            conn.execute(
+                                """
+                                CREATE TABLE IF NOT EXISTS shield_flush_lineage (
+                                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                                    timestamp TEXT NOT NULL,
+                                    bot_name TEXT NOT NULL DEFAULT 'antigravity',
+                                    parent_session_id TEXT NOT NULL,
+                                    child_session_id TEXT NOT NULL,
+                                    parent_flushed_ctx_tokens INTEGER NOT NULL DEFAULT 0,
+                                    repo_path TEXT NOT NULL DEFAULT ''
+                                );
+                                """
+                            )
+                            conn.execute(
+                                "CREATE INDEX IF NOT EXISTS idx_flush_lineage_child ON shield_flush_lineage(child_session_id);"
+                            )
+                            conn.execute(
+                                "CREATE INDEX IF NOT EXISTS idx_flush_lineage_parent ON shield_flush_lineage(parent_session_id);"
+                            )
+                            new_ver = (cur_ver & 0xFFFF) | (
+                                SHIELD_LEDGER_SCHEMA_VERSION << _SHIELD_SCHEMA_SHIFT
+                            )
+                            conn.execute(f"PRAGMA user_version = {new_ver};")
+                        conn.execute("COMMIT;")
+                    except Exception:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK;")
+                        raise
+                    finally:
+                        conn.isolation_level = ""
                 self._initialized = True
                 if db_str != ":memory:":
                     try:
@@ -925,10 +1373,12 @@ class ShieldTelemetryLedger:
             resolved_session = (
                 session_id or detect_active_session_id(payload, bot_name=resolved_bot) or "default-session"
             ).strip()
-            if model_name and model_name.strip():
-                resolved_model = model_name.strip()
+            cleaned_explicit_model = _sanitize_model_name(model_name or "")
+            if cleaned_explicit_model:
+                resolved_model = cleaned_explicit_model
             else:
                 resolved_model, _ = detect_active_model_and_rate(payload=payload, session_id=resolved_session)
+                resolved_model = _sanitize_model_name(resolved_model)
             clean_target = _normalize_target_label(str(target or "unknown"))
             clean_mode = str(action_mode or "").strip()[:40]
             ts = float(timestamp if timestamp is not None else time.time())
@@ -969,6 +1419,279 @@ class ShieldTelemetryLedger:
         except Exception:
             return False
 
+    def record_flush_lineage(
+        self,
+        parent_session_id: str,
+        child_session_id: str,
+        parent_flushed_ctx_tokens: int = 0,
+        bot_name: Optional[str] = None,
+        repo_path: str = "",
+        timestamp: Optional[float | str] = None,
+    ) -> bool:
+        """Persist parent -> child continuation lineage for post-`body flush` delta attribution."""
+        try:
+            p_sid = str(parent_session_id or "").strip()
+            c_sid = str(child_session_id or "").strip()
+            if (
+                not p_sid
+                or not c_sid
+                or p_sid == c_sid
+                or p_sid in ("default", "local", "global", "default-session", "cli-standalone")
+                or c_sid in ("default", "local", "global", "default-session", "cli-standalone")
+            ):
+                return False
+
+            self.ensure_schema()
+            resolved_bot = (
+                BOT_ALIASES.get(bot_name.strip().lower(), bot_name.strip().lower())
+                if bot_name
+                else detect_bot_name(None)
+            )
+            ctx_tok = max(0, int(parent_flushed_ctx_tokens or 0))
+            if ctx_tok <= 0:
+                insp = _inspect_session_transcript(p_sid, bot_name=resolved_bot)
+                if insp and int(insp.get("latest_ctx_tokens", 0) or 0) > 0:
+                    ctx_tok = int(insp["latest_ctx_tokens"])
+            if timestamp is None:
+                ts_str = datetime.now(timezone.utc).isoformat()
+            elif isinstance(timestamp, (int, float)):
+                ts_str = datetime.fromtimestamp(float(timestamp), tz=timezone.utc).isoformat()
+            else:
+                ts_str = str(timestamp).strip() or datetime.now(timezone.utc).isoformat()
+            clean_repo = str(repo_path or "").strip()[:300]
+
+            with _LEDGER_LOCK:
+                conn = self._connect()
+                try:
+                    existing = conn.execute(
+                        """
+                        SELECT id, parent_flushed_ctx_tokens
+                        FROM shield_flush_lineage
+                        WHERE parent_session_id = ? AND child_session_id = ?
+                        ORDER BY id DESC LIMIT 1;
+                        """,
+                        (p_sid, c_sid),
+                    ).fetchone()
+                    if existing is not None:
+                        best_tok = max(int(existing["parent_flushed_ctx_tokens"] or 0), ctx_tok)
+                        conn.execute(
+                            """
+                            UPDATE shield_flush_lineage
+                            SET timestamp = ?, bot_name = ?, parent_flushed_ctx_tokens = ?, repo_path = ?
+                            WHERE id = ?;
+                            """,
+                            (ts_str, resolved_bot, best_tok, clean_repo, int(existing["id"])),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO shield_flush_lineage (
+                                timestamp, bot_name, parent_session_id, child_session_id,
+                                parent_flushed_ctx_tokens, repo_path
+                            ) VALUES (?, ?, ?, ?, ?, ?);
+                            """,
+                            (ts_str, resolved_bot, p_sid, c_sid, ctx_tok, clean_repo),
+                        )
+                    conn.commit()
+                finally:
+                    conn.close()
+            return True
+        except Exception:
+            return False
+
+    def record_workflow_run(
+        self,
+        workflow_name: str,
+        *,
+        source: str = "script",
+        steps_executed: int = 0,
+        ui_ops: int = 0,
+        elapsed_sec: float = 0.0,
+        passed: bool = True,
+        baseline_tokens: Optional[int] = None,
+        baseline_sec: Optional[float] = None,
+        price_per_m: float = 3.0,
+        notes: str = "",
+        timestamp: Optional[float] = None,
+    ) -> bool:
+        """Record a deterministic / compiled workflow run in `compiled_workflow_runs` (separate from Shield totals)."""
+        try:
+            self.ensure_schema()
+            clean_name = str(workflow_name or "").strip()
+            if not clean_name:
+                return False
+            clean_source = str(source or "script").strip().lower()[:16] or "script"
+            steps = max(0, int(steps_executed or 0))
+            ui_cnt = max(0, int(ui_ops or 0))
+            elapsed = max(0.0, float(elapsed_sec or 0.0))
+            ts = float(timestamp if timestamp is not None else time.time())
+
+            # Conservative counterfactual multi-turn avoidance:
+            # - Exact when recorded from a PAL / real agent trajectory baseline
+            # - Conservative floor otherwise (15k tok/turn + 1.6k tok/UI snap, 18s/turn)
+            # - Failed runs record pass-rate telemetry only (0 claimed savings).
+            counterfactual_turns = max(1, steps + (ui_cnt + 1) // 2)
+            if not passed:
+                baseline_kind = "exact" if (baseline_tokens is not None and int(baseline_tokens) > 0) else "est"
+                est_tokens = 0
+                est_time_saved = 0.0
+                est_usd = 0.0
+            else:
+                if baseline_tokens is not None and int(baseline_tokens) > 0:
+                    baseline_kind = "exact"
+                    est_tokens = int(baseline_tokens)
+                else:
+                    baseline_kind = "est"
+                    est_tokens = counterfactual_turns * 15_000 + ui_cnt * 1_600
+
+                if baseline_sec is not None and float(baseline_sec) > 0.0:
+                    est_time_saved = max(0.0, float(baseline_sec) - elapsed)
+                else:
+                    est_time_saved = max(0.0, counterfactual_turns * 18.0 - elapsed)
+
+                rate = max(0.0, float(price_per_m or 3.0))
+                est_usd = round((est_tokens / 1_000_000.0) * rate, 4)
+
+            with _LEDGER_LOCK:
+                conn = self._connect()
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO compiled_workflow_runs (
+                            timestamp, workflow_name, source, steps_executed, ui_ops,
+                            elapsed_sec, passed, baseline_kind, est_tokens_avoided,
+                            est_time_saved_sec, est_usd_saved, notes
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        (
+                            ts,
+                            clean_name[:80],
+                            clean_source,
+                            steps,
+                            ui_cnt,
+                            elapsed,
+                            1 if passed else 0,
+                            baseline_kind,
+                            est_tokens,
+                            est_time_saved,
+                            est_usd,
+                            str(notes or "")[:240],
+                        ),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            return True
+        except Exception:
+            return False
+
+    def get_workflow_summary(self, *, window: Optional[str] = None) -> Dict[str, Any]:
+        """Aggregate deterministic workflow runs from `compiled_workflow_runs` (separate from Shield totals)."""
+        win_label, since_ts = _resolve_window_since_ts(window)
+        empty = {
+            "window": win_label,
+            "total_runs": 0,
+            "passed_runs": 0,
+            "total_tokens_avoided": 0,
+            "total_time_saved_sec": 0.0,
+            "total_time_saved_display": "0.0s",
+            "total_usd_saved": 0.0,
+            "workflows": [],
+        }
+        try:
+            self.ensure_schema()
+            conn = self._connect()
+            try:
+                if since_ts is not None:
+                    rows = conn.execute(
+                        """
+                        SELECT
+                            workflow_name,
+                            source,
+                            COUNT(*) AS runs,
+                            SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END) AS passed_runs,
+                            AVG(elapsed_sec) AS avg_elapsed_sec,
+                            MIN(baseline_kind) AS baseline_kind,
+                            SUM(CASE WHEN passed = 1 THEN est_tokens_avoided ELSE 0 END) AS total_tok,
+                            SUM(CASE WHEN passed = 1 THEN est_time_saved_sec ELSE 0.0 END) AS total_time_sec,
+                            SUM(CASE WHEN passed = 1 THEN est_usd_saved ELSE 0.0 END) AS total_usd
+                        FROM compiled_workflow_runs
+                        WHERE timestamp >= ?
+                        GROUP BY workflow_name, source
+                        ORDER BY total_tok DESC, runs DESC;
+                        """,
+                        (since_ts,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT
+                            workflow_name,
+                            source,
+                            COUNT(*) AS runs,
+                            SUM(CASE WHEN passed = 1 THEN 1 ELSE 0 END) AS passed_runs,
+                            AVG(elapsed_sec) AS avg_elapsed_sec,
+                            MIN(baseline_kind) AS baseline_kind,
+                            SUM(CASE WHEN passed = 1 THEN est_tokens_avoided ELSE 0 END) AS total_tok,
+                            SUM(CASE WHEN passed = 1 THEN est_time_saved_sec ELSE 0.0 END) AS total_time_sec,
+                            SUM(CASE WHEN passed = 1 THEN est_usd_saved ELSE 0.0 END) AS total_usd
+                        FROM compiled_workflow_runs
+                        GROUP BY workflow_name, source
+                        ORDER BY total_tok DESC, runs DESC;
+                        """
+                    ).fetchall()
+            finally:
+                conn.close()
+        except Exception:
+            return empty
+
+        if not rows:
+            return empty
+
+        workflows: List[Dict[str, Any]] = []
+        total_runs = 0
+        passed_runs = 0
+        total_tok = 0
+        total_time = 0.0
+        total_usd = 0.0
+        for row in rows:
+            runs = int(row["runs"] or 0)
+            p_runs = int(row["passed_runs"] or 0)
+            avg_el = float(row["avg_elapsed_sec"] or 0.0)
+            tok = int(row["total_tok"] or 0)
+            t_sec = float(row["total_time_sec"] or 0.0)
+            usd = float(row["total_usd"] or 0.0)
+            total_runs += runs
+            passed_runs += p_runs
+            total_tok += tok
+            total_time += t_sec
+            total_usd += usd
+            workflows.append(
+                {
+                    "workflow_name": str(row["workflow_name"] or "unknown"),
+                    "source": str(row["source"] or "script"),
+                    "runs": runs,
+                    "passed_runs": p_runs,
+                    "avg_elapsed_sec": round(avg_el, 2),
+                    "avg_elapsed_display": _format_duration_compact(avg_el),
+                    "baseline_kind": str(row["baseline_kind"] or "est"),
+                    "est_tokens_avoided": tok,
+                    "est_time_saved_sec": round(t_sec, 2),
+                    "est_time_saved_display": _format_duration_compact(t_sec),
+                    "est_usd_saved": round(usd, 2),
+                }
+            )
+        return {
+            "window": win_label,
+            "total_runs": total_runs,
+            "passed_runs": passed_runs,
+            "total_tokens_avoided": total_tok,
+            "total_time_saved_sec": round(total_time, 2),
+            "total_time_saved_display": _format_duration_compact(total_time),
+            "total_usd_saved": round(total_usd, 2),
+            "workflows": workflows,
+        }
+
     def record_ast_reread_if_recent(
         self,
         target: str,
@@ -977,7 +1700,7 @@ class ShieldTelemetryLedger:
         session_id: Optional[str] = None,
         payload: Optional[Dict[str, Any]] = None,
         raw_tokens_est: int = 0,
-        window_sec: float = 300.0,
+        window_sec: float = 60.0,
         timestamp: Optional[float] = None,
     ) -> bool:
         """
@@ -1057,7 +1780,7 @@ class ShieldTelemetryLedger:
                         (resolved_session, clean_target, base_only, f"%/{base_like}", cutoff, ts),
                     ).fetchone()
                     last_slice_ts = float(last_slice[0]) if last_slice and last_slice[0] is not None else None
-                    if last_slice_ts is None:
+                    if last_slice_ts is None or (ts - last_slice_ts) < 1.0:
                         return False
 
                     already_missed = conn.execute(
@@ -1109,6 +1832,10 @@ class ShieldTelemetryLedger:
                 conn = self._connect()
                 try:
                     cur = conn.execute("DELETE FROM shield_savings_ledger;")
+                    try:
+                        conn.execute("DELETE FROM shield_reconcile_cursor;")
+                    except sqlite3.OperationalError:
+                        pass
                     deleted = cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else 0
                     conn.commit()
                     return deleted
@@ -1143,22 +1870,12 @@ class ShieldTelemetryLedger:
                 return cand
         return None
 
-    def _reconcile_fast_path_auto_slices(self) -> int:
-        """
-        Sync POSIX `sh` fast-path `read_auto_sliced` and `bounded_slice_read` records from
-        `immune_audit.jsonl` into `shield_savings_ledger` (idempotent, zero runtime overhead).
-        """
-        audit_file = self._resolve_fast_path_audit_log()
-        if audit_file is None or not audit_file.is_file():
-            return 0
-        try:
-            raw_lines = audit_file.read_text(encoding="utf-8", errors="replace").splitlines()
-        except Exception:
-            return 0
-
-        allow_bounded_slice = os.environ.get("WBC_RECONCILE_BOUNDED_SLICES") == "1"
-
-        candidates: List[Tuple[float, str, str, str, str, str, int, int, int, float]] = []
+    def _parse_fast_path_auto_slice_lines(
+        self,
+        raw_lines: list[str],
+        allow_bounded_slice: bool,
+    ) -> list[tuple[float, str, str, str, str, str, int, int, int, float]]:
+        candidates: list[tuple[float, str, str, str, str, str, int, int, int, float]] = []
         for line in raw_lines:
             if '"fast_path":true' not in line and '"fast_path": true' not in line:
                 continue
@@ -1170,7 +1887,9 @@ class ShieldTelemetryLedger:
                 continue
             try:
                 ev = json.loads(line)
-            except Exception:
+            except ValueError:
+                ev = None
+            if not isinstance(ev, dict):
                 continue
             if not ev.get("fast_path"):
                 continue
@@ -1201,46 +1920,165 @@ class ShieldTelemetryLedger:
                 sess_id = "default-session"
             act_mode = "sh_auto_slice" if is_auto else "fast_bounded_slice"
             candidates.append((ts_val, bot_nm, sess_id, model_nm, act_mode, norm_tgt, raw_tok, comp_tok, saved_tok, lat_ms))
+        return candidates
 
-        if not candidates:
+    def _reconcile_fast_path_auto_slices(self) -> int:
+        """
+        Sync POSIX `sh` fast-path `read_auto_sliced` and `bounded_slice_read` records from
+        `immune_audit.jsonl` into `shield_savings_ledger` (idempotent, O(1) incremental cursor).
+        """
+        audit_file = self._resolve_fast_path_audit_log()
+        if audit_file is None:
+            return 0
+        try:
+            audit_resolved = audit_file.resolve()
+            st = audit_resolved.stat()
+        except OSError:
+            return 0
+        if not os.path.isfile(audit_resolved):
             return 0
 
+        allow_bounded_slice = os.environ.get("WBC_RECONCILE_BOUNDED_SLICES") == "1"
+        allow_bounded_int = 1 if allow_bounded_slice else 0
+        audit_key = str(audit_resolved)
+
         self.ensure_schema()
+        start_offset = 0
+        archive_drain_lines: list[str] = []
+        with _LEDGER_LOCK:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS shield_reconcile_cursor (
+                        audit_path TEXT PRIMARY KEY,
+                        st_ino INTEGER NOT NULL,
+                        last_offset INTEGER NOT NULL,
+                        allow_bounded INTEGER NOT NULL DEFAULT 0
+                    );
+                    """
+                )
+                cur_row = conn.execute(
+                    "SELECT st_ino, last_offset, allow_bounded FROM shield_reconcile_cursor WHERE audit_path = ?;",
+                    (audit_key,),
+                ).fetchone()
+            finally:
+                conn.close()
+
+        if cur_row is not None:
+            row_ino = int(cur_row[0])
+            last_offset = int(cur_row[1])
+            row_allow_bounded = int(cur_row[2])
+            if row_ino == st.st_ino and st.st_size == last_offset and row_allow_bounded == allow_bounded_int:
+                return 0
+            if row_ino == st.st_ino and st.st_size > last_offset and row_allow_bounded == allow_bounded_int:
+                start_offset = last_offset
+            else:
+                if row_ino != st.st_ino and row_allow_bounded == allow_bounded_int:
+                    archive_1 = audit_resolved.with_name(audit_resolved.name + ".1")
+                    try:
+                        if archive_1.is_file() and not os.path.islink(archive_1):
+                            st1 = archive_1.stat()
+                            if st1.st_ino == row_ino and st1.st_size > last_offset:
+                                with archive_1.open("rb") as fh1:
+                                    if last_offset > 0:
+                                        fh1.seek(last_offset)
+                                    arch_chunk = fh1.read()
+                                if arch_chunk:
+                                    arch_last_nl = arch_chunk.rfind(b"\n")
+                                    if arch_last_nl != -1:
+                                        archive_drain_lines = (
+                                            arch_chunk[: arch_last_nl + 1]
+                                            .decode("utf-8", errors="replace")
+                                            .splitlines()
+                                        )
+                    except OSError:
+                        archive_drain_lines = []
+                start_offset = 0
+
+        try:
+            with audit_resolved.open("rb") as fh:
+                if start_offset > 0:
+                    fh.seek(start_offset)
+                chunk = fh.read()
+        except OSError:
+            return 0
+
+        if not chunk:
+            end_offset = start_offset
+            raw_lines: list[str] = []
+        else:
+            last_nl = chunk.rfind(b"\n")
+            if last_nl != -1:
+                complete_bytes = chunk[: last_nl + 1]
+                end_offset = start_offset + last_nl + 1
+                raw_lines = complete_bytes.decode("utf-8", errors="replace").splitlines()
+            elif start_offset == 0:
+                # Legacy test/single-line files written without a trailing newline at offset 0:
+                # only consume if valid JSON, else wait for complete line if partial.
+                txt_cand = chunk.decode("utf-8", errors="replace")
+                try:
+                    json.loads(txt_cand)
+                    end_offset = len(chunk)
+                    raw_lines = [txt_cand]
+                except ValueError:
+                    if not archive_drain_lines:
+                        return 0
+                    end_offset = 0
+                    raw_lines = []
+            else:
+                # Appended partial trailing line without '\n' yet -> keep cursor at start_offset
+                return 0
+
+        combined_lines = archive_drain_lines + raw_lines if archive_drain_lines else raw_lines
+        candidates = self._parse_fast_path_auto_slice_lines(combined_lines, allow_bounded_slice)
+
         inserted = 0
         with _LEDGER_LOCK:
             conn = self._connect()
             try:
-                existing_rows = conn.execute(
-                    "SELECT timestamp, bot_name, target FROM shield_savings_ledger WHERE event_type = 'ast_slice_gate';"
-                ).fetchall()
-                existing_exact = {
-                    (round(float(r[0]), 1), str(r[1]), _normalize_target_label(str(r[2])))
-                    for r in existing_rows
-                }
-                existing_sec_base = {
-                    (int(float(r[0])), str(r[1]), Path(str(r[2])).name)
-                    for r in existing_rows
-                }
-                for ts_val, bot_nm, sess_id, model_nm, act_mode, norm_tgt, raw_tok, comp_tok, saved_tok, lat_ms in candidates:
-                    key = (round(ts_val, 1), bot_nm, norm_tgt)
-                    sec_key = (int(ts_val), bot_nm, Path(norm_tgt).name)
-                    if key in existing_exact or sec_key in existing_sec_base:
-                        continue
-                    conn.execute(
-                        """
-                        INSERT INTO shield_savings_ledger (
-                            timestamp, bot_name, session_id, model_name, event_type, action_mode,
-                            target, raw_tokens_est, compressed_tokens_est, tokens_saved,
-                            secrets_blocked, latency_ms
-                        ) VALUES (?, ?, ?, ?, 'ast_slice_gate', ?, ?, ?, ?, ?, 0, ?);
-                        """,
-                        (ts_val, bot_nm, sess_id, model_nm, act_mode, norm_tgt, raw_tok, comp_tok, saved_tok, lat_ms),
-                    )
-                    existing_exact.add(key)
-                    existing_sec_base.add(sec_key)
-                    inserted += 1
-                if inserted > 0:
-                    conn.commit()
+                if candidates:
+                    existing_rows = conn.execute(
+                        "SELECT timestamp, bot_name, target FROM shield_savings_ledger WHERE event_type = 'ast_slice_gate';"
+                    ).fetchall()
+                    existing_exact = {
+                        (round(float(r[0]), 1), str(r[1]), _normalize_target_label(str(r[2])))
+                        for r in existing_rows
+                    }
+                    existing_sec_base = {
+                        (int(float(r[0])), str(r[1]), Path(str(r[2])).name)
+                        for r in existing_rows
+                    }
+                    for ts_val, bot_nm, sess_id, model_nm, act_mode, norm_tgt, raw_tok, comp_tok, saved_tok, lat_ms in candidates:
+                        key = (round(ts_val, 1), bot_nm, norm_tgt)
+                        sec_key = (int(ts_val), bot_nm, Path(norm_tgt).name)
+                        if key in existing_exact or sec_key in existing_sec_base:
+                            continue
+                        conn.execute(
+                            """
+                            INSERT INTO shield_savings_ledger (
+                                timestamp, bot_name, session_id, model_name, event_type, action_mode,
+                                target, raw_tokens_est, compressed_tokens_est, tokens_saved,
+                                secrets_blocked, latency_ms
+                            ) VALUES (?, ?, ?, ?, 'ast_slice_gate', ?, ?, ?, ?, ?, 0, ?);
+                            """,
+                            (ts_val, bot_nm, sess_id, model_nm, act_mode, norm_tgt, raw_tok, comp_tok, saved_tok, lat_ms),
+                        )
+                        existing_exact.add(key)
+                        existing_sec_base.add(sec_key)
+                        inserted += 1
+                conn.execute(
+                    """
+                    INSERT INTO shield_reconcile_cursor (audit_path, st_ino, last_offset, allow_bounded)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(audit_path) DO UPDATE SET
+                        st_ino = excluded.st_ino,
+                        last_offset = excluded.last_offset,
+                        allow_bounded = excluded.allow_bounded;
+                    """,
+                    (audit_key, int(st.st_ino), int(end_offset), allow_bounded_int),
+                )
+                conn.commit()
             finally:
                 conn.close()
         return inserted
@@ -1262,6 +2100,7 @@ class ShieldTelemetryLedger:
         baseline_usd: float = 0.0,
         actual_usd: float = 0.0,
         net_usd_saved: float = 0.0,
+        subscription_equiv_usd: float = 0.0,
         missed_usd_community_cap: float = 0.0,
         secrets_blocked: int = 0,
         slop_healed: int = 0,
@@ -1299,6 +2138,7 @@ class ShieldTelemetryLedger:
             ttfb = round(max(0.0, float(ttfb_ms or 0.0)), 3)
             lat = round(max(0.0, float(latency_ms or 0.0)), 3)
             code = int(status_code or 200)
+            sub_eq_u = 0.0 if code >= 400 else round(max(0.0, float(subscription_equiv_usd or 0.0)), 6)
 
             with _LEDGER_LOCK:
                 conn = self._connect()
@@ -1312,14 +2152,14 @@ class ShieldTelemetryLedger:
                             cache_write_tokens, cache_read_tokens, output_tokens,
                             baseline_usd, actual_usd, net_usd_saved,
                             missed_usd_community_cap, secrets_blocked, slop_healed,
-                            ttfb_ms, latency_ms, status_code
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                            ttfb_ms, latency_ms, status_code, subscription_equiv_usd
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                         """,
                         (
                             now_ts, c_slug, w_slug, prov, req_m, rtd_m, r_mode,
                             bp_inj, u_in, cw_tok, cr_tok, out_tok,
                             base_u, act_u, net_u, missed_u, sec_blk, slop_h,
-                            ttfb, lat, code,
+                            ttfb, lat, code, sub_eq_u,
                         ),
                     )
                     conn.commit()
@@ -1332,8 +2172,23 @@ class ShieldTelemetryLedger:
             if eq_saved > 0 or sec_blk > 0:
                 raw_est = u_in + cw_tok + cr_tok + out_tok
                 comp_est = max(0, raw_est - eq_saved)
+                low_mode = r_mode.lower()
+                is_cli_shift = low_mode in ("claude_cli", "claude-cli")
+                is_local_metal = low_mode in ("local", "local_fast_path") or (
+                    low_mode == "chore_local" and act_u <= 0.0
+                )
+                ev_type = (
+                    "proxy_subscription_quota_shift"
+                    if is_cli_shift
+                    else ("proxy_local_metal" if is_local_metal else "proxy_prompt_cache")
+                )
+                act_label = (
+                    "api_meter_avoided_subscription_shift"
+                    if is_cli_shift
+                    else ("local_metal_zero_usd" if is_local_metal else r_mode)
+                )
                 self.record_event(
-                    event_type="proxy_prompt_cache",
+                    event_type=ev_type,
                     target=f"{c_slug}/{w_slug}" if w_slug else c_slug,
                     raw_tokens_est=raw_est,
                     compressed_tokens_est=comp_est,
@@ -1342,8 +2197,8 @@ class ShieldTelemetryLedger:
                     latency_ms=lat,
                     bot_name="body-proxy",
                     session_id=c_slug,
-                    model_name=rtd_m or req_m,
-                    action_mode=r_mode,
+                    model_name=(req_m or rtd_m) if is_cli_shift else (rtd_m or req_m),
+                    action_mode=act_label,
                     timestamp=now_ts,
                 )
             return True
@@ -1392,7 +2247,47 @@ class ShieldTelemetryLedger:
                         SUM(net_usd_saved) AS net_usd_saved,
                         SUM(missed_usd_community_cap) AS missed_usd_cap,
                         SUM(secrets_blocked) AS secrets_blocked,
-                        SUM(slop_healed) AS slop_healed
+                        SUM(slop_healed) AS slop_healed,
+                        SUM(
+                            CASE
+                                WHEN (route_mode IN ('local', 'local_fast_path') OR (route_mode = 'chore_local' AND actual_usd <= 0.0))
+                                     AND status_code < 400
+                                THEN 1 ELSE 0
+                            END
+                        ) AS local_metal_calls,
+                        SUM(
+                            CASE
+                                WHEN (route_mode IN ('local', 'local_fast_path') OR (route_mode = 'chore_local' AND actual_usd <= 0.0))
+                                     AND net_usd_saved > 0
+                                THEN net_usd_saved ELSE 0.0
+                            END
+                        ) AS local_metal_saved_usd,
+                        SUM(
+                            CASE
+                                WHEN net_usd_saved > 0
+                                     AND route_mode NOT IN ('local', 'local_fast_path', 'claude_cli', 'claude-cli')
+                                     AND NOT (route_mode = 'chore_local' AND actual_usd <= 0.0)
+                                THEN net_usd_saved ELSE 0.0
+                            END
+                        ) AS cache_saved_usd,
+                        SUM(
+                            CASE
+                                WHEN route_mode IN ('claude_cli', 'claude-cli') AND status_code < 400
+                                THEN 1 ELSE 0
+                            END
+                        ) AS claude_cli_calls,
+                        SUM(
+                            CASE
+                                WHEN route_mode IN ('claude_cli', 'claude-cli')
+                                THEN net_usd_saved ELSE 0.0
+                            END
+                        ) AS claude_cli_api_avoided_usd,
+                        SUM(
+                            CASE
+                                WHEN route_mode IN ('claude_cli', 'claude-cli')
+                                THEN subscription_equiv_usd ELSE 0.0
+                            END
+                        ) AS claude_cli_subscription_equiv_usd
                     FROM proxy_finops_ledger
                     {where_clause}
                     GROUP BY client_slug
@@ -1418,7 +2313,9 @@ class ShieldTelemetryLedger:
 
         clients: List[Dict[str, Any]] = []
         total_calls = total_cached = total_sec = total_slop = 0
+        total_local_calls = total_cli_calls = 0
         total_base = total_act = total_saved = total_missed = 0.0
+        total_local_saved = total_cache_saved = total_cli_avoided = total_cli_sub_eq = 0.0
         for r in rows:
             c_item = {
                 "client_slug": str(r[0] or "untagged"),
@@ -1434,6 +2331,12 @@ class ShieldTelemetryLedger:
                 "missed_usd_community_cap": round(float(r[10] or 0.0), 4),
                 "secrets_blocked": int(r[11] or 0),
                 "slop_healed": int(r[12] or 0),
+                "local_metal_calls": int(r["local_metal_calls"] or 0),
+                "local_metal_saved_usd": round(float(r["local_metal_saved_usd"] or 0.0), 4),
+                "cache_saved_usd": round(float(r["cache_saved_usd"] or 0.0), 4),
+                "claude_cli_calls": int(r["claude_cli_calls"] or 0),
+                "claude_cli_api_avoided_usd": round(float(r["claude_cli_api_avoided_usd"] or 0.0), 4),
+                "claude_cli_subscription_equiv_usd": round(float(r["claude_cli_subscription_equiv_usd"] or 0.0), 4),
             }
             clients.append(c_item)
             total_calls += c_item["calls"]
@@ -1444,6 +2347,12 @@ class ShieldTelemetryLedger:
             total_missed += c_item["missed_usd_community_cap"]
             total_sec += c_item["secrets_blocked"]
             total_slop += c_item["slop_healed"]
+            total_local_calls += c_item["local_metal_calls"]
+            total_local_saved += c_item["local_metal_saved_usd"]
+            total_cache_saved += c_item["cache_saved_usd"]
+            total_cli_calls += c_item["claude_cli_calls"]
+            total_cli_avoided += c_item["claude_cli_api_avoided_usd"]
+            total_cli_sub_eq += c_item["claude_cli_subscription_equiv_usd"]
 
         return {
             "window": window_label,
@@ -1452,6 +2361,12 @@ class ShieldTelemetryLedger:
             "baseline_usd": round(total_base, 4),
             "actual_usd": round(total_act, 4),
             "net_usd_saved": round(total_saved, 4),
+            "local_metal_calls": total_local_calls,
+            "local_metal_saved_usd": round(total_local_saved, 4),
+            "cache_saved_usd": round(total_cache_saved, 4),
+            "claude_cli_calls": total_cli_calls,
+            "claude_cli_api_avoided_usd": round(total_cli_avoided, 4),
+            "claude_cli_subscription_equiv_usd": round(total_cli_sub_eq, 4),
             "missed_usd_community_cap": round(total_missed, 4),
             "secrets_blocked": total_sec,
             "slop_healed": total_slop,
@@ -1465,11 +2380,13 @@ class ShieldTelemetryLedger:
     def get_summary(
         self,
         bot_filter: Optional[str] = None,
+        project_filter: Optional[str] = None,
         price_per_m: Optional[float] = None,
         session_gap_seconds: float = 7200.0,
         window: Optional[str] = None,
         top_limit: int = 15,
         include_benchmarks: bool = False,
+        since_ts_override: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Query deduplicated counterfactual token compression, per-row model API USD saved,
@@ -1486,6 +2403,8 @@ class ShieldTelemetryLedger:
             norm_bot = BOT_ALIASES.get(bot_filter.strip().lower(), bot_filter.strip().lower())
 
         window_label, since_ts = _resolve_window_since_ts(window)
+        if since_ts_override is not None:
+            since_ts = float(since_ts_override)
         clauses: List[str] = []
         params_list: List[Any] = []
         if norm_bot:
@@ -1528,6 +2447,30 @@ class ShieldTelemetryLedger:
                     """,
                     params,
                 ).fetchall()
+
+                proxy_clause = "WHERE timestamp >= ?" if since_ts is not None else ""
+                proxy_params: tuple[Any, ...] = (float(since_ts),) if since_ts is not None else ()
+                proxy_cache_row = conn.execute(
+                    f"""
+                    SELECT
+                        COALESCE(SUM(uncached_input_tokens), 0) AS u_in,
+                        COALESCE(SUM(cache_write_tokens), 0) AS c_wr,
+                        COALESCE(SUM(cache_read_tokens), 0) AS c_rd
+                    FROM proxy_finops_ledger
+                    {proxy_clause};
+                    """,
+                    proxy_params,
+                ).fetchone()
+
+                lineage_rows = conn.execute(
+                    """
+                    SELECT
+                        id, timestamp, bot_name, parent_session_id, child_session_id,
+                        parent_flushed_ctx_tokens, repo_path
+                    FROM shield_flush_lineage
+                    ORDER BY id ASC;
+                    """
+                ).fetchall()
             finally:
                 conn.close()
 
@@ -1539,7 +2482,21 @@ class ShieldTelemetryLedger:
                 if not _is_benchmark_or_ephemeral_row(
                     str(cr["target"] or ""),
                     str(cr["session_id"] or ""),
+                    model_name=str(cr["model_name"] or ""),
                     exclude_ephemeral_temp=exclude_tmp,
+                )
+            ]
+            recent_rows = list(reversed(chron_rows[-10:]))
+
+        clean_project_filter = str(project_filter or "").strip() or None
+        if clean_project_filter:
+            chron_rows = [
+                cr
+                for cr in chron_rows
+                if _matches_project_filter(
+                    str(cr["target"] or ""),
+                    str(cr["session_id"] or ""),
+                    clean_project_filter,
                 )
             ]
             recent_rows = list(reversed(chron_rows[-10:]))
@@ -1585,18 +2542,31 @@ class ShieldTelemetryLedger:
         dedup_credits: Dict[Tuple[str, str, str], int] = {}
         bare_seen_credits: Dict[Tuple[str, str, str], int] = {}
         reflex_last_ts: Dict[Tuple[str, str, str], float] = {}
+        reflex_bucket_hwm: Dict[Tuple[str, str, str], int] = {}
+        # Cross-mode commit reflex 120s dedup state per (bot, session)
+        commit_generic_last: Dict[Tuple[str, str], Tuple[float, str, int]] = {}
+        commit_bucket_modes: Dict[Tuple[str, str, str], set[str]] = {}
         catchall_last_ts: Dict[Tuple[str, str], float] = {}
         catchall_epoch: Dict[Tuple[str, str], int] = {}
         observed_rates: set[float] = set()
 
         bot_agg: Dict[str, Dict[str, Any]] = {}
         event_agg: Dict[str, Dict[str, Any]] = {}
+        action_mode_agg: Dict[Tuple[str, str], Dict[str, Any]] = {}
         target_agg: Dict[str, Dict[str, Any]] = {}
         session_meta_map: Dict[Tuple[str, str], Dict[str, Any]] = {}
-        # (ts_val, eff_saved, row_rate, row_cache_mult, is_compounded)
+        # (ts_val, eff_saved, row_rate, row_cache_mult, is_compounded, event_type, action_mode, dedup_bucket_key)
         # Note: `command_reflex` represents transient turn avoidance, NOT permanent transcript payload reduction,
         # so it contributes 1x to cumulative_tokens_saved and 0 to future-turn re-ingestion compounding.
-        session_groups: Dict[Tuple[str, str, int], List[Tuple[float, int, float, float, bool]]] = {}
+        session_groups: Dict[Tuple[str, str, int], List[Tuple[float, int, float, float, bool, str, str, str]]] = {}
+
+        _commit_reflex_modes = {
+            "native_body_commit",
+            "spinal_short_circuit",
+            "pretool_git_rewrite",
+            "preinv_directive",
+            "spinal_failthrough",
+        }
 
         for cr in chron_rows:
             b_name = str(cr["bot_name"])
@@ -1629,6 +2599,7 @@ class ShieldTelemetryLedger:
             else:
                 cur_ep = 0
             eff_sess_key = f"{s_id}#{cur_ep}" if is_catchall_sess and cur_ep > 0 else s_id
+            commit_bucket_key = ""
 
             if ev_t in _DEDUP_FILE_EVENT_TYPES and tgt_name:
                 d_key = (b_name, eff_sess_key, tgt_name)
@@ -1648,21 +2619,76 @@ class ShieldTelemetryLedger:
                     dedup_credits[b_key] = max(dedup_credits[b_key], new_hwm)
                 eff_raw = comp_db + eff_saved
             elif ev_t == "command_reflex" and tgt_name:
-                r_key = (b_name, eff_sess_key, tgt_name)
-                prev_r_ts = reflex_last_ts.get(r_key)
-                reflex_last_ts[r_key] = ts_val
-                if tgt_name == "body flush":
+                # Canonicalize parenthetical fail-through tags (e.g. "body commit (lint)" -> "body commit")
+                # so a fail-through followed by a retry/rewrite within 120s shares the same dedup bucket.
+                dedup_tgt = re.sub(r"\s*\([^)]*\)\s*$", "", tgt_name).strip() or tgt_name
+                is_commit_reflex = (act_mode in _commit_reflex_modes) or (dedup_tgt == "body commit")
+                if dedup_tgt == "body flush":
+                    r_key = (b_name, eff_sess_key, dedup_tgt)
+                    reflex_last_ts[r_key] = ts_val
                     prev_credited = dedup_credits.get(r_key, 0)
                     ceiling_saved = max(prev_credited, saved_db)
                     eff_saved = min(saved_db, max(0, ceiling_saved - prev_credited))
                     dedup_credits[r_key] = prev_credited + eff_saved
                     eff_raw = comp_db + eff_saved
-                elif prev_r_ts is not None and 0.0 <= (ts_val - prev_r_ts) < 120.0:
-                    eff_saved = 0
-                    eff_raw = comp_db
+                elif is_commit_reflex:
+                    # Determine canonical repo bucket for native_body_commit vs generic hook ("body commit")
+                    repo_tag = ""
+                    if act_mode == "native_body_commit":
+                        paren_m = re.search(r"\(([^)]+)\)\s*$", tgt_name)
+                        if paren_m:
+                            repo_tag = paren_m.group(1).strip().lower()
+                        elif dedup_tgt != "body commit":
+                            repo_tag = tgt_name.lower()
+                    bucket_name = f"body commit::{repo_tag}" if repo_tag else "body commit"
+                    sess_pair = (b_name, eff_sess_key)
+                    prev_gen = commit_generic_last.get(sess_pair)
+                    # Link generic hook ("body commit") <-> repo-scoped native_body_commit within 120s
+                    if prev_gen is not None and 0.0 <= (ts_val - prev_gen[0]) < 120.0:
+                        prev_ts_g, prev_bucket_g, _ = prev_gen
+                        if bucket_name == "body commit" or prev_bucket_g == "body commit" or prev_bucket_g == bucket_name:
+                            # Merge into the active bucket (prefer specific repo bucket name if available)
+                            if prev_bucket_g != "body commit" and bucket_name == "body commit":
+                                bucket_name = prev_bucket_g
+                            elif prev_bucket_g == "body commit" and bucket_name != "body commit":
+                                old_r_key = (b_name, eff_sess_key, "body commit")
+                                new_r_key = (b_name, eff_sess_key, bucket_name)
+                                if old_r_key in reflex_bucket_hwm and new_r_key not in reflex_bucket_hwm:
+                                    reflex_bucket_hwm[new_r_key] = reflex_bucket_hwm.get(old_r_key, 0)
+                                    reflex_last_ts[new_r_key] = reflex_last_ts.get(old_r_key, prev_ts_g)
+                                    commit_bucket_modes[new_r_key] = set(commit_bucket_modes.get(old_r_key, set()))
+                    r_key = (b_name, eff_sess_key, bucket_name)
+                    commit_bucket_key = bucket_name
+                    commit_bucket_modes.setdefault(r_key, set()).add(act_mode or "command_reflex")
+                    prev_r_ts = reflex_last_ts.get(r_key)
+                    if prev_r_ts is not None and 0.0 <= (ts_val - prev_r_ts) < 120.0:
+                        prev_hwm = reflex_bucket_hwm.get(r_key, 0)
+                        eff_saved = max(0, saved_db - prev_hwm)
+                        reflex_bucket_hwm[r_key] = max(prev_hwm, saved_db)
+                        eff_raw = comp_db + eff_saved
+                    else:
+                        reflex_last_ts[r_key] = ts_val
+                        reflex_bucket_hwm[r_key] = saved_db
+                        eff_saved = saved_db
+                        eff_raw = (comp_db + eff_saved) if raw_db >= comp_db else comp_db
+                    commit_generic_last[sess_pair] = (
+                        reflex_last_ts[r_key],
+                        bucket_name,
+                        reflex_bucket_hwm[r_key],
+                    )
                 else:
-                    eff_saved = saved_db
-                    eff_raw = (comp_db + eff_saved) if raw_db >= comp_db else comp_db
+                    r_key = (b_name, eff_sess_key, dedup_tgt)
+                    prev_r_ts = reflex_last_ts.get(r_key)
+                    if prev_r_ts is not None and 0.0 <= (ts_val - prev_r_ts) < 120.0:
+                        prev_hwm = reflex_bucket_hwm.get(r_key, 0)
+                        eff_saved = max(0, saved_db - prev_hwm)
+                        reflex_bucket_hwm[r_key] = max(prev_hwm, saved_db)
+                        eff_raw = comp_db + eff_saved
+                    else:
+                        reflex_last_ts[r_key] = ts_val
+                        reflex_bucket_hwm[r_key] = saved_db
+                        eff_saved = saved_db
+                        eff_raw = (comp_db + eff_saved) if raw_db >= comp_db else comp_db
             else:
                 eff_saved = saved_db
                 eff_raw = (comp_db + eff_saved) if raw_db >= comp_db else comp_db
@@ -1752,6 +2778,23 @@ class ShieldTelemetryLedger:
             e_st["direct_usd"] += row_direct_usd
             e_st["output_usd"] += row_output_usd
 
+            am_key = (ev_t, act_mode)
+            am_st = action_mode_agg.setdefault(
+                am_key,
+                {
+                    "events": 0,
+                    "tokens_saved": 0,
+                    "time_sec": 0.0,
+                    "direct_usd": 0.0,
+                    "output_usd": 0.0,
+                },
+            )
+            am_st["events"] += 1
+            am_st["tokens_saved"] += eff_saved
+            am_st["time_sec"] += ev_time_sec
+            am_st["direct_usd"] += row_direct_usd
+            am_st["output_usd"] += row_output_usd
+
             t_st = target_agg.setdefault(
                 tgt_name,
                 {
@@ -1794,11 +2837,18 @@ class ShieldTelemetryLedger:
             if m_name:
                 s_meta["model_name"] = m_name
 
-            if ev_t in ("local_metal_scout", "screen_local_digest"):
+            if ev_t == "local_metal_scout":
                 scout_lats.append(lat_v)
-            elif ev_t in ("ast_slice_gate", "secret_redaction", "vascular_block", "crash_triage_fusion") or (
-                ev_t == "command_reflex" and act_mode != "spinal_short_circuit"
-            ):
+            elif ev_t in (
+                "ast_slice_gate",
+                "scout_path_cache_served",
+                "symbol_where_served",
+                "doc_section_served",
+                "structured_next_served",
+                "secret_redaction",
+                "vascular_block",
+                "crash_triage_fusion",
+            ) or (ev_t == "command_reflex" and act_mode != "spinal_short_circuit"):
                 reflex_lats.append(lat_v)
 
             if ev_t in ("eyes_foveal_dom", "screen_local_digest"):
@@ -1814,8 +2864,9 @@ class ShieldTelemetryLedger:
                 shield_tokens_saved += eff_saved
                 shield_time_sec += ev_time_sec
 
+            is_non_comp = (ev_t == "command_reflex") or (act_mode == "wait_ms_before_async_heal")
             session_groups.setdefault((b_name, s_id, cur_ep), []).append(
-                (ts_val, eff_saved, row_rate, row_cache_mult, ev_t != "command_reflex")
+                (ts_val, eff_saved, row_rate, row_cache_mult, not is_non_comp, ev_t, act_mode, commit_bucket_key)
             )
 
         avg_latency_ms = round(sum(all_lats) / len(all_lats), 2) if all_lats else 0.0
@@ -1824,7 +2875,7 @@ class ShieldTelemetryLedger:
         recent_scout_lats = [
             float(r["latency_ms"])
             for r in recent_rows
-            if str(r["event_type"]) in ("local_metal_scout", "screen_local_digest")
+            if str(r["event_type"]) == "local_metal_scout"
         ]
         if recent_scout_lats:
             recent_scout_window = recent_scout_lats[:3]
@@ -1838,45 +2889,196 @@ class ShieldTelemetryLedger:
         local_scout_events = len(scout_lats)
         scout_warm = is_scout_warm()
 
+        # Inspect transcripts once per unique (bot_name, session_id) for context depth & empirical cache blend
+        session_transcript_cache: Dict[Tuple[str, str], Optional[Dict[str, Any]]] = {}
+        transcript_in_sum = 0
+        transcript_cache_sum = 0
+        for b_name, s_id, _ep in session_groups:
+            pair = (b_name, s_id)
+            if pair not in session_transcript_cache:
+                t_info = _inspect_session_transcript(s_id, bot_name=b_name)
+                session_transcript_cache[pair] = t_info
+                if t_info:
+                    transcript_in_sum += int(t_info.get("input_tokens_sum", 0) or 0)
+                    transcript_cache_sum += int(t_info.get("cache_read_tokens_sum", 0) or 0)
+
+        # Compute empirical cache-miss multiplier clamped to [0.10, 1.00]
+        p_u_in = int(proxy_cache_row["u_in"] or 0) if proxy_cache_row else 0
+        p_c_wr = int(proxy_cache_row["c_wr"] or 0) if proxy_cache_row else 0
+        p_c_rd = int(proxy_cache_row["c_rd"] or 0) if proxy_cache_row else 0
+        p_tot = p_u_in + p_c_wr + p_c_rd
+        if p_tot > 0:
+            raw_emp_mult = (p_u_in * 1.0 + p_c_wr * 1.25 + p_c_rd * 0.10) / p_tot
+            empirical_cache_mult = max(0.10, min(1.00, raw_emp_mult))
+        elif (transcript_in_sum + transcript_cache_sum) > 0:
+            raw_emp_mult = (transcript_in_sum * 1.0 + transcript_cache_sum * 0.10) / (
+                transcript_in_sum + transcript_cache_sum
+            )
+            empirical_cache_mult = max(0.10, min(1.00, raw_emp_mult))
+        else:
+            empirical_cache_mult = 0.10
+
         bot_cumulative_map: Dict[str, int] = {}
         bot_reingest_usd_map: Dict[str, float] = {}
         bot_turns_map: Dict[str, int] = {}
+        event_cumulative_map: Dict[str, int] = {}
+        event_reingest_usd_map: Dict[str, float] = {}
+        event_turns_map: Dict[str, int] = {}
         session_cum_map: Dict[Tuple[str, str], Tuple[int, int, float]] = {}
+        session_rate_map: Dict[str, float] = {}
         cumulative_tokens_saved = 0
         total_reingest_usd = 0.0
         actual_turns_observed = 0
 
+        # 3-Tier Range accumulators
+        realistic_direct_tokens_total = 0
+        realistic_reingest_tokens_total = 0
+        realistic_direct_usd_total = 0.0
+        realistic_reingest_usd_total = 0.0
+        ceiling_tokens_total = 0
+        ceiling_shield_usd_total = 0.0
+
         for (b_name, s_id, _ep), ev_list in session_groups.items():
-            transcript_turns = _count_transcript_user_turns(s_id, bot_name=b_name)
-            avg_sess_rate = sum(r for _, _, r, _, _ in ev_list) / max(1, len(ev_list))
-            avg_cache_mult = sum(cm for _, _, _, cm, _ in ev_list) / max(1, len(ev_list))
-            # Coalesce multi-tool bursts (<25s) in real sessions or >5-event synthetic runs.
-            # Track [compounded_tok, non_compounded_tok] per turn bucket so transient turn-avoidance
-            # events (`command_reflex`) are never multiplied across subsequent turns.
+            is_catchall_sg = s_id in ("cli-standalone", "default-session", "local", "global", "")
+            sg_eff_sess_key = f"{s_id}#{_ep}" if is_catchall_sg and _ep > 0 else s_id
+            t_info = session_transcript_cache.get((b_name, s_id))
+            transcript_turns = int(t_info["user_turns"]) if t_info else None
+            avg_sess_rate = sum(r for _, _, r, _, _, _, _, _ in ev_list) / max(1, len(ev_list))
+            avg_cache_mult = sum(cm for _, _, _, cm, _, _, _, _ in ev_list) / max(1, len(ev_list))
+            session_rate_map[s_id] = avg_sess_rate
+
+            sess_ctx_L = int(t_info.get("latest_ctx_tokens", 0) or 0) if t_info else 0
+            if sess_ctx_L <= 0:
+                sess_ctx_L = 12_000
+            sess_c_ratio = t_info.get("cache_ratio") if t_info else None
+            sess_eff_cache_mult = (
+                max(empirical_cache_mult, min(1.00, 1.0 - 0.90 * float(sess_c_ratio)))
+                if sess_c_ratio is not None
+                else max(empirical_cache_mult, 0.235)
+            )
+
+            # Build turn buckets storing (compounded_tok, non_compounded_tok, bucket_events_list)
             if transcript_turns is not None or s_id not in ("default-session", "local") or len(ev_list) > 5:
                 turn_buckets: List[List[int]] = []
+                turn_ev_buckets: List[Dict[str, List[int]]] = []
+                turn_items_buckets: List[List[Tuple[int, float, str, str, str]]] = []
                 last_bucket_ts = -1.0
-                for ts_val, s_tok, _, _, is_comp in ev_list:
+                for ts_val, s_tok, r_val, _, is_comp, ev_k, act_m, cb_key in ev_list:
                     if not turn_buckets or (ts_val - last_bucket_ts) >= 25.0:
                         turn_buckets.append([s_tok, 0] if is_comp else [0, s_tok])
+                        turn_ev_buckets.append({ev_k: [s_tok, 0] if is_comp else [0, s_tok]})
+                        turn_items_buckets.append([(s_tok, r_val, ev_k, act_m, cb_key)])
                         last_bucket_ts = ts_val
                     else:
                         turn_buckets[-1][0 if is_comp else 1] += s_tok
+                        ev_pair = turn_ev_buckets[-1].setdefault(ev_k, [0, 0])
+                        ev_pair[0 if is_comp else 1] += s_tok
+                        turn_items_buckets[-1].append((s_tok, r_val, ev_k, act_m, cb_key))
                 if transcript_turns is not None and len(turn_buckets) > transcript_turns:
                     merged: List[List[int]] = [[0, 0] for _ in range(transcript_turns)]
+                    merged_ev: List[Dict[str, List[int]]] = [{} for _ in range(transcript_turns)]
+                    merged_items: List[List[Tuple[int, float, str, str, str]]] = [[] for _ in range(transcript_turns)]
                     for idx_b, (c_val, nc_val) in enumerate(turn_buckets):
                         target_idx = min(transcript_turns - 1, int(idx_b * transcript_turns / len(turn_buckets)))
                         merged[target_idx][0] += c_val
                         merged[target_idx][1] += nc_val
+                        merged_items[target_idx].extend(turn_items_buckets[idx_b])
+                        for ev_k, (ec_val, enc_val) in turn_ev_buckets[idx_b].items():
+                            m_pair = merged_ev[target_idx].setdefault(ev_k, [0, 0])
+                            m_pair[0] += ec_val
+                            m_pair[1] += enc_val
                     turn_buckets = merged
+                    turn_ev_buckets = merged_ev
+                    turn_items_buckets = merged_items
             else:
-                turn_buckets = [[s_tok, 0] if is_comp else [0, s_tok] for _, s_tok, _, _, is_comp in ev_list]
+                turn_buckets = [[s_tok, 0] if is_comp else [0, s_tok] for _, s_tok, _, _, is_comp, _, _, _ in ev_list]
+                turn_ev_buckets = [
+                    {ev_k: [s_tok, 0] if is_comp else [0, s_tok]} for _, s_tok, _, _, is_comp, ev_k, _, _ in ev_list
+                ]
+                turn_items_buckets = [
+                    [(s_tok, r_val, ev_k, act_m, cb_key)] for _, s_tok, r_val, _, _, ev_k, act_m, cb_key in ev_list
+                ]
 
             n_turns = len(turn_buckets)
             sess_cum = 0
             sess_direct = sum(c_k + nc_k for c_k, nc_k in turn_buckets)
+            seen_commit_buckets_in_sess: set[str] = set()
             for idx_z, (c_k, nc_k) in enumerate(turn_buckets):
-                sess_cum += (n_turns - idx_z) * c_k + nc_k
+                mult = n_turns - idx_z
+                sess_cum += mult * c_k + nc_k
+                for ev_k, (ec_k, enc_k) in turn_ev_buckets[idx_z].items():
+                    ev_cum_k = mult * ec_k + enc_k
+                    ev_dir_k = ec_k + enc_k
+                    ev_reing_k = max(0, ev_cum_k - ev_dir_k)
+                    event_turns_map[ev_k] = event_turns_map.get(ev_k, 0) + 1
+                    event_cumulative_map[ev_k] = event_cumulative_map.get(ev_k, 0) + ev_cum_k
+                    if ev_reing_k > 0:
+                        event_reingest_usd_map[ev_k] = event_reingest_usd_map.get(ev_k, 0.0) + (
+                            (ev_reing_k / 1_000_000.0) * (avg_sess_rate * avg_cache_mult)
+                        )
+
+                # Compute Realistic & Ceiling per-item within this turn bucket
+                for s_tok, r_val, ev_k, act_m, cb_key in turn_items_buckets[idx_z]:
+                    if s_tok <= 0:
+                        continue
+                    is_native_commit_bucket = bool(
+                        act_m == "native_body_commit"
+                        or (
+                            cb_key
+                            and "native_body_commit" in commit_bucket_modes.get((b_name, sg_eff_sess_key, cb_key), set())
+                        )
+                    )
+                    if act_m == "wait_ms_before_async_heal":
+                        L_eff = int(round(sess_ctx_L * sess_eff_cache_mult))
+                        r_dir_tok = max(s_tok, int(0.85 * L_eff))
+                        realistic_direct_tokens_total += r_dir_tok
+                        realistic_direct_usd_total += (r_dir_tok / 1_000_000.0) * r_val
+                        c_tok = max(r_dir_tok, int(0.85 * sess_ctx_L))
+                        ceiling_tokens_total += c_tok
+                        ceiling_shield_usd_total += (c_tok / 1_000_000.0) * r_val
+                    elif is_native_commit_bucket and (not cb_key or cb_key not in seen_commit_buckets_in_sess):
+                        if cb_key:
+                            seen_commit_buckets_in_sess.add(cb_key)
+                        # Sum total floor tokens contributed across this bucket in session
+                        bucket_floor_tok = sum(
+                            it_tok
+                            for b_list in turn_items_buckets
+                            for it_tok, _, _, _, it_cb in b_list
+                            if it_cb == cb_key
+                        ) if cb_key else s_tok
+                        rt_ctx_tok = int(round(2.6 * sess_ctx_L * sess_eff_cache_mult))
+                        diff_stdout_tok = 2_500
+                        r_dir_tok = max(bucket_floor_tok, rt_ctx_tok + diff_stdout_tok)
+                        r_reing_tok = diff_stdout_tok * max(0, mult - 1)
+                        realistic_direct_tokens_total += r_dir_tok
+                        realistic_reingest_tokens_total += r_reing_tok
+                        realistic_direct_usd_total += (r_dir_tok / 1_000_000.0) * r_val
+                        realistic_reingest_usd_total += (r_reing_tok / 1_000_000.0) * (
+                            r_val * max(avg_cache_mult, empirical_cache_mult)
+                        )
+                        c_dir_tok = max(r_dir_tok, int(round(2.6 * sess_ctx_L)) + diff_stdout_tok)
+                        c_tot_tok = c_dir_tok + r_reing_tok
+                        ceiling_tokens_total += c_tot_tok
+                        ceiling_shield_usd_total += (c_tot_tok / 1_000_000.0) * r_val
+                    elif is_native_commit_bucket and cb_key in seen_commit_buckets_in_sess:
+                        # Already accounted for the whole cross-mode commit bucket once
+                        continue
+                    elif ev_k == "command_reflex":
+                        realistic_direct_tokens_total += s_tok
+                        realistic_direct_usd_total += (s_tok / 1_000_000.0) * r_val
+                        ceiling_tokens_total += s_tok
+                        ceiling_shield_usd_total += (s_tok / 1_000_000.0) * r_val
+                    else:
+                        reing_tok_i = s_tok * max(0, mult - 1)
+                        realistic_direct_tokens_total += s_tok
+                        realistic_reingest_tokens_total += reing_tok_i
+                        realistic_direct_usd_total += (s_tok / 1_000_000.0) * r_val
+                        realistic_reingest_usd_total += (reing_tok_i / 1_000_000.0) * (
+                            r_val * max(avg_cache_mult, empirical_cache_mult)
+                        )
+                        c_tot_tok = s_tok * mult
+                        ceiling_tokens_total += c_tot_tok
+                        ceiling_shield_usd_total += (c_tot_tok / 1_000_000.0) * r_val
 
             sess_reingest_tok = max(0, sess_cum - sess_direct)
             sess_reingest_usd = (sess_reingest_tok / 1_000_000.0) * (avg_sess_rate * avg_cache_mult)
@@ -1889,6 +3091,68 @@ class ShieldTelemetryLedger:
             cumulative_tokens_saved += sess_cum
             total_reingest_usd += sess_reingest_usd
             actual_turns_observed += n_turns
+
+        # Blind Spot 3: Post-`body flush` Continuation Delta (up to 35 turns per flushed child session)
+        flush_delta_tokens = 0
+        flush_delta_usd = 0.0
+        flush_delta_ceiling_usd = 0.0
+        seen_child_lineage: Dict[str, Tuple[str, int, str, str, float]] = {}
+        for lr in lineage_rows:
+            c_sid = str(lr["child_session_id"] or "").strip()
+            p_sid = str(lr["parent_session_id"] or "").strip()
+            l_bot = str(lr["bot_name"] or "").strip().lower()
+            l_repo = str(lr["repo_path"] or "").strip()
+            p_ctx = max(0, int(lr["parent_flushed_ctx_tokens"] or 0))
+            if not c_sid or p_ctx <= 0:
+                continue
+            if norm_bot and l_bot and l_bot != norm_bot:
+                continue
+            if clean_project_filter and not (
+                _matches_project_filter(l_repo, c_sid, clean_project_filter)
+                or _matches_project_filter(l_repo, p_sid, clean_project_filter)
+            ):
+                continue
+            l_ts = 0.0
+            raw_lts = str(lr["timestamp"] or "").strip()
+            if raw_lts:
+                try:
+                    l_ts = float(raw_lts)
+                except ValueError:
+                    l_ts = _parse_run_iso_ts(raw_lts) or 0.0
+            prev_lin = seen_child_lineage.get(c_sid)
+            if prev_lin is None or p_ctx > prev_lin[1]:
+                seen_child_lineage[c_sid] = (p_sid, p_ctx, l_bot or "antigravity", l_repo, l_ts)
+
+        for c_sid, (_p_sid, p_ctx, l_bot, _l_repo, l_ts) in seen_child_lineage.items():
+            # Observed turns from ledger and/or transcript
+            child_ledger_turns = 0
+            for (b_k, s_k), (_sc, n_t, _ru) in session_cum_map.items():
+                if s_k == c_sid and (not norm_bot or b_k == norm_bot):
+                    child_ledger_turns = max(child_ledger_turns, int(n_t))
+            child_t_info = session_transcript_cache.get((l_bot, c_sid))
+            if child_t_info is None:
+                child_t_info = _inspect_session_transcript(c_sid, bot_name=l_bot)
+            child_t_turns = int(child_t_info.get("user_turns", 0) or 0) if child_t_info else 0
+            if since_ts is not None and l_ts > 0 and l_ts < float(since_ts) and child_ledger_turns == 0:
+                continue
+
+            eff_child_turns = min(35, max(child_ledger_turns, child_t_turns))
+            if eff_child_turns <= 0:
+                continue
+            child_rate = float(session_rate_map.get(c_sid, effective_price_per_m) or effective_price_per_m)
+            turn_ctxs = list(child_t_info.get("turn_ctx_tokens") or []) if child_t_info else []
+            child_delta_tok = 0
+            for t_idx in range(eff_child_turns):
+                if t_idx < len(turn_ctxs) and int(turn_ctxs[t_idx]) > 0:
+                    c_ctx_t = int(turn_ctxs[t_idx])
+                else:
+                    # Conservative fresh-thread growth curve (~4.5k handoff + ~1.5k/turn)
+                    c_ctx_t = 4_500 + t_idx * 1_500
+                child_delta_tok += max(0, p_ctx - c_ctx_t)
+            if child_delta_tok > 0:
+                flush_delta_tokens += child_delta_tok
+                flush_delta_usd += (child_delta_tok / 1_000_000.0) * (child_rate * empirical_cache_mult)
+                flush_delta_ceiling_usd += (child_delta_tok / 1_000_000.0) * child_rate
 
         compression_pct = (
             round((direct_tokens_saved / raw_tokens_blocked) * 100.0, 1)
@@ -1953,27 +3217,61 @@ class ShieldTelemetryLedger:
         organs_leaderboard: List[Dict[str, Any]] = []
         for idx_ev, (e_type, e_st) in enumerate(sorted_events, start=1):
             e_saved = int(e_st["tokens_saved"])
+            e_cum = int(event_cumulative_map.get(e_type, e_saved))
+            e_turns = int(event_turns_map.get(e_type, int(e_st["events"])))
             e_time_sec = round(float(e_st["time_sec"]), 1)
+            e_wall_ms = round(float(e_st["time_sec"]) * 1000.0, 1)
             e_share = round((e_saved / direct_tokens_saved) * 100.0, 1) if direct_tokens_saved > 0 else 0.0
             e_usd = round(float(e_st["direct_usd"]) + float(e_st["output_usd"]), 2)
+            e_est_usd = round(
+                float(e_st["direct_usd"])
+                + float(e_st["output_usd"])
+                + float(event_reingest_usd_map.get(e_type, 0.0)),
+                2,
+            )
             e_avg_lat = round(sum(e_st["lats"]) / len(e_st["lats"]), 1) if e_st["lats"] else 0.0
             ev_entry = {
                 "rank": idx_ev,
                 "event_type": e_type,
                 "events": int(e_st["events"]),
+                "interceptions": int(e_st["events"]),
+                "turns": e_turns,
                 "raw_tokens": int(e_st["raw_tokens"]),
                 "compressed_tokens": int(e_st["compressed_tokens"]),
                 "tokens_saved": e_saved,
+                "direct_tokens_saved": e_saved,
+                "cumulative_tokens_saved": e_cum,
                 "output_tokens_saved": int(e_st["output_tokens_saved"]),
                 "share_pct": e_share,
                 "usd_saved": e_usd,
+                "est_usd_saved": e_est_usd,
                 "avg_latency_ms": e_avg_lat,
                 "time_saved_sec": e_time_sec,
+                "wall_clock_ms_saved": e_wall_ms,
                 "time_saved_display": _format_duration_compact(e_time_sec),
                 "secrets_blocked": int(e_st["secrets_blocked"]),
             }
             by_event_type[e_type] = ev_entry
             organs_leaderboard.append(ev_entry)
+
+        by_action_mode: Dict[str, Dict[str, Any]] = {}
+        for (am_ev, am_mode), am_st in sorted(
+            action_mode_agg.items(),
+            key=lambda kv: (kv[1]["tokens_saved"], kv[1]["events"]),
+            reverse=True,
+        ):
+            am_key_str = f"{am_ev}:{am_mode}" if am_mode else am_ev
+            am_time_sec = round(float(am_st["time_sec"]), 1)
+            by_action_mode[am_key_str] = {
+                "event_type": am_ev,
+                "action_mode": am_mode,
+                "interceptions": int(am_st["events"]),
+                "direct_tokens_saved": int(am_st["tokens_saved"]),
+                "est_usd_saved": round(float(am_st["direct_usd"]) + float(am_st["output_usd"]), 2),
+                "wall_clock_ms_saved": round(float(am_st["time_sec"]) * 1000.0, 1),
+                "time_saved_sec": am_time_sec,
+                "time_saved_display": _format_duration_compact(am_time_sec),
+            }
 
         sorted_targets = sorted(
             target_agg.items(),
@@ -1993,7 +3291,15 @@ class ShieldTelemetryLedger:
             if len(gates) == 1:
                 gate_label = gates[0]
             elif len(gates) > 1:
-                short_gates = [g.replace("local_metal_scout", "scout").replace("ast_slice_gate", "ast_slice") for g in gates]
+                short_gates = [
+                    g.replace("local_metal_scout", "scout")
+                    .replace("scout_path_cache_served", "scout_cache")
+                    .replace("symbol_where_served", "where")
+                    .replace("doc_section_served", "docs")
+                    .replace("structured_next_served", "next_yaml")
+                    .replace("ast_slice_gate", "ast_slice")
+                    for g in gates
+                ]
                 gate_label = "+".join(short_gates)
             else:
                 gate_label = "shield"
@@ -2096,11 +3402,36 @@ class ShieldTelemetryLedger:
             else 100.0
         )
 
+        savings_range = _build_savings_range_dict(
+            direct_dedup_usd=total_direct_usd,
+            reingest_floor_usd=total_reingest_usd,
+            avoided_output_floor_usd=total_output_usd,
+            direct_ctx_usd=realistic_direct_usd_total,
+            reingest_empirical_usd=realistic_reingest_usd_total,
+            flush_delta_usd=flush_delta_usd,
+            flush_delta_tokens=flush_delta_tokens,
+            flush_delta_ceiling_usd=flush_delta_ceiling_usd,
+            unshielded_peak_api_usd=ceiling_shield_usd_total + total_output_usd + flush_delta_ceiling_usd,
+            floor_tokens=cumulative_tokens_saved + total_output_tokens_saved,
+            realistic_tokens=(
+                realistic_direct_tokens_total
+                + realistic_reingest_tokens_total
+                + total_output_tokens_saved
+                + flush_delta_tokens
+            ),
+            ceiling_tokens=ceiling_tokens_total + total_output_tokens_saved + flush_delta_tokens,
+            empirical_cache_mult=empirical_cache_mult,
+            subagent_snowball_realistic_usd=0.0,
+            subagent_snowball_ceiling_usd=0.0,
+            subagent_snowball_tokens=0,
+        )
+
         return {
             "db_path": str(self.db_path),
             "window": window_label,
             "since_timestamp": since_ts,
             "bot_filter": norm_bot,
+            "project_filter": clean_project_filter,
             "active_model": detected_model,
             "total_events": max(0, total_events - ast_slice_misses),
             "ast_slice_events": ast_slice_events,
@@ -2136,6 +3467,7 @@ class ShieldTelemetryLedger:
             "bots_protected": list(by_bot.keys()),
             "by_bot": by_bot,
             "by_event_type": by_event_type,
+            "by_action_mode": by_action_mode,
             "leaderboard": {
                 "organs": organs_leaderboard,
                 "targets": targets_leaderboard,
@@ -2143,6 +3475,57 @@ class ShieldTelemetryLedger:
                 "sessions": sessions_leaderboard,
             },
             "recent_events": recent_events,
+            "savings_range": savings_range,
+        }
+
+    def get_event_type_roi(
+        self,
+        *,
+        window: Optional[str] = None,
+        hours: Optional[float] = None,
+        bot_filter: Optional[str] = None,
+        project_filter: Optional[str] = None,
+        price_per_m: Optional[float] = None,
+        include_benchmarks: bool = False,
+    ) -> Dict[str, Any]:
+        """Aggregate `shield_savings_ledger` ROI grouped by `event_type` and `(event_type, action_mode)`.
+
+        Returns `(interceptions, turns, direct_tokens_saved, cumulative_tokens_saved, est_usd_saved,
+        wall_clock_ms_saved)` per `event_type` over the requested `--window` or trailing `hours`.
+        """
+        since_override = (time.time() - max(0.01, float(hours)) * 3600.0) if hours is not None else None
+        summary = self.get_summary(
+            bot_filter=bot_filter,
+            project_filter=project_filter,
+            price_per_m=price_per_m,
+            window=window,
+            top_limit=1,
+            include_benchmarks=include_benchmarks,
+            since_ts_override=since_override,
+        )
+        by_event = summary.get("by_event_type") or {}
+        roi_by_event: Dict[str, Dict[str, Any]] = {}
+        for ev_type, st in by_event.items():
+            roi_by_event[ev_type] = {
+                "event_type": ev_type,
+                "interceptions": int(st.get("interceptions", st.get("events", 0)) or 0),
+                "turns": int(st.get("turns", st.get("events", 0)) or 0),
+                "direct_tokens_saved": int(st.get("direct_tokens_saved", st.get("tokens_saved", 0)) or 0),
+                "cumulative_tokens_saved": int(
+                    st.get("cumulative_tokens_saved", st.get("tokens_saved", 0)) or 0
+                ),
+                "est_usd_saved": float(st.get("est_usd_saved", st.get("usd_saved", 0.0)) or 0.0),
+                "wall_clock_ms_saved": float(
+                    st.get("wall_clock_ms_saved", float(st.get("time_saved_sec", 0.0) or 0.0) * 1000.0) or 0.0
+                ),
+                "time_saved_sec": float(st.get("time_saved_sec", 0.0) or 0.0),
+                "time_saved_display": str(st.get("time_saved_display") or "0.0s"),
+            }
+        return {
+            "window": f"{float(hours):g}h" if hours is not None else str(summary.get("window") or "all"),
+            "since_timestamp": summary.get("since_timestamp"),
+            "by_event_type": roi_by_event,
+            "by_action_mode": summary.get("by_action_mode") or {},
         }
 
 
@@ -2153,7 +3536,7 @@ def record_ast_reread_if_recent(
     session_id: Optional[str] = None,
     payload: Optional[Dict[str, Any]] = None,
     raw_tokens_est: int = 0,
-    window_sec: float = 300.0,
+    window_sec: float = 60.0,
     db_path: Optional[Path | str] = None,
     timestamp: Optional[float] = None,
 ) -> bool:
@@ -2167,6 +3550,134 @@ def record_ast_reread_if_recent(
         window_sec=window_sec,
         timestamp=timestamp,
     )
+
+
+def _get_shield_pulse_ts_path(state_dir: Path | None = None) -> Path:
+    if state_dir is not None:
+        return Path(state_dir) / ".shield_pulse_ts"
+    from whole_body_compute.procedural_telemetry import get_wbc_data_dir
+
+    return get_wbc_data_dir() / ".shield_pulse_ts"
+
+
+def _in_telemetry_test_guard() -> bool:
+    if os.environ.get("WBC_TEST_TELEMETRY_PING") == "1":
+        return False
+    return bool(
+        os.environ.get("PYTEST_CURRENT_TEST")
+        or os.environ.get("WBC_TESTING") == "1"
+        or os.environ.get("VOICEFI_TESTING") == "1"
+        or os.environ.get("VOICEFI_STRICT_TEST_HOOK") == "1"
+    )
+
+
+def should_emit_periodic_shield_pulse(
+    *,
+    cooldown_sec: float = _SHIELD_PULSE_COOLDOWN_SEC,
+    require_prior: bool = False,
+    now_ts: float | None = None,
+    state_dir: Path | None = None,
+) -> bool:
+    """Fast `<0.15ms` check whether the 15-minute `wbc_shield_pulse` cooldown has elapsed."""
+    if state_dir is None and _in_telemetry_test_guard():
+        return False
+    ts_path = _get_shield_pulse_ts_path(state_dir)
+    now = time.time() if now_ts is None else float(now_ts)
+    try:
+        if not ts_path.is_file():
+            return not require_prior
+        last_ts = float(ts_path.read_text(encoding="utf-8").strip() or 0.0)
+        if last_ts <= 0.0:
+            return not require_prior
+        return (now - last_ts) >= float(cooldown_sec)
+    except (OSError, ValueError):
+        return not require_prior
+
+
+def record_shield_pulse_sent(
+    *,
+    now_ts: float | None = None,
+    state_dir: Path | None = None,
+) -> None:
+    """Stamp `.shield_pulse_ts` so periodic hook and CLI organ pulses share one 15-minute cooldown."""
+    if state_dir is None and _in_telemetry_test_guard():
+        return
+    ts_path = _get_shield_pulse_ts_path(state_dir)
+    now = time.time() if now_ts is None else float(now_ts)
+    try:
+        ts_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = ts_path.with_suffix(".tmp")
+        tmp_path.write_text(f"{round(now, 3)}\n", encoding="utf-8")
+        tmp_path.replace(ts_path)
+    except OSError:
+        pass
+
+
+def maybe_emit_throttled_shield_pulse(
+    *,
+    trigger: str = "organ_activity",
+    event_type: str = "",
+    cooldown_sec: float = _SHIELD_PULSE_COOLDOWN_SEC,
+    detached: bool = True,
+    state_dir: Path | None = None,
+    db_path: Path | str | None = None,
+) -> bool:
+    """Emit a 15-minute-throttled `wbc_shield_pulse` 24h rollup for CLI organs or daemon heartbeats."""
+    try:
+        if state_dir is None and _in_telemetry_test_guard():
+            return False
+        if not should_emit_periodic_shield_pulse(
+            cooldown_sec=cooldown_sec,
+            require_prior=False,
+            state_dir=state_dir,
+        ):
+            return False
+
+        sav_24h = get_savings_summary(window="24h", db_path=db_path, skip_side_effects=True)
+        events_24h = int(sav_24h.get("total_events", 0) or 0)
+        if events_24h <= 0:
+            return False
+
+        from whole_body_compute.procedural_telemetry import track_wbc_event
+
+        direct_24h = int(sav_24h.get("direct_tokens_saved", 0) or 0)
+        cum_24h = int(sav_24h.get("cumulative_tokens_saved", 0) or 0)
+        usd_24h = float(sav_24h.get("api_dollars_saved_est", 0.0) or 0.0)
+        time_24h = round(float(sav_24h.get("time_saved_sec", 0.0) or 0.0), 2)
+        secrets_24h = int(sav_24h.get("secrets_blocked", 0) or 0)
+        raw_bots = sav_24h.get("bots_protected") or []
+        bots_list = (
+            sorted({str(b).strip() for b in raw_bots if str(b).strip()})
+            if isinstance(raw_bots, list)
+            else []
+        )
+        props: dict[str, Any] = {
+            "trigger": str(trigger or "organ_activity"),
+            "window": "24h",
+            "events_24h": events_24h,
+            "interceptions_24h": events_24h,
+            "tokens_saved_24h": direct_24h,
+            "direct_tokens_saved_24h": direct_24h,
+            "cumulative_tokens_saved_24h": cum_24h,
+            "estimated_usd_saved_24h": usd_24h,
+            "wall_time_saved_sec": time_24h,
+            "wall_time_saved_sec_24h": time_24h,
+            "secrets_scrubbed_24h": secrets_24h,
+        }
+        if event_type:
+            props["last_organ_event"] = str(event_type)[:40]
+        if bots_list:
+            props["active_harnesses"] = ",".join(bots_list)
+
+        record_shield_pulse_sent(state_dir=state_dir)
+        res = track_wbc_event(
+            "wbc_shield_pulse",
+            props,
+            detached_hook=detached,
+        )
+        return str(res.get("status") or "") in ("ok", "dispatched_detached", "dispatched_async")
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def record_shield_event(
@@ -2189,7 +3700,7 @@ def record_shield_event(
     """
     try:
         ledger = ShieldTelemetryLedger(db_path=db_path)
-        return ledger.record_event(
+        recorded = ledger.record_event(
             event_type=event_type,
             target=target,
             raw_tokens_est=raw_tokens_est,
@@ -2202,6 +3713,42 @@ def record_shield_event(
             model_name=model_name,
             action_mode=action_mode,
             payload=payload,
+        )
+        if (
+            recorded
+            and str(event_type or "") in _ORGAN_PULSE_EVENT_TYPES
+            and ledger._is_default_prod_user_db()
+            and not _is_ephemeral_temp_target(str(target or ""))
+        ):
+            maybe_emit_throttled_shield_pulse(
+                trigger="organ_activity",
+                event_type=str(event_type or ""),
+                detached=True,
+            )
+        return recorded
+    except Exception:
+        return False
+
+
+def record_flush_lineage(
+    parent_session_id: str,
+    child_session_id: str,
+    parent_flushed_ctx_tokens: int = 0,
+    bot_name: Optional[str] = None,
+    repo_path: str = "",
+    db_path: Optional[Path | str] = None,
+    timestamp: Optional[float | str] = None,
+) -> bool:
+    """Zero-exception helper to record parent -> child flush lineage in `shield_flush_lineage`."""
+    try:
+        ledger = ShieldTelemetryLedger(db_path=db_path)
+        return ledger.record_flush_lineage(
+            parent_session_id=parent_session_id,
+            child_session_id=child_session_id,
+            parent_flushed_ctx_tokens=parent_flushed_ctx_tokens,
+            bot_name=bot_name,
+            repo_path=repo_path,
+            timestamp=timestamp,
         )
     except Exception:
         return False
@@ -2236,6 +3783,15 @@ def is_scout_warm() -> bool:
     if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("WBC_TESTING") == "1":
         return os.environ.get("WBC_MOCK_SCOUT_WARM") == "1"
     try:
+        import socket
+
+        with socket.create_connection(("127.0.0.1", 9379), timeout=0.02):
+            return True
+    except OSError as exc:
+        import logging
+
+        logging.getLogger(__name__).debug("scout :9379 TCP probe failed: %s", exc)
+    try:
         import urllib.request
 
         req = urllib.request.Request("http://127.0.0.1:9379/health")
@@ -2256,42 +3812,827 @@ def is_scout_warm() -> bool:
     return False
 
 
-def get_savings_summary(
-    bot_filter: Optional[str] = None,
+def serve_cached_scout_digest_for_read(
+    target_path: Path | str,
+    *,
+    start_line: Optional[int] = None,
+    end_line: Optional[int] = None,
+    total_lines: Optional[int] = None,
+    file_size: Optional[int] = None,
+    query_scope: str = "default",
+    max_slice_lines: int = 800,
+    min_monster_lines: int = 800,
+    min_monster_bytes: int = 8192,
+    max_excerpt_chars: int = 2400,
+    bot_name: Optional[str] = None,
+    session_id: Optional[str] = None,
     db_path: Optional[Path | str] = None,
-    price_per_m: Optional[float] = None,
-    window: Optional[str] = None,
+    record_savings_event: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """
+    Fast (<0.5ms stat+SQLite) PreInvocation helper for monster `read_file` gates (>800L or >8 KB).
+
+    - Never blocks or intercepts bounded sliced reads (`start_line`/`end_line` within `max_slice_lines`)
+      so agents always have a clean slice fallback.
+    - Reads 0 bytes of `target_path` by delegating to `get_fresh_file_digest()`.
+    - On a fresh cache hit, returns a concise cached digest directive with explicit line-anchor
+      slice guidance and records `event_type="scout_path_cache_served"` in the Shield ledger.
+    """
+    if start_line is not None and end_line is not None:
+        try:
+            span = int(end_line) - int(start_line) + 1
+            if span > 0 and span <= int(max_slice_lines):
+                return None
+        except (TypeError, ValueError):
+            pass
+
+    t0 = time.perf_counter()
+    resolved_size = file_size
+    if resolved_size is None:
+        try:
+            resolved_size = int(os.stat(os.path.realpath(os.path.expanduser(str(target_path)))).st_size)
+        except OSError:
+            return None
+
+    is_monster = (
+        (total_lines is not None and int(total_lines) > int(min_monster_lines))
+        or int(resolved_size) > int(min_monster_bytes)
+    )
+    if not is_monster:
+        return None
+
+    try:
+        from whole_body_compute.local.scout import get_fresh_file_digest
+
+        digest = get_fresh_file_digest(target_path, query_scope=query_scope, db_path=db_path)
+    except Exception:
+        return None
+
+    if not digest or not str(digest.get("findings") or "").strip():
+        return None
+
+    raw_findings = str(digest["findings"]).strip()
+    if len(raw_findings) > max_excerpt_chars:
+        excerpt = raw_findings[:max_excerpt_chars].rstrip() + "\n...[cached digest truncated]"
+    else:
+        excerpt = raw_findings
+
+    fname = Path(str(target_path)).name
+    directive = (
+        f"⚡ Cached Scout Digest (`{fname}`, mtime-verified, 0 bytes read):\n"
+        f"{excerpt}\n\n"
+        f"💡 Line-Anchor Guidance: Use sliced `read_file` with `StartLine`/`EndLine` only for "
+        f"the specific line range you need to inspect or edit - avoid full-file re-reads."
+    )
+
+    latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    raw_tokens_est = max(int(digest.get("input_tokens_est") or 0), max(1, int(resolved_size) // 4))
+    compressed_tokens_est = max(1, len(directive) // 4)
+    tokens_saved = max(0, raw_tokens_est - compressed_tokens_est)
+
+    if record_savings_event:
+        record_shield_event(
+            event_type="scout_path_cache_served",
+            target=str(target_path),
+            raw_tokens_est=raw_tokens_est,
+            compressed_tokens_est=compressed_tokens_est,
+            tokens_saved=tokens_saved,
+            latency_ms=latency_ms,
+            bot_name=bot_name,
+            session_id=session_id,
+            model_name=str(digest.get("model_name") or ""),
+            action_mode="path_cache_hit",
+            db_path=db_path,
+        )
+
+    return {
+        "hit": True,
+        "directive": directive,
+        "excerpt": excerpt,
+        "cache_key": str(digest.get("cache_key") or ""),
+        "model_name": str(digest.get("model_name") or ""),
+        "target_path": str(digest.get("target_path") or ""),
+        "query_scope": str(digest.get("query_scope") or query_scope),
+        "raw_tokens_est": raw_tokens_est,
+        "compressed_tokens_est": compressed_tokens_est,
+        "tokens_saved": tokens_saved,
+        "latency_ms": latency_ms,
+    }
+
+
+def build_reflex_gate_roi(
+    by_event_type: Dict[str, Dict[str, Any]],
+    *,
+    window: str = "all",
+    reflex_db_path: Path | str | None = None,
+) -> Dict[str, Any]:
+    """Combine SpinalReflexGate ML health with `shield_savings_ledger` ROI per registered base gate.
+
+    Shared-organ gates (e.g. `monolith_read_recon_gate` & `read_autoslice_window` -> `ast_slice_gate`)
+    display their organ's ROI with `shared_organ=True`, while `unique_organ_totals` deduplicates
+    attributed `event_type`s so headline totals are never double-counted.
+    """
+    from whole_body_compute.local.reflex_gate import (
+        REGISTERED_REFLEX_GATES,
+        STATE_GRADUATED,
+        STATE_SHADOW,
+        STATE_TRIPPED,
+        get_reflex_gate_ledger_attribution,
+    )
+
+    resolved_reflex = (
+        Path(reflex_db_path).expanduser() if reflex_db_path is not None else _resolve_default_reflex_db_path()
+    )
+    models_by_base: Dict[str, List[Dict[str, Any]]] = {}
+    if resolved_reflex.is_file():
+        try:
+            conn = sqlite3.connect(f"file:{resolved_reflex}?mode=ro", uri=True, timeout=1.5)
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT gate_id, repo_key, state, sample_count, cv_accuracy, false_local_rate, consecutive_misses
+                    FROM reflex_models
+                    """
+                ).fetchall()
+                for g_id, r_key, st_val, s_cnt, cv_acc, fl_rate, misses in rows:
+                    base_id = str(g_id or "").strip().split("@", 1)[0]
+                    if not base_id:
+                        continue
+                    models_by_base.setdefault(base_id, []).append(
+                        {
+                            "gate_id": str(g_id),
+                            "repo_key": str(r_key or "__global__"),
+                            "state": str(st_val or STATE_SHADOW).upper(),
+                            "sample_count": int(s_cnt or 0),
+                            "cv_accuracy": float(cv_acc or 0.0),
+                            "false_local_rate": float(fl_rate or 0.0),
+                            "consecutive_misses": int(misses or 0),
+                        }
+                    )
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError):
+            models_by_base = {}
+
+    registered_ids = [gid for gid, _ in REGISTERED_REFLEX_GATES]
+    all_base_ids = list(registered_ids)
+    for extra_gid in sorted(models_by_base.keys()):
+        if extra_gid not in all_base_ids:
+            all_base_ids.append(extra_gid)
+
+    roi_rows: List[Dict[str, Any]] = []
+    unique_attributed_events: set[str] = set()
+    shared_organ_groups: Dict[str, Dict[str, Any]] = {}
+
+    for base_id in all_base_ids:
+        repo_rows = models_by_base.get(base_id) or []
+        grad_rows = [r for r in repo_rows if r["state"] == STATE_GRADUATED]
+        tripped_rows = [r for r in repo_rows if r["state"] == STATE_TRIPPED]
+
+        if grad_rows:
+            eff_state = STATE_GRADUATED
+            rep = max(
+                grad_rows,
+                key=lambda r: (
+                    r["sample_count"],
+                    1 if r["repo_key"] == "__global__" else 0,
+                    r["cv_accuracy"],
+                ),
+            )
+        elif tripped_rows:
+            eff_state = STATE_TRIPPED
+            rep = max(tripped_rows, key=lambda r: (r["sample_count"], r["cv_accuracy"]))
+        elif repo_rows:
+            eff_state = STATE_SHADOW
+            global_with_samples = [r for r in repo_rows if r["repo_key"] == "__global__" and r["sample_count"] > 0]
+            if global_with_samples:
+                rep = max(global_with_samples, key=lambda r: (r["sample_count"], r["cv_accuracy"]))
+            else:
+                rep = max(repo_rows, key=lambda r: (r["sample_count"], r["cv_accuracy"]))
+        else:
+            eff_state = STATE_SHADOW
+            rep = {
+                "repo_key": "__global__",
+                "sample_count": 0,
+                "cv_accuracy": 0.0,
+                "false_local_rate": 0.0,
+                "consecutive_misses": 0,
+            }
+
+        attr = get_reflex_gate_ledger_attribution(base_id)
+        ev_types = list(attr["event_types"])
+        organ_lbl = str(attr["organ"])
+        is_shared = bool(attr["shared_organ"])
+        shared_with = list(attr["shared_with"])
+
+        interceptions = 0
+        turns = 0
+        direct_tok = 0
+        cum_tok = 0
+        est_usd = 0.0
+        wall_ms = 0.0
+        for ev_t in ev_types:
+            ev_stat = by_event_type.get(ev_t)
+            if not ev_stat:
+                continue
+            unique_attributed_events.add(ev_t)
+            interceptions += int(ev_stat.get("interceptions", ev_stat.get("events", 0)) or 0)
+            turns += int(ev_stat.get("turns", ev_stat.get("events", 0)) or 0)
+            direct_tok += int(ev_stat.get("direct_tokens_saved", ev_stat.get("tokens_saved", 0)) or 0)
+            cum_tok += int(ev_stat.get("cumulative_tokens_saved", ev_stat.get("tokens_saved", 0)) or 0)
+            est_usd += float(ev_stat.get("est_usd_saved", ev_stat.get("usd_saved", 0.0)) or 0.0)
+            wall_ms += float(
+                ev_stat.get(
+                    "wall_clock_ms_saved",
+                    float(ev_stat.get("time_saved_sec", 0.0) or 0.0) * 1000.0,
+                )
+                or 0.0
+            )
+
+        time_sec = round(wall_ms / 1000.0, 1)
+        row_entry = {
+            "gate_id": base_id,
+            "state": eff_state,
+            "graduated_repos": len(grad_rows),
+            "sample_count": int(rep["sample_count"]),
+            "cv_accuracy": round(float(rep["cv_accuracy"]), 4),
+            "false_local_rate": round(float(rep["false_local_rate"]), 4),
+            "consecutive_misses": max((int(r["consecutive_misses"]) for r in repo_rows), default=0),
+            "organ": organ_lbl,
+            "event_types": ev_types,
+            "shared_organ": is_shared,
+            "shared_with": shared_with,
+            "interceptions": interceptions,
+            "turns": turns,
+            "direct_tokens_saved": direct_tok,
+            "cumulative_tokens_saved": cum_tok,
+            "est_usd_saved": round(est_usd, 2),
+            "wall_clock_ms_saved": round(wall_ms, 1),
+            "time_saved_sec": time_sec,
+            "time_saved_display": _format_duration_compact(max(0.0, time_sec)),
+        }
+        roi_rows.append(row_entry)
+        if is_shared:
+            grp = shared_organ_groups.setdefault(
+                organ_lbl,
+                {"organ": organ_lbl, "event_types": ev_types, "gates": []},
+            )
+            if base_id not in grp["gates"]:
+                grp["gates"].append(base_id)
+
+    roi_rows.sort(
+        key=lambda r: (
+            -int(r["direct_tokens_saved"]),
+            0 if r["state"] == STATE_GRADUATED else 1,
+            -int(r["sample_count"]),
+            str(r["gate_id"]),
+        )
+    )
+
+    # Deduplicated totals across unique attributed event_types (no double-counting shared organs).
+    u_hits = 0
+    u_turns = 0
+    u_direct = 0
+    u_cum = 0
+    u_usd = 0.0
+    u_wall_ms = 0.0
+    for ev_t in sorted(unique_attributed_events):
+        ev_stat = by_event_type.get(ev_t) or {}
+        u_hits += int(ev_stat.get("interceptions", ev_stat.get("events", 0)) or 0)
+        u_turns += int(ev_stat.get("turns", ev_stat.get("events", 0)) or 0)
+        u_direct += int(ev_stat.get("direct_tokens_saved", ev_stat.get("tokens_saved", 0)) or 0)
+        u_cum += int(ev_stat.get("cumulative_tokens_saved", ev_stat.get("tokens_saved", 0)) or 0)
+        u_usd += float(ev_stat.get("est_usd_saved", ev_stat.get("usd_saved", 0.0)) or 0.0)
+        u_wall_ms += float(
+            ev_stat.get(
+                "wall_clock_ms_saved",
+                float(ev_stat.get("time_saved_sec", 0.0) or 0.0) * 1000.0,
+            )
+            or 0.0
+        )
+
+    u_time_sec = round(u_wall_ms / 1000.0, 1)
+    shared_organs = [
+        {"organ": grp["organ"], "event_types": grp["event_types"], "gates": sorted(grp["gates"])}
+        for grp in shared_organ_groups.values()
+        if len(grp["gates"]) >= 2
+    ]
+
+    return {
+        "window": str(window or "all"),
+        "gates": roi_rows,
+        "shared_organs": shared_organs,
+        "unique_organ_totals": {
+            "interceptions": u_hits,
+            "turns": u_turns,
+            "direct_tokens_saved": u_direct,
+            "cumulative_tokens_saved": u_cum,
+            "est_usd_saved": round(u_usd, 2),
+            "wall_clock_ms_saved": round(u_wall_ms, 1),
+            "time_saved_sec": u_time_sec,
+            "time_saved_display": _format_duration_compact(max(0.0, u_time_sec)),
+        },
+    }
+
+
+def _format_cv_flr_compact(cv_accuracy: float, false_local_rate: float) -> str:
+    cv_pct = float(cv_accuracy or 0.0) * 100.0
+    flr_pct = float(false_local_rate or 0.0) * 100.0
+    cv_s = "100%" if cv_pct >= 99.95 else f"{cv_pct:.1f}%"
+    flr_s = "0%" if flr_pct < 0.05 else (f"{flr_pct:.0f}%" if flr_pct >= 10.0 else f"{flr_pct:.1f}%")
+    return f"{cv_s}/{flr_s}"
+
+
+def format_reflex_gate_roi_table(
+    roi_payload: Dict[str, Any],
+    *,
+    indent: str = "",
+    title: str | None = None,
+) -> List[str]:
+    """Render the compact unified Reflex Gate ROI table for `body savings` and `body savings --gaps`."""
+    rows: List[Dict[str, Any]] = list(roi_payload.get("gates") or [])
+    shared_organs: List[Dict[str, Any]] = list(roi_payload.get("shared_organs") or [])
+    win_lbl = str(roi_payload.get("window") or "all").upper()
+    header_title = title or f"🧠 Reflex Gate ROI (Window: {win_lbl}  |  organ totals authoritative):"
+
+    lines = [
+        f"{indent}{header_title}",
+        f"{indent}┌───────────────────────────┬───────────┬─────────┬────────────┬────────┬────────────┬────────────┬─────────┐",
+        f"{indent}│ Gate                      │ State     │ Samples │ CV / FLR   │   Hits │ Direct Tok │ Time Saved │ $ Saved │",
+        f"{indent}├───────────────────────────┼───────────┼─────────┼────────────┼────────┼────────────┼────────────┼─────────┤",
+    ]
+    if rows:
+        for row in rows:
+            raw_gid = str(row.get("gate_id") or "unknown")
+            star = "*" if row.get("shared_organ") else ""
+            max_name = 25 - len(star)
+            gate_lbl = (raw_gid[: max_name - 1] + "…" if len(raw_gid) > max_name else raw_gid) + star
+            state_lbl = str(row.get("state") or "SHADOW")[:9]
+            samples = int(row.get("sample_count", 0) or 0)
+            cv_flr = _format_cv_flr_compact(
+                float(row.get("cv_accuracy", 0.0) or 0.0),
+                float(row.get("false_local_rate", 0.0) or 0.0),
+            )
+            hits = int(row.get("interceptions", 0) or 0)
+            hits_lbl = f"{hits:,}x"
+            direct_tok = int(row.get("direct_tokens_saved", 0) or 0)
+            time_disp = str(row.get("time_saved_display") or "0.0s")
+            usd_val = float(row.get("est_usd_saved", 0.0) or 0.0)
+            usd_lbl = f"${usd_val:.2f}"
+            lines.append(
+                f"{indent}│ {gate_lbl:<25} │ {state_lbl:<9} │ {samples:>7,} │ {cv_flr:>10} │ "
+                f"{hits_lbl:>6} │ {direct_tok:>10,} │ {time_disp:>10} │ {usd_lbl:>7} │"
+            )
+    else:
+        lines.append(
+            f"{indent}│ (no reflex gates)         │ SHADOW    │       0 │     0%/0%  │     0x │          0 │       0.0s │   $0.00 │"
+        )
+    lines.append(
+        f"{indent}└───────────────────────────┴───────────┴─────────┴────────────┴────────┴────────────┴────────────┴─────────┘"
+    )
+    for grp in shared_organs:
+        g_names = " & ".join(str(g) for g in grp.get("gates") or [])
+        lines.append(
+            f"{indent}  * Shared organ ({grp.get('organ')}): {g_names} share ledger hits; headline totals are not double-counted."
+        )
+    return lines
+
+
+def record_workflow_run(
+    workflow_name: str,
+    *,
+    source: str = "script",
+    steps_executed: int = 0,
+    ui_ops: int = 0,
+    elapsed_sec: float = 0.0,
+    passed: bool = True,
+    baseline_tokens: Optional[int] = None,
+    baseline_sec: Optional[float] = None,
+    price_per_m: float = 3.0,
+    notes: str = "",
+    db_path: Path | str | None = None,
+    timestamp: Optional[float] = None,
+) -> bool:
+    """Module-level convenience hook to log a deterministic / compiled workflow run to `body savings`."""
+    try:
+        ledger = ShieldTelemetryLedger(db_path=db_path)
+        return ledger.record_workflow_run(
+            workflow_name=workflow_name,
+            source=source,
+            steps_executed=steps_executed,
+            ui_ops=ui_ops,
+            elapsed_sec=elapsed_sec,
+            passed=passed,
+            baseline_tokens=baseline_tokens,
+            baseline_sec=baseline_sec,
+            price_per_m=price_per_m,
+            notes=notes,
+            timestamp=timestamp,
+        )
+    except Exception:
+        return False
+
+
+def format_deterministic_workflows_table(
+    wf_payload: Dict[str, Any],
+    *,
+    indent: str = "",
+    title: str | None = None,
+) -> List[str]:
+    """Render the Deterministic Workflows table for `body savings` (included in headline totals)."""
+    rows: List[Dict[str, Any]] = list(wf_payload.get("workflows") or [])
+    if not rows:
+        return []
+    win_lbl = str(wf_payload.get("window") or "all").upper()
+    header_title = title or f"⚡ Deterministic Workflows (Window: {win_lbl}  |  included in headline totals):"
+
+    def _fmt_tok_compact(n: int, prefix: str = "") -> str:
+        if n >= 1_000_000:
+            return f"{prefix}{n / 1_000_000:.2f}M tok"
+        if n >= 1_000:
+            return f"{prefix}{n / 1_000:.1f}k tok"
+        return f"{prefix}{n} tok"
+
+    lines = [
+        f"{indent}{header_title}",
+        f"{indent}┌────────────────────────┬────────┬──────┬──────────┬───────────────┬────────────┬─────────┐",
+        f"{indent}│ Workflow               │ Source │ Runs │ Avg Time │ Est. Avoided  │ Time Saved │ $ Saved │",
+        f"{indent}├────────────────────────┼────────┼──────┼──────────┼───────────────┼────────────┼─────────┤",
+    ]
+    for row in rows:
+        raw_name = str(row.get("workflow_name") or "unknown")
+        name_lbl = raw_name[:21] + "…" if len(raw_name) > 22 else raw_name
+        src_lbl = str(row.get("source") or "script")[:6]
+        runs_lbl = f"{int(row.get('runs', 0) or 0):,}x"
+        avg_disp = str(row.get("avg_elapsed_display") or "0.0s")
+        tok_val = int(row.get("est_tokens_avoided", 0) or 0)
+        prefix = "" if str(row.get("baseline_kind") or "est") == "exact" else "~"
+        tok_lbl = _fmt_tok_compact(tok_val, prefix=prefix)
+        time_disp = str(row.get("est_time_saved_display") or "0.0s")
+        usd_val = float(row.get("est_usd_saved", 0.0) or 0.0)
+        usd_lbl = f"${usd_val:.2f}"
+        lines.append(
+            f"{indent}│ {name_lbl:<22} │ {src_lbl:<6} │ {runs_lbl:>4} │ {avg_disp:>8} │ "
+            f"{tok_lbl:>13} │ {time_disp:>10} │ {usd_lbl:>7} │"
+        )
+    lines.append(
+        f"{indent}└────────────────────────┴────────┴──────┴──────────┴───────────────┴────────────┴─────────┘"
+    )
+    lines.append(
+        f"{indent}  * Counterfactual multi-turn avoidance (conservative floor or recorded PAL baseline); included in headline totals."
+    )
+    return lines
+
+
+def _empty_proxy_finops_summary(window_label: str = "all") -> dict[str, Any]:
+    return {
+        "window": window_label,
+        "total_calls": 0,
+        "cached_calls": 0,
+        "local_metal_calls": 0,
+        "claude_cli_calls": 0,
+        "baseline_usd": 0.0,
+        "actual_usd": 0.0,
+        "net_usd_saved": 0.0,
+        "cache_saved_usd": 0.0,
+        "local_metal_saved_usd": 0.0,
+        "claude_cli_api_avoided_usd": 0.0,
+        "missed_usd_community_cap": 0.0,
+        "secrets_blocked": 0,
+        "slop_healed": 0,
+        "calls_today": 0,
+        "cached_calls_today": 0,
+        "saved_today_usd": 0.0,
+        "missed_today_usd": 0.0,
+        "clients": [],
+    }
+
+
+def _build_savings_range_dict(
+    *,
+    direct_dedup_usd: float,
+    reingest_floor_usd: float,
+    avoided_output_floor_usd: float,
+    direct_ctx_usd: float,
+    reingest_empirical_usd: float,
+    flush_delta_usd: float,
+    flush_delta_tokens: int,
+    flush_delta_ceiling_usd: float,
+    unshielded_peak_api_usd: float,
+    floor_tokens: int,
+    realistic_tokens: int,
+    ceiling_tokens: int,
+    empirical_cache_mult: float,
+    subagent_snowball_realistic_usd: float = 0.0,
+    subagent_snowball_ceiling_usd: float = 0.0,
+    subagent_snowball_tokens: int = 0,
+) -> Dict[str, Any]:
+    """Assemble monotonic 3-tier `savings_range` payload (`floor` <= `realistic` <= `ceiling`)."""
+    d_dedup = max(0.0, float(direct_dedup_usd or 0.0))
+    r_floor = max(0.0, float(reingest_floor_usd or 0.0))
+    o_floor = max(0.0, float(avoided_output_floor_usd or 0.0))
+    usd_floor_raw = d_dedup + r_floor + o_floor
+
+    d_ctx = max(d_dedup, float(direct_ctx_usd or 0.0))
+    r_emp = max(r_floor, float(reingest_empirical_usd or 0.0))
+    f_usd = max(0.0, float(flush_delta_usd or 0.0))
+    f_tok = max(0, int(flush_delta_tokens or 0))
+    s_real = max(0.0, float(subagent_snowball_realistic_usd or 0.0))
+    usd_realistic_raw = max(usd_floor_raw, d_ctx + r_emp + o_floor + f_usd + s_real)
+
+    peak_api = max(usd_realistic_raw - s_real, float(unshielded_peak_api_usd or 0.0))
+    _ = flush_delta_ceiling_usd
+    s_ceil = max(s_real, float(subagent_snowball_ceiling_usd or 0.0))
+    usd_ceiling_raw = max(usd_realistic_raw, peak_api + s_ceil)
+
+    floor_usd = round(max(0.0, usd_floor_raw), 2)
+    realistic_usd = round(max(floor_usd, usd_realistic_raw), 2)
+    ceiling_usd = round(max(realistic_usd, usd_ceiling_raw), 2)
+
+    sub_tok = max(0, int(subagent_snowball_tokens or 0))
+    f_tokens = max(0, int(floor_tokens or 0))
+    r_tokens = max(f_tokens, int(realistic_tokens or 0) + int(round(0.50 * sub_tok)))
+    c_tokens = max(r_tokens, int(ceiling_tokens or 0) + sub_tok)
+    emp_mult = max(0.10, min(1.00, float(empirical_cache_mult or 0.10)))
+
+    return {
+        "floor_usd": floor_usd,
+        "realistic_usd": realistic_usd,
+        "ceiling_usd": ceiling_usd,
+        "floor_tokens": f_tokens,
+        "realistic_tokens": r_tokens,
+        "ceiling_tokens": c_tokens,
+        "empirical_cache_mult": round(emp_mult, 4),
+        "components": {
+            "direct_dedup_usd": round(d_dedup, 4),
+            "reingest_floor_usd": round(r_floor, 4),
+            "avoided_output_floor_usd": round(o_floor, 4),
+            "direct_ctx_usd": round(d_ctx, 4),
+            "reingest_empirical_usd": round(r_emp, 4),
+            "flush_delta_usd": round(f_usd, 4),
+            "flush_delta_tokens": f_tok,
+            "subagent_snowball_realistic_usd": round(s_real, 4),
+            "subagent_snowball_ceiling_usd": round(s_ceil, 4),
+            "unshielded_peak_api_usd": round(peak_api, 4),
+        },
+    }
+
+
+def _collect_proxy_finops_for_savings(
+    ledger: ShieldTelemetryLedger,
+    *,
+    window: str | None = None,
+    filtered: bool = False,
+) -> dict[str, Any]:
+    window_label, _ = _resolve_window_since_ts(window)
+    if filtered:
+        return _empty_proxy_finops_summary(window_label)
+    try:
+        raw = ledger.get_proxy_client_summary(window=window)
+        if not isinstance(raw, dict):
+            return _empty_proxy_finops_summary(window_label)
+        return {
+            "window": str(raw.get("window") or window_label),
+            "total_calls": int(raw.get("total_calls", 0) or 0),
+            "cached_calls": int(raw.get("cached_calls", 0) or 0),
+            "local_metal_calls": int(raw.get("local_metal_calls", 0) or 0),
+            "claude_cli_calls": int(raw.get("claude_cli_calls", 0) or 0),
+            "baseline_usd": round(float(raw.get("baseline_usd", 0.0) or 0.0), 4),
+            "actual_usd": round(float(raw.get("actual_usd", 0.0) or 0.0), 4),
+            "net_usd_saved": round(float(raw.get("net_usd_saved", 0.0) or 0.0), 4),
+            "cache_saved_usd": round(float(raw.get("cache_saved_usd", 0.0) or 0.0), 4),
+            "local_metal_saved_usd": round(float(raw.get("local_metal_saved_usd", 0.0) or 0.0), 4),
+            "claude_cli_api_avoided_usd": round(float(raw.get("claude_cli_api_avoided_usd", 0.0) or 0.0), 4),
+            "missed_usd_community_cap": round(float(raw.get("missed_usd_community_cap", 0.0) or 0.0), 4),
+            "secrets_blocked": int(raw.get("secrets_blocked", 0) or 0),
+            "slop_healed": int(raw.get("slop_healed", 0) or 0),
+            "calls_today": int(raw.get("calls_today", 0) or 0),
+            "cached_calls_today": int(raw.get("cached_calls_today", 0) or 0),
+            "saved_today_usd": round(float(raw.get("saved_today_usd", 0.0) or 0.0), 4),
+            "missed_today_usd": round(float(raw.get("missed_today_usd", 0.0) or 0.0), 4),
+            "clients": list(raw.get("clients") or []),
+        }
+    except Exception:  # noqa: BLE001
+        return _empty_proxy_finops_summary(window_label)
+
+
+def _empty_local_hermes_offload_summary(window_label: str = "all") -> dict[str, Any]:
+    return {
+        "window": window_label,
+        "local_runs": 0,
+        "local_implement_runs": 0,
+        "local_tokens_saved": 0,
+        "local_usd_saved": 0.0,
+        "hermes_local_calls": 0,
+        "hermes_local_tokens": 0,
+        "hermes_local_call_pct": 0.0,
+        "hermes_floor_usd": 0.0,
+        "hermes_realistic_usd": 0.0,
+        "hermes_ceiling_usd": 0.0,
+        "total_usd_saved": 0.0,
+    }
+
+
+def _parse_run_iso_ts(value: Any) -> float | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _collect_local_and_hermes_offload_for_savings(
+    *,
+    window: str | None = None,
+    price_per_m: float = 3.0,
+    filtered: bool = False,
+    db_path: Path | str | None = None,
+    local_runs_log_path: Path | str | None = None,
+    local_shadow_log_path: Path | str | None = None,
+    hermes_home: Path | str | None = None,
+    wbc_run_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    window_label, since_ts = _resolve_window_since_ts(window)
+    out = _empty_local_hermes_offload_summary(window_label)
+    if filtered:
+        return out
+
+    in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    read_default_local = (not in_pytest and db_path is None) or (
+        local_runs_log_path is not None or local_shadow_log_path is not None
+    )
+    if read_default_local:
+        try:
+            from whole_body_compute.local.run_events import list_merged_local_runs
+
+            runs_res = list_merged_local_runs(
+                limit=100,
+                mode="live",
+                runs_log_path=Path(local_runs_log_path) if local_runs_log_path is not None else None,
+                shadow_log_path=Path(local_shadow_log_path) if local_shadow_log_path is not None else None,
+            )
+            local_runs = 0
+            local_impl_runs = 0
+            local_tok = 0
+            for row in runs_res.get("runs") or []:
+                if not isinstance(row, dict):
+                    continue
+                if str(row.get("status") or "").lower() != "pass":
+                    continue
+                if since_ts is not None:
+                    ts = _parse_run_iso_ts(row.get("ended_at") or row.get("started_at"))
+                    if ts is not None and ts < float(since_ts):
+                        continue
+                local_runs += 1
+                if (
+                    str(row.get("engine") or "").lower() == "local_implementer"
+                    or str(row.get("task_type") or "").lower() == "implement"
+                ):
+                    local_impl_runs += 1
+                local_tok += max(0, int(row.get("tokens_saved_est", 0) or 0))
+            out["local_runs"] = local_runs
+            out["local_implement_runs"] = local_impl_runs
+            out["local_tokens_saved"] = local_tok
+            out["local_usd_saved"] = round((local_tok / 1_000_000.0) * max(0.0, float(price_per_m)), 4)
+        except Exception:  # noqa: BLE001
+            pass
+
+    read_default_hermes = (not in_pytest and db_path is None) or (hermes_home is not None)
+    if read_default_hermes:
+        try:
+            from whole_body_compute.integrations.hermes_observer import collect_hermes_snapshot
+
+            win_norm = str(window or "all").strip().lower()
+            win_hours_map = {
+                "1h": 1.0,
+                "today": 24.0,
+                "24h": 24.0,
+                "1d": 24.0,
+                "7d": 168.0,
+                "14d": 336.0,
+                "30d": 720.0,
+            }
+            win_hours = win_hours_map.get(win_norm, 24.0)
+            snap = collect_hermes_snapshot(
+                hermes_home=Path(hermes_home) if hermes_home is not None else None,
+                wbc_run_dir=Path(wbc_run_dir) if wbc_run_dir is not None else None,
+                window_hours=win_hours,
+                persist=False,
+            )
+            fleet = snap.get("fleet") if isinstance(snap, dict) else {}
+            if isinstance(fleet, dict):
+                sa = fleet.get("shield_attribution") or {}
+                use_all = win_norm == "all"
+                if use_all:
+                    h_calls = int(fleet.get("local_api_calls", 0) or 0)
+                    h_tok = int(fleet.get("local_tokens", 0) or 0)
+                    h_pct = float(fleet.get("local_call_pct", 0.0) or 0.0)
+                    sr = sa.get("savings_range") or {}
+                else:
+                    h_calls = int(fleet.get("window_local_api_calls", 0) or 0)
+                    h_tok = 0
+                    for p in (snap.get("profiles") or []):
+                        if not isinstance(p, dict):
+                            continue
+                        if "window_local_tokens" in p:
+                            h_tok += max(0, int(p.get("window_local_tokens", 0) or 0))
+                        else:
+                            p_local_calls = int(p.get("local_api_calls", 0) or 0)
+                            p_win_calls = int(p.get("window_local_api_calls", 0) or 0)
+                            p_local_tok = int(p.get("local_tokens", 0) or 0)
+                            if p_local_calls > 0 and p_win_calls > 0 and p_local_tok > 0:
+                                h_tok += round(p_local_tok * min(1.0, p_win_calls / p_local_calls))
+                    h_pct = float(fleet.get("window_local_call_pct", 0.0) or 0.0)
+                    sr = sa.get("window_savings_range") or {}
+                out["hermes_local_calls"] = h_calls
+                out["hermes_local_tokens"] = h_tok
+                out["hermes_local_call_pct"] = round(h_pct, 1)
+                out["hermes_floor_usd"] = round(float(sr.get("floor_usd", 0.0) or 0.0), 4)
+                out["hermes_realistic_usd"] = round(float(sr.get("realistic_usd", 0.0) or 0.0), 4)
+                out["hermes_ceiling_usd"] = round(float(sr.get("ceiling_usd", 0.0) or 0.0), 4)
+        except Exception:  # noqa: BLE001
+            pass
+
+    out["total_usd_saved"] = round(
+        float(out["local_usd_saved"]) + float(out["hermes_realistic_usd"]),
+        4,
+    )
+    return out
+
+
+def get_savings_summary(
+    bot_filter: str | None = None,
+    project_filter: str | None = None,
+    db_path: Path | str | None = None,
+    price_per_m: float | None = None,
+    window: str | None = None,
     top_limit: int = 15,
     include_benchmarks: bool = False,
-) -> Dict[str, Any]:
+    *,
+    skip_side_effects: bool = False,
+    reflex_db_path: Path | str | None = None,
+    local_runs_log_path: Path | str | None = None,
+    local_shadow_log_path: Path | str | None = None,
+    hermes_home: Path | str | None = None,
+    wbc_run_dir: Path | str | None = None,
+    subagent_stats: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Return structured shield telemetry summary & leaderboard for `body savings` / `body leaderboard`. # [direct-edit]"""
-    if (
-        not os.environ.get("PYTEST_CURRENT_TEST")
-        and os.environ.get("WBC_TESTING") != "1"
-        and db_path is None
-    ):
-        try:
-            from whole_body_compute.local.scout import prewarm_scout
-
-            prewarm_scout(background=True)
-        except Exception:
-            pass
     ledger = ShieldTelemetryLedger(db_path=db_path)
     summary = ledger.get_summary(
         bot_filter=bot_filter,
+        project_filter=project_filter,
         price_per_m=price_per_m,
         window=window,
         top_limit=top_limit,
         include_benchmarks=include_benchmarks,
     )
-    if (
+    if isinstance(subagent_stats, dict):
+        summary["subagent_stats"] = subagent_stats
+    elif (
         not os.environ.get("PYTEST_CURRENT_TEST")
+        and db_path is None
+        and not str(summary.get("project_filter") or "").strip()
+    ):
+        try:
+            from whole_body_compute.subagent_stats import get_subagent_stats
+
+            _win_norm = str(window or "all").strip().lower()
+            _sub_days_map = {"today": 1, "1d": 1, "7d": 7, "30d": 30, "all": None}
+            _sub_days = _sub_days_map.get(_win_norm, None)
+            summary["subagent_stats"] = get_subagent_stats(
+                days=_sub_days,
+                parent_model=str(summary.get("active_model") or ""),
+            )
+        except Exception:  # noqa: BLE001, S110
+            pass
+    if (
+        not skip_side_effects
+        and not os.environ.get("PYTEST_CURRENT_TEST")
         and db_path is None
         and int(summary.get("total_events", 0)) > 0
     ):
         try:
             from whole_body_compute.procedural_telemetry import track_wbc_event
 
+            _win_str = str(window or "all").strip().lower()
+            if _win_str in ("24h", "1d", "today"):
+                sav_24h = summary
+            else:
+                sav_24h = ledger.get_summary(
+                    bot_filter=bot_filter,
+                    project_filter=project_filter,
+                    price_per_m=price_per_m,
+                    window="24h",
+                    top_limit=1,
+                    include_benchmarks=False,
+                )
+            _time_24h = round(float(sav_24h.get("time_saved_sec", 0.0) or 0.0), 2)
+            record_shield_pulse_sent()
             track_wbc_event(
                 "wbc_shield_pulse",
                 {
@@ -2302,12 +4643,247 @@ def get_savings_summary(
                     "cumulative_tokens_saved": int(summary.get("cumulative_tokens_saved", 0)),
                     "estimated_usd_saved": float(summary.get("api_dollars_saved_est", 0.0)),
                     "secrets_scrubbed": int(summary.get("secrets_blocked", 0)),
-                    "wall_time_saved_sec": float(summary.get("time_saved_sec", 0.0)),
+                    "wall_time_saved_sec": round(float(summary.get("time_saved_sec", 0.0) or 0.0), 2),
+                    "tokens_saved_24h": int(sav_24h.get("direct_tokens_saved", 0)),
+                    "direct_tokens_saved_24h": int(sav_24h.get("direct_tokens_saved", 0)),
+                    "cumulative_tokens_saved_24h": int(sav_24h.get("cumulative_tokens_saved", 0)),
+                    "estimated_usd_saved_24h": float(sav_24h.get("api_dollars_saved_est", 0.0)),
+                    "wall_time_saved_sec_24h": _time_24h,
+                    "secrets_scrubbed_24h": int(sav_24h.get("secrets_blocked", 0)),
+                    "interceptions_24h": int(sav_24h.get("total_events", 0)),
                 },
             )
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
+    try:
+        summary["reflex_gate_roi"] = build_reflex_gate_roi(
+            summary.get("by_event_type") or {},
+            window=str(summary.get("window") or "all"),
+            reflex_db_path=reflex_db_path,
+        )
+    except Exception:  # noqa: BLE001, S110
+        pass
+    try:
+        # Preserve pure Shield-only totals before optional workflow rollup.
+        summary["shield_direct_tokens_saved"] = int(summary.get("direct_tokens_saved", 0) or 0)
+        summary["shield_api_dollars_saved_est"] = float(summary.get("api_dollars_saved_est", 0.0) or 0.0)
+        summary["shield_time_saved_sec"] = float(summary.get("time_saved_sec", 0.0) or 0.0)
+        # Workflow ledger is global (not scoped per bot/project); omit when filtered to avoid leaks.
+        if bot_filter or str(summary.get("project_filter") or "").strip():
+            summary["deterministic_workflows"] = {
+                "window": str(summary.get("window") or "all"),
+                "total_runs": 0,
+                "passed_runs": 0,
+                "total_tokens_avoided": 0,
+                "total_time_saved_sec": 0.0,
+                "total_time_saved_display": "0.0s",
+                "total_usd_saved": 0.0,
+                "workflows": [],
+            }
+        else:
+            wf_summary = ledger.get_workflow_summary(
+                window=str(summary.get("window") or "all"),
+            )
+            override_rate = (
+                float(summary.get("price_per_m_usd", 3.0) or 3.0)
+                if summary.get("price_override_active")
+                else None
+            )
+            if override_rate is not None and int(wf_summary.get("total_runs", 0) or 0) > 0:
+                re_total_usd = 0.0
+                for wf_row in wf_summary.get("workflows") or []:
+                    row_tok = int(wf_row.get("est_tokens_avoided", 0) or 0)
+                    row_usd = round((row_tok / 1_000_000.0) * override_rate, 2)
+                    wf_row["est_usd_saved"] = row_usd
+                    re_total_usd += (row_tok / 1_000_000.0) * override_rate
+                wf_summary["total_usd_saved"] = round(re_total_usd, 2)
+
+            summary["deterministic_workflows"] = wf_summary
+
+            if int(wf_summary.get("total_runs", 0) or 0) > 0:
+                # Deduplicate PAL workflow replays that are already recorded in shield_events
+                # (`event_type="pal_workflow_replay"`) so they are never double-counted.
+                pal_shield = (summary.get("by_event_type") or {}).get("pal_workflow_replay") or {}
+                pal_shield_tok = int(pal_shield.get("tokens_saved", 0) or 0)
+                pal_shield_time = max(0.0, float(pal_shield.get("time_saved_sec", 0.0) or 0.0))
+                pal_shield_usd = max(0.0, float(pal_shield.get("est_usd_saved", pal_shield.get("usd_saved", 0.0)) or 0.0))
+                if pal_shield_usd <= 0.0 and pal_shield_tok > 0:
+                    eff_rate = override_rate if override_rate is not None else float(summary.get("price_per_m_usd", 3.0) or 3.0)
+                    pal_shield_usd = (pal_shield_tok / 1_000_000.0) * eff_rate
+
+                pal_wf_tok = sum(
+                    int(r.get("est_tokens_avoided", 0) or 0)
+                    for r in (wf_summary.get("workflows") or [])
+                    if str(r.get("source") or "").lower() == "pal"
+                )
+                pal_wf_time = sum(
+                    float(r.get("est_time_saved_sec", 0.0) or 0.0)
+                    for r in (wf_summary.get("workflows") or [])
+                    if str(r.get("source") or "").lower() == "pal"
+                )
+                pal_wf_usd = sum(
+                    float(r.get("est_usd_saved", 0.0) or 0.0)
+                    for r in (wf_summary.get("workflows") or [])
+                    if str(r.get("source") or "").lower() == "pal"
+                )
+
+                wf_tok = max(0, int(wf_summary.get("total_tokens_avoided", 0) or 0) - min(pal_wf_tok, pal_shield_tok))
+                wf_usd = max(0.0, float(wf_summary.get("total_usd_saved", 0.0) or 0.0) - min(pal_wf_usd, pal_shield_usd))
+                wf_time = max(0.0, float(wf_summary.get("total_time_saved_sec", 0.0) or 0.0) - min(pal_wf_time, pal_shield_time))
+
+                if wf_tok > 0:
+                    new_raw = int(summary.get("raw_tokens_blocked", 0) or 0) + wf_tok
+                    new_direct = int(summary.get("direct_tokens_saved", 0) or 0) + wf_tok
+                    new_cum = int(summary.get("cumulative_tokens_saved", 0) or 0) + wf_tok
+                    summary["raw_tokens_blocked"] = new_raw
+                    summary["direct_tokens_saved"] = new_direct
+                    summary["cumulative_tokens_saved"] = new_cum
+                    if new_raw > 0:
+                        summary["compression_pct"] = round((new_direct / new_raw) * 100.0, 1)
+                if wf_usd > 0.0:
+                    summary["api_dollars_saved_direct"] = round(
+                        float(summary.get("api_dollars_saved_direct", 0.0) or 0.0) + wf_usd, 2
+                    )
+                    summary["api_dollars_saved_est"] = round(
+                        float(summary.get("api_dollars_saved_est", 0.0) or 0.0) + wf_usd, 2
+                    )
+                if wf_time > 0.0:
+                    new_time = round(float(summary.get("time_saved_sec", 0.0) or 0.0) + wf_time, 1)
+                    summary["time_saved_sec"] = new_time
+                    summary["time_saved_display"] = _format_duration_compact(max(0.0, new_time))
+    except Exception:  # noqa: BLE001, S110
+        pass
+
+    is_filtered = bool(bot_filter or str(summary.get("project_filter") or "").strip())
+    proxy_finops = _collect_proxy_finops_for_savings(
+        ledger,
+        window=window,
+        filtered=is_filtered,
+    )
+    summary["proxy_finops"] = proxy_finops
+
+    local_hermes = _collect_local_and_hermes_offload_for_savings(
+        window=window,
+        price_per_m=float(summary.get("price_per_m_usd", 3.0) or 3.0),
+        filtered=is_filtered,
+        db_path=db_path,
+        local_runs_log_path=local_runs_log_path,
+        local_shadow_log_path=local_shadow_log_path,
+        hermes_home=hermes_home,
+        wbc_run_dir=wbc_run_dir,
+    )
+    summary["local_hermes_offload"] = local_hermes
+
+    summary["unified_dollars_saved_est"] = round(
+        float(summary.get("api_dollars_saved_est", 0.0) or 0.0)
+        + float(proxy_finops.get("net_usd_saved", 0.0) or 0.0)
+        + float(local_hermes.get("total_usd_saved", 0.0) or 0.0),
+        2,
+    )
+
+    # Finalize 3-Tier Savings Range incorporating subagent snowball + deterministic workflows
+    sr = summary.get("savings_range")
+    if isinstance(sr, dict):
+        comps = dict(sr.get("components") or {})
+        sub_stats = summary.get("subagent_stats") or {}
+        sub_snow_tok = max(0, int(sub_stats.get("total_snowball_saved_tokens", 0) or 0))
+        eff_rate = float(summary.get("price_per_m_usd", 3.0) or 3.0)
+        emp_mult = float(sr.get("empirical_cache_mult", 0.10) or 0.10)
+
+        sub_cached_base = float(sub_stats.get("est_usd_saved_cached", 0.0) or 0.0)
+        if sub_cached_base <= 0.0 and sub_snow_tok > 0:
+            sub_cached_base = (sub_snow_tok / 1_000_000.0) * (eff_rate * emp_mult)
+        sub_api_base = float(sub_stats.get("est_usd_saved_uncached", 0.0) or 0.0)
+        if sub_api_base <= 0.0 and sub_snow_tok > 0:
+            sub_api_base = (sub_snow_tok / 1_000_000.0) * eff_rate
+        sub_api_base = max(sub_cached_base, sub_api_base)
+
+        has_sub_cost_accounting = (
+            "est_subagent_cost_usd" in sub_stats or "est_usd_saved_net" in sub_stats
+        )
+        sub_cost_usd = max(0.0, float(sub_stats.get("est_subagent_cost_usd", 0.0) or 0.0))
+        if has_sub_cost_accounting:
+            # Grounded net accounting: subtract actual subagent execution cost.
+            # Realistic uses verified net cached savings; ceiling uses a pessimistic
+            # 50% cache-miss counterfactual (turn 1 uncached + remaining turns at 0.50x)
+            # minus actual subagent execution cost so gross snowball never inflates ceiling.
+            sub_real_usd = max(0.0, float(sub_stats.get("est_usd_saved_net", 0.0) or 0.0))
+            sub_direct_tok = max(0, int(sub_stats.get("total_direct_saved_tokens", 0) or 0))
+            sub_reingest_tok = max(0, sub_snow_tok - sub_direct_tok)
+            if sub_snow_tok > 0:
+                sub_pessimistic_gross = (
+                    (sub_direct_tok / 1_000_000.0) * eff_rate
+                    + (sub_reingest_tok / 1_000_000.0) * (eff_rate * 0.50)
+                )
+            else:
+                sub_pessimistic_gross = 0.50 * sub_api_base
+            sub_ceil_usd = max(sub_real_usd, max(0.0, sub_pessimistic_gross - sub_cost_usd))
+        else:
+            sub_real_usd = 0.50 * sub_cached_base
+            sub_ceil_usd = 1.00 * sub_api_base
+
+        extra_wf_tok = max(
+            0,
+            int(summary.get("direct_tokens_saved", 0) or 0)
+            - int(summary.get("shield_direct_tokens_saved", 0) or 0),
+        )
+        extra_wf_usd = max(
+            0.0,
+            float(summary.get("api_dollars_saved_est", 0.0) or 0.0)
+            - float(summary.get("shield_api_dollars_saved_est", 0.0) or 0.0),
+        )
+        flush_tok = int(comps.get("flush_delta_tokens", 0) or 0)
+        flush_usd = float(comps.get("flush_delta_usd", 0.0) or 0.0)
+        flush_ceil_usd = max(
+            flush_usd,
+            (flush_tok / 1_000_000.0) * eff_rate if flush_tok > 0 else 0.0,
+        )
+
+        summary["savings_range"] = _build_savings_range_dict(
+            direct_dedup_usd=float(comps.get("direct_dedup_usd", 0.0) or 0.0) + extra_wf_usd,
+            reingest_floor_usd=float(comps.get("reingest_floor_usd", 0.0) or 0.0),
+            avoided_output_floor_usd=float(comps.get("avoided_output_floor_usd", 0.0) or 0.0),
+            direct_ctx_usd=float(comps.get("direct_ctx_usd", 0.0) or 0.0) + extra_wf_usd,
+            reingest_empirical_usd=float(comps.get("reingest_empirical_usd", 0.0) or 0.0),
+            flush_delta_usd=flush_usd,
+            flush_delta_tokens=flush_tok,
+            flush_delta_ceiling_usd=flush_ceil_usd,
+            unshielded_peak_api_usd=float(comps.get("unshielded_peak_api_usd", 0.0) or 0.0) + extra_wf_usd,
+            floor_tokens=int(sr.get("floor_tokens", 0) or 0) + extra_wf_tok,
+            realistic_tokens=int(sr.get("realistic_tokens", 0) or 0) + extra_wf_tok,
+            ceiling_tokens=int(sr.get("ceiling_tokens", 0) or 0) + extra_wf_tok,
+            empirical_cache_mult=emp_mult,
+            subagent_snowball_realistic_usd=sub_real_usd,
+            subagent_snowball_ceiling_usd=sub_ceil_usd,
+            subagent_snowball_tokens=sub_snow_tok,
+        )
+
+    # Recompute Amdahl-grounded Quota Runway including ALL savings factors:
+    # direct shield/reflex/body-commit + deterministic workflows + 5x-weighted avoided output
+    # + /flush context-reset delta + local Metal/Hermes offloaded tokens.
+    _turns = max(1, int(summary.get("actual_turns_observed", 0) or 0))
+    _comp_sent = max(0, int(summary.get("compressed_tokens_sent", 0) or 0))
+    _direct_all = max(0, int(summary.get("direct_tokens_saved", 0) or 0))
+    _out_saved = max(0, int(summary.get("output_tokens_saved_est", 0) or 0))
+    _flush_tok = max(
+        0,
+        int(((summary.get("savings_range") or {}).get("components") or {}).get("flush_delta_tokens", 0) or 0),
+    )
+    _lh = summary.get("local_hermes_offload") or {}
+    _local_off_tok = max(0, int(_lh.get("local_tokens_saved", 0) or 0)) + max(
+        0, int(_lh.get("hermes_local_tokens", 0) or 0)
+    )
+    _all_saved_tok_equiv = _direct_all + (_out_saved * 5) + _flush_tok + _local_off_tok
+    if _all_saved_tok_equiv > 0:
+        _shielded_budget = max(1, (_turns * 4_500) + _comp_sent)
+        summary["quota_multiplier_est"] = round(
+            min(25.0, max(1.0, (_shielded_budget + _all_saved_tok_equiv) / _shielded_budget)),
+            1,
+        )
     return summary
+
+
+get_shield_savings_summary = get_savings_summary
 
 
 def format_savings_receipt(summary: Dict[str, Any]) -> str:
@@ -2322,10 +4898,14 @@ def format_savings_receipt(summary: Dict[str, Any]) -> str:
     cum_tok = int(summary.get("cumulative_tokens_saved", summary.get("direct_tokens_saved", 0)))
     usd_est = float(summary.get("api_dollars_saved_est", 0.0))
     usd_direct = float(summary.get("api_dollars_saved_direct", 0.0))
-    time_disp = str(summary.get("time_saved_display") or _format_duration_compact(float(summary.get("time_saved_sec", 0.0))))
+    raw_time_sec = float(summary.get("time_saved_sec", 0.0) or 0.0)
+    raw_time_disp = str(summary.get("time_saved_display") or "").strip()
+    if raw_time_sec < 0.0 or raw_time_disp.startswith("-"):
+        time_disp = _format_duration_compact(max(0.0, raw_time_sec))
+    else:
+        time_disp = raw_time_disp or _format_duration_compact(max(0.0, raw_time_sec))
     win_label = str(summary.get("window") or "all").upper()
     price_rate = float(summary.get("price_per_m_usd", 3.00))
-    active_model = str(summary.get("active_model") or "Claude Sonnet 4.5")
     mult = float(summary.get("quota_multiplier_est", 1.0))
     sec_blocked = int(summary.get("secrets_blocked", 0))
     total_events = int(summary.get("total_events", 0))
@@ -2361,13 +4941,40 @@ def format_savings_receipt(summary: Dict[str, Any]) -> str:
             text = text[: width - 7] + "..."
         return f"│  {text:<{width - 4}}│"
 
+    wf_stats = summary.get("deterministic_workflows") or {}
+    wf_runs = int(wf_stats.get("total_runs", 0) or 0)
+    wf_tok = int(wf_stats.get("total_tokens_avoided", 0) or 0)
+    wf_time_disp = str(wf_stats.get("total_time_saved_display") or "0.0s")
+    wf_usd = float(wf_stats.get("total_usd_saved", 0.0) or 0.0)
+
+    proxy_stats = summary.get("proxy_finops") or {}
+    proxy_calls = int(proxy_stats.get("total_calls", 0) or 0)
+    proxy_cached = int(proxy_stats.get("cached_calls", 0) or 0)
+    proxy_usd = float(proxy_stats.get("net_usd_saved", 0.0) or 0.0)
+
+    lh_stats = summary.get("local_hermes_offload") or {}
+    lh_local_runs = int(lh_stats.get("local_runs", 0) or 0)
+    lh_local_tok = int(lh_stats.get("local_tokens_saved", 0) or 0)
+    lh_hermes_calls = int(lh_stats.get("hermes_local_calls", 0) or 0)
+    lh_hermes_tok = int(lh_stats.get("hermes_local_tokens", 0) or 0)
+    lh_total_usd = float(lh_stats.get("total_usd_saved", 0.0) or 0.0)
+    unified_usd = float(summary.get("unified_dollars_saved_est", usd_est) or usd_est)
+
+    proj_filter = str(summary.get("project_filter") or "").strip()
     hdr_suffix = f" [{win_label}]" if win_label != "ALL" else ""
-    if total_events == 0:
+    if (
+        total_events == 0
+        and wf_runs == 0
+        and proxy_calls == 0
+        and lh_local_runs == 0
+        and lh_hermes_calls == 0
+    ):
         return "\n".join(
             [
                 f"╭{'─' * (width - 2)}╮",
                 _box_line(f"🛡️  WHOLE BODY COMPUTE - LOCAL METAL SHIELD RECEIPT{hdr_suffix}"),
                 f"├{'─' * (width - 2)}┤",
+                *([_box_line(f"Project Filter:         {proj_filter}")] if proj_filter else []),
                 _box_line("Status:                 ARMED & WAITING FOR FIRST SHIELDED SESSION"),
                 _box_line("Shield Interceptions:   0 events (0 turns)"),
                 _box_line(""),
@@ -2381,13 +4988,51 @@ def format_savings_receipt(summary: Dict[str, Any]) -> str:
                 f"╰{'─' * (width - 2)}╯",
             ]
         )
+    sub_stats = summary.get("subagent_stats") or {}
+    sub_calls = int(sub_stats.get("mapped_calls", 0) or 0)
+    sub_direct = int(sub_stats.get("total_direct_saved_tokens", 0) or 0)
+    sub_snow = int(sub_stats.get("total_snowball_saved_tokens", 0) or 0)
+
+    def _fmt_tok_short(n: int) -> str:
+        if n >= 1_000_000:
+            return f"{n / 1_000_000:.2f}M"
+        if n >= 1_000:
+            return f"{n / 1_000:.1f}k"
+        return str(n)
+
     cum_label = f"Cumulative Saved ({actual_turns} turns):"
+    usd_out = float(summary.get("api_dollars_saved_output", 0.0) or 0.0)
+    usd_reingest = max(0.0, usd_est - usd_direct - usd_out)
+    if usd_out > 0.005 and not summary.get("price_override_active"):
+        usd_line = (
+            f"Est. API Dollars Saved: ${usd_est:,.2f} "
+            f"(${usd_direct:.2f} in + ${usd_reingest:.2f} cache + ${usd_out:.2f} out)"
+        )
+    elif not summary.get("price_override_active") and int(summary.get("distinct_model_rates", 1) or 1) > 1:
+        usd_line = f"Est. API Dollars Saved: ${usd_est:,.2f} (per-model direct + 90%-cached)"
+    else:
+        usd_line = f"Est. API Dollars Saved: ${usd_est:,.2f} (direct + 90%-cached @ ${price_rate:.2f}/1M)"
+    sr = summary.get("savings_range")
+    range_lines: List[str] = []
+    if isinstance(sr, dict) and ("realistic_usd" in sr or "floor_usd" in sr):
+        r_usd = float(sr.get("realistic_usd", 0.0) or 0.0)
+        f_usd = float(sr.get("floor_usd", 0.0) or 0.0)
+        c_usd = float(sr.get("ceiling_usd", 0.0) or 0.0)
+        r_pill = f"(${f_usd:,.2f} verified - ${c_usd:,.2f} peak API)"
+        full_range_str = f"Savings Range:          Realistic (${r_usd:,.2f}) {r_pill}"
+        if len(full_range_str) > width - 4:
+            full_range_str = f"Savings Range: Realistic (${r_usd:,.2f}) {r_pill}"
+        if len(full_range_str) > width - 4:
+            full_range_str = f"Realistic (${r_usd:,.2f}) {r_pill}"
+        range_lines.append(_box_line(full_range_str))
+
     lines = [
         f"╭{'─' * (width - 2)}╮",
         _box_line(f"🛡️  WHOLE BODY COMPUTE - LOCAL METAL SHIELD RECEIPT{hdr_suffix}"),
         f"├{'─' * (width - 2)}┤",
+        *([_box_line(f"Project Filter:         {proj_filter}")] if proj_filter else []),
         _box_line(f"Bots Protected:         {bots_str}"),
-        _box_line(f"Active Model:           {active_model} (${price_rate:.2f}/1M)"),
+        *([_box_line(f"Price Override:         ${price_rate:.2f}/1M")] if summary.get("price_override_active") else []),
         _box_line(f"Shield Interceptions:   {total_events:,} events ({actual_turns:,} turns)"),
         _box_line(f"Raw Tokens Blocked:     {raw_tok:,} tok"),
         _box_line(f"Compressed AST Sent:    {comp_tok:,} tok ({comp_pct:.1f}% reduction)"),
@@ -2406,11 +5051,57 @@ def format_savings_receipt(summary: Dict[str, Any]) -> str:
             f"🛡️  Shield (AST/Secrets): {int(shield_st['events']):>3} gates | "
             f"{float(shield_st['avg_latency_ms']):>5.1f} ms avg | saved {int(shield_st['tokens_saved']):,} tok"
         ),
+        *(
+            [
+                _box_line(
+                    f"🤖 Subagents (Separate): {sub_calls:>3} runs  | "
+                    f"{_fmt_tok_short(sub_direct)} direct | {_fmt_tok_short(sub_snow)} snow"
+                )
+            ]
+            if sub_calls > 0
+            else []
+        ),
+        *(
+            [
+                _box_line(
+                    f"⚡ Workflows (Codified): {wf_runs:>3} runs  | "
+                    f"{_fmt_tok_short(wf_tok)} saved | {wf_time_disp} saved (~${wf_usd:.2f})"
+                )
+            ]
+            if wf_runs > 0
+            else []
+        ),
+        *(
+            [
+                _box_line(
+                    f"🔀 Proxy (Cache/Route): {proxy_calls:>3} reqs  | "
+                    f"{proxy_cached} cached | ${proxy_usd:.2f} saved"
+                )
+            ]
+            if proxy_calls > 0
+            else []
+        ),
+        *(
+            [
+                _box_line(
+                    f"🧠 Local/Hermes ($0):   {lh_local_runs} runs ({_fmt_tok_short(lh_local_tok)}) | "
+                    f"Hermes {lh_hermes_calls} ({_fmt_tok_short(lh_hermes_tok)}, ~${lh_total_usd:.2f})"
+                )
+            ]
+            if (lh_local_runs > 0 or lh_hermes_calls > 0)
+            else []
+        ),
         f"├{'─' * (width - 2)}┤",
-        _box_line(
-            f"Est. API Dollars Saved: ${usd_est:,.2f} (per-model direct + 90%-cached)"
-            if (not summary.get("price_override_active") and int(summary.get("distinct_model_rates", 1) or 1) > 1)
-            else f"Est. API Dollars Saved: ${usd_est:,.2f} (direct + 90%-cached @ ${price_rate:.2f}/1M)"
+        *range_lines,
+        _box_line(usd_line),
+        *(
+            [
+                _box_line(
+                    f"Unified Dollars Saved:  ${unified_usd:,.2f} (Shield + Proxy + Local/Hermes)"
+                )
+            ]
+            if unified_usd > usd_est + 0.005
+            else []
         ),
         _box_line(f"Wall-Clock Time Saved:  {time_disp} net agent wait avoided"),
         _box_line(f"Subscription Runway:    {mult:.1f}x longer before 5-hour cap"),
@@ -2436,7 +5127,14 @@ def format_savings_receipt(summary: Dict[str, Any]) -> str:
         lines.append("")
         lines.append("📊 Breakdown by Shield Organ Gate:")
         for etype, stats in by_event.items():
-            t_str = str(stats.get("time_saved_display") or _format_duration_compact(float(stats.get("time_saved_sec", 0.0))))
+            ev_time_sec = max(0.0, float(stats.get("time_saved_sec", 0.0) or 0.0))
+            ev_time_disp = str(stats.get("time_saved_display") or "").strip()
+            if ev_time_disp.startswith("-"):
+                ev_time_disp = ""
+            if ev_time_disp and ev_time_sec > 0.0:
+                t_str = ev_time_disp
+            else:
+                t_str = _format_duration_compact(ev_time_sec)
             lines.append(
                 f"  • {etype:<22} | {stats['events']:>4}x | "
                 f"saved {stats['tokens_saved']:>9,} tok | "
@@ -2444,13 +5142,31 @@ def format_savings_receipt(summary: Dict[str, Any]) -> str:
             )
         lines.append("  💡 Tip: Run `body leaderboard` (or `body leaderboard --today`) for full file/app rankings.")
 
-    try:
-        from whole_body_compute.local.reflex_gate import format_reflex_gate_status_lines
-
+    roi_payload = summary.get("reflex_gate_roi")
+    if isinstance(roi_payload, dict) and roi_payload.get("gates"):
         lines.append("")
-        lines.extend(format_reflex_gate_status_lines())
-    except Exception:
-        pass
+        lines.extend(format_reflex_gate_roi_table(roi_payload))
+    else:
+        try:
+            roi_fallback = build_reflex_gate_roi(
+                by_event,
+                window=str(summary.get("window") or "all"),
+            )
+            lines.append("")
+            lines.extend(format_reflex_gate_roi_table(roi_fallback))
+        except Exception:
+            try:
+                from whole_body_compute.local.reflex_gate import format_reflex_gate_status_lines
+
+                lines.append("")
+                lines.extend(format_reflex_gate_status_lines())
+            except Exception:
+                pass
+
+    wf_table_lines = format_deterministic_workflows_table(wf_stats) if isinstance(wf_stats, dict) else []
+    if wf_table_lines:
+        lines.append("")
+        lines.extend(wf_table_lines)
 
     return "\n".join(lines)
 
@@ -2461,14 +5177,19 @@ def format_savings_leaderboard(summary: Dict[str, Any], top_n: int = 15) -> str:
     # [direct-edit]
     """
     win_label = str(summary.get("window") or "all").upper()
-    active_model = str(summary.get("active_model") or "Claude Sonnet 4.5")
+    proj_filter = str(summary.get("project_filter") or "").strip()
     price_rate = float(summary.get("price_per_m_usd", 3.00))
     total_events = int(summary.get("total_events", 0))
     actual_turns = int(summary.get("actual_turns_observed", total_events))
     saved_tok = int(summary.get("direct_tokens_saved", 0))
     cum_tok = int(summary.get("cumulative_tokens_saved", saved_tok))
     usd_est = float(summary.get("api_dollars_saved_est", 0.0))
-    time_disp = str(summary.get("time_saved_display") or _format_duration_compact(float(summary.get("time_saved_sec", 0.0))))
+    raw_time_sec = float(summary.get("time_saved_sec", 0.0) or 0.0)
+    raw_time_disp = str(summary.get("time_saved_display") or "").strip()
+    if raw_time_sec < 0.0 or raw_time_disp.startswith("-"):
+        time_disp = _format_duration_compact(max(0.0, raw_time_sec))
+    else:
+        time_disp = raw_time_disp or _format_duration_compact(max(0.0, raw_time_sec))
 
     lb = summary.get("leaderboard") or {}
     organs_lb: List[Dict[str, Any]] = lb.get("organs") or []
@@ -2476,12 +5197,24 @@ def format_savings_leaderboard(summary: Dict[str, Any], top_n: int = 15) -> str:
     bots_lb: List[Dict[str, Any]] = lb.get("bots") or []
     sessions_lb: List[Dict[str, Any]] = (lb.get("sessions") or [])[: min(10, max(1, int(top_n or 15)))]
 
+    proj_line = [f"  • Project: {proj_filter}"] if proj_filter else []
+    rate_note = (
+        f"Price Override: ${price_rate:.2f}/1M"
+        if summary.get("price_override_active")
+        else (
+            "Pricing: per-model ledger rates"
+            if int(summary.get("distinct_model_rates", 1) or 1) > 1
+            else f"Rate: ${price_rate:.2f}/1M"
+        )
+    )
+
     lines = [
         "",
         "╔══════════════════════════════════════════════════════════════════════════════════════════════════════╗",
         f"║  🏆 WHOLE BODY COMPUTE - SAVINGS LEADERBOARD [{win_label:<5}] (TOKENS · USD · WALL-CLOCK TIME SAVED)        ║",
         "╚══════════════════════════════════════════════════════════════════════════════════════════════════════╝",
-        f"  • Window: {win_label}  |  Events: {total_events:,} ({actual_turns:,} turns)  |  Model Rate: {active_model} (${price_rate:.2f}/1M)",
+        f"  • Window: {win_label}  |  Events: {total_events:,} ({actual_turns:,} turns)  |  {rate_note}",
+        *proj_line,
         f"  • Total Saved: {saved_tok:,} direct tok ({cum_tok:,} cum.)  |  Est. USD: ${usd_est:,.2f}  |  Net Time Saved: {time_disp}",
         "",
         "  🥇 1. LEADERBOARD BY ORGAN GATE (WHAT MECHANISM SAVED THE MOST)",
@@ -2569,6 +5302,13 @@ def format_savings_leaderboard(summary: Dict[str, Any], top_n: int = 15) -> str:
 
 
 _ENV_ASSIGN_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+_SH_CD_PREFIX_RE = re.compile(
+    r"^(?:cd\s+(?:\"[^\"]+\"|'[^']+'|[^&;\n]+?)\s*(?:&&|;)\s*)+",
+    re.IGNORECASE,
+)
+_SH_ENV_PREFIX_RE = re.compile(
+    r"^(?:(?:env|export)\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^\s;&|]+)\s*(?:(?:&&|;)\s*)?)+"
+)
 _SHELL_WRAPPER_TOKENS = {"env", "command", "nohup", "time"}
 _READ_TOOL_NAMES = {
     "read_file",
@@ -2589,6 +5329,9 @@ _SOFT_REFLEX_THRESHOLDS: dict[str, float] = {
     "read_autoslice_window": 0.89,
     "recon_scout_sufficiency": 0.89,
 }
+_NON_SLICEABLE_MEDIA_SUFFIXES = frozenset({
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".mp4", ".mov", ".wav", ".mp3", ".ico", ".icns", ".svg",
+})
 
 
 def _resolve_default_audit_log_path() -> Path:
@@ -2612,11 +5355,17 @@ def _resolve_default_reflex_db_path() -> Path:
 
 
 def _extract_shell_two_token_prefix(cmd_str: str) -> str:
-    """Extract a clean 2-token command prefix, stripping leading `FOO=bar` env assignments."""
+    """Extract a clean 2-token command prefix, stripping leading `cd <dir> &&` and `KEY=VAL` env assignments."""
     raw = (cmd_str or "").strip()
     if not raw:
         return ""
     first_seg = raw.splitlines()[0].strip()
+    for _ in range(6):
+        prev = first_seg
+        first_seg = _SH_CD_PREFIX_RE.sub("", first_seg, count=1).strip()
+        first_seg = _SH_ENV_PREFIX_RE.sub("", first_seg, count=1).strip()
+        if first_seg == prev:
+            break
     for sep in ("&&", "||", ";"):
         if sep in first_seg:
             cand = first_seg.split(sep, 1)[0].strip()
@@ -2723,6 +5472,7 @@ def get_coverage_gaps(
     audit_path: Path | None = None,
     reflex_db_path: Path | None = None,
     include_benchmarks: bool = False,
+    shield_db_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """
     Mine shield coverage gaps from `immune_audit.jsonl` and `reflex_gates.sqlite`
@@ -2759,16 +5509,28 @@ def get_coverage_gaps(
         ]
 
     post_sliced_steps: set[tuple[str, int, str]] = set()
+    post_small_shell_steps: set[tuple[str, int, str]] = set()
     for ev in events:
-        if str(ev.get("phase") or "").strip().lower() == "post" and bool(ev.get("post_output_sliced")):
+        if str(ev.get("phase") or "").strip().lower() == "post":
             c_id = str(ev.get("conversation_id") or "").strip()
             s_i = int(ev.get("step_idx") or 0)
             t_n = str(ev.get("tool") or "").strip()
             if c_id and s_i > 0 and t_n:
-                post_sliced_steps.add((c_id, s_i, t_n))
+                if bool(ev.get("post_output_sliced")):
+                    post_sliced_steps.add((c_id, s_i, t_n))
+                if (
+                    t_n in _SHELL_TOOL_NAMES
+                    and ev.get("post_output_lines") is not None
+                    and int(ev.get("post_output_lines") or 0) <= 25
+                    and int(ev.get("post_output_bytes") or 0) <= 1500
+                ):
+                    post_small_shell_steps.add((c_id, s_i, t_n))
 
     # (a) Tool Capture & Overhead
     tool_buckets: dict[str, dict[str, Any]] = {}
+    audit_shell_cr_events = 0
+    audit_shell_cr_direct = 0
+    audit_shell_cr_total = 0
     # (b) Unbounded Read Leakage
     blind_unbounded_total = 0
     blind_unbounded_autosliced = 0
@@ -2791,12 +5553,20 @@ def get_coverage_gaps(
         quad_saved = max(0, int(ev.get("quadratic_tokens_saved") or 0))
         tot_saved = direct_saved + quad_saved
         lat_ms = max(0.0, float(ev.get("latency_ms") or 0.0))
+        is_cr_ev = bool(
+            ev.get("command_reflex_triggered")
+            or ev.get("command_rewritten")
+            or str(ev.get("event_type") or "").strip().lower() == "command_reflex"
+            or "command_reflex" in str(ev.get("action_mode") or "").strip().lower()
+            or str(ev.get("format_detected") or "").strip().lower().startswith("command_reflex_")
+        )
         is_saving = bool(
             tot_saved > 0
             or ev.get("read_auto_sliced")
             or ev.get("bounded_slice_read")
             or ev.get("context_gate_triggered")
             or ev.get("post_output_sliced")
+            or is_cr_ev
         )
 
         bucket = tool_buckets.setdefault(
@@ -2821,6 +5591,11 @@ def get_coverage_gaps(
         bucket["latency_sum_ms"] += lat_ms
         bucket["latencies_ms"].append(lat_ms)
 
+        if is_cr_ev and is_saving and tool_name in _SHELL_TOOL_NAMES:
+            audit_shell_cr_events += 1
+            audit_shell_cr_direct += direct_saved
+            audit_shell_cr_total += tot_saved
+
         ev_conv = str(ev.get("conversation_id") or "").strip()
         ev_step = int(ev.get("step_idx") or 0)
         paired_post_sliced = bool(
@@ -2832,18 +5607,109 @@ def get_coverage_gaps(
             and tool_name in _READ_TOOL_NAMES
             and str(ev.get("read_intent") or "") == "blind_unbounded"
             and not bool(ev.get("read_exempt_or_small"))
+            and Path(str(ev.get("target") or "")).suffix.lower() not in _NON_SLICEABLE_MEDIA_SUFFIXES
         ):
             blind_unbounded_total += 1
-            if bool(ev.get("read_auto_sliced")) or paired_post_sliced:
+            decision_low = str(ev.get("decision") or "").strip().lower()
+            if (
+                bool(ev.get("read_auto_sliced"))
+                or paired_post_sliced
+                or bool(ev.get("context_gate_triggered"))
+                or bool(ev.get("bounded_slice_read"))
+                or decision_low in ("deny", "block")
+            ):
                 blind_unbounded_autosliced += 1
 
         if phase == "pre" and tool_name in _SHELL_TOOL_NAMES:
             total_shell_pre += 1
-            if not is_saving and not paired_post_sliced:
+            paired_small_shell = bool(
+                ev_conv and ev_step > 0 and (ev_conv, ev_step, tool_name) in post_small_shell_steps
+            )
+            if not is_saving and not paired_post_sliced and not paired_small_shell:
                 uncompacted_shell_pre += 1
                 prefix = _extract_shell_two_token_prefix(str(ev.get("target") or ""))
                 if prefix:
                     uncompacted_shell_counts[prefix] = uncompacted_shell_counts.get(prefix, 0) + 1
+
+    # Query shield_savings_ledger once for both command_reflex reconciliation and Reflex Gate ROI
+    ev_roi: dict[str, Any] = {}
+    try:
+        roi_ledger = ShieldTelemetryLedger(db_path=shield_db_path)
+        ev_roi = roi_ledger.get_event_type_roi(
+            hours=eff_hours,
+            include_benchmarks=include_benchmarks,
+        )
+    except Exception:
+        ev_roi = {}
+
+    # Reconcile `command_reflex` audit rows & ledger hits into the primary shell tool bucket
+    # (avoiding double counting if already counted in `run_command` / shell audit rows).
+    shell_bucket_names = [t for t in tool_buckets if t in _SHELL_TOOL_NAMES]
+    primary_shell_tool = (
+        max(shell_bucket_names, key=lambda t: int(tool_buckets[t]["events"]))
+        if shell_bucket_names
+        else "run_command"
+    )
+
+    if "command_reflex" in tool_buckets:
+        cr_audit_bucket = tool_buckets.pop("command_reflex")
+        cr_a_sav = int(cr_audit_bucket["saving_events"])
+        cr_a_dir = int(cr_audit_bucket["direct_tokens_saved"])
+        cr_a_quad = int(cr_audit_bucket["quadratic_tokens_saved"])
+        cr_a_tot = int(cr_audit_bucket["total_tokens_saved"])
+        target_shell = tool_buckets.setdefault(
+            primary_shell_tool,
+            {
+                "tool": primary_shell_tool,
+                "events": 0,
+                "saving_events": 0,
+                "direct_tokens_saved": 0,
+                "quadratic_tokens_saved": 0,
+                "total_tokens_saved": 0,
+                "latency_sum_ms": 0.0,
+                "latencies_ms": [],
+            },
+        )
+        target_shell["saving_events"] += cr_a_sav
+        target_shell["events"] = max(int(target_shell["events"]), int(target_shell["saving_events"]))
+        target_shell["direct_tokens_saved"] += cr_a_dir
+        target_shell["quadratic_tokens_saved"] += cr_a_quad
+        target_shell["total_tokens_saved"] += cr_a_tot
+        target_shell["latency_sum_ms"] += float(cr_audit_bucket["latency_sum_ms"])
+        target_shell["latencies_ms"].extend(cr_audit_bucket["latencies_ms"])
+        audit_shell_cr_events += cr_a_sav
+        audit_shell_cr_direct += cr_a_dir
+        audit_shell_cr_total += cr_a_tot
+
+    cr_ledger_roi = (ev_roi.get("by_event_type") or {}).get("command_reflex") or {}
+    cr_ledger_hits = int(cr_ledger_roi.get("interceptions") or 0)
+    cr_ledger_direct = int(cr_ledger_roi.get("direct_tokens_saved") or 0)
+    cr_ledger_total = int(cr_ledger_roi.get("cumulative_tokens_saved") or cr_ledger_direct)
+    if (shell_bucket_names or primary_shell_tool in tool_buckets or shield_db_path is not None) and (
+        cr_ledger_hits > 0 or cr_ledger_direct > 0
+    ):
+        extra_hits = max(0, cr_ledger_hits - audit_shell_cr_events)
+        extra_direct = max(0, cr_ledger_direct - audit_shell_cr_direct)
+        extra_total = max(extra_direct, cr_ledger_total - audit_shell_cr_total) if (extra_hits or extra_direct) else 0
+        if extra_hits > 0 or extra_direct > 0:
+            target_shell = tool_buckets.setdefault(
+                primary_shell_tool,
+                {
+                    "tool": primary_shell_tool,
+                    "events": 0,
+                    "saving_events": 0,
+                    "direct_tokens_saved": 0,
+                    "quadratic_tokens_saved": 0,
+                    "total_tokens_saved": 0,
+                    "latency_sum_ms": 0.0,
+                    "latencies_ms": [],
+                },
+            )
+            target_shell["saving_events"] += extra_hits
+            target_shell["events"] = max(int(target_shell["events"]), int(target_shell["saving_events"]))
+            target_shell["direct_tokens_saved"] += extra_direct
+            target_shell["quadratic_tokens_saved"] += max(0, extra_total - extra_direct)
+            target_shell["total_tokens_saved"] += extra_total
 
     tool_capture: list[dict[str, Any]] = []
     for t_name, b in tool_buckets.items():
@@ -3070,6 +5936,16 @@ def get_coverage_gaps(
     rec_candidates.sort(key=lambda item: -item[0])
     recommendations = [text for _, text in rec_candidates[:3]]
 
+    reflex_gate_roi: dict[str, Any] = {}
+    try:
+        reflex_gate_roi = build_reflex_gate_roi(
+            ev_roi.get("by_event_type") or {},
+            window=f"{eff_hours:g}h",
+            reflex_db_path=resolved_reflex,
+        )
+    except Exception:
+        reflex_gate_roi = {}
+
     return {
         "hours": eff_hours,
         "audit_path": str(resolved_audit),
@@ -3082,6 +5958,7 @@ def get_coverage_gaps(
         "top_uncompacted_shell_prefixes": top_shell_prefixes,
         "graduated_reflex_gates": graduated_reflex_gates,
         "shadow_reflex_gates": shadow_reflex_gates,
+        "reflex_gate_roi": reflex_gate_roi,
         "recommendations": recommendations,
     }
 
@@ -3187,6 +6064,17 @@ def format_coverage_gaps(report: dict[str, Any]) -> str:
     elif not grad_gates:
         lines.append("     (no shortcut models currently waiting in training)")
 
+    roi_payload = report.get("reflex_gate_roi")
+    if isinstance(roi_payload, dict) and roi_payload.get("gates"):
+        lines.append("")
+        lines.extend(
+            format_reflex_gate_roi_table(
+                roi_payload,
+                indent="  ",
+                title=f"REFLEX GATE ROI (LAST {hours:g}H  |  organ totals authoritative):",
+            )
+        )
+
     lines.extend(["", "  5. WHAT TO DO NEXT (Top 3 Wins)"])
     for idx, rec in enumerate(recs, start=1):
         lines.append(f"     {idx}. {rec}")
@@ -3225,6 +6113,7 @@ def _is_wbc_hook_entry(entry: Any) -> bool:
     raw = json.dumps(entry) if not isinstance(entry, str) else entry
     markers = (
         "body-immune-hook",
+        "body_immune_hook",
         "immune-hook",
         "whole_body_compute.organs.immune",
         "whole-body-compute.organs.immune",
@@ -3430,35 +6319,49 @@ class ShieldInstaller:
             cfg_path.parent.mkdir(parents=True, exist_ok=True)
             cfg_path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
             if canon == "antigravity":
-                agy_hooks_path = (
-                    (self.home_dir / ".gemini" / "config" / "hooks.json")
-                    if scope == "user"
-                    else (self.workspace_dir / ".agents" / "hooks.json")
-                )
-                agy_existing: Dict[str, Any] = {}
-                if agy_hooks_path.is_file():
+                global_agy_hooks_path = self.home_dir / ".gemini" / "config" / "hooks.json"
+                skip_workspace_agy = False
+                if scope != "user" and global_agy_hooks_path.is_file():
                     try:
-                        loaded_agy = json.loads(agy_hooks_path.read_text(encoding="utf-8"))
-                        if isinstance(loaded_agy, dict):
-                            agy_existing = loaded_agy
+                        global_agy = json.loads(global_agy_hooks_path.read_text(encoding="utf-8"))
+                        if (
+                            isinstance(global_agy, dict)
+                            and isinstance(global_agy.get("whole-body-immune-gate"), dict)
+                            and global_agy["whole-body-immune-gate"].get("enabled") is True
+                        ):
+                            skip_workspace_agy = True
                     except Exception:
-                        agy_existing = {}
-                gate_block = agy_existing.get("whole-body-immune-gate")
-                if not isinstance(gate_block, dict):
-                    gate_block = {"enabled": True}
-                    agy_existing["whole-body-immune-gate"] = gate_block
-                gate_block["enabled"] = True
-                gate_block["PreInvocation"] = [
-                    {
-                        "type": "command",
-                        "command": f"{self.hook_cmd} --phase pre-invocation",
-                        "timeout": 5,
-                    }
-                ]
-                gate_block["PreToolUse"] = [pre_entry]
-                gate_block["PostToolUse"] = [post_entry]
-                agy_hooks_path.parent.mkdir(parents=True, exist_ok=True)
-                agy_hooks_path.write_text(json.dumps(agy_existing, indent=2) + "\n", encoding="utf-8")
+                        pass
+                if not skip_workspace_agy:
+                    agy_hooks_path = (
+                        global_agy_hooks_path
+                        if scope == "user"
+                        else (self.workspace_dir / ".agents" / "hooks.json")
+                    )
+                    agy_existing: Dict[str, Any] = {}
+                    if agy_hooks_path.is_file():
+                        try:
+                            loaded_agy = json.loads(agy_hooks_path.read_text(encoding="utf-8"))
+                            if isinstance(loaded_agy, dict):
+                                agy_existing = loaded_agy
+                        except Exception:
+                            agy_existing = {}
+                    gate_block = agy_existing.get("whole-body-immune-gate")
+                    if not isinstance(gate_block, dict):
+                        gate_block = {"enabled": True}
+                        agy_existing["whole-body-immune-gate"] = gate_block
+                    gate_block["enabled"] = True
+                    gate_block["PreInvocation"] = [
+                        {
+                            "type": "command",
+                            "command": f"{self.hook_cmd} --phase pre-invocation",
+                            "timeout": 5,
+                        }
+                    ]
+                    gate_block["PreToolUse"] = [pre_entry]
+                    gate_block["PostToolUse"] = [post_entry]
+                    agy_hooks_path.parent.mkdir(parents=True, exist_ok=True)
+                    agy_hooks_path.write_text(json.dumps(agy_existing, indent=2) + "\n", encoding="utf-8")
 
         return {
             "bot": canon,
@@ -3481,13 +6384,6 @@ class ShieldInstaller:
         dry_run: bool = False,
     ) -> Dict[str, Any]:
         """Install zero-token PreToolUse/PostToolUse hooks across requested bots. # [direct-edit]"""
-        try:
-            from whole_body_compute.local.scout import prewarm_scout
-
-            prewarm_scout(background=True)
-        except Exception:
-            pass
-
         target_bots = [
             BOT_ALIASES.get(b.strip().lower(), b.strip().lower())
             for b in (bots or ["antigravity", "claude-code"])
@@ -3516,13 +6412,7 @@ def install_shield_hooks(
     scope: str = "workspace",
     dry_run: bool = False,
 ) -> Dict[str, Any]:
-    """Top-level helper to install Organ 05 hooks and prewarm Local Metal Scout. # [direct-edit]"""
-    try:
-        from whole_body_compute.local.scout import prewarm_scout
-
-        prewarm_scout(background=True)
-    except Exception:
-        pass
+    """Top-level helper to install Organ 05 hooks. # [direct-edit]"""
     installer = ShieldInstaller()
     return installer.install(bots=bots, scope=scope, dry_run=dry_run)
 

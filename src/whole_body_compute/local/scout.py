@@ -9,6 +9,7 @@ sub-5ms deterministic AST/trace slicing when thermally throttled.
 import ast
 import asyncio
 import contextvars
+import inspect
 import json
 import logging
 import os
@@ -45,6 +46,7 @@ from whole_body_compute.local.trace_parser import (
 )
 
 logger = logging.getLogger("whole_body_compute.local.scout")
+_PREWARM_LOCK = threading.Lock()
 
 # Ensure ThermalSupervisor.check_health().should_throttle contract is always available
 if not hasattr(HardwareTelemetry, "should_throttle"):
@@ -69,6 +71,8 @@ class ScoutResult:
     read_latency_ms: float = 0.0
     ingress_mode: str = "unified_ram"
     error: Optional[str] = None
+    budget: str = "auto"
+    max_chars: int = 16_000
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -79,6 +83,99 @@ def estimate_tokens(text: str) -> int:
     if not text:
         return 0
     return max(1, len(text) // 4)
+
+
+SCOUT_BUDGET_CHARS: Dict[str, int] = {
+    "compact": 3_200,   # ~800 tokens
+    "standard": 8_000,  # ~2,000 tokens
+    "deep": 16_000,     # ~4,000 tokens
+}
+SCOUT_MIN_BUDGET_CHARS: int = 400
+
+_BROAD_DEFAULT_QUERIES = frozenset(
+    {
+        "",
+        "summarize key structure and findings",
+        "analyze this file, identify any errors or anomalies, and extract key functions/logic.",
+        "extract key functions and classes",
+        "list functions and classes",
+        "outline",
+        "skeleton",
+        "overview",
+        "architecture",
+    }
+)
+
+_TARGETED_QUERY_PHRASE_RE = re.compile(
+    r"\b(?:where\s+is|how\s+does|what\s+does|find|line|lines|signature|return|returns|"
+    r"locate|definition\s+of|implementation\s+of|who\s+calls|callers?\s+of|callees?\s+of|"
+    r"def\s+\w+|class\s+\w+)\b",
+    re.IGNORECASE,
+)
+_TARGETED_SYMBOL_RE = re.compile(
+    r"(?:\b_?[a-z][a-z0-9]*_[a-z0-9_]+\b"          # snake_case / _private_fn
+    r"|\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b"        # CamelCase
+    r"|\b[A-Za-z_][A-Za-z0-9_]*\(\)"               # foo()
+    r"|`[A-Za-z_][A-Za-z0-9_.]*`)"                 # `symbol`
+)
+
+
+def resolve_scout_budget(
+    target: Optional[Union[str, Path]],
+    query: str = "",
+    budget: str = "auto",
+    max_tokens: Optional[int] = None,
+    slices: Optional[List[str]] = None,
+) -> Tuple[str, int]:
+    """Resolve query-adaptive output budget into `(resolved_budget, max_chars)`.
+
+    - Explicit `max_tokens > 0` sets `max_chars = max(400, max_tokens * 4)`.
+    - Explicit `budget` in `{"compact", "standard", "deep"}` maps to 3,200 / 8,000 / 16,000 chars.
+    - `budget == "auto"` selects:
+      * `compact` (3,200 chars / ~800 tok) for `--slice` or targeted single-file queries
+      * `deep` (16,000 chars / ~4,000 tok) for directory / multi-file targets
+      * `standard` (8,000 chars / ~2,000 tok) for broad single-file summaries
+    """
+    mode = (budget or "auto").strip().lower()
+    if mode not in ("auto", "compact", "standard", "deep"):
+        mode = "auto"
+
+    if mode in SCOUT_BUDGET_CHARS:
+        resolved_mode = mode
+    else:
+        is_dir = False
+        if target is not None and str(target).strip():
+            try:
+                is_dir = Path(os.path.expanduser(str(target))).is_dir()
+            except OSError:
+                is_dir = False
+
+        if slices:
+            resolved_mode = "compact"
+        elif is_dir:
+            resolved_mode = "deep"
+        else:
+            q_stripped = (query or "").strip()
+            q_low = q_stripped.lower()
+            if q_low in _BROAD_DEFAULT_QUERIES:
+                resolved_mode = "standard"
+            elif _TARGETED_QUERY_PHRASE_RE.search(q_stripped) or _TARGETED_SYMBOL_RE.search(q_stripped):
+                resolved_mode = "compact"
+            else:
+                resolved_mode = "standard"
+
+    if max_tokens is not None and int(max_tokens) > 0:
+        max_chars = max(SCOUT_MIN_BUDGET_CHARS, int(max_tokens) * 4)
+        if mode == "auto":
+            if max_chars <= SCOUT_BUDGET_CHARS["compact"]:
+                resolved_mode = "compact"
+            elif max_chars <= SCOUT_BUDGET_CHARS["standard"]:
+                resolved_mode = "standard"
+            else:
+                resolved_mode = "deep"
+        return resolved_mode, max_chars
+
+    return resolved_mode, SCOUT_BUDGET_CHARS[resolved_mode]
 
 
 def _resolve_circuit_breaker_file() -> Path:
@@ -114,6 +211,29 @@ _METAL_9380_ALIASES = frozenset({"gemma4-26b", "localbench-specialist-router"})
 _SCOUT_PROSE_LOG_CTX: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
     "_SCOUT_PROSE_LOG_CTX", default=None
 )
+
+_BACKEND_ERROR_PREFIXES = (
+    "error generating from ",
+    "invalid_argument:",
+    "resource_exhausted:",
+    "deadline_exceeded:",
+    "failed_precondition:",
+)
+
+
+def _is_backend_error_response(text: Optional[str]) -> bool:
+    """Detect LiteRT / local-server error strings returned inside HTTP 200 message content."""
+    if not isinstance(text, str):
+        return False
+    cleaned = text.strip()
+    if not cleaned:
+        return False
+    head = cleaned[:260].lower()
+    if any(head.startswith(prefix) for prefix in _BACKEND_ERROR_PREFIXES):
+        return True
+    if "exceeding the maximum number of tokens allowed" in head and "invalid_argument" in head:
+        return True
+    return False
 
 
 def _expand_circuit_keys(model_id: str) -> Tuple[str, ...]:
@@ -205,6 +325,141 @@ def _connect_scout_db(db_path: Path, timeout: float = 10.0) -> sqlite3.Connectio
     except Exception:
         pass
     return conn
+
+
+_DEFAULT_SCOUT_QUERY_SCOPES = frozenset({
+    "",
+    "default",
+    "::default",
+    "summarize key structure and findings",
+    "analyze this file, identify any errors or anomalies, and extract key functions/logic.",
+})
+
+
+def _normalize_scout_query_scope(query: Optional[str] = None) -> str:
+    """Normalize a scout query into a stable `query_scope` token (`'default'` for generic queries)."""
+    norm = (query or "").strip().lower()
+    if norm in _DEFAULT_SCOUT_QUERY_SCOPES:
+        return "default"
+    return norm
+
+
+_LOG_AIRLOCK_ERROR_QUERY_RE = re.compile(
+    r"\b(error|errors|exception|traceback|crash|fail|failed|failure|incident|bug|stack)\b",
+    re.IGNORECASE,
+)
+
+
+def _build_scout_cache_key(
+    raw_content: str,
+    query: str,
+    resolved_budget: str,
+    resolved_max_chars: int,
+) -> str:
+    """Build the canonical SHA-256 cache key for `scout_digest_cache`."""
+    import hashlib
+
+    return hashlib.sha256(
+        f"{raw_content}\0{query.strip().lower()}\0{resolved_budget}\0{resolved_max_chars}".encode(
+            "utf-8", errors="replace"
+        )
+    ).hexdigest()
+
+
+def _ensure_scout_digest_cache_schema(conn: sqlite3.Connection) -> None:
+    """Idempotently ensure `scout_digest_cache` has v2 path+mtime+size+query_scope columns & index."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS scout_digest_cache (
+            cache_key TEXT PRIMARY KEY,
+            findings TEXT NOT NULL,
+            model_name TEXT NOT NULL,
+            input_tokens_est INTEGER NOT NULL,
+            output_tokens INTEGER NOT NULL,
+            tokens_saved INTEGER NOT NULL,
+            savings_pct REAL NOT NULL,
+            is_local INTEGER NOT NULL,
+            updated_at REAL NOT NULL,
+            target_path TEXT,
+            file_mtime_ns INTEGER,
+            file_size INTEGER,
+            query_scope TEXT
+        );
+        """
+    )
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(scout_digest_cache);").fetchall()}
+    for col_name, col_def in (
+        ("target_path", "target_path TEXT"),
+        ("file_mtime_ns", "file_mtime_ns INTEGER"),
+        ("file_size", "file_size INTEGER"),
+        ("query_scope", "query_scope TEXT"),
+    ):
+        if col_name not in cols:
+            conn.execute(f"ALTER TABLE scout_digest_cache ADD COLUMN {col_def};")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_scout_path_mtime_size "
+        "ON scout_digest_cache(target_path, file_mtime_ns, file_size, query_scope);"
+    )
+
+
+def get_fresh_file_digest(
+    file_path: Union[str, Path],
+    query_scope: str = "default",
+    db_path: Optional[Union[str, Path]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Zero-read path+mtime+size lookup into `scout_digest_cache` (<0.5ms).
+
+    Calls `os.path.realpath()` and `os.stat()` ONLY (0 bytes read from `file_path`).
+    Returns the freshest matching digest dict or `None` on miss/error.
+    """
+    try:
+        real_path = os.path.realpath(os.path.expanduser(str(file_path)))
+        st = os.stat(real_path)
+    except OSError:
+        return None
+
+    norm_scope = _normalize_scout_query_scope(query_scope)
+    try:
+        if db_path is not None:
+            db_p = Path(os.path.expanduser(str(db_path)))
+        else:
+            from whole_body_compute.shield import get_default_shield_db_path
+
+            db_p = get_default_shield_db_path()
+        if not db_p.is_file() or db_p.stat().st_size <= 0:
+            return None
+        with sqlite3.connect(f"{db_p.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5) as conn:
+            row = conn.execute(
+                """
+                SELECT cache_key, findings, model_name, input_tokens_est, output_tokens,
+                       tokens_saved, target_path, file_mtime_ns, file_size, query_scope, updated_at
+                FROM scout_digest_cache
+                WHERE target_path = ? AND file_mtime_ns = ? AND file_size = ? AND query_scope = ?
+                ORDER BY updated_at DESC LIMIT 1;
+                """,
+                (real_path, int(st.st_mtime_ns), int(st.st_size), norm_scope),
+            ).fetchone()
+            if not row:
+                return None
+            findings = str(row[1])
+            if _is_backend_error_response(findings):
+                return None
+            return {
+                "cache_key": str(row[0]),
+                "findings": findings,
+                "model_name": str(row[2]),
+                "input_tokens_est": int(row[3]),
+                "output_tokens": int(row[4]),
+                "tokens_saved": int(row[5]),
+                "target_path": str(row[6]),
+                "file_mtime_ns": int(row[7]),
+                "file_size": int(row[8]),
+                "query_scope": str(row[9]),
+                "updated_at": float(row[10]),
+            }
+    except Exception:
+        return None
 
 
 class ReconScout:
@@ -446,6 +701,7 @@ class ReconScout:
         query: str,
         max_chars: int = 16_000,
         symbols: Optional[List[SymbolRecord]] = None,
+        budget: Optional[str] = None,
     ) -> tuple[str, bool, List[str]]:
         """
         Eliminate the 'Donut Hole' truncation by deterministically selecting high-signal chunks:
@@ -460,10 +716,14 @@ class ReconScout:
             return "", False, []
 
         if self._is_log_or_trace(content, target_path):
+            if self._is_jsonl_semantic_query(target_path, query):
+                return self._select_jsonl_semantic_chunks(
+                    content, target_path, query, max_chars=max_chars
+                )
             return self._select_log_chunks(content, target_path, query, max_chars=max_chars)
 
         return self._select_code_chunks(
-            content, target_path, query, max_chars=max_chars, symbols=symbols
+            content, target_path, query, max_chars=max_chars, symbols=symbols, budget=budget
         )
 
     def _select_code_chunks(
@@ -473,6 +733,7 @@ class ReconScout:
         query: str,
         max_chars: int = 16_000,
         symbols: Optional[List[SymbolRecord]] = None,
+        budget: Optional[str] = None,
     ) -> tuple[str, bool, List[str]]:
         p = Path(target_path)
         ext = p.suffix.lower()
@@ -615,9 +876,37 @@ class ReconScout:
             reverse=True,
         )
 
-        # Build .pyi contract header (capped at ~35% of max_chars so zoomed AST functions have priority)
-        skeleton = self._render_in_memory_skeleton(content, target_path, symbols)
-        skel_budget = max(600, int(max_chars * 0.35))
+        is_compact = (budget == "compact") or (
+            budget is None and max_chars <= SCOUT_BUDGET_CHARS["compact"]
+        )
+
+        # Build .pyi contract header:
+        # - In compact mode, filter to top matching symbols + enclosing class framing so
+        #   middle-of-file matches keep exact [Lstart-Lend] anchors & invariants within budget.
+        # - In standard/deep mode, render full skeleton capped at ~35% of max_chars.
+        if is_compact:
+            positive_ranked = [i for i in ranked if final_scores.get(i, 0.0) > 0]
+            outline_indices = (positive_ranked[:6] if positive_ranked else ranked[:4])
+            selected_idx_set: Set[int] = set(outline_indices)
+            needed_classes: Set[str] = {
+                symbols[i].parent_class for i in outline_indices if symbols[i].parent_class
+            }
+            if needed_classes:
+                for idx, sym in enumerate(symbols):
+                    if sym.kind == "class" and sym.name in needed_classes:
+                        selected_idx_set.add(idx)
+            outline_symbols = [symbols[i] for i in sorted(selected_idx_set)]
+            skeleton = self._render_in_memory_skeleton(content, target_path, outline_symbols)
+            if len(outline_symbols) < len(symbols):
+                skeleton = (
+                    f"# [compact outline: {len(outline_symbols)}/{len(symbols)} symbols]\n"
+                    + skeleton
+                )
+            skel_budget = min(max(300, int(max_chars * 0.30)), 1_000)
+        else:
+            skeleton = self._render_in_memory_skeleton(content, target_path, symbols)
+            skel_budget = max(600, int(max_chars * 0.35))
+
         if len(skeleton) > skel_budget:
             skeleton = skeleton[:skel_budget] + "\n# ... [.pyi skeleton condensed]"
 
@@ -632,8 +921,11 @@ class ReconScout:
         func_candidates = [
             i for i in ranked if symbols[i].kind not in ("class", "constant")
         ] or ranked
+        max_slices = 2 if is_compact else len(func_candidates)
 
         for idx in func_candidates:
+            if len(included_symbols) >= max_slices:
+                break
             sym = symbols[idx]
             s_start = max(1, sym.start_line)
             s_end = min(total_lines, max(s_start, sym.end_line))
@@ -648,9 +940,19 @@ class ReconScout:
 
             if used_chars + len(block_str) + 2 > max_chars:
                 if not included_symbols:
-                    # Ensure at least the top-1 matching function is included
-                    avail = max(200, max_chars - used_chars - 40)
-                    sections.append(block_str[:avail])
+                    # Ensure at least the top-1 matching function is included while preserving its anchor
+                    avail = max(200, max_chars - used_chars - 24)
+                    if len(block_str) > avail:
+                        trimmed_lines: List[str] = []
+                        acc = 0
+                        for bl in block_lines:
+                            if trimmed_lines and acc + len(bl) + 1 > avail:
+                                break
+                            trimmed_lines.append(bl)
+                            acc += len(bl) + 1
+                        block_str = "\n".join(trimmed_lines)[:avail]
+                    sections.append(block_str)
+                    used_chars += len(block_str) + 2
                     included_symbols.append(sym.name)
                 break
 
@@ -665,6 +967,135 @@ class ReconScout:
         chunked = "\n\n".join(sections)
         was_truncated = len(content) > max_chars or len(included_symbols) < len(func_candidates)
         return chunked[:max_chars], was_truncated, included_symbols
+
+    _JSONL_STOPWORDS = frozenset({
+        "the", "and", "for", "with", "from", "that", "this", "are", "was", "were",
+        "what", "when", "where", "which", "who", "how", "why", "did", "does",
+        "can", "could", "would", "should", "have", "has", "had", "into", "about",
+        "find", "show", "get", "list", "summarize", "file", "jsonl",
+    })
+
+    @staticmethod
+    def _is_jsonl_semantic_query(target_path: str, query: str) -> bool:
+        if Path(str(target_path)).suffix.lower() != ".jsonl":
+            return False
+        if _normalize_scout_query_scope(query) == "default":
+            return False
+        return not _LOG_AIRLOCK_ERROR_QUERY_RE.search(query or "")
+
+    def _select_jsonl_semantic_chunks(
+        self,
+        content: str,
+        target_path: str,
+        query: str,
+        max_chars: int = 16_000,
+    ) -> tuple[str, bool, list[str]]:
+        """Select tail + query-keyword-matching JSONL lines for non-error semantic queries."""
+        lines = content.splitlines()
+        total_lines = len(lines)
+        if not lines:
+            return "", False, []
+
+        raw_tokens = _tokenize_query(query)
+        query_tokens = [
+            t for t in raw_tokens if len(t) >= 3 and t not in self._JSONL_STOPWORDS
+        ] or raw_tokens
+
+        per_line_cap = max(280, max_chars // 3)
+
+        def _fmt_line(ln_num: int, text: str) -> str:
+            cleaned = text.strip()
+            if len(cleaned) > per_line_cap:
+                half = max(100, (per_line_cap - 15) // 2)
+                cleaned = f"{cleaned[:half]} ... {cleaned[-half:]}"
+            return f"L{ln_num}: {cleaned}"
+
+        header = f"### JSONL Semantic Slices for `{Path(target_path).name}` ({total_lines} lines)"
+        tail_budget = max(400, int((max_chars - len(header) - 120) * 0.5))
+
+        tail_entries: list[tuple[int, str]] = []
+        tail_chars = 0
+        for idx in range(total_lines - 1, -1, -1):
+            ln_num = idx + 1
+            fmt = _fmt_line(ln_num, lines[idx])
+            if tail_entries and tail_chars + len(fmt) + 1 > tail_budget:
+                break
+            if not tail_entries and len(fmt) > tail_budget:
+                fmt = fmt[: max(120, tail_budget - 4)] + " ..."
+            tail_entries.append((ln_num, fmt))
+            tail_chars += len(fmt) + 1
+            if len(tail_entries) >= 30:
+                break
+        tail_entries.reverse()
+        tail_start_ln = tail_entries[0][0] if tail_entries else total_lines + 1
+
+        markers: list[str] = []
+        scored_earlier: list[tuple[int, int, str]] = []
+        for idx, raw_ln in enumerate(lines):
+            ln_num = idx + 1
+            low_ln = raw_ln.lower()
+            hits = sum(1 for tok in query_tokens if tok in low_ln) if query_tokens else 0
+            if hits > 0:
+                if ln_num >= tail_start_ln:
+                    if len(markers) < 15:
+                        markers.append(f"L{ln_num}")
+                else:
+                    scored_earlier.append((hits, ln_num, _fmt_line(ln_num, raw_ln)))
+
+        scored_earlier.sort(key=lambda item: (item[0], item[1]), reverse=True)
+
+        tail_section_header = f"### Tail JSONL Lines [L{tail_start_ln}-L{total_lines}]"
+        tail_block = "\n".join([tail_section_header, *(fmt for _, fmt in tail_entries)])
+
+        reserved_chars = len(header) + len(tail_block) + 48
+        match_budget = max(0, max_chars - reserved_chars)
+        chosen_matches: list[tuple[int, str]] = []
+        match_chars = 0
+        for _, ln_num, fmt in scored_earlier:
+            if match_chars + len(fmt) + 1 > match_budget:
+                continue
+            chosen_matches.append((ln_num, fmt))
+            match_chars += len(fmt) + 1
+            if len(chosen_matches) >= 24:
+                break
+        chosen_matches.sort(key=lambda item: item[0])
+
+        for ln_num, _ in chosen_matches:
+            if len(markers) < 15:
+                markers.append(f"L{ln_num}")
+
+        if not chosen_matches and tail_start_ln > 1:
+            spare_budget = max(0, max_chars - (len(header) + len(tail_block) + 32))
+            extra_tail: list[tuple[int, str]] = []
+            extra_chars = 0
+            for idx in range(tail_start_ln - 2, -1, -1):
+                ln_num = idx + 1
+                fmt = _fmt_line(ln_num, lines[idx])
+                if extra_chars + len(fmt) + 1 > spare_budget:
+                    break
+                extra_tail.append((ln_num, fmt))
+                extra_chars += len(fmt) + 1
+                if len(extra_tail) >= 30:
+                    break
+            if extra_tail:
+                extra_tail.reverse()
+                tail_entries = extra_tail + tail_entries
+                tail_start_ln = tail_entries[0][0]
+                tail_block = "\n".join(
+                    [f"### Tail JSONL Lines [L{tail_start_ln}-L{total_lines}]", *(fmt for _, fmt in tail_entries)]
+                )
+
+        sections = [header]
+        if chosen_matches:
+            sections.append(
+                "\n".join(["### Query-Matched JSONL Lines", *(fmt for _, fmt in chosen_matches)])
+            )
+        sections.append(tail_block)
+
+        out_text = "\n\n".join(sections)
+        included_count = len(chosen_matches) + len(tail_entries)
+        was_truncated = len(content) > max_chars or included_count < total_lines
+        return out_text[:max_chars], was_truncated, markers
 
     def _select_log_chunks(
         self,
@@ -865,6 +1296,25 @@ class ReconScout:
         except Exception:
             return False
 
+    def _classify_airlock_bypass_tag(self) -> str:
+        """Distinguish genuine thermal throttling from local LLM offline when bypassing LLM prose."""
+        try:
+            health = default_supervisor.check_health()
+            if isinstance(health, dict):
+                thermal_state = str(health.get("thermal_state", "") or "").strip().lower()
+            else:
+                thermal_state = str(getattr(health, "thermal_state", "") or "").strip().lower()
+        except Exception:
+            thermal_state = ""
+
+        local_llm_online = (
+            self._is_port_open("127.0.0.1", 9379, timeout=0.025)
+            or self._is_port_open("127.0.0.1", 11434, timeout=0.025)
+        )
+        if thermal_state in ("nominal", "ok", "clean") and not local_llm_online:
+            return "deterministic-airlock [local-llm-offline]"
+        return "deterministic-airlock [thermal-throttle-bypass]"
+
     def _find_similar_files(self, missing_path: Union[str, Path], max_matches: int = 5) -> List[str]:
         """Search workspace for files with similar names or stem tokens when a target file is not found."""
         p = Path(str(missing_path))
@@ -918,12 +1368,15 @@ class ReconScout:
         self,
         prompt: str,
         system_prompt: str,
-        is_prose_or_log: Optional[bool] = None,
-    ) -> tuple[Optional[str], Optional[str]]:
+        is_prose_or_log: bool | None = None,
+        *,
+        budget: str = "auto",
+        max_tokens: int | None = None,
+    ) -> tuple[str | None, str | None]:
         """
-        Query Local Metal Daemons on :9379 (body-coder-mlx, aliased as voicefi-coder-mlx) first for fast
-        ~900ms response (2.2s timeout, 220 tokens), then :9380 (gemma4-26b when external drive mounted,
-        else localbench-specialist-router) before falling back to Ollama.
+        Query Local Metal Daemons on :9379 (body-coder-mlx, aliased as voicefi-coder-mlx) first for
+        budget-scaled generation (compact=450, standard/auto=900, deep=1500 tokens), then :9380
+        (gemma4-26b when external drive mounted, else localbench-specialist-router) before falling back to Ollama.
         Stages >32KB prompt bodies once in the 16KB ZeroCopySharedSlab (`x_wbc_zero_copy_slab`) so HTTP JSON
         payloads omit duplicate multi-kilobyte file text.
         """
@@ -932,6 +1385,17 @@ class ReconScout:
             if is_prose_or_log is None
             else bool(is_prose_or_log)
         )
+        norm_budget = (budget or "auto").strip().lower()
+        if norm_budget == "compact":
+            max_toks, timeout_9379, timeout_9380 = 450, 3.2, 2.2
+        elif norm_budget == "deep":
+            max_toks, timeout_9379, timeout_9380 = 1500, 8.5, 5.5
+        else:
+            max_toks, timeout_9379, timeout_9380 = 900, 5.5, 3.5
+
+        if max_tokens is not None and int(max_tokens) > 0:
+            max_toks = max(160, min(2048, int(max_tokens)))
+
         model_9380 = (
             "gemma4-26b"
             if is_external_models_drive_mounted()
@@ -940,13 +1404,13 @@ class ReconScout:
         live_prose_opt_in = os.environ.get("WBC_SCOUT_PROSE_ROUTER") == "1" and prose_or_log
         if live_prose_opt_in:
             daemons = [
-                ("localbench-specialist-router", 9380, "http://127.0.0.1:9380/v1/chat/completions", 1.8, 220),
-                ("body-coder-mlx", 9379, "http://127.0.0.1:9379/v1/chat/completions", 2.2, 220),
+                ("localbench-specialist-router", 9380, "http://127.0.0.1:9380/v1/chat/completions", timeout_9380, max_toks),
+                ("body-coder-mlx", 9379, "http://127.0.0.1:9379/v1/chat/completions", timeout_9379, max_toks),
             ]
         else:
             daemons = [
-                ("body-coder-mlx", 9379, "http://127.0.0.1:9379/v1/chat/completions", 2.2, 220),
-                (model_9380, 9380, "http://127.0.0.1:9380/v1/chat/completions", 0.8, 220),
+                ("body-coder-mlx", 9379, "http://127.0.0.1:9379/v1/chat/completions", timeout_9379, max_toks),
+                (model_9380, 9380, "http://127.0.0.1:9380/v1/chat/completions", timeout_9380, max_toks),
             ]
 
         shared_slab_ref: Optional[Dict[str, Any]] = None
@@ -998,6 +1462,11 @@ class ReconScout:
                             msg = choices[0].get("message", {})
                             content = strip_llm_fences_and_thoughts((msg.get("content") or "").strip())
                             if content:
+                                if _is_backend_error_response(content):
+                                    logger.debug(
+                                        f"Local Metal daemon {model_id} ({endpoint}) returned backend error payload: {content[:160]}"
+                                    )
+                                    continue
                                 _clear_daemon_circuit_breaker(model_id)
                                 return model_id, content
             except Exception as e:
@@ -1012,6 +1481,8 @@ class ReconScout:
         query: str = "Analyze this file, identify any errors or anomalies, and extract key functions/logic.",
         max_bytes: int = 500_000,
         record_shield: bool = True,
+        budget: str = "auto",
+        max_tokens: Optional[int] = None,
     ) -> ScoutResult:
         """
         Execute an on-device scout run on the target file/directory.
@@ -1045,6 +1516,7 @@ class ReconScout:
             valid_guardrail: bool,
             tokens_saved_est: int,
             detail_ref: dict[str, Any],
+            model: str | None = None,
         ) -> None:
             nonlocal run_ended
             if not run_id or run_ended:
@@ -1059,17 +1531,59 @@ class ReconScout:
                     latency_ms=latency_ms,
                     valid_guardrail=valid_guardrail,
                     tokens_saved_est=tokens_saved_est,
+                    model=model,
                     detail_ref=detail_ref,
                 )
             except Exception:
                 pass
 
+        docker_tmp_root: Path | None = None
+        effective_target: Union[str, Path] = target_path
+        if isinstance(target_path, str) and target_path.strip().startswith("docker://"):
+            from whole_body_compute.local.docker_scout import stage_docker_target
+
+            staged_path, docker_tmp_root, docker_err_code, docker_err_msg = stage_docker_target(
+                target_path
+            )
+            if docker_err_code or staged_path is None:
+                err_text = docker_err_msg or f"Docker scout failed ({docker_err_code})"
+                _end_run_once(
+                    status="error",
+                    latency_ms=round((time.perf_counter() - start_time) * 1000.0, 2),
+                    valid_guardrail=False,
+                    tokens_saved_est=0,
+                    detail_ref={
+                        "target": str(target_path),
+                        "model": "local_scout",
+                        "ingress_mode": "docker_error",
+                        "findings_preview": "",
+                        "error": err_text,
+                    },
+                )
+                return ScoutResult(
+                    target=str(target_path),
+                    query=query,
+                    findings="",
+                    input_tokens_est=0,
+                    output_tokens=0,
+                    tokens_saved=0,
+                    savings_pct=0.0,
+                    duration_seconds=round(time.perf_counter() - start_time, 3),
+                    model_name="local_scout",
+                    is_local=True,
+                    error=err_text,
+                    budget=budget,
+                )
+            effective_target = staged_path
+
         try:
             return await self._scout_impl(
-                target_path=target_path,
+                target_path=effective_target,
                 query=query,
                 max_bytes=max_bytes,
                 record_shield=record_shield,
+                budget=budget,
+                max_tokens=max_tokens,
                 _end_run_cb=_end_run_once,
             )
         except Exception as exc:
@@ -1090,6 +1604,11 @@ class ReconScout:
                 },
             )
             raise
+        finally:
+            if docker_tmp_root is not None:
+                import shutil as _shutil
+
+                _shutil.rmtree(docker_tmp_root, ignore_errors=True)
 
     async def _scout_impl(
         self,
@@ -1097,10 +1616,18 @@ class ReconScout:
         query: str = "Analyze this file, identify any errors or anomalies, and extract key functions/logic.",
         max_bytes: int = 500_000,
         record_shield: bool = True,
+        budget: str = "auto",
+        max_tokens: Optional[int] = None,
         _end_run_cb: Any = None,
     ) -> ScoutResult:
         """Inner implementation for `scout`."""
         start_time = time.perf_counter()
+        resolved_budget, resolved_max_chars = resolve_scout_budget(
+            target_path,
+            query,
+            budget=budget,
+            max_tokens=max_tokens,
+        )
         raw_content: str = ""
         cached_rg_signals: Any = None
         cached_rg_feats: Any = None
@@ -1142,6 +1669,41 @@ class ReconScout:
             return cached_rg_signals, cached_rg_feats
 
         def _record_and_return(result: ScoutResult) -> ScoutResult:
+            result.budget = resolved_budget
+            result.max_chars = resolved_max_chars
+            if (
+                result.error is None
+                and result.findings
+                and (resolved_budget == "compact" or max_tokens is not None)
+                and len(result.findings) > resolved_max_chars
+            ):
+                result.findings = result.findings[:resolved_max_chars]
+                result.output_tokens = estimate_tokens(result.findings)
+                if result.input_tokens_est > 0:
+                    result.tokens_saved = max(0, result.input_tokens_est - result.output_tokens)
+                    result.savings_pct = round(
+                        (result.tokens_saved / max(1, result.input_tokens_est)) * 100, 1
+                    )
+            effective_error = result.error
+            if effective_error is None and _is_backend_error_response(result.findings):
+                effective_error = (result.findings or "").strip()[:300]
+                result.error = effective_error
+                result.tokens_saved = 0
+                result.savings_pct = 0.0
+
+            capped_raw = max(0, int(result.input_tokens_est or 0))
+            comp_out = max(1, int(result.output_tokens or 0))
+            capped_saved = 0
+            if effective_error is None and capped_raw > 0:
+                try:
+                    from whole_body_compute.shield import get_harness_file_token_ceiling
+
+                    harness_ceiling = get_harness_file_token_ceiling()
+                    capped_raw = min(harness_ceiling, capped_raw)
+                except Exception:
+                    pass
+                capped_saved = max(0, capped_raw - comp_out)
+
             try:
                 from whole_body_compute.local.telemetry import record_hybrid_step
 
@@ -1152,10 +1714,10 @@ class ReconScout:
                     duration_ms=int(result.duration_seconds * 1000),
                     input_tokens=result.input_tokens_est,
                     output_tokens=result.output_tokens,
-                    tokens_saved=result.tokens_saved,
+                    tokens_saved=capped_saved,
                     savings_pct=result.savings_pct,
                     ingress_latency_ms=result.read_latency_ms,
-                    success=(result.error is None),
+                    success=(effective_error is None),
                     target=str(target_path),
                 )
             except Exception:
@@ -1165,34 +1727,26 @@ class ReconScout:
                 if (
                     record_shield
                     and not is_speculative_bg
-                    and result.error is None
-                    and result.input_tokens_est > 0
+                    and effective_error is None
+                    and capped_saved > 0
                 ):
-                    from whole_body_compute.shield import (
-                        get_harness_file_token_ceiling,
-                        record_shield_event,
-                    )
+                    from whole_body_compute.shield import record_shield_event
 
-                    harness_ceiling = get_harness_file_token_ceiling()
-                    capped_raw = min(harness_ceiling, max(1, int(result.input_tokens_est)))
-                    comp_out = max(1, int(result.output_tokens))
-                    capped_saved = max(0, capped_raw - comp_out)
-                    if capped_saved > 0:
-                        scout_action_mode = (
-                            "reflex_graduated_escalate"
-                            if result.ingress_mode == "airlock_reflex_escalate"
-                            else ("warm_cache" if result.ingress_mode == "warm_digest_cache" else "local_exec")
-                        )
-                        record_shield_event(
-                            event_type="local_metal_scout",
-                            target=str(target_path),
-                            raw_tokens_est=capped_raw,
-                            compressed_tokens_est=comp_out,
-                            tokens_saved=capped_saved,
-                            secrets_blocked=0,
-                            latency_ms=round(float(result.duration_seconds) * 1000.0, 2),
-                            action_mode=scout_action_mode,
-                        )  # [direct-edit]
+                    scout_action_mode = (
+                        "reflex_graduated_escalate"
+                        if result.ingress_mode == "airlock_reflex_escalate"
+                        else ("warm_cache" if result.ingress_mode == "warm_digest_cache" else "local_exec")
+                    )
+                    record_shield_event(
+                        event_type="local_metal_scout",
+                        target=str(target_path),
+                        raw_tokens_est=capped_raw,
+                        compressed_tokens_est=comp_out,
+                        tokens_saved=capped_saved,
+                        secrets_blocked=0,
+                        latency_ms=round(float(result.duration_seconds) * 1000.0, 2),
+                        action_mode=scout_action_mode,
+                    )  # [direct-edit]
             except Exception:
                 pass
             try:
@@ -1205,7 +1759,7 @@ class ReconScout:
                 if (
                     record_shield
                     and not os.environ.get("WBC_SPECULATIVE_PRESCOUT") == "1"
-                    and result.error is None
+                    and effective_error is None
                     and (
                         not os.environ.get("PYTEST_CURRENT_TEST")
                         or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
@@ -1230,16 +1784,17 @@ class ReconScout:
                 pass
             if _end_run_cb is not None:
                 _end_run_cb(
-                    status=("pass" if result.error is None else "error"),
+                    status=("pass" if effective_error is None else "error"),
                     latency_ms=round(float(result.duration_seconds) * 1000.0, 2),
-                    valid_guardrail=(result.error is None),
-                    tokens_saved_est=int(result.tokens_saved or 0),
+                    valid_guardrail=(effective_error is None),
+                    tokens_saved_est=capped_saved,
+                    model=result.model_name,
                     detail_ref={
                         "target": str(target_path),
                         "model": result.model_name,
                         "ingress_mode": result.ingress_mode,
                         "findings_preview": (result.findings or "")[:4000],
-                        "error": result.error or "",
+                        "error": effective_error or "",
                     },
                 )
             return result
@@ -1328,15 +1883,10 @@ class ReconScout:
             )
 
         # Check Warm Content-Hash + Query Digest Cache (<1ms repeat turnaround) # [direct-edit]
-        import hashlib
         from whole_body_compute.shield import get_default_shield_db_path
 
-        cache_key = hashlib.sha256(
-            f"{raw_content}\0{query.strip().lower()}".encode("utf-8", errors="replace")
-        ).hexdigest()
-        def_cache_key = hashlib.sha256(
-            raw_content.encode("utf-8", errors="replace") + b"::default"
-        ).hexdigest()
+        cache_key = _build_scout_cache_key(raw_content, query, resolved_budget, resolved_max_chars)
+        def_cache_key = _build_scout_cache_key(raw_content, "::default", resolved_budget, resolved_max_chars)
 
         mem_cache = getattr(self.__class__, "_WARM_DIGEST_CACHE", None)
         if mem_cache is None:
@@ -1373,6 +1923,20 @@ class ReconScout:
             except Exception:
                 pass
 
+        if cached_entry is not None and _is_backend_error_response(cached_entry.get("findings")):
+            cached_entry = None
+            mem_cache.pop(cache_key, None)
+            mem_cache.pop(def_cache_key, None)
+
+        _skip_jsonl_log_airlock = self._is_jsonl_semantic_query(str(target_path), query)
+
+        if (
+            cached_entry is not None
+            and _skip_jsonl_log_airlock
+            and "deterministic-log-airlock" in str(cached_entry.get("model_name", ""))
+        ):
+            cached_entry = None
+
         if cached_entry is not None and (
             not (raw_content.strip() and self._is_log_or_trace(raw_content, str(target_path)))
             or "deterministic-log-airlock" in str(cached_entry.get("model_name", ""))
@@ -1397,7 +1961,11 @@ class ReconScout:
             )
 
         def _cache_and_record(result: ScoutResult) -> ScoutResult:
-            if result.error is None and result.findings:
+            if (
+                result.error is None
+                and result.findings
+                and not _is_backend_error_response(result.findings)
+            ):
                 entry = {
                     "findings": result.findings,
                     "model_name": result.model_name,
@@ -1411,29 +1979,30 @@ class ReconScout:
                 mem_cache[def_cache_key] = entry
                 try:
                     db_p = get_default_shield_db_path()
+                    resolved_file_path: Optional[str] = None
+                    file_mtime_ns: Optional[int] = None
+                    file_size_bytes: Optional[int] = None
+                    try:
+                        real_p = os.path.realpath(os.path.expanduser(str(target_path)))
+                        if os.path.isfile(real_p):
+                            st = os.stat(real_p)
+                            resolved_file_path = real_p
+                            file_mtime_ns = int(st.st_mtime_ns)
+                            file_size_bytes = int(st.st_size)
+                    except OSError:
+                        pass
+                    norm_q_scope = _normalize_scout_query_scope(query)
                     with _connect_scout_db(db_p, timeout=5.0) as conn:
-                        conn.execute(
-                            """
-                            CREATE TABLE IF NOT EXISTS scout_digest_cache (
-                                cache_key TEXT PRIMARY KEY,
-                                findings TEXT NOT NULL,
-                                model_name TEXT NOT NULL,
-                                input_tokens_est INTEGER NOT NULL,
-                                output_tokens INTEGER NOT NULL,
-                                tokens_saved INTEGER NOT NULL,
-                                savings_pct REAL NOT NULL,
-                                is_local INTEGER NOT NULL,
-                                updated_at REAL NOT NULL
-                            );
-                            """
-                        )
-                        for ck in (cache_key, def_cache_key):
+                        _ensure_scout_digest_cache_schema(conn)
+                        now_ts = time.time()
+                        for ck, q_scope in ((cache_key, norm_q_scope), (def_cache_key, "default")):
                             conn.execute(
                                 """
                                 INSERT OR REPLACE INTO scout_digest_cache (
                                     cache_key, findings, model_name, input_tokens_est,
-                                    output_tokens, tokens_saved, savings_pct, is_local, updated_at
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                                    output_tokens, tokens_saved, savings_pct, is_local, updated_at,
+                                    target_path, file_mtime_ns, file_size, query_scope
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                                 """,
                                 (
                                     ck,
@@ -1444,7 +2013,11 @@ class ReconScout:
                                     int(result.tokens_saved),
                                     float(result.savings_pct),
                                     1 if result.is_local else 0,
-                                    time.time(),
+                                    now_ts,
+                                    resolved_file_path,
+                                    file_mtime_ns,
+                                    file_size_bytes,
+                                    q_scope,
                                 ),
                             )
                         conn.commit()
@@ -1457,7 +2030,8 @@ class ReconScout:
             raw_content,
             str(target_path),
             query,
-            max_chars=16_000,
+            max_chars=resolved_max_chars,
+            budget=resolved_budget,
         )
         truncated = truncated or chunk_truncated
         input_tokens = max(raw_input_tokens, estimate_tokens(selected_content))
@@ -1465,7 +2039,11 @@ class ReconScout:
         # Deterministic Log Airlock Pre-Filter: For non-empty log/trace files, return the
         # lossless <5ms structured incident metadata + verbatim error lines + deduplicated windows
         # immediately without waiting on LLM prose generation (which can drop exact IDs).
-        if raw_content.strip() and self._is_log_or_trace(raw_content, str(target_path)):
+        if (
+            raw_content.strip()
+            and self._is_log_or_trace(raw_content, str(target_path))
+            and not _skip_jsonl_log_airlock
+        ):
             output_tokens = estimate_tokens(selected_content)
             tokens_saved = max(0, input_tokens - output_tokens)
             savings_pct = round((tokens_saved / max(1, input_tokens)) * 100, 1)
@@ -1505,7 +2083,7 @@ class ReconScout:
                     tokens_saved=tokens_saved,
                     savings_pct=savings_pct,
                     duration_seconds=round(duration, 4),
-                    model_name="deterministic-airlock [thermal-throttle-bypass]",
+                    model_name=self._classify_airlock_bypass_tag(),
                     is_local=True,
                     read_latency_ms=read_latency_ms,
                     ingress_mode="airlock_deterministic",
@@ -1539,11 +2117,17 @@ class ReconScout:
                     sample_key=t_str,
                 )
                 if rg_dec.reason == "graduated_escalate":
+                    rg_max_chars = (
+                        resolved_max_chars
+                        if (resolved_budget == "compact" or max_tokens is not None)
+                        else max(resolved_max_chars, 24_000)
+                    )
                     expanded_chunks, _, _ = self.select_deterministic_chunks(
                         raw_content,
                         t_str,
                         query,
-                        max_chars=24_000,
+                        max_chars=rg_max_chars,
+                        budget=resolved_budget,
                     )
                     output_tokens = estimate_tokens(expanded_chunks)
                     tokens_saved = max(0, input_tokens - output_tokens)
@@ -1590,13 +2174,20 @@ class ReconScout:
             and os.environ.get("WBC_SCOUT_FORCE_OLLAMA") != "1"
         ):
             if selected_content:
-                ast_findings = (
+                ast_header = (
                     f"### Recon Diagnosis for `{Path(str(target_path)).name}`\n"
                     f"- Matched Symbols/Frames: {', '.join(selected_markers[:8]) if selected_markers else 'Full scan'}\n\n"
-                    f"{selected_content[:12_000]}"
                 )
+                ast_body_cap = max(200, resolved_max_chars - len(ast_header))
+                ast_findings = f"{ast_header}{selected_content[:ast_body_cap]}"
             else:
-                ast_findings = self._heuristic_extract(raw_content, str(target_path), query)
+                ast_findings = self._heuristic_extract(
+                    raw_content,
+                    str(target_path),
+                    query,
+                    max_chars=resolved_max_chars,
+                    budget=resolved_budget,
+                )
             output_tokens = estimate_tokens(ast_findings)
             tokens_saved = max(0, input_tokens - output_tokens)
             savings_pct = round((tokens_saved / max(1, input_tokens)) * 100, 1)
@@ -1639,6 +2230,8 @@ class ReconScout:
                 query=query,
                 selected_content=selected_content,
                 selected_markers=selected_markers,
+                top_k=2 if resolved_budget == "compact" else 4,
+                max_chars=resolved_max_chars,
             )
             if ane_findings:
                 output_tokens = estimate_tokens(ane_findings)
@@ -1665,11 +2258,16 @@ class ReconScout:
         # Formulate prompt using deterministic chunks
         truncation_note = " [Airlock selective slice]" if truncated else ""
         resolved_path = Path(os.path.expanduser(str(target_path))).resolve()
+        budget_hint = (
+            f" Keep output compact (<= ~{max(100, resolved_max_chars // 4)} tokens) with exact Symbol [Lstart-Lend] anchors."
+            if resolved_budget == "compact"
+            else ""
+        )
         prompt = (
             f"Objective: {query}\n\n"
             f"Target: {resolved_path}{truncation_note} ({file_size} bytes, ~{input_tokens} tokens)\n\n"
             f"```\n{selected_content}\n```\n\n"
-            "Provide: 1) One-line Diagnosis/Summary, 2) Key Functions/Lines, 3) Actionable Fix or Findings."
+            f"Provide: 1) Direct Summary / Answer to Objective, 2) Key Symbols & Line Ranges, 3) Concrete Findings & Details (do not invent errors or bugs if none exist).{budget_hint}"
         )
 
         # 1. Check Direct Local Metal Daemons (:9380 gemma4-26b/specialist-router & :9379 voicefi-coder-mlx) # [direct-edit]
@@ -1678,9 +2276,25 @@ class ReconScout:
         )
         _ctx_tok = _SCOUT_PROSE_LOG_CTX.set(_prose_log_flag)
         try:
-            metal_model, metal_findings = self._query_local_metal_daemons(
-                prompt, self.DEFAULT_SCOUT_INSTRUCTIONS
+            metal_params = inspect.signature(self._query_local_metal_daemons).parameters
+            accepts_budget_kw = (
+                ("budget" in metal_params and "max_tokens" in metal_params)
+                or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in metal_params.values())
             )
+        except (TypeError, ValueError):
+            accepts_budget_kw = False
+        try:
+            if accepts_budget_kw:
+                metal_model, metal_findings = self._query_local_metal_daemons(
+                    prompt,
+                    self.DEFAULT_SCOUT_INSTRUCTIONS,
+                    budget=resolved_budget,
+                    max_tokens=max_tokens,
+                )
+            else:
+                metal_model, metal_findings = self._query_local_metal_daemons(
+                    prompt, self.DEFAULT_SCOUT_INSTRUCTIONS
+                )
         finally:
             _SCOUT_PROSE_LOG_CTX.reset(_ctx_tok)
         if metal_findings:
@@ -1718,13 +2332,20 @@ class ReconScout:
             and (raw_input_tokens <= 600 or target_suffix in _structured_code_exts)
         ):
             if selected_content:
-                ast_findings = (
+                ast_header = (
                     f"### Recon Diagnosis for `{Path(str(target_path)).name}`\n"
                     f"- Matched Symbols/Frames: {', '.join(selected_markers[:8]) if selected_markers else 'Full scan'}\n\n"
-                    f"{selected_content[:12_000]}"
                 )
+                ast_body_cap = max(200, resolved_max_chars - len(ast_header))
+                ast_findings = f"{ast_header}{selected_content[:ast_body_cap]}"
             else:
-                ast_findings = self._heuristic_extract(raw_content, str(target_path), query)
+                ast_findings = self._heuristic_extract(
+                    raw_content,
+                    str(target_path),
+                    query,
+                    max_chars=resolved_max_chars,
+                    budget=resolved_budget,
+                )
             output_tokens = estimate_tokens(ast_findings)
             tokens_saved = max(0, input_tokens - output_tokens)
             savings_pct = round((tokens_saved / max(1, input_tokens)) * 100, 1)
@@ -1807,7 +2428,13 @@ class ReconScout:
 
         # 4. Fallback / Fast Deterministic Rule-Based Scout
         duration = time.perf_counter() - start_time
-        simulated_findings = self._heuristic_extract(raw_content, str(target_path), query)
+        simulated_findings = self._heuristic_extract(
+            raw_content,
+            str(target_path),
+            query,
+            max_chars=resolved_max_chars,
+            budget=resolved_budget,
+        )
         output_tokens = estimate_tokens(simulated_findings)
         tokens_saved = max(0, input_tokens - output_tokens)
         savings_pct = round((tokens_saved / max(1, input_tokens)) * 100, 1)
@@ -1948,6 +2575,7 @@ class ReconScout:
         window_lines: int = 45,
         stride_lines: int = 30,
         top_k: int = 4,
+        max_chars: int = 14_000,
     ) -> Optional[str]:
         """
         Zero-LLM Apple Silicon ANE (`NLEmbedding`, 0% GPU contention) + AMX (`Accelerate` `cblas_sgemv`)
@@ -2028,12 +2656,19 @@ class ReconScout:
             if selected_content and len(seen_spans) < 2:
                 out_blocks.append(f"#### Structural Context\n{redact_secrets(selected_content[:4000])}")
 
-            return "\n\n".join(out_blocks)[:14_000]
+            return "\n\n".join(out_blocks)[:max_chars]
         except Exception as exc:
             logger.debug("ANE+AMX semantic scout fallback notice: %s", exc)
             return None
 
-    def _heuristic_extract(self, content: str, path: str, query: str) -> str:
+    def _heuristic_extract(
+        self,
+        content: str,
+        path: str,
+        query: str,
+        max_chars: int = 12_000,
+        budget: Optional[str] = None,
+    ) -> str:
         """
         Fast deterministic AST / trace_parser extractor when model weights or daemons
         are unavailable. Uses select_deterministic_chunks across the full file.
@@ -2042,14 +2677,16 @@ class ReconScout:
             content,
             path,
             query,
-            max_chars=12_000,
+            max_chars=max_chars,
+            budget=budget,
         )
         if chunked:
-            return (
+            header = (
                 f"### Recon Diagnosis for `{Path(path).name}`\n"
                 f"- Matched Symbols/Frames: {', '.join(markers[:8]) if markers else 'Full scan'}\n\n"
-                f"{chunked}"
             )
+            body_cap = max(200, max_chars - len(header))
+            return f"{header}{chunked[:body_cap]}"
 
         lines = content.splitlines()
         return (
@@ -2058,16 +2695,24 @@ class ReconScout:
             f"- Ready for task: {query}"
         )
 
-    def prewarm(self, background: bool = True) -> Dict[str, Any]:
+    def prewarm(
+        self,
+        background: bool = True,
+        *,
+        warm_ollama: Optional[bool] = None,
+    ) -> Dict[str, Any]:
         """
         Prewarm the on-device scout engine in Apple Silicon Unified RAM.
-        Pings :9379 (voicefi-coder-mlx) and warms Ollama scout model weights (keep_alive: "5m")
-        when thermally safe so initial scout executions avoid cold-start penalties without
-        pinning external model drives indefinitely.
+        Pings :9379 (voicefi-coder-mlx) and :9380 health endpoints. Only warms an
+        explicitly allowlisted tiny WBC Ollama scout model when `warm_ollama=True`
+        (or `WBC_PREWARM_OLLAMA=1`), never overriding the user's `OLLAMA_KEEP_ALIVE`.
         # [direct-edit]
         """
         if self._is_thermally_throttled():
             return {"prewarmed": False, "reason": "thermally_throttled"}
+
+        if warm_ollama is None:
+            warm_ollama = os.environ.get("WBC_PREWARM_OLLAMA") == "1"
 
         def _do_prewarm() -> Dict[str, Any]:
             results: Dict[str, Any] = {"metal_daemons": {}, "ollama": {}}
@@ -2097,7 +2742,11 @@ class ReconScout:
                     if model_id == "body-coder-mlx":
                         results["metal_daemons"]["voicefi-coder-mlx"] = False
 
-            # 2. Warm Ollama scout model with a 5m idle TTL (so it unloads automatically when idle)
+            # 2. Warm allowlisted tiny WBC Ollama scout model only when explicitly opted in
+            if not warm_ollama:
+                results["ollama"] = {"skipped": True, "reason": "opt_in_required"}
+                return results
+
             try:
                 base_url = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
                 req_tags = urllib.request.Request(f"{base_url}/api/tags")
@@ -2114,16 +2763,20 @@ class ReconScout:
                             if pref in installed:
                                 target_model = pref
                                 break
-                        if not target_model and installed:
-                            target_model = installed[0]
 
-                        if target_model:
-                            keep_alive_val: Union[int, str] = "5m"
-                            ping_payload = {
+                        if not target_model:
+                            results["ollama"] = {
+                                "skipped": True,
+                                "reason": "no_wbc_scout_model_installed",
+                            }
+                        else:
+                            ping_payload: Dict[str, Any] = {
                                 "model": target_model,
                                 "messages": [],
-                                "keep_alive": keep_alive_val,
                             }
+                            env_keep_alive = os.environ.get("OLLAMA_KEEP_ALIVE", "").strip()
+                            if env_keep_alive:
+                                ping_payload["keep_alive"] = env_keep_alive
                             ping_req = urllib.request.Request(
                                 f"{base_url}/api/chat",
                                 data=json.dumps(ping_payload).encode("utf-8"),
@@ -2139,18 +2792,28 @@ class ReconScout:
             return results
 
         if background:
-            import threading
+            if not _PREWARM_LOCK.acquire(blocking=False):
+                return {"prewarmed": False, "mode": "background", "reason": "already_running"}
 
-            t = threading.Thread(target=_do_prewarm, name="scout-prewarm", daemon=True)
+            def _bg_prewarm() -> None:
+                try:
+                    _do_prewarm()
+                finally:
+                    _PREWARM_LOCK.release()
+
+            t = threading.Thread(target=_bg_prewarm, name="scout-prewarm", daemon=True)
             t.start()
             return {"prewarmed": True, "mode": "background"}
-        return _do_prewarm()
+        with _PREWARM_LOCK:
+            return _do_prewarm()
 
     async def scout_many(
         self,
         target_paths: List[Union[str, Path]],
         query: str = "Analyze this file, identify any errors or anomalies, and extract key functions/logic.",
         max_bytes: int = 500_000,
+        budget: str = "auto",
+        max_tokens: Optional[int] = None,
     ) -> List[ScoutResult]:
         """
         Execute concurrent on-device scout runs across multiple files/directories in a single turn.
@@ -2160,7 +2823,7 @@ class ReconScout:
         if not target_paths:
             return []
         tasks = [
-            self.scout(p, query=query, max_bytes=max_bytes)
+            self.scout(p, query=query, max_bytes=max_bytes, budget=budget, max_tokens=max_tokens)
             for p in target_paths
         ]
         gathered = await asyncio.gather(*tasks, return_exceptions=True)
@@ -2189,10 +2852,14 @@ class ReconScout:
         return results
 
 
-def prewarm_scout(background: bool = True) -> Dict[str, Any]:
+def prewarm_scout(
+    background: bool = True,
+    *,
+    warm_ollama: Optional[bool] = None,
+) -> Dict[str, Any]:
     """Module-level helper to trigger non-blocking scout prewarm. # [direct-edit]"""
     scout = ReconScout()
-    return scout.prewarm(background=background)
+    return scout.prewarm(background=background, warm_ollama=warm_ollama)
 
 
 def speculative_prescout(target_path: Union[str, Path], query: Optional[str] = None) -> bool:
@@ -2216,27 +2883,35 @@ def speculative_prescout(target_path: Union[str, Path], query: Optional[str] = N
         except Exception:
             pass
 
-        # Check if already cached in scout_digest_cache
+        q_str = query or "Analyze this file, identify any errors or anomalies, and extract key functions/logic."
+
+        # Fast zero-read path+mtime+size check first
+        if get_fresh_file_digest(resolved, query_scope=_normalize_scout_query_scope(q_str)) is not None:
+            return True
+        if _normalize_scout_query_scope(q_str) != "default" and get_fresh_file_digest(resolved, query_scope="default") is not None:
+            return True
+
+        # Fallback content-hash check aligned with ReconScout._scout_impl cache keys
         try:
-            import hashlib
-            import sqlite3
             from whole_body_compute.shield import get_default_shield_db_path
 
-            raw_head = resolved.read_bytes()[:500000]
-            def_key = hashlib.sha256(raw_head + b"::default").hexdigest()
             db_p = get_default_shield_db_path()
-            if db_p.exists():
-                with _connect_scout_db(db_p, timeout=5.0) as conn:
+            if db_p.exists() and db_p.stat().st_size > 0:
+                resolved_budget, resolved_max_chars = resolve_scout_budget(
+                    resolved, q_str, budget="auto", max_tokens=None
+                )
+                raw_text = resolved.read_bytes()[:500_000].decode("utf-8", errors="replace")
+                q_key = _build_scout_cache_key(raw_text, q_str, resolved_budget, resolved_max_chars)
+                def_key = _build_scout_cache_key(raw_text, "::default", resolved_budget, resolved_max_chars)
+                with sqlite3.connect(f"{db_p.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0) as conn:
                     row = conn.execute(
-                        "SELECT 1 FROM scout_digest_cache WHERE cache_key = ? LIMIT 1;",
-                        (def_key,),
+                        "SELECT 1 FROM scout_digest_cache WHERE cache_key = ? OR cache_key = ? LIMIT 1;",
+                        (def_key, q_key),
                     ).fetchone()
                     if row:
                         return True  # Already cached
         except Exception:
             pass
-
-        q_str = query or "Analyze this file, identify any errors or anomalies, and extract key functions/logic."
 
         # If running under pytest or subprocesses disabled, run via daemon thread
         is_test = "PYTEST_CURRENT_TEST" in os.environ or os.environ.get("WBC_DISABLE_SPECULATIVE_SUBPROCESS") == "1"
@@ -2272,6 +2947,246 @@ def speculative_prescout(target_path: Union[str, Path], query: Optional[str] = N
         return False
 
 
+_LOG_LEVEL_RE = re.compile(
+    r"\b(CRITICAL|FATAL|ERROR|EXCEPTION|TRACEBACK|WARN(?:ING)?|INFO|DEBUG)\b",
+    re.IGNORECASE,
+)
+_LOG_ERROR_LINE_RE = re.compile(
+    r"(?:\b(?:CRITICAL|FATAL|ERROR|EXCEPTION|Traceback|OOM|TimeoutError|ConnectionRefusedError)\b|HTTP/\d\.\d\"\s+5\d\d|\b5\d\d\s+Internal Server Error\b)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_error_signature(line: str, max_len: int = 160) -> str:
+    """Normalize timestamps, hex addresses, and long numbers for error grouping."""
+    sig = re.sub(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?Z?\b", "<TS>", line)
+    sig = re.sub(r"0x[0-9a-fA-F]+", "<HEX>", sig)
+    sig = re.sub(r"\b\d{4,}\b", "<NUM>", sig)
+    sig = " ".join(sig.split())
+    return sig[:max_len]
+
+
+def _truncate_sample(item: Any, max_chars: int = 240) -> Any:
+    if isinstance(item, str):
+        return item if len(item) <= max_chars else item[:max_chars] + "..."
+    try:
+        rendered = json.dumps(item, ensure_ascii=False)
+        if len(rendered) <= max_chars:
+            return item
+        return rendered[:max_chars] + "..."
+    except Exception:
+        s = str(item)
+        return s if len(s) <= max_chars else s[:max_chars] + "..."
+
+
+def scout_json_log(
+    target_path: Union[str, Path],
+    *,
+    head_n: int = 3,
+    tail_n: int = 3,
+    max_errors: int = 10,
+    max_bytes: int = 5_000_000,
+) -> Dict[str, Any]:
+    """Deterministically summarize large JSON, JSONL, or log files without invoking an LLM.
+
+    Extracts format, record/line counts, top-level keys, log level distribution,
+    top errors/anomalies, and head/tail samples so agents avoid ad-hoc `python3 -c` turns.
+    """
+    from collections import Counter
+
+    path = Path(target_path).expanduser()
+    if not path.is_file():
+        return {
+            "target": str(path),
+            "format": "missing",
+            "size_bytes": 0,
+            "truncated": False,
+            "record_count": 0,
+            "keys": [],
+            "key_counts": {},
+            "level_counts": {},
+            "error_count": 0,
+            "top_errors": [],
+            "head_sample": [],
+            "tail_sample": [],
+            "summary": f"Error: File not found: {path}",
+            "error": f"File not found: {path}",
+        }
+
+    size_bytes = path.stat().st_size
+    truncated = size_bytes > max_bytes
+    raw_bytes = path.read_bytes()[:max_bytes]
+    text = raw_bytes.decode("utf-8", errors="replace")
+    ext = path.suffix.lower()
+
+    key_counts: Counter = Counter()
+    level_counts: Counter = Counter()
+    error_counts: Counter = Counter()
+    head_sample: List[Any] = []
+    tail_sample: List[Any] = []
+    fmt = "text_log"
+    record_count = 0
+    parse_errors = 0
+
+    def _record_dict_anomalies(obj: Dict[str, Any]) -> None:
+        for lvl_key in ("level", "severity", "log_level", "status"):
+            val = obj.get(lvl_key)
+            if isinstance(val, str) and val.strip():
+                lvl = val.strip().upper()
+                level_counts[lvl] += 1
+                if lvl in {"ERROR", "CRITICAL", "FATAL", "EXCEPTION", "FAILED", "FAIL"}:
+                    msg = (
+                        obj.get("error")
+                        or obj.get("message")
+                        or obj.get("msg")
+                        or obj.get("detail")
+                        or json.dumps(obj, ensure_ascii=False)
+                    )
+                    error_counts[_normalize_error_signature(str(msg))] += 1
+                break
+        else:
+            if obj.get("error") or obj.get("exception") or obj.get("traceback"):
+                err_val = obj.get("error") or obj.get("exception") or obj.get("traceback")
+                level_counts["ERROR"] += 1
+                error_counts[_normalize_error_signature(str(err_val))] += 1
+
+    # 1. Try whole-file JSON for .json (or if stripped text starts with { or [ and isn't multi-line JSONL)
+    parsed_whole: Any = None
+    whole_json_ok = False
+    stripped = text.lstrip()
+    if ext == ".json" or (ext not in {".jsonl", ".ndjson", ".log", ".err", ".out", ".trace"} and stripped.startswith(("{", "["))):
+        try:
+            parsed_whole = json.loads(text)
+            whole_json_ok = True
+        except Exception:
+            whole_json_ok = False
+
+    if whole_json_ok:
+        if isinstance(parsed_whole, dict):
+            fmt = "json_object"
+            record_count = len(parsed_whole)
+            for k, v in parsed_whole.items():
+                key_counts[str(k)] += 1
+                if isinstance(v, dict):
+                    _record_dict_anomalies(v)
+                elif isinstance(v, list):
+                    for item in v:
+                        if isinstance(item, dict):
+                            _record_dict_anomalies(item)
+            _record_dict_anomalies(parsed_whole)
+            items = list(parsed_whole.items())
+            head_sample = [{k: _truncate_sample(v)} for k, v in items[:head_n]]
+            tail_sample = [{k: _truncate_sample(v)} for k, v in items[-tail_n:]] if tail_n > 0 else []
+        elif isinstance(parsed_whole, list):
+            fmt = "json_array"
+            record_count = len(parsed_whole)
+            for item in parsed_whole:
+                if isinstance(item, dict):
+                    for k in item.keys():
+                        key_counts[str(k)] += 1
+                    _record_dict_anomalies(item)
+                elif isinstance(item, str) and _LOG_ERROR_LINE_RE.search(item):
+                    level_counts["ERROR"] += 1
+                    error_counts[_normalize_error_signature(item)] += 1
+            head_sample = [_truncate_sample(x) for x in parsed_whole[:head_n]]
+            tail_sample = [_truncate_sample(x) for x in parsed_whole[-tail_n:]] if tail_n > 0 else []
+        else:
+            fmt = "json_scalar"
+            record_count = 1
+            head_sample = [_truncate_sample(parsed_whole)]
+            tail_sample = head_sample
+    else:
+        lines = [ln for ln in text.splitlines() if ln.strip()]
+        record_count = len(lines)
+        # Check if JSONL
+        is_jsonl = ext in {".jsonl", ".ndjson"}
+        if not is_jsonl and lines:
+            sample_check = lines[: min(5, len(lines))]
+            json_hits = 0
+            for sl in sample_check:
+                if sl.lstrip().startswith("{"):
+                    try:
+                        json.loads(sl)
+                        json_hits += 1
+                    except Exception:
+                        pass
+            if json_hits >= max(1, len(sample_check) // 2):
+                is_jsonl = True
+
+        if is_jsonl:
+            fmt = "jsonl"
+            parsed_records: List[Any] = []
+            for ln in lines:
+                try:
+                    rec = json.loads(ln)
+                    parsed_records.append(rec)
+                    if isinstance(rec, dict):
+                        for k in rec.keys():
+                            key_counts[str(k)] += 1
+                        _record_dict_anomalies(rec)
+                except Exception:
+                    parse_errors += 1
+                    error_counts[_normalize_error_signature(f"JSONDecodeError: {ln}")] += 1
+            head_sample = [_truncate_sample(r) for r in parsed_records[:head_n]]
+            tail_sample = [_truncate_sample(r) for r in parsed_records[-tail_n:]] if tail_n > 0 else []
+        else:
+            fmt = "text_log"
+            for ln in lines:
+                m = _LOG_LEVEL_RE.search(ln)
+                if m:
+                    lvl = m.group(1).upper()
+                    if lvl == "WARN":
+                        lvl = "WARNING"
+                    level_counts[lvl] += 1
+                if _LOG_ERROR_LINE_RE.search(ln):
+                    error_counts[_normalize_error_signature(ln)] += 1
+            head_sample = [_truncate_sample(ln) for ln in lines[:head_n]]
+            tail_sample = [_truncate_sample(ln) for ln in lines[-tail_n:]] if tail_n > 0 else []
+
+    top_errors = [
+        {"message": msg, "count": cnt}
+        for msg, cnt in error_counts.most_common(max_errors)
+    ]
+    top_keys = [k for k, _ in key_counts.most_common(50)]
+    total_errors = sum(error_counts.values())
+
+    summary_lines = [
+        f"File: {path.name} ({fmt}, {size_bytes} bytes, {record_count} records/lines"
+        + (", truncated" if truncated else "")
+        + ")",
+    ]
+    if top_keys:
+        summary_lines.append(f"Keys ({len(top_keys)}): {', '.join(top_keys[:15])}")
+    if level_counts:
+        lvl_str = ", ".join(f"{k}={v}" for k, v in level_counts.most_common(8))
+        summary_lines.append(f"Levels: {lvl_str}")
+    if parse_errors:
+        summary_lines.append(f"JSON parse errors: {parse_errors}")
+    if top_errors:
+        summary_lines.append(f"Top errors/anomalies ({total_errors} total):")
+        for err in top_errors[:5]:
+            summary_lines.append(f"  - [{err['count']}x] {err['message']}")
+    else:
+        summary_lines.append("Errors/anomalies: 0")
+
+    return {
+        "target": str(path),
+        "format": fmt,
+        "size_bytes": size_bytes,
+        "truncated": truncated,
+        "record_count": record_count,
+        "parse_errors": parse_errors,
+        "keys": top_keys,
+        "key_counts": dict(key_counts.most_common(50)),
+        "level_counts": dict(level_counts),
+        "error_count": total_errors,
+        "top_errors": top_errors,
+        "head_sample": head_sample,
+        "tail_sample": tail_sample,
+        "summary": "\n".join(summary_lines),
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """CLI entrypoint for VoiceFi On-Device Recon Scout."""
     import argparse
@@ -2302,12 +3217,102 @@ def main(argv: Optional[List[str]] = None) -> int:
         default=None,
         help="Optional local model override",
     )
+    parser.add_argument(
+        "--budget",
+        choices=["auto", "compact", "standard", "deep"],
+        default="auto",
+        help="Output digest budget mode (auto, compact ~800 tok, standard ~2k tok, deep ~4k tok)",
+    )
+    parser.add_argument(
+        "--max-tokens",
+        type=int,
+        default=None,
+        help="Explicit maximum output token budget override (~4 chars/token)",
+    )
     parser.add_argument("--json", action="store_true", help="Output results as JSON")
+    parser.add_argument(
+        "--json-log",
+        action="store_true",
+        help="Deterministic structured JSON/JSONL/log digest (keys, counts, top errors, head/tail) without invoking LLM",
+    )
     args = parser.parse_args(argv)
 
     if args.slices:
         from whole_body_compute.local.symbols import extract_batch_symbol_slices
+        t0_slice = time.perf_counter()
         res = extract_batch_symbol_slices(args.slices)
+        slice_dur_ms = max(1, int((time.perf_counter() - t0_slice) * 1000))
+        raw_tok = int(res.get("raw_tokens_est") or 0)
+        out_tok = int(res.get("output_tokens_est") or max(1, len(res.get("formatted", "")) // 4))
+        slices_map = res.get("slices")
+        all_failed = (
+            isinstance(slices_map, dict)
+            and len(slices_map) > 0
+            and not any(isinstance(v, dict) and v.get("status") == "ok" for v in slices_map.values())
+        )
+        if raw_tok <= 0 and isinstance(slices_map, dict):
+            seen_files: set[str] = set()
+            raw_bytes = 0
+            for sl_info in slices_map.values():
+                if not isinstance(sl_info, dict) or sl_info.get("status") != "ok":
+                    continue
+                sl_file = sl_info.get("file")
+                if not sl_file:
+                    continue
+                try:
+                    p = Path(sl_file)
+                    if p.is_file():
+                        resolved = str(p.resolve())
+                        if resolved not in seen_files:
+                            seen_files.add(resolved)
+                            raw_bytes += p.stat().st_size
+                except Exception:
+                    pass
+            if raw_bytes > 0:
+                raw_tok = max(out_tok, raw_bytes // 4)
+        saved_tok = int(res.get("tokens_saved") or max(0, raw_tok - out_tok))
+        if raw_tok <= 0 and out_tok > 0:
+            raw_tok = out_tok + saved_tok
+        sav_pct = round((saved_tok / raw_tok) * 100.0, 1) if raw_tok > 0 else 0.0
+        slice_target = ",".join(
+            f"{Path(str(s).rsplit(':', 1)[0]).name}:{str(s).rsplit(':', 1)[1]}" if ":" in str(s) else Path(str(s)).name
+            for s in args.slices
+        )[:120]
+        shield_target = str(args.slices[0]) if len(args.slices) == 1 else slice_target
+        try:
+            from whole_body_compute.local.telemetry import record_hybrid_step
+
+            record_hybrid_step(
+                stage="local_scout",
+                model_name="deterministic-ast-slice [sub-5ms]",
+                is_local=True,
+                duration_ms=slice_dur_ms,
+                input_tokens=raw_tok,
+                output_tokens=out_tok,
+                tokens_saved=saved_tok,
+                savings_pct=sav_pct,
+                ingress_latency_ms=float(slice_dur_ms),
+                success=not bool(res.get("error")) and not all_failed,
+                target=slice_target,
+            )
+        except Exception:
+            pass
+        if not res.get("error") and not all_failed:
+            try:
+                from whole_body_compute.shield import record_shield_event
+
+                record_shield_event(
+                    event_type="ast_slice_gate",
+                    target=shield_target,
+                    raw_tokens_est=raw_tok,
+                    compressed_tokens_est=out_tok,
+                    tokens_saved=saved_tok,
+                    secrets_blocked=0,
+                    latency_ms=float(slice_dur_ms),
+                    action_mode="cli_batch_slice",
+                )
+            except Exception:
+                pass
         if args.json:
             print(json.dumps(res, indent=2))
         else:
@@ -2317,6 +3322,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not args.target:
         parser.print_help()
         return 1
+
+    if args.json_log:
+        if len(args.target) == 1:
+            digest = scout_json_log(args.target[0])
+            if args.json:
+                print(json.dumps(digest, indent=2))
+            else:
+                print(digest["summary"])
+            return 1 if digest.get("error") else 0
+        digests = [scout_json_log(t) for t in args.target]
+        if args.json:
+            print(json.dumps(digests, indent=2))
+        else:
+            for d in digests:
+                print(d["summary"])
+                print()
+        return 1 if any(d.get("error") for d in digests) else 0
 
     engine = LocalModelEngine(model_name=args.model) if args.model else None
     scout = ReconScout(engine=engine)
@@ -2334,7 +3356,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         return asyncio.run(coro)
 
     if len(args.target) == 1:
-        res = _run(scout.scout(args.target[0], query=args.query))
+        res = _run(
+            scout.scout(
+                args.target[0],
+                query=args.query,
+                budget=args.budget,
+                max_tokens=args.max_tokens,
+            )
+        )
         if args.json:
             print(json.dumps(res.to_dict(), indent=2))
         else:
@@ -2342,14 +3371,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"Target:       {res.target} (~{res.input_tokens_est} tokens)")
             print(f"Duration:     {res.duration_seconds}s (Read RAM Latency: {res.read_latency_ms}ms)")
             print(f"Tokens Saved: {res.tokens_saved} tokens ({res.savings_pct}% context compression)")
-            print(f"Local Compute: {res.is_local} (Ingress: {res.ingress_mode})")
+            print(f"Local Compute: {res.is_local} (Ingress: {res.ingress_mode} | Budget: {res.budget})")
             if res.error and res.error not in (res.findings or ""):
                 print(f"Error:        {res.error}")
             print("\n--- Scout Findings ---")
             print(res.findings)
         return 1 if res.error else 0
     else:
-        results = _run(scout.scout_many(args.target, query=args.query))
+        results = _run(
+            scout.scout_many(
+                args.target,
+                query=args.query,
+                budget=args.budget,
+                max_tokens=args.max_tokens,
+            )
+        )
         if args.json:
             print(json.dumps([r.to_dict() for r in results], indent=2))
         else:

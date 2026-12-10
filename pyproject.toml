@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "whole-body-compute"
-version = "0.1.9"
+version = "0.1.19"
 description = "Cut agent token burn with zero accuracy loss on SWE-bench Verified. Local <3ms AST shield, Apple Silicon vision & memory runtime for Claude Code, Cursor & Antigravity."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -54,6 +54,7 @@ dependencies = [
     "pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin'",
     "pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'",
     "pyobjc-framework-ApplicationServices>=10.0; sys_platform == 'darwin'",
+    "ruamel-yaml>=0.18",
 ]
 
 [project.urls]
@@ -72,6 +73,7 @@ polyglot = [
     "tree-sitter-go>=0.23.0",
     "tree-sitter-java>=0.23.0",
     "tree-sitter-kotlin>=1.0.0",
+    "tree-sitter-swift>=0.0.1",
 ]
 voice = [
     "voicefi>=1.2.0",
@@ -83,6 +85,14 @@ dev = [
     "pytest-mock>=3.10.0",
     "pytest-asyncio>=0.21.0",
     "ruff>=0.1.0",
+    "tree-sitter>=0.23.0",
+    "tree-sitter-typescript>=0.23.0",
+    "tree-sitter-javascript>=0.23.0",
+    "tree-sitter-rust>=0.23.0",
+    "tree-sitter-go>=0.23.0",
+    "tree-sitter-java>=0.23.0",
+    "tree-sitter-kotlin>=1.0.0",
+    "tree-sitter-swift>=0.0.1",
 ]
 
 [project.scripts]

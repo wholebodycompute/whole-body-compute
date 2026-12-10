@@ -82,6 +82,7 @@ class PalHarness:
 
     _ACTIVE_TRAINER: Optional[Any] = None
     _ACTIVE_EDITOR: Optional[Any] = None
+    _ACTIVE_STANDALONE_CONTROLLER: Optional[Any] = None
     _IN_DAEMON_PROCESS: bool = False
 
     @classmethod
@@ -160,6 +161,7 @@ class PalHarness:
         workflow_name: str,
         on_step: Optional[Any] = None,
         _local_only: bool = False,
+        train_tap_binary: Optional[Any] = None,
     ) -> PalCommandResult:
         """Start a demonstration-based training session."""
         from whole_body_compute.integrations.pal_trainer import PalTrainer
@@ -212,7 +214,11 @@ class PalHarness:
                 except Exception:
                     pass
 
-        cls._ACTIVE_TRAINER = PalTrainer(workflow_name, on_step=_wrapped_on_step)
+        cls._ACTIVE_TRAINER = PalTrainer(
+            workflow_name,
+            on_step=_wrapped_on_step,
+            train_tap_binary=train_tap_binary,
+        )
         cls._ACTIVE_TRAINER.start()
         try:
             from whole_body_compute.audio.chimes import play_chime
@@ -254,9 +260,25 @@ class PalHarness:
         from whole_body_compute.integrations.pal_trainer import PalTrainer
 
         if not _local_only and cls._ACTIVE_TRAINER is None:
+            try:
+                from whole_body_compute.integrations.pal_training_session import (
+                    signal_standalone_training_process,
+                )
+
+                signaled = signal_standalone_training_process("stop")
+                if signaled is not None:
+                    return signaled
+            except Exception:
+                pass
             proxied = cls._proxy_training_to_daemon("stop")
             if proxied is not None and proxied.success:
                 return proxied
+
+        if cls._ACTIVE_STANDALONE_CONTROLLER is not None:
+            try:
+                cls._ACTIVE_STANDALONE_CONTROLLER.detach_mic_before_stop(flush_trailing=True)
+            except Exception:
+                pass
 
         trainer = cls._ACTIVE_TRAINER
         cls._ACTIVE_TRAINER = None
@@ -333,9 +355,25 @@ class PalHarness:
         from whole_body_compute.integrations.pal_trainer import PalTrainer
 
         if not _local_only and cls._ACTIVE_TRAINER is None:
+            try:
+                from whole_body_compute.integrations.pal_training_session import (
+                    signal_standalone_training_process,
+                )
+
+                signaled = signal_standalone_training_process("cancel")
+                if signaled is not None:
+                    return signaled
+            except Exception:
+                pass
             proxied = cls._proxy_training_to_daemon("cancel")
             if proxied is not None and proxied.success:
                 return proxied
+
+        if cls._ACTIVE_STANDALONE_CONTROLLER is not None:
+            try:
+                cls._ACTIVE_STANDALONE_CONTROLLER.detach_mic_before_stop(flush_trailing=False)
+            except Exception:
+                pass
 
         trainer = cls._ACTIVE_TRAINER
         cls._ACTIVE_TRAINER = None

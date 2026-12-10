@@ -5,6 +5,7 @@ Blood-Brain Barrier (Organ 05): AST SecGate, Predictive AST Slicer, Fast Log Dig
 from __future__ import annotations
 
 import ast
+from collections import OrderedDict
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from whole_body_compute._lazy_regex import lazy_compile
 from whole_body_compute.organs.immune_hygiene import _get_wbc_data_dir
 from whole_body_compute.organs.immune_polyglot import (
     POLYGLOT_EXTENSIONS,
@@ -38,6 +40,7 @@ PROTECTED_CONFIG_FILES = (
     "bin/body-immune-hook",
     "bin/body-immune-watchdog",
     "bundled/body_immune_hook.sh",
+    "organs/immune_entry.py",
     "eval_models.py",
     "evaluate.py",
     "eval_localbench.py",
@@ -51,7 +54,7 @@ BINARY_MEDIA_EXTENSIONS = {
     ".bin", ".onnx", ".pyc", ".so", ".dylib",
 }
 
-_FAST_SECRET_RE = re.compile(
+_FAST_SECRET_RE = lazy_compile(
     r"(?:sk-[A-Za-z0-9_\-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
     r"AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{35}|-----BEGIN[ A-Z]*PRIVATE KEY-----)"
 )
@@ -684,6 +687,297 @@ def _get_audit_log_path(audit_log_path: Optional[Path | str] = None) -> Path:
     return _get_wbc_data_dir() / "immune_audit.jsonl"
 
 
+def append_immune_audit_event(
+    event: Dict[str, Any],
+    audit_log_path: Optional[Path | str] = None,
+) -> None:
+    """Append a single JSONL telemetry record to `immune_audit.jsonl` (best-effort, never raises)."""
+    try:
+        import time
+
+        log_path = _get_audit_log_path(audit_log_path)
+        log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if log_path.is_symlink():
+            return
+        payload = dict(event)
+        payload.setdefault("timestamp", time.time())
+        line_bytes = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        fd = os.open(
+            str(log_path),
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+            0o600,
+        )
+        with os.fdopen(fd, "ab") as fh:
+            fh.write(line_bytes)
+    except Exception:
+        pass
+
+
+DEFAULT_MAX_AUDIT_LOG_BYTES = 64 * 1024 * 1024
+DEFAULT_ROTATE_KEEP_BYTES = 32 * 1024 * 1024
+DEFAULT_MAX_AUDIT_ARCHIVES = 2
+
+
+def _resolve_audit_rotation_thresholds(
+    max_bytes: Optional[int] = None,
+    keep_bytes: Optional[int] = None,
+) -> Tuple[int, int]:
+    eff_max = max_bytes
+    if eff_max is None:
+        raw_max = os.environ.get("WBC_MAX_AUDIT_LOG_BYTES", "").strip()
+        try:
+            eff_max = int(raw_max) if raw_max else DEFAULT_MAX_AUDIT_LOG_BYTES
+        except ValueError:
+            eff_max = DEFAULT_MAX_AUDIT_LOG_BYTES
+    eff_max = max(1024, int(eff_max))
+
+    eff_keep = keep_bytes
+    if eff_keep is None:
+        raw_keep = os.environ.get("WBC_ROTATE_KEEP_BYTES", "").strip()
+        try:
+            eff_keep = int(raw_keep) if raw_keep else min(DEFAULT_ROTATE_KEEP_BYTES, eff_max // 2)
+        except ValueError:
+            eff_keep = min(DEFAULT_ROTATE_KEEP_BYTES, eff_max // 2)
+    eff_keep = max(0, min(int(eff_keep), eff_max))
+    return eff_max, eff_keep
+
+
+def rotate_immune_audit_log(
+    audit_log_path: Optional[Path | str] = None,
+    *,
+    max_bytes: Optional[int] = None,
+    keep_bytes: Optional[int] = None,
+    max_archives: int = DEFAULT_MAX_AUDIT_ARCHIVES,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """
+    Atomically rotate an oversized `immune_audit.jsonl` with zero missing-file window:
+      1. Refuses symlink targets and uses non-blocking `flock` on `<log>.rotate.lock`.
+      2. Shifts `.jsonl.1 -> .jsonl.2` and hardlinks `<log> -> .jsonl.1` (preserving exact `st_ino`
+         so `ShieldTelemetryLedger` drains any unconsumed tail bytes cleanly).
+      3. Replaces `<log>` via `os.replace` (`0o600`, `fsync`) with the newest `keep_bytes` aligned
+         to a clean JSON record newline boundary, and invalidates `.slim_cache.json`.
+    """
+    log_path = _get_audit_log_path(audit_log_path)
+    log_str = str(log_path)
+    eff_max, eff_keep = _resolve_audit_rotation_thresholds(max_bytes, keep_bytes)
+
+    if os.path.islink(log_str):
+        return {
+            "rotated": False,
+            "reason": "symlink_refused",
+            "path": log_str,
+            "max_bytes": eff_max,
+            "keep_bytes": eff_keep,
+        }
+
+    try:
+        st_pre = os.stat(log_str)
+    except FileNotFoundError:
+        return {
+            "rotated": False,
+            "reason": "missing",
+            "path": log_str,
+            "size_bytes": 0,
+            "max_bytes": eff_max,
+            "keep_bytes": eff_keep,
+        }
+    except OSError as exc:
+        return {
+            "rotated": False,
+            "reason": f"stat_error:{exc}",
+            "path": log_str,
+            "size_bytes": 0,
+            "max_bytes": eff_max,
+            "keep_bytes": eff_keep,
+        }
+
+    if not force and st_pre.st_size <= eff_max:
+        return {
+            "rotated": False,
+            "reason": "below_threshold",
+            "path": log_str,
+            "size_bytes": st_pre.st_size,
+            "max_bytes": eff_max,
+            "keep_bytes": eff_keep,
+        }
+
+    lock_path = log_path.with_name(f"{log_path.name}.rotate.lock")
+    nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+    lock_fd: Optional[int] = None
+    has_fcntl = False
+    try:
+        if os.path.islink(lock_path):
+            return {"rotated": False, "reason": "symlink_refused", "path": log_str}
+        lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR | nofollow_flag, 0o600)
+        try:
+            import fcntl
+
+            has_fcntl = True
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except ImportError:
+            has_fcntl = False
+        except BlockingIOError:
+            return {
+                "rotated": False,
+                "reason": "lock_busy",
+                "path": log_str,
+                "size_bytes": st_pre.st_size,
+                "max_bytes": eff_max,
+                "keep_bytes": eff_keep,
+            }
+
+        if os.path.islink(log_str):
+            return {"rotated": False, "reason": "symlink_refused", "path": log_str}
+
+        try:
+            st = os.stat(log_str)
+        except FileNotFoundError:
+            return {"rotated": False, "reason": "missing", "path": log_str, "size_bytes": 0}
+
+        if not force and st.st_size <= eff_max:
+            return {
+                "rotated": False,
+                "reason": "below_threshold",
+                "path": log_str,
+                "size_bytes": st.st_size,
+                "max_bytes": eff_max,
+                "keep_bytes": eff_keep,
+            }
+
+        orig_size = st.st_size
+        orig_ino = st.st_ino
+
+        # Compute clean newline-aligned tail bytes (<= eff_keep)
+        if eff_keep <= 0 or orig_size == 0:
+            kept_bytes = b""
+        elif orig_size <= eff_keep:
+            with open(log_str, "rb") as rf:
+                kept_bytes = rf.read()
+        else:
+            start_pos = orig_size - eff_keep
+            with open(log_str, "rb") as rf:
+                rf.seek(max(0, start_pos - 1))
+                probe_and_tail = rf.read()
+            if start_pos == 0:
+                kept_bytes = probe_and_tail
+            elif probe_and_tail[:1] == b"\n":
+                kept_bytes = probe_and_tail[1:]
+            else:
+                nl_idx = probe_and_tail.find(b"\n", 1)
+                kept_bytes = probe_and_tail[nl_idx + 1 :] if nl_idx != -1 else b""
+
+        archives_written: List[str] = []
+        eff_archives = max(0, int(max_archives))
+        if eff_archives >= 1:
+            # Shift older archives: .(N-1) -> .N ... .1 -> .2
+            for idx in range(eff_archives, 1, -1):
+                older = log_path.with_name(f"{log_path.name}.{idx - 1}")
+                newer = log_path.with_name(f"{log_path.name}.{idx}")
+                if os.path.islink(newer) or newer.exists():
+                    try:
+                        newer.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                if older.is_file() and not os.path.islink(older):
+                    os.replace(str(older), str(newer))
+                    archives_written.append(str(newer))
+
+            archive_1 = log_path.with_name(f"{log_path.name}.1")
+            if os.path.islink(archive_1) or archive_1.exists():
+                archive_1.unlink(missing_ok=True)
+            try:
+                os.link(log_str, str(archive_1))
+            except OSError:
+                import shutil
+
+                shutil.copy2(log_str, str(archive_1))
+            try:
+                os.chmod(str(archive_1), 0o600)
+            except OSError:
+                pass
+            archives_written.insert(0, str(archive_1))
+
+        tmp_path = log_path.with_name(f"{log_path.name}.rotate.{os.getpid()}.tmp")
+        if os.path.islink(tmp_path) or tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        tmp_fd = os.open(
+            str(tmp_path),
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow_flag,
+            0o600,
+        )
+        try:
+            with os.fdopen(tmp_fd, "wb") as tf:
+                if kept_bytes:
+                    tf.write(kept_bytes)
+                tf.flush()
+                os.fsync(tf.fileno())
+            os.replace(str(tmp_path), log_str)
+        except Exception:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+        # Clean up stale *.slim_cache*.tmp and invalidate <log>.slim_cache.json
+        cache_stem = log_path.stem if log_path.suffix else log_path.name
+        slim_cache = (
+            log_path.with_suffix(".slim_cache.json")
+            if log_path.suffix
+            else log_path.with_name(f"{log_path.name}.slim_cache.json")
+        )
+        try:
+            if not os.path.islink(slim_cache):
+                slim_cache.unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            for stale_tmp in log_path.parent.glob(f"{cache_stem}*slim_cache*.tmp"):
+                try:
+                    if not stale_tmp.is_symlink():
+                        stale_tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        except OSError:
+            pass
+        try:
+            sc_mod = sys.modules.get("whole_body_compute.organs.immune_scorecard")
+            if sc_mod is not None:
+                mem_cache = getattr(sc_mod, "_MEM_SLIM_CACHE", None)
+                if isinstance(mem_cache, dict):
+                    mem_cache.pop(str(log_path.resolve()), None)
+        except Exception:
+            pass
+
+        new_st = os.stat(log_str)
+        return {
+            "rotated": True,
+            "reason": "rotated",
+            "path": log_str,
+            "previous_size_bytes": orig_size,
+            "previous_ino": orig_ino,
+            "size_bytes": new_st.st_size,
+            "new_ino": new_st.st_ino,
+            "max_bytes": eff_max,
+            "keep_bytes": eff_keep,
+            "archives": archives_written,
+        }
+    finally:
+        if lock_fd is not None:
+            if has_fcntl:
+                try:
+                    import fcntl
+
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                except Exception:
+                    pass
+            try:
+                os.close(lock_fd)
+            except OSError:
+                pass
+
+
 _AUDIT_KNOWN_DIRS: set[str] = set()
 
 
@@ -693,14 +987,45 @@ def _append_immune_audit_event(
 ) -> None:
     try:
         log_path_str = str(audit_log_path) if audit_log_path is not None else str(_get_audit_log_path(None))
-        parent_dir = os.path.dirname(log_path_str)
+        log_path_obj = Path(log_path_str)
+        parent_dir = str(log_path_obj.parent)
         if parent_dir and parent_dir not in _AUDIT_KNOWN_DIRS:
-            os.makedirs(parent_dir, exist_ok=True)
+            os.makedirs(parent_dir, mode=0o700, exist_ok=True)
             _AUDIT_KNOWN_DIRS.add(parent_dir)
-        with open(log_path_str, "a", encoding="utf-8") as f:
-            f.write(json.dumps(event, separators=(",", ":")) + "\n")
+        if log_path_obj.is_symlink():
+            return
+        pos = 0
+        line_bytes = (json.dumps(event, separators=(",", ":")) + "\n").encode("utf-8")
+        fd = os.open(
+            log_path_str,
+            os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+            0o600,
+        )
+        with os.fdopen(fd, "ab") as f:
+            f.write(line_bytes)
+            pos = f.tell()
+        if os.environ.get("WBC_DISABLE_AUTO_AUDIT_ROTATE") != "1":
+            raw_max = os.environ.get("WBC_MAX_AUDIT_LOG_BYTES", "").strip()
+            eff_max = int(raw_max) if raw_max else DEFAULT_MAX_AUDIT_LOG_BYTES
+            if pos > max(1024, eff_max):
+                rotate_immune_audit_log(log_path_str)
     except Exception:
         pass
+
+
+try:
+    _immune_parent = sys.modules.get("whole_body_compute.organs.immune")
+    if _immune_parent is not None:
+        for _export_name, _export_val in (
+            ("rotate_immune_audit_log", rotate_immune_audit_log),
+            ("DEFAULT_MAX_AUDIT_LOG_BYTES", DEFAULT_MAX_AUDIT_LOG_BYTES),
+            ("DEFAULT_ROTATE_KEEP_BYTES", DEFAULT_ROTATE_KEEP_BYTES),
+            ("DEFAULT_MAX_AUDIT_ARCHIVES", DEFAULT_MAX_AUDIT_ARCHIVES),
+        ):
+            if not hasattr(_immune_parent, _export_name):
+                setattr(_immune_parent, _export_name, _export_val)
+except Exception:
+    pass
 
 
 _JS_TS_IMPORT_EXTENSIONS: Tuple[str, ...] = (
@@ -710,6 +1035,7 @@ _JS_TS_IMPORT_EXTENSIONS: Tuple[str, ...] = (
     ".jsx",
     ".mjs",
     ".cjs",
+    ".astro",
     ".d.ts",
 )
 
@@ -720,9 +1046,10 @@ _JS_TS_SOURCE_EXTENSIONS: Tuple[str, ...] = (
     ".jsx",
     ".mjs",
     ".cjs",
+    ".astro",
 )
 
-_JS_TS_IMPORT_SPEC_RE = re.compile(
+_JS_TS_IMPORT_SPEC_RE = lazy_compile(
     r"""(?:^\s*(?:import|export)\s+(?:type\s+)?(?:[^'"\n;]*?\s+from\s+)?|import\s*\(\s*|require\s*\(\s*)['"]([^'"\n]+)['"]""",
     re.MULTILINE,
 )
@@ -974,8 +1301,93 @@ def _resolve_workspace_imports_footer(
     return f"  [Resolved Workspace Imports ({total_found} {noun})]: {', '.join(rel_labels)}{suffix}"
 
 
+MONOLITH_OUTLINE_CACHE_MAXSIZE = 128
+
 _OUTLINE_MMAP_MEM_CACHE: Dict[Tuple[str, int, int, int, int], str] = {}
 _OUTLINE_MMAP_LOCK = threading.Lock()
+
+
+class MonolithOutlineLRUCache:
+    """Thread-safe bounded LRU cache keyed by `(realpath, st_mtime_ns, st_size, discriminator)`."""
+
+    def __init__(self, maxsize: int = MONOLITH_OUTLINE_CACHE_MAXSIZE) -> None:
+        self._maxsize = max(1, int(maxsize))
+        self._store: "OrderedDict[Tuple[Any, ...], Any]" = OrderedDict()
+        self._lock = threading.Lock()
+        self._hits = 0
+        self._misses = 0
+
+    @property
+    def maxsize(self) -> int:
+        return self._maxsize
+
+    def get(self, key: Tuple[Any, ...]) -> Any:
+        with self._lock:
+            if key in self._store:
+                self._store.move_to_end(key)
+                self._hits += 1
+                return self._store[key]
+            self._misses += 1
+            return None
+
+    def set(self, key: Tuple[Any, ...], value: Any) -> None:
+        with self._lock:
+            if key in self._store:
+                self._store.move_to_end(key)
+                self._store[key] = value
+                return
+            self._store[key] = value
+            while len(self._store) > self._maxsize:
+                self._store.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._store.clear()
+            self._hits = 0
+            self._misses = 0
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._store)
+
+    def stats(self) -> Dict[str, int]:
+        with self._lock:
+            return {
+                "hits": self._hits,
+                "misses": self._misses,
+                "size": len(self._store),
+                "maxsize": self._maxsize,
+            }
+
+
+_MONOLITH_OUTLINE_CACHE = MonolithOutlineLRUCache(maxsize=MONOLITH_OUTLINE_CACHE_MAXSIZE)
+
+
+def get_monolith_outline_cache() -> MonolithOutlineLRUCache:
+    """Return the process-wide bounded LRU cache for hot monolith outlines and scout digests."""
+    return _MONOLITH_OUTLINE_CACHE
+
+
+def clear_monolith_outline_cache() -> None:
+    """Clear the monolith outline LRU cache and in-memory mmap outline mirror."""
+    _MONOLITH_OUTLINE_CACHE.clear()
+    with _OUTLINE_MMAP_LOCK:
+        _OUTLINE_MMAP_MEM_CACHE.clear()
+
+
+def make_monolith_cache_key(
+    path: str | Path,
+    discriminator: Any = "outline",
+    *,
+    stat_result: Optional[os.stat_result] = None,
+) -> Optional[Tuple[str, int, int, Any]]:
+    """Build `(os.path.realpath(path), st_mtime_ns, st_size, discriminator)` cache key."""
+    try:
+        real_path = os.path.realpath(str(path))
+        st = stat_result if stat_result is not None else os.stat(real_path)
+        return (real_path, int(st.st_mtime_ns), int(st.st_size), discriminator)
+    except Exception:
+        return None
 
 
 def _get_outline_slab_path(fpath: Path, st_ino: int, max_items: int) -> Optional[Path]:
@@ -1062,6 +1474,190 @@ def _write_outline_mmap_slab(slab_path: Path, st_ino: int, st_mtime_ns: int, st_
         pass
 
 
+MARKDOWN_EXTENSIONS = frozenset({".md", ".mdx", ".markdown"})
+_MD_HEADING_RE = lazy_compile(r"^\s{0,3}(#{1,3})[ \t]+(.+)$")
+_MD_FENCE_RE = lazy_compile(r"^\s*(`{3,}|~{3,})(.*)$")
+
+
+def is_markdown_path(fpath: Path | str) -> bool:
+    """Return True if *fpath* has a Markdown extension (`.md`, `.mdx`, `.markdown`)."""
+    try:
+        return Path(fpath).suffix.lower() in MARKDOWN_EXTENSIONS
+    except (TypeError, ValueError):
+        return False
+
+
+def extract_markdown_heading_map(
+    text: str,
+    *,
+    max_level: int = 3,
+) -> list[dict[str, Any]]:
+    """
+    Single-pass `<3ms` Markdown heading extractor for H1/H2/H3 with exact `Lstart-Lend`
+    line ranges (1-based inclusive). Strictly respects fenced code blocks (```` ``` ```` and `~~~`)
+    so `#` comments inside code fences are ignored.
+    """
+    if not text:
+        return []
+    lines = text.splitlines()
+    total_lines = len(lines)
+    if total_lines == 0:
+        return []
+
+    headings: list[dict[str, Any]] = []
+    open_stack: list[int] = []
+    fence_char: str | None = None
+    fence_len = 0
+    heading_re = _MD_HEADING_RE
+    fence_re = _MD_FENCE_RE
+
+    for idx, line in enumerate(lines, start=1):
+        stripped = line.lstrip()
+        if not stripped:
+            continue
+        c0 = stripped[0]
+        if fence_char is not None:
+            if c0 == fence_char:
+                m_close = fence_re.match(line)
+                if (
+                    m_close
+                    and m_close.group(1)[0] == fence_char
+                    and len(m_close.group(1)) >= fence_len
+                    and not m_close.group(2).strip()
+                ):
+                    fence_char = None
+                    fence_len = 0
+            continue
+
+        if c0 == "`" or c0 == "~":
+            m_open = fence_re.match(line)
+            if m_open:
+                marker = m_open.group(1)
+                rest = m_open.group(2)
+                # Backtick fenced code blocks cannot contain backticks in the info string
+                if not (marker[0] == "`" and "`" in rest):
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                    continue
+
+        if c0 != "#":
+            continue
+
+        m_hdr = heading_re.match(line)
+        if not m_hdr:
+            continue
+        level = len(m_hdr.group(1))
+        if level > max_level:
+            continue
+        title = m_hdr.group(2).strip()
+        if title.endswith("#"):
+            without_hashes = title.rstrip("#")
+            if not without_hashes or without_hashes[-1] in (" ", "\t"):
+                title = without_hashes.rstrip(" \t")
+        if not title:
+            continue
+
+        while open_stack and headings[open_stack[-1]]["level"] >= level:
+            prev_idx = open_stack.pop()
+            headings[prev_idx]["end_line"] = idx - 1
+
+        headings.append(
+            {
+                "level": level,
+                "title": title,
+                "start_line": idx,
+                "end_line": total_lines,
+            }
+        )
+        open_stack.append(len(headings) - 1)
+
+    return headings
+
+
+def format_markdown_heading_map(
+    headings: list[dict[str, Any]],
+    *,
+    max_items: int = 40,
+) -> str:
+    """Render extracted Markdown headings as a compact indented `Lstart-Lend` TOC."""
+    if not headings:
+        return ""
+    out: list[str] = []
+    limit = max(1, int(max_items))
+    for h in headings[:limit]:
+        level = int(h["level"])
+        indent = "  " * (level - 1)
+        hashes = "#" * level
+        title = str(h["title"])[:76]
+        out.append(f"  - {indent}{hashes} {title} (L{h['start_line']}-L{h['end_line']})")
+    if len(headings) > limit:
+        out.append(f"  - ... (+{len(headings) - limit} more headings)")
+    return "\n".join(out)
+
+
+def slice_markdown_monster_file(
+    fpath: Path | str,
+    raw_text: str,
+    *,
+    line_threshold: int = 400,
+    byte_threshold: int = 16_384,
+    head_lines: int = 40,
+    max_headings: int = 40,
+) -> dict[str, Any] | None:
+    """
+    Slice an oversized `.md`/`.mdx` file (`>400` lines or `>16 KB`) into a compact
+    Markdown Heading Map (`H1`/`H2`/`H3` titles + exact `Lstart-Lend` ranges + intro head)
+    with a 1-line pointer to read only the needed line range or query Foveal Memory.
+    Returns `None` if the file is below both thresholds.
+    """
+    lines = raw_text.splitlines()
+    total_lines = len(lines)
+    byte_len = len(raw_text.encode("utf-8", errors="replace"))
+    if total_lines <= line_threshold and byte_len <= byte_threshold:
+        return None
+
+    p = Path(fpath)
+    headings = extract_markdown_heading_map(raw_text)
+    heading_map = format_markdown_heading_map(headings, max_items=max_headings)
+    if not heading_map:
+        heading_map = "  (No H1-H3 headings detected; read bounded 120-line windows)"
+
+    head_n = min(total_lines, max(1, int(head_lines)))
+    head_buf: list[str] = []
+    head_chars = 0
+    for ln in lines[:head_n]:
+        clipped = (ln[:200] + "...[truncated]") if len(ln) > 200 else ln
+        if head_chars + len(clipped) + 1 > 2000 and head_buf:
+            break
+        head_buf.append(clipped)
+        head_chars += len(clipped) + 1
+    actual_head_n = len(head_buf)
+    head_preview = "\n".join(head_buf)
+
+    content = (
+        f"🛡️ Blood-Brain Barrier Context-Tax Gate - Markdown Heading Map (`{p.name}`, {total_lines:,} lines, "
+        f"{byte_len / 1024:.1f} KB, {len(headings)} H1-H3 sections):\n"
+        f"--- [MARKDOWN HEADING MAP (H1-H3)] ---\n"
+        f"{heading_map}\n"
+        f"--- [INTRO HEAD (L1-L{actual_head_n})] ---\n"
+        f"{head_preview}\n"
+        f"👉 Re-read only the needed `Lstart-Lend` line range (`StartLine`/`EndLine` or `offset`/`limit`) "
+        f"or query Foveal Memory (`body memory recall`)."
+    )
+    full_tokens = max(1, byte_len // 4)
+    sliced_tokens = max(1, len(content.encode("utf-8", errors="replace")) // 4)
+    return {
+        "sliced": True,
+        "path": str(p),
+        "original_lines": total_lines,
+        "original_bytes": byte_len,
+        "headings": headings,
+        "heading_map": heading_map,
+        "content": content,
+        "direct_tokens_saved": max(0, full_tokens - sliced_tokens),
+    }
+
+
 def _build_fast_file_symbol_outline(
     fpath: Path,
     raw_text: str,
@@ -1076,28 +1672,37 @@ def _build_fast_file_symbol_outline(
     """
     st_sig: Optional[Tuple[int, int, int]] = None
     slab_path: Optional[Path] = None
-    if len(raw_text) >= 16384:
-        try:
-            st = os.stat(str(fpath))
-            if st.st_size == len(raw_text.encode("utf-8", errors="replace")):
+    lru_key: Optional[Tuple[str, int, int, Any]] = None
+    try:
+        real_fpath = os.path.realpath(str(fpath))
+        st = os.stat(real_fpath)
+        if st.st_size == len(raw_text.encode("utf-8", errors="replace")):
+            lru_key = (real_fpath, int(st.st_mtime_ns), int(st.st_size), ("outline", int(max_items)))
+            hit_lru = _MONOLITH_OUTLINE_CACHE.get(lru_key)
+            if isinstance(hit_lru, str):
+                return hit_lru
+            if len(raw_text) >= 16384:
                 st_sig = (int(st.st_ino), int(st.st_mtime_ns), int(st.st_size))
-                mem_key = (str(fpath), st_sig[0], st_sig[1], st_sig[2], int(max_items))
+                mem_key = (real_fpath, st_sig[0], st_sig[1], st_sig[2], int(max_items))
                 with _OUTLINE_MMAP_LOCK:
                     hit_mem = _OUTLINE_MMAP_MEM_CACHE.get(mem_key)
                 if hit_mem is not None:
+                    _MONOLITH_OUTLINE_CACHE.set(lru_key, hit_mem)
                     return hit_mem
                 if not os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("WBC_RUN_DIR"):
                     slab_path = _get_outline_slab_path(fpath, st_sig[0], int(max_items))
                     if slab_path is not None:
                         hit_slab = _read_outline_mmap_slab(slab_path, st_sig[0], st_sig[1], st_sig[2])
                         if hit_slab is not None:
+                            _MONOLITH_OUTLINE_CACHE.set(lru_key, hit_slab)
                             with _OUTLINE_MMAP_LOCK:
                                 if len(_OUTLINE_MMAP_MEM_CACHE) >= 256:
                                     _OUTLINE_MMAP_MEM_CACHE.clear()
                                 _OUTLINE_MMAP_MEM_CACHE[mem_key] = hit_slab
                             return hit_slab
-        except Exception:
-            st_sig = None
+    except Exception:
+        st_sig = None
+        lru_key = None
 
     items: List[str] = []
     ext = fpath.suffix.lower()
@@ -1241,17 +1846,11 @@ def _build_fast_file_symbol_outline(
             except Exception:
                 pass
 
-    elif ext in (".md", ".markdown"):
-        lines = raw_text.splitlines()
-        md_re = re.compile(r"^\s*(#{1,4})\s+(.+)")
-        for idx, line in enumerate(lines, start=1):
-            m = md_re.match(line)
-            if m:
-                level = len(m.group(1))
-                indent = "  " * (level - 1)
-                items.append(f"  - L{idx}:{indent} {m.group(2).strip()[:72]}")
-                if len(items) >= max_items:
-                    break
+    elif ext in MARKDOWN_EXTENSIONS:
+        headings = extract_markdown_heading_map(raw_text)
+        md_map = format_markdown_heading_map(headings, max_items=max_items)
+        if md_map:
+            items.extend(md_map.splitlines())
 
     elif ext == ".sql":
         lines = raw_text.splitlines()
@@ -1323,8 +1922,10 @@ def _build_fast_file_symbol_outline(
         parsed_py_tree=parsed_py_tree,
     )
     result_outline = f"{base_outline}\n{import_footer}" if import_footer else base_outline
+    if lru_key is not None:
+        _MONOLITH_OUTLINE_CACHE.set(lru_key, result_outline)
     if st_sig is not None:
-        mem_key = (str(fpath), st_sig[0], st_sig[1], st_sig[2], int(max_items))
+        mem_key = (os.path.realpath(str(fpath)), st_sig[0], st_sig[1], st_sig[2], int(max_items))
         with _OUTLINE_MMAP_LOCK:
             if len(_OUTLINE_MMAP_MEM_CACHE) >= 256:
                 _OUTLINE_MMAP_MEM_CACHE.clear()
@@ -1415,6 +2016,113 @@ def _extract_predictive_ast_slice(
     slice_lines = lines[start_line - 1 : eff_end]
     slice_code = "\n".join(slice_lines)
     return (sym_name, start_line, eff_end, slice_code)
+
+
+def extract_autoslice_context_header(
+    fpath: Path,
+    raw_text: str,
+    *,
+    slice_start: int,
+    slice_end: int,
+    max_chars: int = 1600,
+    include_imports: bool = True,
+    include_enclosing: bool = True,
+) -> str:
+    """
+    Build a compact, budget-bounded Python context header for `read_autoslice_window`
+    first-slice responses containing:
+    1. Enclosing class/function signatures (when `slice_start` lands inside a scope).
+    2. Top-level imports not already covered by `[slice_start, slice_end]`.
+
+    Always enforces `len(result) <= max_chars` and returns `""` when nothing is needed
+    or the budget is too tight to fit even a header line.
+    """
+    if not raw_text or max_chars <= 0 or fpath.suffix.lower() != ".py":
+        return ""
+    lines = raw_text.splitlines()
+    if not lines:
+        return ""
+    try:
+        tree = ast.parse(raw_text, filename=str(fpath))
+    except Exception:
+        return ""
+
+    s_ln = max(1, int(slice_start))
+    e_ln = max(s_ln, int(slice_end))
+
+    enclosing_lines: List[str] = []
+    if include_enclosing and s_ln > 1:
+        def _walk_enclosing(body: List[ast.stmt]) -> None:
+            for node in body:
+                if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    n_start = int(getattr(node, "lineno", 0) or 0)
+                    n_end = int(getattr(node, "end_lineno", n_start) or n_start)
+                    if n_start < s_ln <= n_end:
+                        first_body_ln = (
+                            int(getattr(node.body[0], "lineno", n_start + 1) or (n_start + 1))
+                            if node.body
+                            else n_start + 1
+                        )
+                        sig_end = max(n_start, min(n_start + 5, first_body_ln - 1, len(lines)))
+                        for idx in range(n_start, sig_end + 1):
+                            enclosing_lines.append(f"{idx}: {lines[idx - 1]}")
+                        _walk_enclosing(node.body)
+                        break
+
+        _walk_enclosing(tree.body)
+
+    import_lines: List[str] = []
+    if include_imports:
+        for node in tree.body:
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                i_start = int(getattr(node, "lineno", 0) or 0)
+                i_end = int(getattr(node, "end_lineno", i_start) or i_start)
+                if i_start <= 0:
+                    continue
+                if s_ln <= i_start and i_end <= e_ln:
+                    continue
+                for idx in range(i_start, min(i_end, len(lines)) + 1):
+                    import_lines.append(f"{idx}: {lines[idx - 1]}")
+
+    if not enclosing_lines and not import_lines:
+        return ""
+
+    sections: List[str] = []
+    remaining = max_chars
+
+    def _fit_section(header: str, body_lines: List[str]) -> str:
+        nonlocal remaining
+        if not body_lines or remaining <= len(header) + 2:
+            return ""
+        sep_cost = 1 if sections else 0
+        budget = remaining - sep_cost
+        if budget <= len(header) + 2:
+            return ""
+        out_lines = [header]
+        used = len(header)
+        added = 0
+        for ln in body_lines:
+            cost = 1 + len(ln)
+            if used + cost > budget:
+                break
+            out_lines.append(ln)
+            used += cost
+            added += 1
+        if added == 0:
+            return ""
+        remaining -= sep_cost + used
+        return "\n".join(out_lines)
+
+    # Enclosing signatures first (small, highest disambiguation value)
+    enc_block = _fit_section("# Enclosing signatures:", enclosing_lines)
+    if enc_block:
+        sections.append(enc_block)
+    imp_block = _fit_section("# Top-level imports:", import_lines)
+    if imp_block:
+        sections.append(imp_block)
+
+    result = "\n".join(sections)
+    return result[:max_chars] if len(result) > max_chars else result
 
 
 def _resolve_traceback_source_file(
@@ -1603,7 +2311,11 @@ def _extract_stack_trace_source_slice(
         try:
             poly_syms, _ = extract_polyglot_symbols(target_path, source_text, prefer_treesitter=True, include_details=False)
             for s in poly_syms:
-                if s.kind not in ("class", "interface", "struct", "enum", "trait", "impl", "object", "type", "constant"):
+                is_multiline_handler = s.kind == "constant" and (s.end_line - s.start_line) >= 5
+                if (
+                    s.kind not in ("class", "interface", "struct", "enum", "trait", "impl", "object", "type", "constant")
+                    or is_multiline_handler
+                ):
                     if s.start_line <= target_line <= s.end_line:
                         func_start = s.start_line
                         func_end = s.end_line
@@ -2033,6 +2745,220 @@ def _extract_fast_log_digest(path: Path | str, max_bytes: int = 2 * 1024 * 1024)
     return digest
 
 
+_JSONL_TAG_KEYS = (
+    "type",
+    "event",
+    "role",
+    "tool",
+    "tool_name",
+    "status",
+    "level",
+    "action",
+    "kind",
+    "name",
+)
+
+_JSONL_SUMMARY_KEYS = (
+    "message",
+    "msg",
+    "content",
+    "text",
+    "error",
+    "reason",
+    "target",
+    "path",
+    "command",
+    "query",
+    "summary",
+)
+
+
+def is_jsonl_path(path: Path | str) -> bool:
+    """Return True if *path* has a case-insensitive `.jsonl` suffix (including `transcript.jsonl`)."""
+    try:
+        return Path(path).suffix.lower() == ".jsonl"
+    except Exception:
+        return str(path).lower().endswith(".jsonl")
+
+
+def _compact_jsonl_value(val: Any, max_len: int = 80) -> str:
+    if isinstance(val, str):
+        flat = " ".join(val.split())
+    elif isinstance(val, (dict, list)):
+        try:
+            flat = json.dumps(val, ensure_ascii=False, separators=(",", ":"))
+        except Exception:
+            flat = str(val)
+    else:
+        flat = str(val)
+    if len(flat) > max_len:
+        return flat[: max_len - 3] + "..."
+    return flat
+
+
+def _summarize_jsonl_record(line_no: int, raw_line: str, max_len: int = 120) -> Tuple[str, Optional[Dict[str, Any]], bool]:
+    """Parse one JSONL line into (compact_summary, parsed_dict_or_none, is_malformed)."""
+    try:
+        obj = json.loads(raw_line)
+    except Exception:
+        preview = " ".join(raw_line.split())
+        if len(preview) > 72:
+            preview = preview[:69] + "..."
+        return (f"L{line_no}: [malformed json] {preview}", None, True)
+
+    if not isinstance(obj, dict):
+        return (f"L{line_no}: {_compact_jsonl_value(obj, max_len=max_len)}", None, False)
+
+    tags: List[str] = []
+    for k in _JSONL_TAG_KEYS:
+        v = obj.get(k)
+        if v is not None and v != "":
+            tags.append(f"{k}={_compact_jsonl_value(v, max_len=28)}")
+            if len(tags) >= 3:
+                break
+
+    detail = ""
+    for k in _JSONL_SUMMARY_KEYS:
+        v = obj.get(k)
+        if v is not None and v != "":
+            detail = f"{k}={_compact_jsonl_value(v, max_len=64)}"
+            break
+
+    if not tags and not detail:
+        kv_parts = [f"{k}={_compact_jsonl_value(v, max_len=28)}" for k, v in list(obj.items())[:3]]
+        body = ", ".join(kv_parts)
+    elif tags and detail:
+        body = f"{' '.join(tags)} | {detail}"
+    else:
+        body = " ".join(tags) if tags else detail
+
+    if len(body) > max_len:
+        body = body[: max_len - 3] + "..."
+    return (f"L{line_no}: {body}", obj, False)
+
+
+def extract_fast_jsonl_slice(
+    path: Path | str,
+    *,
+    raw_text: Optional[str] = None,
+    tail_lines: int = 12,
+    max_chars: int = 3200,
+    max_digest_items: int = 10,
+    max_line_chars: int = 200,
+    max_bytes: int = 2 * 1024 * 1024,
+) -> str:
+    """Deterministic JSONL tail + older-record key-field digest (<50ms, bypasses LLM scout).
+
+    Keeps the most recent *tail_lines* records and a compact schema/key-field digest of
+    older lines while gracefully handling malformed JSON lines.
+    """
+    fpath = Path(path)
+    text = raw_text
+    if text is None:
+        try:
+            fsize = fpath.stat().st_size
+            with open(fpath, "rb") as fh:
+                if fsize > max_bytes:
+                    head_raw = fh.read(max_bytes // 4)
+                    fh.seek(max(0, fsize - (max_bytes - len(head_raw))))
+                    tail_raw = fh.read()
+                    text = head_raw.decode("utf-8", errors="replace") + "\n" + tail_raw.decode("utf-8", errors="replace")
+                else:
+                    text = fh.read().decode("utf-8", errors="replace")
+        except Exception:
+            return ""
+
+    raw_lines = [(idx, ln.strip()) for idx, ln in enumerate(text.splitlines(), start=1) if ln.strip()]
+    if not raw_lines:
+        return ""
+
+    total_records = len(raw_lines)
+    eff_tail = max(1, min(tail_lines, total_records))
+    older = raw_lines[:-eff_tail] if total_records > eff_tail else []
+    recent = raw_lines[-eff_tail:]
+
+    parts: List[str] = [
+        f"📋 Deterministic JSONL Fast-Slice (`{fpath.name}`, {total_records:,} records; older={len(older):,}, tail={len(recent):,}):"
+    ]
+
+    if older:
+        schema_keys: List[str] = []
+        schema_seen: Set[str] = set()
+        tag_counts: Dict[str, int] = {}
+        malformed_older = 0
+        # Sample evenly if older is very large to keep latency strictly <10ms
+        max_scan = 400
+        if len(older) > max_scan:
+            step = max(1, len(older) // max_scan)
+            scanned = older[::step][:max_scan]
+        else:
+            scanned = older
+
+        digest_samples: List[str] = []
+        sample_stride = max(1, len(scanned) // max(1, max_digest_items))
+
+        for s_idx, (ln_no, ln_str) in enumerate(scanned):
+            summary_str, parsed_obj, is_bad = _summarize_jsonl_record(ln_no, ln_str, max_len=110)
+            if is_bad:
+                malformed_older += 1
+            elif parsed_obj is not None:
+                for k in parsed_obj.keys():
+                    ks = str(k)
+                    if ks not in schema_seen:
+                        schema_seen.add(ks)
+                        schema_keys.append(ks)
+                for tk in ("type", "event", "role", "tool", "tool_name", "status", "level"):
+                    tv = parsed_obj.get(tk)
+                    if tv is not None and tv != "":
+                        label = f"{tk}={_compact_jsonl_value(tv, max_len=24)}"
+                        tag_counts[label] = tag_counts.get(label, 0) + 1
+                        break
+            if len(digest_samples) < max_digest_items and (s_idx % sample_stride == 0 or is_bad):
+                digest_samples.append(f"  - {summary_str}")
+
+        parts.append(f"[Older Records Digest (L{older[0][0]}-L{older[-1][0]}, {len(older):,} records, malformed={malformed_older})]:")
+        if schema_keys:
+            key_preview = ", ".join(schema_keys[:12])
+            if len(schema_keys) > 12:
+                key_preview += f", +{len(schema_keys) - 12} more"
+            parts.append(f"  Keys: {key_preview}")
+        if tag_counts:
+            top_tags = sorted(tag_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:6]
+            parts.append("  Distribution: " + ", ".join(f"{k} ({v})" for k, v in top_tags))
+        older_budget = max(400, int(max_chars * 0.42))
+        used_older = sum(len(p) + 1 for p in parts)
+        for sample_ln in digest_samples:
+            if used_older + len(sample_ln) + 1 > older_budget:
+                break
+            parts.append(sample_ln)
+            used_older += len(sample_ln) + 1
+
+    parts.append(f"[Recent Tail (Last {len(recent)} Records, L{recent[0][0]}-L{recent[-1][0]})]:")
+    remaining_for_tail = max(400, max_chars - sum(len(p) + 1 for p in parts) - 32)
+    per_tail_cap = max(80, min(max_line_chars, (remaining_for_tail // max(1, len(recent))) - 10))
+    for ln_no, ln_str in recent:
+        summary_str, parsed_obj, is_bad = _summarize_jsonl_record(ln_no, ln_str, max_len=per_tail_cap)
+        if is_bad or parsed_obj is None or len(ln_str) > per_tail_cap:
+            parts.append(f"  {summary_str}")
+        else:
+            parts.append(f"  L{ln_no}: {ln_str}")
+
+    digest = "\n".join(parts)
+    if len(digest) > max_chars:
+        digest = digest[: max(200, max_chars - 24)] + "\n... [jsonl slice capped]"
+
+    try:
+        from whole_body_compute.redaction import redact_secrets
+
+        digest = redact_secrets(digest)
+    except Exception:
+        pass
+    return digest
+
+
+_extract_fast_jsonl_slice = extract_fast_jsonl_slice
+
+
 _SHELL_OUTPUT_TOOL_NAMES = {
     "run_command",
     "bash",
@@ -2048,43 +2974,43 @@ _SHELL_OUTPUT_TOOL_NAMES = {
     "post_tool",
 }
 
-_GIT_PORCELAIN_LINE_RE = re.compile(
+_GIT_PORCELAIN_LINE_RE = lazy_compile(
     r"^(?:[MADRCU?!][ MADRCU?!]| [MADRCU?!])\s+\S+"
 )
-_PYTEST_ITEM_RE = re.compile(
+_PYTEST_ITEM_RE = lazy_compile(
     r"^(?:\S+::\S+\s+(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\b|(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)\s+\S+::\S+)"
 )
-_PYTEST_DOT_PROGRESS_RE = re.compile(r"^[.sFxEX]+\s*(?:\[\s*\d+%\])?\s*$")
-_CARGO_ITEM_RE = re.compile(r"^test\s+(\S+)\s+\.\.\.\s+(ok|FAILED|ignored)\b")
-_GO_RUN_RE = re.compile(r"^===\s+(?:RUN|PAUSE|CONT)\s+(\S+)")
-_GO_RESULT_RE = re.compile(r"^---\s+(PASS|FAIL|SKIP):\s+(\S+)")
-_GO_PKG_OK_RE = re.compile(r"^(?:ok|\?)\s+\S+")
-_JEST_PASS_RE = re.compile(r"^\s*(?:PASS\s+\S+|[✓✔]\s+)")
-_JEST_FAIL_RE = re.compile(r"^\s*(?:FAIL\s+\S+|[✕×●]\s+)")
-_FAILURE_SECTION_START_RE = re.compile(
+_PYTEST_DOT_PROGRESS_RE = lazy_compile(r"^[.sFxEX]+\s*(?:\[\s*\d+%\])?\s*$")
+_CARGO_ITEM_RE = lazy_compile(r"^test\s+(\S+)\s+\.\.\.\s+(ok|FAILED|ignored)\b")
+_GO_RUN_RE = lazy_compile(r"^===\s+(?:RUN|PAUSE|CONT)\s+(\S+)")
+_GO_RESULT_RE = lazy_compile(r"^---\s+(PASS|FAIL|SKIP):\s+(\S+)")
+_GO_PKG_OK_RE = lazy_compile(r"^(?:ok|\?)\s+\S+")
+_JEST_PASS_RE = lazy_compile(r"^\s*(?:PASS\s+\S+|[✓✔]\s+)")
+_JEST_FAIL_RE = lazy_compile(r"^\s*(?:FAIL\s+\S+|[✕×●]\s+)")
+_FAILURE_SECTION_START_RE = lazy_compile(
     r"^(?:={3,}\s*(?:FAILURES|ERRORS|short test summary info)\s*={3,}|failures:\s*$|Summary of all failing tests\b)"
 )
-_FAILURE_SECTION_STOP_RE = re.compile(
+_FAILURE_SECTION_STOP_RE = lazy_compile(
     r"^(?:={3,}\s*(?:warnings summary|slowest .* durations)\s*={3,}|-{3,}\s*generated xml\b|={3,}\s*.*(?:\bpassed\b|\bfailed\b|\berrors?\b|\bskipped\b).*={3,}\s*$)"
 )
-_FINAL_TEST_SUMMARY_RE = re.compile(
+_FINAL_TEST_SUMMARY_RE = lazy_compile(
     r"^(?:={3,}\s*.*(?:\bpassed\b|\bfailed\b|\berrors?\b).*={3,}\s*$|test result:\s+(?:ok|FAILED)\..*|(?:Test Suites|Tests):\s+.*(?:passed|failed).*|\d+\s+(?:failed|passed).*\bin\s+[\d.]+s|FAIL\s+\S+\s+[\d.]+s)"
 )
-_GREP_LINE_RE = re.compile(
+_GREP_LINE_RE = lazy_compile(
     r"^(?!https?://)(?P<file>[^\s:\0][^:\0]{0,240}):(?P<line>\d{1,7})(?::|-)(?P<text>.*)$"
 )
-_RG_HEADING_LINE_RE = re.compile(r"^(?P<line>\d{1,7})(?::|-)(?P<text>.*)$")
-_LINTER_DIAG_RE = re.compile(
+_RG_HEADING_LINE_RE = lazy_compile(r"^(?P<line>\d{1,7})(?::|-)(?P<text>.*)$")
+_LINTER_DIAG_RE = lazy_compile(
     r"^(?P<file>[^\s:\0][^:\0]{0,220}):(?P<line>\d{1,7}):(?P<col>\d{1,5}):\s+"
     r"(?P<code>[A-Z]{1,6}\d{1,5}|error|warning|note)\b\s*(?P<msg>.*)$"
 )
-_RUFF_FULL_HEAD_RE = re.compile(
+_RUFF_FULL_HEAD_RE = lazy_compile(
     r"^(?P<code>[A-Z]{1,6}\d{1,5})\s+(?:\[\*\]\s+)?(?P<msg>.+?)\s*$"
 )
-_LINTER_ARROW_RE = re.compile(
+_LINTER_ARROW_RE = lazy_compile(
     r"^\s*-->\s+(?P<file>[^\s:\0][^:\0]{0,220}):(?P<line>\d{1,7}):(?P<col>\d{1,5})\s*$"
 )
-_LS_LONG_LINE_RE = re.compile(
+_LS_LONG_LINE_RE = lazy_compile(
     r"^[d\-lcbpsD][rwxstST\-]{9}[+@.]?\s+\d+\s+\S+\s+\S+\s+[0-9.,]+[BKMGTPEZY]?\s+"
 )
 _HARNESS_SHELL_WRAPPER_PREFIXES = (
@@ -2094,6 +3020,93 @@ _HARNESS_SHELL_WRAPPER_PREFIXES = (
     "Command output:",
     "A pre-tool hook changed the arguments",
 )
+
+_SHELL_CD_CHAIN_RE = lazy_compile(
+    r"^(?:cd\s+(?:\"[^\"]+\"|'[^']+'|[^&;\n]+?)\s*(?:&&|;)\s*)+",
+    re.IGNORECASE,
+)
+_SHELL_ENV_ASSIGN_RE = lazy_compile(
+    r"^(?:(?:env|export)\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:\"(?:[^\"\\]|\\.)*\"|'[^']*'|[^\s;&|]+)\s*(?:(?:&&|;)\s*)?)+"
+)
+_SHELL_UV_RUN_RE = lazy_compile(
+    r"^(?:(?:[^\s/]+/)*uv)\s+run\s+"
+    r"(?:(?:"
+    r"--quiet|-q|--no-sync|--frozen|--offline|--locked|--no-dev|--all-extras|-s|--no-project|--active|"
+    r"(?:--with|--python|--directory|--project|--extra)(?:=[^\s]+|\s+[^\s]+)"
+    r")\s+)*"
+)
+_SHELL_PY_MOD_RE = lazy_compile(r"^(?:(?:[^\s/]+/)*python3?(?:\.\d+)?)\s+-m\s+")
+_SHELL_CMD_RUFF_RE = lazy_compile(r"^(?:(?:[^\s/]+/)*ruff)\b")
+_SHELL_CMD_PY_INLINE_RE = lazy_compile(r"^(?:(?:[^\s/]+/)*python3?(?:\.\d+)?)\s+-(?:[A-Za-z]*c)\b")
+_SHELL_CMD_SWIFT_RE = lazy_compile(r"^(?:(?:[^\s/]+/)*swift)\s+(?:build|test|run)\b")
+_SHELL_CMD_PYTEST_RE = lazy_compile(r"^(?:(?:[^\s/]+/)*pytest)\b")
+_SHELL_CMD_RG_RE = lazy_compile(r"^(?:(?:[^\s/]+/)*(?:rg|grep|egrep|fgrep))\b")
+_SHELL_CMD_GIT_DIFF_RE = lazy_compile(r"^(?:(?:[^\s/]+/)*git)\s+(?:-[A-Za-z]\s+\S+\s+)*(?:diff|status|show)\b")
+_SHELL_CMD_LS_RE = lazy_compile(r"^(?:(?:[^\s/]+/)*ls)\b")
+
+_RUFF_CRITICAL_CODE_RE = lazy_compile(
+    r"^(?:E9\d*|F82[123]|F831|F63[1234]|F404|F70\d|PLE\d+|SyntaxError|error)$"
+)
+_SWIFT_PROGRESS_RE = lazy_compile(
+    r"^\s*(?:\[\d+/\d+\]\s+(?:Compiling|Planning|Linking|Emitting|Merging|Copying|Applying|Write|Building)\b|"
+    r"(?:Fetching|Cloning|Computing version|Creating working copy|Working copy of|Compiling |Linking |Building for ))"
+)
+_SWIFT_DIAG_RE = lazy_compile(
+    r"(?:^[^:\s]+:\d+(?::\d+)?:\s*(?:fatal\s+)?(?:error|warning|note):|^\s*(?:fatal\s+)?(?:error|warning):)"
+)
+_SWIFT_SUMMARY_RE = lazy_compile(
+    r"(?:Build complete!|Build of product\s+.+\s+complete!|Build failed|Command exited with code \d+|"
+    r"Test Suite\s+'.+'\s+(?:passed|failed)|Executed \d+ tests?)"
+)
+_PY_ERROR_LINE_RE = lazy_compile(
+    r"^(?:[A-Za-z_][\w.]*(?:Error|Exception):|SyntaxError:|Command exited with code \d+)"
+)
+
+
+def _unwrap_shell_command_prefix(cmd: str) -> str:
+    """
+    Strip leading `cd <dir> &&` / `cd <dir>;` chains, `KEY=VAL` env-var assignments
+    (including quoted values like `FOO="bar baz"`), `uv run [flags]`, and `python3 -m`
+    wrappers so inner commands route cleanly to their appropriate compactors.
+    """
+    s = (cmd or "").strip()
+    if not s:
+        return ""
+    for _ in range(6):
+        prev = s
+        s = _SHELL_CD_CHAIN_RE.sub("", s, count=1).strip()
+        s = _SHELL_ENV_ASSIGN_RE.sub("", s, count=1).strip()
+        s = _SHELL_UV_RUN_RE.sub("", s, count=1).strip()
+        s = _SHELL_ENV_ASSIGN_RE.sub("", s, count=1).strip()
+        if s == prev:
+            break
+    if _SHELL_PY_MOD_RE.match(s):
+        unwrapped = _SHELL_PY_MOD_RE.sub("", s, count=1).strip()
+        if unwrapped.startswith(("pytest", "ruff")):
+            s = unwrapped
+    return s
+
+
+def _classify_shell_command_compactor(cmd: str) -> Optional[str]:
+    """Classify an unwrapped shell command into a specialized output compactor family."""
+    inner = _unwrap_shell_command_prefix(cmd)
+    if not inner:
+        return None
+    if _SHELL_CMD_RUFF_RE.match(inner):
+        return "ruff"
+    if _SHELL_CMD_PY_INLINE_RE.match(inner):
+        return "python_inline"
+    if _SHELL_CMD_SWIFT_RE.match(inner):
+        return "swift_build"
+    if _SHELL_CMD_PYTEST_RE.match(inner):
+        return "pytest"
+    if _SHELL_CMD_RG_RE.match(inner):
+        return "rg"
+    if _SHELL_CMD_GIT_DIFF_RE.match(inner):
+        return "git_diff_status"
+    if _SHELL_CMD_LS_RE.match(inner):
+        return "ls"
+    return None
 
 
 def _strip_harness_shell_wrapper_lines(lines: List[str]) -> List[str]:
@@ -2207,12 +3220,13 @@ def _detect_cli_stdout_schema(raw_text: str) -> Optional[Tuple[str, Path]]:
     if linter_hits >= 4 or (linter_hits >= 2 and (ruff_art_hits >= 3 or "Found " in tail_chunk)):
         return ("linter_diagnostics_stdout", Path("linter_diagnostics.txt"))
 
-    # 4. rg / grep file:line:text stdout (both --no-heading and PTY --heading forms)
+    # 4. rg / grep file:line:text stdout (both --no-heading, PTY --heading, and single-file -n forms)
     if len(sample_lines) >= 5:
         probe = sample_lines[:25]
         grep_hits = 0
         heading_files = 0
         heading_matches = 0
+        bare_line_matches = 0
         saw_file_hdr = False
         for ln in probe:
             m = _GREP_LINE_RE.match(ln)
@@ -2225,12 +3239,24 @@ def _detect_cli_stdout_schema(raw_text: str) -> Optional[Tuple[str, Path]]:
             if not ln[:1].isspace() and _looks_like_grep_file_token(s_ln) and not _RG_HEADING_LINE_RE.match(s_ln):
                 saw_file_hdr = True
                 heading_files += 1
-            elif saw_file_hdr and _RG_HEADING_LINE_RE.match(s_ln):
-                heading_matches += 1
+            elif _RG_HEADING_LINE_RE.match(s_ln):
+                if saw_file_hdr:
+                    heading_matches += 1
+                else:
+                    bare_line_matches += 1
         if grep_hits >= max(5, int(len(probe) * 0.65)):
             return ("grep_grouped_stdout", Path("grep_results.txt"))
-        if heading_files >= 2 and heading_matches >= 5:
+        if heading_files >= 1 and heading_matches >= 5:
             return ("grep_grouped_stdout", Path("grep_results.txt"))
+        if bare_line_matches >= max(5, int(len(probe) * 0.65)):
+            return ("grep_grouped_stdout", Path("grep_results.txt"))
+
+    # 5. SwiftPM / swiftc build & compiler progress stdout
+    swift_progress_hits = sum(1 for ln in sample_lines[:35] if _SWIFT_PROGRESS_RE.match(ln))
+    if swift_progress_hits >= 5 or (
+        swift_progress_hits >= 2 and ("Build complete!" in tail_chunk or "Building for " in head_chunk)
+    ):
+        return ("swift_build_stdout", Path("swift_build.log"))
 
     return None
 
@@ -2716,10 +3742,11 @@ def _build_grep_grouped_stdout_digest(lines: List[str], max_bytes: int = 8000) -
             current_heading_file = None
             continue
         m_hd = _RG_HEADING_LINE_RE.match(s_ln)
-        if m_hd and current_heading_file is not None:
+        if m_hd:
             lno = int(m_hd.group("line"))
             txt = m_hd.group("text").strip()
-            grouped.setdefault(current_heading_file, []).append((lno, txt))
+            target_f = current_heading_file if current_heading_file is not None else "<single-file>"
+            grouped.setdefault(target_f, []).append((lno, txt))
             total_matches += 1
             continue
         if not ln[:1].isspace() and _looks_like_grep_file_token(s_ln) and not m_hd:
@@ -2739,7 +3766,7 @@ def _build_grep_grouped_stdout_digest(lines: List[str], max_bytes: int = 8000) -
     for fpath, hits in grouped.items():
         line_refs = ", ".join(f"L{lno}" for lno, _ in hits[:18])
         if len(hits) > 18:
-            line_refs += f", ... (+{len(hits) - 18} more)"
+            line_refs += f", ... (+{len(hits) - 18} more matches in {fpath})"
         file_summaries.append(f"  • {fpath} ({len(hits)} match{'es' if len(hits) != 1 else ''}): {line_refs}")
 
     base_text = "\n".join(out_lines + file_summaries)
@@ -2747,7 +3774,7 @@ def _build_grep_grouped_stdout_digest(lines: List[str], max_bytes: int = 8000) -
     if len(base_text.encode("utf-8", errors="replace")) >= budget:
         return base_text
 
-    # Enrich with up to 2 sample match snippets per file while within byte budget
+    # Enrich with up to 2 sample match snippets per file (with file:line anchors) while within byte budget
     enriched: List[str] = list(out_lines)
     used = len(out_lines[0]) + 1
     remaining_summary_cost = sum(len(s) + 1 for s in file_summaries)
@@ -2758,13 +3785,21 @@ def _build_grep_grouped_stdout_digest(lines: List[str], max_bytes: int = 8000) -
         used += len(summary_line) + 1
         remaining_summary_cost -= len(summary_line) + 1
 
+        preview_shown = 0
         for lno, txt in hits[:2]:
             if not txt:
                 continue
-            snippet = f"      L{lno}: {txt[:96] + '...' if len(txt) > 96 else txt}"
+            anchor = f"{fpath}:{lno}" if fpath != "<single-file>" else f"L{lno}"
+            snippet = f"      {anchor}: {txt[:96] + '...' if len(txt) > 96 else txt}"
             if used + len(snippet) + 1 + remaining_summary_cost <= budget:
                 enriched.append(snippet)
                 used += len(snippet) + 1
+                preview_shown += 1
+        if preview_shown > 0 and len(hits) > preview_shown:
+            more_line = f"      ... (+{len(hits) - preview_shown} more matches in {fpath})"
+            if used + len(more_line) + 1 + remaining_summary_cost <= budget:
+                enriched.append(more_line)
+                used += len(more_line) + 1
 
     if unparsed and used + 120 <= budget:
         enriched.extend(f"  [note] {u}" for u in unparsed[:2])
@@ -2776,14 +3811,19 @@ def _build_linter_diagnostics_digest(lines: List[str], max_bytes: int = 8000) ->
     """
     Deterministic `linter_diagnostics_stdout` digest (`ruff check`, `mypy`, `flake8`, `eslint`, `tsc`):
     collapses multi-line source/caret frames while retaining 100% of affected files,
-    rule-code counts, and compact `L<line>:<col> <code> <msg>` entries within budget.
+    100% of critical error/syntax lines (`E9*`, `F821`, etc.), grouped/capped warnings per rule/file,
+    and the final `Found N errors.` summary line.
     """
     by_file: Dict[str, List[Tuple[int, int, str, str]]] = {}
+    critical_errors: List[Tuple[str, int, int, str, str]] = []
     code_counts: Dict[str, int] = {}
     summary_tail: List[str] = []
     total_diags = 0
 
     pending_head: Optional[Tuple[str, str]] = None
+
+    def _is_critical_diag(code: str, msg: str) -> bool:
+        return bool(_RUFF_CRITICAL_CODE_RE.match(code)) or "syntaxerror" in msg.lower()
 
     for ln in lines:
         s_ln = ln.strip()
@@ -2798,6 +3838,8 @@ def _build_linter_diagnostics_digest(lines: List[str], max_bytes: int = 8000) ->
             code = m.group("code")
             msg = m.group("msg").strip()
             by_file.setdefault(fpath, []).append((lno, col, code, msg))
+            if _is_critical_diag(code, msg):
+                critical_errors.append((fpath, lno, col, code, msg))
             code_counts[code] = code_counts.get(code, 0) + 1
             total_diags += 1
             pending_head = None
@@ -2809,6 +3851,8 @@ def _build_linter_diagnostics_digest(lines: List[str], max_bytes: int = 8000) ->
             col = int(m_arr.group("col"))
             code, msg = pending_head
             by_file.setdefault(fpath, []).append((lno, col, code, msg))
+            if _is_critical_diag(code, msg):
+                critical_errors.append((fpath, lno, col, code, msg))
             code_counts[code] = code_counts.get(code, 0) + 1
             total_diags += 1
             pending_head = None
@@ -2818,7 +3862,9 @@ def _build_linter_diagnostics_digest(lines: List[str], max_bytes: int = 8000) ->
             pending_head = (m_head.group("code"), m_head.group("msg").strip())
             continue
         pending_head = None
-        if s_ln.startswith(("Found ", "Checked ")) or re.match(r"^\[\*\]\s+\d+\s+fixable", s_ln):
+        if s_ln.startswith(("Found ", "Checked ", "All checks passed", "Command exited with code ")) or re.match(
+            r"^\[\*\]\s+\d+\s+fixable", s_ln
+        ):
             summary_tail.append(s_ln[:140])
 
     top_codes = ", ".join(
@@ -2829,12 +3875,20 @@ def _build_linter_diagnostics_digest(lines: List[str], max_bytes: int = 8000) ->
         + (f" | {top_codes}" if top_codes else "")
         + "]:"
     )
+    critical_lines: List[str] = []
+    if critical_errors:
+        critical_lines.append(f"[Critical Errors ({len(critical_errors)}) - preserved verbatim]:")
+        for fpath, lno, col, code, msg in critical_errors:
+            critical_lines.append(f"  ! {fpath}:{lno}:{col}: {code} {msg}".rstrip())
+
     file_summaries: List[str] = []
     for fpath, entries in by_file.items():
         file_codes: Dict[str, int] = {}
         for _, _, code, _ in entries:
             file_codes[code] = file_codes.get(code, 0) + 1
-        fc_str = ", ".join(f"{c}x{n}" if n > 1 else c for c, n in sorted(file_codes.items(), key=lambda kv: (-kv[1], kv[0]))[:5])
+        fc_str = ", ".join(
+            f"{c}x{n}" if n > 1 else c for c, n in sorted(file_codes.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+        )
         loc_refs = ", ".join(f"L{lno}" for lno, _, _, _ in entries[:12])
         if len(entries) > 12:
             loc_refs += f", +{len(entries) - 12}"
@@ -2842,30 +3896,213 @@ def _build_linter_diagnostics_digest(lines: List[str], max_bytes: int = 8000) ->
 
     summary_str = " | ".join(summary_tail[-2:]) if summary_tail else ""
     budget = max(2400, max_bytes)
-    base_parts = [header, *file_summaries]
+    base_parts = [header, *critical_lines, *file_summaries]
     if summary_str:
         base_parts.append(f"[Summary]: {summary_str}")
     base_text = "\n".join(base_parts)
     if len(base_text.encode("utf-8", errors="replace")) >= budget:
         return base_text
 
-    enriched: List[str] = [header]
-    used = len(header) + 1
+    enriched: List[str] = [header, *critical_lines]
+    used = sum(len(x) + 1 for x in enriched)
     rem_cost = sum(len(s) + 1 for s in file_summaries) + (len(summary_str) + 16 if summary_str else 0)
     for idx, (_fpath, entries) in enumerate(by_file.items()):
         s_line = file_summaries[idx]
         enriched.append(s_line)
         used += len(s_line) + 1
         rem_cost -= len(s_line) + 1
-        for lno, col, code, msg in entries[:3]:
+        # Group/cap repetitive warnings per rule within each file (max 2 samples per code, max 4 total per file)
+        rule_seen: Dict[str, int] = {}
+        emitted_for_file = 0
+        for lno, col, code, msg in entries:
+            if _is_critical_diag(code, msg):
+                continue  # Already preserved verbatim in [Critical Errors]
+            if rule_seen.get(code, 0) >= 2 or emitted_for_file >= 4:
+                continue
             msg_short = msg[:96] + "..." if len(msg) > 96 else msg
             d_line = f"      L{lno}:{col} {code} {msg_short}".rstrip()
             if used + len(d_line) + 1 + rem_cost <= budget:
                 enriched.append(d_line)
                 used += len(d_line) + 1
+                rule_seen[code] = rule_seen.get(code, 0) + 1
+                emitted_for_file += 1
     if summary_str:
         enriched.append(f"[Summary]: {summary_str}")
     return "\n".join(enriched)
+
+
+def _build_python_inline_digest(lines: List[str], raw_text: str, max_bytes: int = 8000) -> str:
+    """
+    Deterministic `python_inline_stdout` digest for `python3 -c` / `uv run python -c`:
+    preserves all `Traceback` / error blocks verbatim; otherwise compacts middle lines
+    keeping head + tail + line-count marker.
+    """
+    total_lines = len(lines)
+    total_chars = len(raw_text)
+    if total_lines <= 1 and total_chars > 6000:
+        head_chars = min(1200, max(400, max_bytes // 4))
+        tail_chars = min(800, max(300, max_bytes // 6))
+        omitted_chars = max(0, total_chars - head_chars - tail_chars)
+        return (
+            f"{raw_text[:head_chars]}\n"
+            f"... [{omitted_chars:,} middle chars omitted; 1 line, {total_chars:,} chars total] ...\n"
+            f"{raw_text[-tail_chars:]}"
+        )
+
+    # Locate Traceback blocks and preserve them verbatim
+    tb_ranges: List[Tuple[int, int]] = []
+    idx = 0
+    while idx < total_lines:
+        if lines[idx].strip().startswith("Traceback (most recent call last):"):
+            start = idx
+            end = idx + 1
+            while end < total_lines:
+                s = lines[end].strip()
+                if not s:
+                    end += 1
+                    continue
+                if lines[end].startswith((" ", "\t")):
+                    end += 1
+                    continue
+                if s.startswith(
+                    (
+                        "During handling of the above exception",
+                        "The above exception was the direct cause",
+                        "Traceback (most recent call last):",
+                    )
+                ):
+                    end += 1
+                    continue
+                # Exception line ends this traceback frame
+                end += 1
+                if end < total_lines and lines[end].strip().startswith(
+                    (
+                        "During handling of the above exception",
+                        "The above exception was the direct cause",
+                    )
+                ):
+                    continue
+                break
+            tb_ranges.append((start, end))
+            idx = end
+        else:
+            idx += 1
+
+    if tb_ranges:
+        first_tb_start = tb_ranges[0][0]
+        head_n = min(10, first_tb_start)
+        parts: List[str] = [ln[:240] for ln in lines[:head_n]]
+        if first_tb_start > head_n:
+            parts.append(f"... [{first_tb_start - head_n:,} preceding lines omitted] ...")
+        prev_end = first_tb_start
+        for t_start, t_end in tb_ranges:
+            if t_start > prev_end:
+                parts.append(f"... [{t_start - prev_end:,} intermediate lines omitted] ...")
+            parts.extend(lines[t_start:t_end])
+            prev_end = t_end
+        if prev_end < total_lines:
+            rem = total_lines - prev_end
+            if rem <= 8:
+                parts.extend(ln[:240] for ln in lines[prev_end:])
+            else:
+                parts.append(f"... [{rem - 5:,} trailing lines omitted] ...")
+                parts.extend(ln[:240] for ln in lines[-5:])
+        return "\n".join(parts)
+
+    # No traceback: keep head + any standalone error lines in middle + tail + line-count marker
+    head_n = min(20, max(8, total_lines // 5))
+    tail_n = min(15, max(6, total_lines // 6))
+    if head_n + tail_n >= total_lines:
+        head_n = max(1, total_lines // 2)
+        tail_n = max(0, total_lines - head_n)
+
+    mid_start = head_n
+    mid_end = max(mid_start, total_lines - tail_n)
+    mid_errors = [
+        f"  [L{i + 1}] {lines[i][:240]}"
+        for i in range(mid_start, mid_end)
+        if _PY_ERROR_LINE_RE.match(lines[i].strip())
+    ]
+    omitted_lines = max(0, mid_end - mid_start - len(mid_errors))
+    out_parts: List[str] = [ln[:240] for ln in lines[:head_n]]
+    if omitted_lines > 0:
+        out_parts.append(
+            f"... [{omitted_lines:,} middle lines omitted; {total_lines:,} lines, {total_chars:,} chars total] ..."
+        )
+    if mid_errors:
+        out_parts.extend(mid_errors[:12])
+        if len(mid_errors) > 12:
+            out_parts.append(f"... (+{len(mid_errors) - 12} more error lines omitted)")
+    if tail_n > 0:
+        out_parts.extend(ln[:240] for ln in lines[-tail_n:])
+    return "\n".join(out_parts)
+
+
+def _build_swift_build_digest(lines: List[str], max_bytes: int = 8000) -> str:
+    """
+    Deterministic `swift_build_stdout` digest for `swift build` / `swift test` / compiler logs:
+    preserves all `error:` / `warning:` lines and final `Build complete!` / failure summary
+    while eliding intermediate `[12/45] Compiling ...` progress lines.
+    """
+    errors: List[str] = []
+    warnings: List[str] = []
+    summaries: List[str] = []
+    other_head: List[str] = []
+    elided_progress = 0
+
+    clean_lines = _strip_harness_shell_wrapper_lines(lines)
+    for idx, ln in enumerate(clean_lines):
+        s = ln.strip()
+        if not s:
+            continue
+        if _SWIFT_SUMMARY_RE.search(s):
+            summaries.append(ln[:240])
+            continue
+        if _SWIFT_DIAG_RE.search(ln):
+            is_err = "error:" in s.lower()
+            target_list = errors if is_err else warnings
+            target_list.append(ln[:240])
+            # Attach up to 2 immediate source/caret lines if present
+            for off in (1, 2):
+                if idx + off < len(clean_lines):
+                    nxt = clean_lines[idx + off]
+                    nxt_s = nxt.strip()
+                    if nxt_s and (nxt.startswith((" ", "\t")) or "^" in nxt_s or nxt_s.startswith("|")):
+                        if not _SWIFT_PROGRESS_RE.match(nxt) and not _SWIFT_DIAG_RE.search(nxt):
+                            target_list.append(nxt[:240])
+                            continue
+                break
+            continue
+        if _SWIFT_PROGRESS_RE.match(ln):
+            elided_progress += 1
+            continue
+        if len(other_head) < 4:
+            other_head.append(ln[:200])
+
+    err_count = sum(1 for ln in errors if _SWIFT_DIAG_RE.search(ln))
+    warn_count = sum(1 for ln in warnings if _SWIFT_DIAG_RE.search(ln))
+    parts: List[str] = [
+        f"[Swift Build Digest: {elided_progress:,} compile/progress lines elided | "
+        f"{err_count} error(s), {warn_count} warning(s)]:"
+    ]
+    if errors:
+        parts.append("[Errors - preserved verbatim]:")
+        parts.extend(f"  {ln}" for ln in errors)
+    if warnings:
+        parts.append("[Warnings]:")
+        max_warn_lines = 40
+        parts.extend(f"  {ln}" for ln in warnings[:max_warn_lines])
+        if len(warnings) > max_warn_lines:
+            parts.append(f"  ... (+{len(warnings) - max_warn_lines} more warning lines omitted)")
+    if not errors and not warnings and other_head:
+        parts.extend(f"  {ln}" for ln in other_head[:3])
+    if summaries:
+        parts.append("[Build Summary]:")
+        parts.extend(f"  {ln}" for ln in summaries[-5:])
+    digest = "\n".join(parts)
+    if len(digest.encode("utf-8", errors="replace")) > max(2400, max_bytes) and not errors:
+        return digest[: max(2400, max_bytes)]
+    return digest
 
 
 def _extract_defaultdict_body(stripped: str) -> Optional[str]:
@@ -2979,7 +4216,7 @@ def _detect_buffer_schema_format(
             return "csv_schema", p
         if ext == ".sql":
             return "sql_schema", p
-        if ext in (".md", ".markdown"):
+        if ext in MARKDOWN_EXTENSIONS:
             return "markdown_outline", p
         if ext in (".yaml", ".yml"):
             return "yaml_schema", p
@@ -3057,6 +4294,7 @@ def slice_post_tool_output_buffer(
     head_lines: int = 30,
     tail_lines: int = 15,
     preserve_fuller_tail: bool = False,
+    command: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     PostToolOutput / Pre-Context-Ingestion Buffer Slicer (Blood-Brain Barrier).
@@ -3108,7 +4346,16 @@ def slice_post_tool_output_buffer(
     total_lines = len(lines)
     fmt_name, virtual_path = _detect_buffer_schema_format(raw_text, default_path, tool_name=tool_name)
 
-    if total_lines <= max_lines and byte_len <= max_bytes:
+    is_shell_tool = str(tool_name or "").strip().lower() in _SHELL_OUTPUT_TOOL_NAMES
+    effective_cmd = (command or (str(target_path) if is_shell_tool and target_path else "")).strip()
+    cmd_compactor = _classify_shell_command_compactor(effective_cmd) if effective_cmd else None
+    force_cmd_compact = bool(
+        (cmd_compactor == "ruff" and total_lines > 25)
+        or (cmd_compactor == "python_inline" and (total_lines > 80 or len(raw_text) > 6000))
+        or (cmd_compactor == "swift_build" and total_lines > 40)
+    )
+
+    if not force_cmd_compact and total_lines <= max_lines and byte_len <= max_bytes:
         return {
             "sliced": False,
             "tool_name": tool_name,
@@ -3124,11 +4371,34 @@ def slice_post_tool_output_buffer(
             "airlock_receipt": "",
         }
 
+    if cmd_compactor == "swift_build" and fmt_name not in (
+        "swift_build_stdout",
+        "test_suite_stdout",
+        "git_diff_status",
+    ):
+        fmt_name = "swift_build_stdout"
+    elif cmd_compactor == "python_inline" and fmt_name == "text_outline":
+        fmt_name = "python_inline_stdout"
+    elif cmd_compactor == "ruff" and fmt_name not in (
+        "linter_diagnostics_stdout",
+        "test_suite_stdout",
+        "git_diff_status",
+    ):
+        if any(_LINTER_DIAG_RE.match(ln) or _RUFF_FULL_HEAD_RE.match(ln) for ln in lines[:40]):
+            fmt_name = "linter_diagnostics_stdout"
+
     digest_byte_budget = min(max_bytes, max(1024, int(byte_len * 0.78)))
+    exit_code_line = ""
+    for _hdr_ln in lines[:8]:
+        _s_hdr = _hdr_ln.strip()
+        if _s_hdr.startswith("Command exited with code "):
+            exit_code_line = f"{_s_hdr}\n"
+            break
     if fmt_name == "git_diff_status":
         outline = _build_git_diff_status_digest(lines, max_bytes=digest_byte_budget)
         compressed_str = (
             f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n"
+            f"{exit_code_line}"
             f"Tool `{tool_name}` stdout ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
             f"compacted with 100% modified-file recall:\n"
             f"{outline}\n"
@@ -3141,6 +4411,7 @@ def slice_post_tool_output_buffer(
         )
         compressed_str = (
             f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n"
+            f"{exit_code_line}"
             f"Tool `{tool_name}` test log ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
             f"compacted with 100% failure & assertion recall:\n"
             f"{outline}\n"
@@ -3149,20 +4420,41 @@ def slice_post_tool_output_buffer(
         outline = _build_linter_diagnostics_digest(lines, max_bytes=digest_byte_budget)
         compressed_str = (
             f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n"
+            f"{exit_code_line}"
             f"Tool `{tool_name}` linter stdout ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
             f"compacted by file & rule:\n"
+            f"{outline}\n"
+        )
+    elif fmt_name == "swift_build_stdout":
+        outline = _build_swift_build_digest(lines, max_bytes=digest_byte_budget)
+        compressed_str = (
+            f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n"
+            f"{exit_code_line}"
+            f"Tool `{tool_name}` build log ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
+            f"compacted with 100% error/warning recall:\n"
+            f"{outline}\n"
+        )
+    elif fmt_name == "python_inline_stdout":
+        outline = _build_python_inline_digest(lines, raw_text, max_bytes=digest_byte_budget)
+        compressed_str = (
+            f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n"
+            f"{exit_code_line}"
+            f"Tool `{tool_name}` python -c stdout ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
+            f"compacted with traceback/error recall:\n"
             f"{outline}\n"
         )
     elif fmt_name == "grep_grouped_stdout":
         outline = _build_grep_grouped_stdout_digest(lines, max_bytes=digest_byte_budget)
         compressed_str = (
             f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n"
+            f"{exit_code_line}"
             f"Tool `{tool_name}` search stdout ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
             f"grouped by file:\n"
             f"{outline}\n"
         )
     elif fmt_name == "dir_listing_stdout":
         clean_ls = [ln for ln in _strip_harness_shell_wrapper_lines(lines) if ln.strip()]
+        total_hdr = next((ln for ln in clean_ls if ln.startswith("total ")), "")
         dirs_cnt = sum(1 for ln in clean_ls if ln.startswith("d"))
         files_cnt = sum(1 for ln in clean_ls if ln.startswith("-"))
         links_cnt = sum(1 for ln in clean_ls if ln.startswith("l"))
@@ -3172,6 +4464,8 @@ def slice_post_tool_output_buffer(
         ls_parts = [
             f"[Directory Listing Digest: {len(entry_lines):,} entries ({dirs_cnt} dirs, {files_cnt} files, {links_cnt} symlinks)]:"
         ]
+        if total_hdr:
+            ls_parts.append(f"  {total_hdr}")
         ls_parts.extend(f"  {ln[:160]}" for ln in entry_lines[:head_n])
         if len(entry_lines) > head_n + tail_n:
             ls_parts.append(f"  ... [{len(entry_lines) - head_n - tail_n:,} middle entries omitted] ...")
@@ -3180,54 +4474,88 @@ def slice_post_tool_output_buffer(
         outline = "\n".join(ls_parts)[: max(800, digest_byte_budget)]
         compressed_str = (
             f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n"
+            f"{exit_code_line}"
             f"Tool `{tool_name}` directory listing ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
             f"compacted with head/tail + entry summary:\n"
             f"{outline}\n"
         )
     else:
-        outline = (
-            _build_python_repr_outline(raw_text, max_items=30)
-            if fmt_name == "python_repr"
-            else _build_fast_file_symbol_outline(virtual_path, raw_text, max_items=30)
-        )
-        eff_tail_lines = max(tail_lines, 120) if preserve_fuller_tail else tail_lines
-        max_head_chars = min(max(300, min(2000, max_bytes // 4)), max(300, int(byte_len * 0.20)))
-        max_tail_chars = (
-            min(max(6000, min(16000, max_bytes * 2)), max(1200, int(byte_len * 0.60)))
-            if preserve_fuller_tail
-            else max_head_chars
-        )
-        line_trunc_limit = 500 if preserve_fuller_tail else 200
-        head_slice_lines = [
-            (ln[:200] + "...[line truncated]") if len(ln) > 200 else ln
-            for ln in lines[: max(1, head_lines)]
-        ]
-        head_preview = "\n".join(head_slice_lines)[:max_head_chars]
-        tail_preview = ""
-        if total_lines > head_lines:
-            tail_slice_lines = [
-                (ln[:line_trunc_limit] + "...[line truncated]") if len(ln) > line_trunc_limit else ln
-                for ln in lines[-max(1, eff_tail_lines) :]
-            ]
-            tail_preview = "\n".join(tail_slice_lines)[:max_tail_chars]
-        elif total_lines == 1 and len(raw_text) > 400:
-            tail_preview = "..." + raw_text[-min(200, max_tail_chars // 2) :]
+        _cmd_trimmed_body = ""
+        _cmd_family = ""
+        if command and fmt_name == "text_outline" and not preserve_fuller_tail:
+            try:
+                from whole_body_compute.organs.command_reflex import trim_command_output
 
-        compressed_str = (
-            f"🛡️ Blood-Brain Barrier PostToolOutput Pre-Ingestion Context Shield ({fmt_name}):\n"
-            f"Tool `{tool_name}` output on `{virtual_path.name}` was {total_lines:,} lines "
-            f"({byte_len / 1024:.1f} KB). Replaced prior to LLM context ingestion with "
-            f"Structural Index + Head/Tail Slice:\n"
-            f"--- [STRUCTURAL SYMBOL / SCHEMA MAP ({fmt_name})] ---\n"
-            f"{outline}\n"
-            f"--- [HEAD SLICE (L1-L{min(total_lines, head_lines)})] ---\n"
-            f"{head_preview}\n"
-        )
-        if tail_preview:
-            compressed_str += (
-                f"--- [TAIL SLICE (L{max(1, total_lines - eff_tail_lines + 1)}-L{total_lines})] ---\n"
-                f"{tail_preview}\n"
+                _trim_res = trim_command_output(
+                    command,
+                    raw_text,
+                    max_lines=max(20, min(max_lines, 55)),
+                    max_chars=max(1200, digest_byte_budget),
+                )
+                if _trim_res.get("trimmed") and _trim_res.get("output"):
+                    _cmd_trimmed_body = str(_trim_res["output"])
+                    _cmd_family = str(_trim_res.get("family") or "shell")
+            except Exception:
+                _cmd_trimmed_body = ""
+        if _cmd_trimmed_body:
+            fmt_name = f"command_reflex_{_cmd_family}"
+            outline = _cmd_trimmed_body[: max(800, digest_byte_budget)]
+            compressed_str = (
+                f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n"
+                f"{exit_code_line}"
+                f"Tool `{tool_name}` stdout ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
+                f"compacted via command_reflex ({_cmd_family}):\n"
+                f"{outline}\n"
             )
+        else:
+            outline = (
+                _build_python_repr_outline(raw_text, max_items=30)
+                if fmt_name == "python_repr"
+                else _build_fast_file_symbol_outline(virtual_path, raw_text, max_items=30)
+            )
+            eff_tail_lines = max(tail_lines, 120) if preserve_fuller_tail else tail_lines
+            max_head_chars = min(max(300, min(2000, max_bytes // 4)), max(300, int(byte_len * 0.20)))
+            max_tail_chars = (
+                min(max(6000, min(16000, max_bytes * 2)), max(1200, int(byte_len * 0.60)))
+                if preserve_fuller_tail
+                else max_head_chars
+            )
+            line_trunc_limit = 500 if preserve_fuller_tail else 200
+            head_slice_lines = [
+                (ln[:200] + "...[line truncated]") if len(ln) > 200 else ln
+                for ln in lines[: max(1, head_lines)]
+            ]
+            head_preview = "\n".join(head_slice_lines)[:max_head_chars]
+            tail_preview = ""
+            if total_lines > head_lines:
+                tail_slice_lines = [
+                    (ln[:line_trunc_limit] + "...[line truncated]") if len(ln) > line_trunc_limit else ln
+                    for ln in lines[-max(1, eff_tail_lines) :]
+                ]
+                tail_preview = "\n".join(tail_slice_lines)[:max_tail_chars]
+            elif total_lines == 1 and len(raw_text) > 400:
+                tail_preview = "..." + raw_text[-min(200, max_tail_chars // 2) :]
+
+            compressed_str = (
+                f"🛡️ Blood-Brain Barrier PostToolOutput Pre-Ingestion Context Shield ({fmt_name}):\n"
+                f"{exit_code_line}"
+                f"Tool `{tool_name}` output on `{virtual_path.name}` was {total_lines:,} lines "
+                f"({byte_len / 1024:.1f} KB). Replaced prior to LLM context ingestion with "
+                f"Structural Index + Head/Tail Slice:\n"
+                f"--- [STRUCTURAL SYMBOL / SCHEMA MAP ({fmt_name})] ---\n"
+                f"{outline}\n"
+                f"--- [HEAD SLICE (L1-L{min(total_lines, head_lines)})] ---\n"
+                f"{head_preview}\n"
+            )
+            if tail_preview:
+                compressed_str += (
+                    f"--- [TAIL SLICE (L{max(1, total_lines - eff_tail_lines + 1)}-L{total_lines})] ---\n"
+                    f"{tail_preview}\n"
+                )
+            if fmt_name == "markdown_outline":
+                compressed_str += (
+                    "👉 Re-read only the needed `Lstart-Lend` line range or query Foveal Memory (`body memory recall`).\n"
+                )
 
     # Strict Monotonicity Guard: never inflate or waste Airlock vault writes on buffers that
     # are already >=92% pure failure tracebacks / dense signal.

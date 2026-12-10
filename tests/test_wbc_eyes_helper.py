@@ -360,11 +360,22 @@ def test_launchd_daemon_wires_wbc_eyes_app_bundle(
     resolved = resolve_wbc_eyes_app_executable()
     assert resolved == (wbc_eyes_bundle / "Contents" / "MacOS" / "WholeBodyCompute").resolve()
 
-    specs = build_launchd_plist_specs(logs_dir=tmp_path / "logs", include_pro=False)
+    specs = build_launchd_plist_specs(logs_dir=tmp_path / "logs", include_pro=True)
     foveal_spec = specs["com.wholebodycompute.foveal"]
     assert foveal_spec["AssociatedBundleIdentifiers"] == "com.wholebodycompute.app"
     assert foveal_spec["LimitLoadToSessionType"] == "Aqua"
     assert foveal_spec["ProgramArguments"] == [str(resolved)]
+
+    for label in (
+        "com.wholebodycompute.foveal-memory",
+        "com.wholebodycompute.ears",
+        "com.wholebodycompute.remsleep",
+        "com.wholebodycompute.telemetry",
+        "com.wholebodycompute.proxy",
+    ):
+        prog_args = specs[label]["ProgramArguments"]
+        assert prog_args[:2] == [str(resolved), "--supervise-daemon"]
+        assert len(prog_args) >= 3
 
 
 def test_wbc_eyes_pinned_sha256_team_id_verification_and_cli_install(

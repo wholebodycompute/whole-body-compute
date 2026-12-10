@@ -756,6 +756,23 @@ class FovealVisionEngine:
                 query = app_name.strip().lower()
                 apps = list(ws.runningApplications())
 
+                def _app_priority(a: Any) -> Tuple[int, int]:
+                    # Prefer regular GUI apps (activationPolicy == 0) and deprioritize
+                    # .appex extensions (e.g. Gemini's FinderSyncExtension).
+                    try:
+                        policy = int(a.activationPolicy())
+                    except Exception:
+                        policy = 2
+                    is_regular = 0 if policy == 0 else 1
+                    try:
+                        burl = str(a.bundleURL() or "").lower()
+                    except Exception:
+                        burl = ""
+                    is_ext = 1 if ".appex" in burl else 0
+                    return (is_regular, is_ext)
+
+                apps.sort(key=_app_priority)
+
                 # 1. Exact match on localizedName
                 for a in apps:
                     loc = str(a.localizedName() or "").strip().lower()
@@ -1523,6 +1540,130 @@ class FovealVisionEngine:
             }
 
     @classmethod
+    def _role_matches(cls, el_role: Optional[str], target_role: Optional[str]) -> bool:
+        """Case-insensitive AXRole matcher (accepts 'AXButton' or 'button')."""
+        if not target_role:
+            return True
+        if not el_role:
+            return False
+        er = el_role.strip().lower()
+        tr = target_role.strip().lower()
+        return er == tr or er == f"ax{tr}" or (tr.startswith("ax") and er == tr)
+
+    @classmethod
+    def _is_chrome_omnibox_or_toolbar(cls, el: Optional[FovealUIElement]) -> bool:
+        """Return True if element is Chrome/Chromium's Address Bar (Omnibox) or toolbar control."""
+        if el is None:
+            return False
+        meta = f"{el.label} {el.title} {el.description}".lower()
+        if el.role in ("AXTextField", "AXComboBox", "AXSearchField"):
+            if any(k in meta for k in ("address and search bar", "address bar", "omnibox", "location")):
+                return True
+        if el.raw_element is not None:
+            curr = el.raw_element
+            for _ in range(20):
+                parent = cls._get_ax_attribute(curr, "AXParent")
+                if parent is None:
+                    break
+                p_role = cls._get_ax_attribute(parent, "AXRole")
+                if p_role == "AXWebArea":
+                    return False
+                if p_role == "AXToolbar":
+                    return True
+                curr = parent
+        return False
+
+    @classmethod
+    def _is_inside_web_area(
+        cls,
+        el: Optional[FovealUIElement],
+        snapshot: Optional[FovealWindowSnapshot] = None,
+    ) -> bool:
+        """Return True if element is a descendant of AXWebArea (never browser toolbar/Omnibox)."""
+        if el is None:
+            return False
+        if el.role == "AXWebArea":
+            return True
+        if cls._is_chrome_omnibox_or_toolbar(el):
+            return False
+        if el.raw_element is not None:
+            curr = el.raw_element
+            saw_any_parent = False
+            for _ in range(24):
+                parent = cls._get_ax_attribute(curr, "AXParent")
+                if parent is None:
+                    break
+                saw_any_parent = True
+                p_role = cls._get_ax_attribute(parent, "AXRole")
+                if p_role == "AXWebArea":
+                    return True
+                if p_role == "AXToolbar":
+                    return False
+                curr = parent
+            if saw_any_parent:
+                return False
+        # Geometry fallback for mocked/unparented snapshots: check if element lies inside AXWebArea bbox
+        if snapshot and snapshot.interactive_elements:
+            web_area = next((e for e in snapshot.interactive_elements if e.role == "AXWebArea"), None)
+            if web_area and web_area.bbox and web_area.bbox[2] > 0 and web_area.bbox[3] > 0:
+                if el.bbox and el.bbox[2] > 0 and el.bbox[3] > 0:
+                    wx, wy, ww, wh = web_area.bbox
+                    cx = el.bbox[0] + el.bbox[2] / 2.0
+                    cy = el.bbox[1] + el.bbox[3] / 2.0
+                    return (wx <= cx <= wx + ww) and (wy <= cy <= wy + wh)
+        return True
+
+    @classmethod
+    def _resolve_element_by_label_role(
+        cls,
+        target: str,
+        snapshot: Optional[FovealWindowSnapshot],
+        role: Optional[str] = None,
+        allow_id: bool = True,
+        prefer_web_area: bool = False,
+    ) -> Optional[FovealUIElement]:
+        """Resolve an element fresh from snapshot by exact ID (if allowed) or label/title/description + optional role."""
+        if not snapshot or not snapshot.interactive_elements:
+            return None
+        t_str = str(target).strip()
+        t_lower = t_str.lower()
+        candidates = [
+            el for el in snapshot.interactive_elements if cls._role_matches(el.role, role)
+        ]
+        if not candidates:
+            return None
+
+        if allow_id and not role:
+            for el in candidates:
+                if el.id and el.id.lower() == t_lower:
+                    return el
+
+        def _rank_key(el: FovealUIElement) -> Tuple[int, int, int]:
+            in_web = 0 if (not prefer_web_area or cls._is_inside_web_area(el, snapshot)) else 1
+            lbl = (el.label or "").strip().lower()
+            ttl = (el.title or "").strip().lower()
+            desc = (el.description or "").strip().lower()
+            val = str(el.value or "").strip().lower()
+            if lbl == t_lower or ttl == t_lower:
+                return (in_web, 0, len(lbl or ttl))
+            if t_lower in lbl or t_lower in ttl:
+                return (in_web, 1, len(lbl or ttl))
+            if t_lower in desc or t_lower in val:
+                return (in_web, 2, len(desc or val))
+            if t_lower in (el.role or "").lower():
+                return (in_web, 3, len(el.role or ""))
+            return (in_web, 99, 9999)
+
+        best: Optional[FovealUIElement] = None
+        best_score = (99, 99, 9999)
+        for el in candidates:
+            score = _rank_key(el)
+            if score[1] < 99 and score < best_score:
+                best = el
+                best_score = score
+        return best
+
+    @classmethod
     def click_element(
         cls,
         target: Any,
@@ -1531,6 +1672,7 @@ class FovealVisionEngine:
         no_cursor: bool = False,
         app_name: Optional[str] = None,
         window_title: Optional[str] = None,
+        role: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Click element by exact ID ('e1') or substring match against title/label/value/role.
@@ -1577,20 +1719,12 @@ class FovealVisionEngine:
         if isinstance(target, FovealUIElement):
             element = target
         elif snapshot and snapshot.interactive_elements:
-            t_str = str(target).strip()
-            # 1. Exact match on id
-            for el in snapshot.interactive_elements:
-                if el.id and el.id.lower() == t_str.lower():
-                    element = el
-                    break
-            # 2. Substring match on label, value, description, or role
-            if element is None:
-                t_lower = t_str.lower()
-                for el in snapshot.interactive_elements:
-                    cand = f"{el.label} {el.value or ''} {el.description} {el.role}".lower()
-                    if t_lower in cand:
-                        element = el
-                        break
+            element = cls._resolve_element_by_label_role(
+                str(target),
+                snapshot,
+                role=role,
+                allow_id=(role is None),
+            )
 
         if element is None:
             if not isinstance(target, FovealUIElement) and cls._resolve_chromium_app_name(eff_app):
@@ -2640,25 +2774,60 @@ class FovealVisionEngine:
                 return sec_target
             cls.click_element(target, snapshot=snapshot, allow_focus_steal=allow_focus_steal)
         elif snapshot:
-            if snapshot.focused_element and snapshot.focused_element.role in ("AXTextField", "AXTextArea", "AXSearchField"):
+            is_browser_window = bool(
+                cls._resolve_chromium_app_name(snapshot.app_name)
+                or any(el.role == "AXWebArea" for el in snapshot.interactive_elements)
+            )
+
+            def _is_allowed_fallback(el: Optional[FovealUIElement]) -> bool:
+                if el is None:
+                    return False
+                if not is_browser_window:
+                    return True
+                # Never fall back to Chrome's Address Bar (Omnibox) or toolbar unless explicitly targeted
+                if cls._is_chrome_omnibox_or_toolbar(el):
+                    return False
+                return cls._is_inside_web_area(el, snapshot)
+
+            if (
+                snapshot.focused_element
+                and snapshot.focused_element.role in ("AXTextField", "AXTextArea", "AXSearchField")
+                and _is_allowed_fallback(snapshot.focused_element)
+            ):
                 target_elem = snapshot.focused_element
             else:
                 # 1. Prioritize prompt/message/composer inputs
                 for el in snapshot.interactive_elements:
+                    if not _is_allowed_fallback(el):
+                        continue
                     if any(k in f"{el.label} {el.description} {el.title}".lower() for k in ("prompt", "message", "composer", "chat")):
                         target_elem = el
                         break
                 # 2. Prioritize text editing fields
                 if not target_elem:
                     for el in snapshot.interactive_elements:
+                        if not _is_allowed_fallback(el):
+                            continue
                         if el.role in ("AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"):
                             target_elem = el
                             break
                 # 3. Fallback to focused element or AXWebArea
                 if not target_elem:
-                    target_elem = snapshot.focused_element or next(
-                        (el for el in snapshot.interactive_elements if el.role == "AXWebArea"), None
-                    )
+                    if _is_allowed_fallback(snapshot.focused_element):
+                        target_elem = snapshot.focused_element
+                    else:
+                        target_elem = next(
+                            (el for el in snapshot.interactive_elements if el.role == "AXWebArea"), None
+                        )
+            if is_browser_window and target_elem is None:
+                return {
+                    "status": "error",
+                    "method": "none",
+                    "typed_text": text,
+                    "omnibox_blocked": True,
+                    "error": "No editable input found inside AXWebArea (refusing to fall back to Chrome Omnibox/toolbar)",
+                    "summary": "Blocked typing fallback to browser Omnibox/toolbar; use --type-into <e_id|label> <text>",
+                }
 
         sec_resolved = cls._check_actuation_security_gate(
             "paste",
@@ -2914,11 +3083,81 @@ class FovealVisionEngine:
             }
 
     @classmethod
+    def _find_deepest_web_scroll_areas(
+        cls,
+        snapshot: Optional[FovealWindowSnapshot],
+    ) -> List[Tuple[Any, str, int]]:
+        """
+        Return scrollable AX elements ranked so the deepest AXScrollArea inside AXWebArea
+        is tried BEFORE the outer root AXWebArea (fixes nested overflow-y: auto SPA containers).
+        Each entry is (raw_ax_element, role, depth).
+        """
+        if not snapshot or not snapshot.interactive_elements:
+            return []
+        candidates: List[Tuple[int, int, int, Any, str]] = []
+        seen_ids: Set[int] = set()
+
+        def _register(raw: Any, role: str, in_web: int, depth: int) -> None:
+            if raw is None:
+                return
+            oid = id(raw)
+            if oid in seen_ids:
+                return
+            seen_ids.add(oid)
+            # Prefer inner AXScrollArea/AXList/AXTable (1) over root AXWebArea (0)
+            is_inner = 1 if role != "AXWebArea" else 0
+            candidates.append((in_web, is_inner, depth, raw, role))
+
+        for el in snapshot.interactive_elements:
+            if el.role in ("AXScrollArea", "AXWebArea", "AXList", "AXTable") and el.raw_element is not None:
+                depth = 0
+                in_web = 1 if el.role == "AXWebArea" else 0
+                curr = el.raw_element
+                for step in range(1, 20):
+                    parent = cls._get_ax_attribute(curr, "AXParent")
+                    if parent is None:
+                        break
+                    p_role = cls._get_ax_attribute(parent, "AXRole")
+                    if p_role == "AXWebArea":
+                        in_web = 1
+                        depth = step
+                        break
+                    curr = parent
+                _register(el.raw_element, el.role, in_web, depth)
+
+        # Also walk AXChildren of any AXWebArea (bounded) to discover nested AXScrollArea not in interactive_elements
+        web_areas = [
+            el.raw_element
+            for el in snapshot.interactive_elements
+            if el.role == "AXWebArea" and el.raw_element is not None
+        ]
+        for wa in web_areas:
+            stack: List[Tuple[Any, int]] = [(wa, 0)]
+            visited = 0
+            while stack and visited < 180:
+                node, depth = stack.pop()
+                visited += 1
+                if depth > 0:
+                    role_n = cls._get_ax_attribute(node, "AXRole")
+                    if role_n in ("AXScrollArea", "AXList", "AXTable"):
+                        _register(node, role_n, 1, depth)
+                if depth < 8:
+                    children = cls._get_ax_attribute(node, "AXChildren")
+                    if isinstance(children, (list, tuple)):
+                        for ch in children[:25]:
+                            stack.append((ch, depth + 1))
+
+        # Sort descending by (in_web, is_inner_not_web_area, depth)
+        candidates.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        return [(raw, role, depth) for _, _, depth, raw, role in candidates]
+
+    @classmethod
     def scroll(
         cls,
         direction: str = "down",
         amount: int = 5,
         target_center: Optional[Tuple[float, float]] = None,
+        scroll_target: Optional[str] = None,
         snapshot: Optional[FovealWindowSnapshot] = None,
         allow_focus_steal: bool = False,
         no_cursor: bool = False,
@@ -2926,8 +3165,8 @@ class FovealVisionEngine:
         window_title: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Scroll target window/view up/down/top/bottom via native AXScroll actions, background Chrome DOM,
-        or PID keycodes. Only posts global kCGHIDEventTap scroll wheel when safe under _can_use_global_cursor.
+        Scroll target window/view up/down/top/bottom via deepest nested AXScrollArea inside AXWebArea,
+        background Chrome DOM, PID keycodes, or Quartz CGEvent scroll wheel at target/viewport center.
         """
         sec_err = cls._check_actuation_security_gate(
             "scroll",
@@ -2938,7 +3177,9 @@ class FovealVisionEngine:
         if sec_err is not None:
             return sec_err
         d = direction.lower().strip()
+        eff_amount = max(1, int(amount)) if amount is not None else 5
         ax_action_ok = False
+        ax_scroll_role: Optional[str] = None
         bg_dom_ok = False
         pid_key_ok = False
         quartz_ok = False
@@ -2952,13 +3193,14 @@ class FovealVisionEngine:
                 app_name=app_name,
                 window_title=window_title,
                 direction=d,
-                amount=amount,
+                amount=eff_amount,
             )
             if dom_res.get("ok"):
                 return {
                     "status": "success",
                     "action": "scroll",
                     "direction": d,
+                    "amount": eff_amount,
                     "ax_scroll": False,
                     "bg_dom_scroll": True,
                     "quartz_scroll": False,
@@ -2969,25 +3211,63 @@ class FovealVisionEngine:
                 "status": "error",
                 "action": "scroll",
                 "direction": d,
+                "amount": eff_amount,
                 "cursor_moved": False,
                 "error": f"Background tab scroll failed: {dom_res.get('reason', 'unknown')}{dom_res.get('hint', '')}",
                 "summary": f"Failed scrolling background tab '{window_title}'",
             }
 
+        resolved_scroll_elem: Optional[FovealUIElement] = None
+        if scroll_target and snapshot:
+            resolved_scroll_elem = cls._resolve_element_by_label_role(
+                scroll_target,
+                snapshot,
+                allow_id=True,
+                prefer_web_area=True,
+            )
+            if resolved_scroll_elem and resolved_scroll_elem.bbox:
+                bx, by, bw, bh = resolved_scroll_elem.bbox
+                if bw > 0 and bh > 0 and target_center is None:
+                    target_center = (bx + bw / 2.0, by + bh / 2.0)
+
         if snapshot:
-            for el in snapshot.interactive_elements:
-                if el.role in ("AXScrollArea", "AXWebArea", "AXList", "AXTable") and el.raw_element is not None:
-                    try:
-                        import ApplicationServices as AS
+            # 1. If scroll_target was specified, try its nearest enclosing AXScrollArea first
+            if resolved_scroll_elem and resolved_scroll_elem.raw_element is not None:
+                try:
+                    import ApplicationServices as AS
 
-                        err = AS.AXUIElementPerformAction(el.raw_element, ax_scroll_act)
-                        if err == 0:
-                            ax_action_ok = True
+                    curr = resolved_scroll_elem.raw_element
+                    for _ in range(16):
+                        if curr is None:
                             break
-                    except Exception:
-                        pass
+                        role_c = cls._get_ax_attribute(curr, "AXRole")
+                        if role_c in ("AXScrollArea", "AXList", "AXTable", "AXWebArea"):
+                            if AS.AXUIElementPerformAction(curr, ax_scroll_act) == 0:
+                                ax_action_ok = True
+                                ax_scroll_role = role_c
+                                break
+                        curr = cls._get_ax_attribute(curr, "AXParent")
+                except Exception:
+                    pass
 
-            # Walk AXParent chain of first live element to locate enclosing AXScrollArea / AXWebArea
+            # 2. Try deepest AXScrollArea inside AXWebArea before falling back to outer AXWebArea
+            if not ax_action_ok:
+                try:
+                    import ApplicationServices as AS
+
+                    for raw_sc, sc_role, _depth in cls._find_deepest_web_scroll_areas(snapshot):
+                        try:
+                            err = AS.AXUIElementPerformAction(raw_sc, ax_scroll_act)
+                            if err == 0:
+                                ax_action_ok = True
+                                ax_scroll_role = sc_role
+                                break
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+
+            # 3. Walk AXParent chain of first live element to locate enclosing AXScrollArea / AXWebArea
             if not ax_action_ok:
                 try:
                     import ApplicationServices as AS
@@ -3001,6 +3281,7 @@ class FovealVisionEngine:
                         if role_c in ("AXScrollArea", "AXWebArea", "AXList", "AXTable"):
                             if AS.AXUIElementPerformAction(curr, ax_scroll_act) == 0:
                                 ax_action_ok = True
+                                ax_scroll_role = role_c
                                 break
                         curr = cls._get_ax_attribute(curr, "AXParent")
                 except Exception:
@@ -3012,10 +3293,13 @@ class FovealVisionEngine:
                 "status": "success",
                 "action": "scroll",
                 "direction": d,
+                "amount": eff_amount,
+                "scroll_target": scroll_target,
                 "ax_scroll": True,
+                "ax_scroll_role": ax_scroll_role,
                 "quartz_scroll": False,
                 "cursor_moved": False,
-                "summary": f"Scrolled {d} via background AXScroll (0 cursor impact)",
+                "summary": f"Scrolled {d} via background AXScroll ({ax_scroll_role or 'AXScrollArea'}, 0 cursor impact)",
             }
 
         target_pid = snapshot.pid if snapshot and snapshot.pid else None
@@ -3030,7 +3314,7 @@ class FovealVisionEngine:
                 "scroll",
                 snapshot=snapshot,
                 direction=d,
-                amount=amount,
+                amount=eff_amount,
             )
             bg_dom_ok = bool(dom_res.get("ok"))
             if not bg_dom_ok and target_pid and int(target_pid) > 0:
@@ -3052,6 +3336,8 @@ class FovealVisionEngine:
                 "status": "success" if ok_bg else "error",
                 "action": "scroll",
                 "direction": d,
+                "amount": eff_amount,
+                "scroll_target": scroll_target,
                 "ax_scroll": False,
                 "bg_dom_scroll": bg_dom_ok,
                 "pid_key_scroll": pid_key_ok,
@@ -3065,16 +3351,46 @@ class FovealVisionEngine:
                 ),
             }
 
+        scroll_point: Optional[Tuple[float, float]] = target_center
+        if scroll_point is None and snapshot:
+            web_area = next(
+                (e for e in snapshot.interactive_elements if e.role == "AXWebArea" and e.bbox and e.bbox[2] > 0 and e.bbox[3] > 0),
+                None,
+            )
+            if web_area:
+                wx, wy, ww, wh = web_area.bbox
+                scroll_point = (wx + ww / 2.0, wy + wh / 2.0)
+            elif snapshot.window_bbox and snapshot.window_bbox[2] > 0 and snapshot.window_bbox[3] > 0:
+                wx, wy, ww, wh = snapshot.window_bbox
+                scroll_point = (wx + ww / 2.0, wy + wh / 2.0)
+
         try:
             import Quartz
 
-            delta_y = -amount if d in ("down", "bottom") else amount
+            delta_y = -eff_amount if d in ("down", "bottom") else eff_amount
             if d == "bottom":
-                delta_y = -amount * 4
+                delta_y = -eff_amount * 4
             elif d == "top":
-                delta_y = amount * 4
+                delta_y = eff_amount * 4
 
+            if scroll_point is not None:
+                try:
+                    mv = Quartz.CGEventCreateMouseEvent(
+                        None,
+                        Quartz.kCGEventMouseMoved,
+                        scroll_point,
+                        Quartz.kCGMouseButtonLeft,
+                    )
+                    Quartz.CGEventPost(Quartz.kCGHIDEventTap, mv)
+                    time.sleep(0.01)
+                except Exception:
+                    pass
             ev = Quartz.CGEventCreateScrollWheelEvent(None, Quartz.kCGScrollEventUnitLine, 1, int(delta_y))
+            if scroll_point is not None:
+                try:
+                    Quartz.CGEventSetLocation(ev, scroll_point)
+                except Exception:
+                    pass
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
             quartz_ok = True
         except Exception as exc:
@@ -3084,9 +3400,12 @@ class FovealVisionEngine:
             "status": "success" if (ax_action_ok or quartz_ok) else "partial",
             "action": "scroll",
             "direction": d,
+            "amount": eff_amount,
+            "scroll_target": scroll_target,
+            "scroll_point": list(scroll_point) if scroll_point else None,
             "ax_scroll": ax_action_ok,
             "quartz_scroll": quartz_ok,
-            "summary": f"Scrolled {d} (AX: {ax_action_ok}, Quartz: {quartz_ok})",
+            "summary": f"Scrolled {d} (amount={eff_amount}, AX: {ax_action_ok}, Quartz: {quartz_ok})",
         }
 
     @classmethod
@@ -3137,25 +3456,60 @@ class FovealVisionEngine:
                 no_cursor=no_cursor,
             )
         elif snapshot:
-            if snapshot.focused_element and snapshot.focused_element.role in ("AXTextField", "AXTextArea", "AXSearchField"):
+            is_browser_window = bool(
+                cls._resolve_chromium_app_name(snapshot.app_name)
+                or any(el.role == "AXWebArea" for el in snapshot.interactive_elements)
+            )
+
+            def _is_allowed_fallback(el: Optional[FovealUIElement]) -> bool:
+                if el is None:
+                    return False
+                if not is_browser_window:
+                    return True
+                # Never fall back to Chrome's Address Bar (Omnibox) or toolbar unless explicitly targeted
+                if cls._is_chrome_omnibox_or_toolbar(el):
+                    return False
+                return cls._is_inside_web_area(el, snapshot)
+
+            if (
+                snapshot.focused_element
+                and snapshot.focused_element.role in ("AXTextField", "AXTextArea", "AXSearchField")
+                and _is_allowed_fallback(snapshot.focused_element)
+            ):
                 target_elem = snapshot.focused_element
             else:
                 # 1. Prioritize prompt/message/composer inputs
                 for el in snapshot.interactive_elements:
+                    if not _is_allowed_fallback(el):
+                        continue
                     if any(k in f"{el.label} {el.description} {el.title}".lower() for k in ("prompt", "message", "composer", "chat")):
                         target_elem = el
                         break
                 # 2. Prioritize text editing fields
                 if not target_elem:
                     for el in snapshot.interactive_elements:
+                        if not _is_allowed_fallback(el):
+                            continue
                         if el.role in ("AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"):
                             target_elem = el
                             break
                 # 3. Fallback to focused element or AXWebArea
                 if not target_elem:
-                    target_elem = snapshot.focused_element or next(
-                        (el for el in snapshot.interactive_elements if el.role == "AXWebArea"), None
-                    )
+                    if _is_allowed_fallback(snapshot.focused_element):
+                        target_elem = snapshot.focused_element
+                    else:
+                        target_elem = next(
+                            (el for el in snapshot.interactive_elements if el.role == "AXWebArea"), None
+                        )
+            if is_browser_window and target_elem is None:
+                return {
+                    "status": "error",
+                    "method": "none",
+                    "typed_text": text,
+                    "omnibox_blocked": True,
+                    "error": "No editable input found inside AXWebArea (refusing to fall back to Chrome Omnibox/toolbar)",
+                    "summary": "Blocked typing fallback to browser Omnibox/toolbar; use --type-into <e_id|label> <text>",
+                }
 
         sec_resolved = cls._check_actuation_security_gate(
             "type_text",
@@ -3435,7 +3789,7 @@ class FovealVisionEngine:
                 continue
 
             if cand.startswith("AXEmpty") or cand.startswith("AXApplicationStatus") or cand in (
-                "AXEmptyGroup", "AXApplicationStatus", "AXLandmarkMain", "Notifications"
+                "AXEmptyGroup", "AXApplicationStatus", "AXLandmarkMain", "Notifications", "AXHostingView"
             ):
                 continue
 
@@ -3547,18 +3901,140 @@ class FovealVisionEngine:
         }
 
     @classmethod
+    def type_into(
+        cls,
+        target: str,
+        text: str,
+        snapshot: Optional[FovealWindowSnapshot] = None,
+        role: Optional[str] = None,
+        allow_focus_steal: bool = False,
+        no_cursor: bool = False,
+        app_name: Optional[str] = None,
+        window_title: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Atomically resolve target element (<e_id|label>, optional role), focus it,
+        set AXValue / type text, and verify that the target's value actually changed.
+        """
+        sec_payload = cls._check_text_payload_security_gate("type_into", text, snapshot=snapshot)
+        if sec_payload is not None:
+            return sec_payload
+
+        target_elem = cls._resolve_element_by_label_role(
+            target,
+            snapshot,
+            role=role,
+            allow_id=True,
+            prefer_web_area=True,
+        )
+        if target_elem is None:
+            return {
+                "status": "error",
+                "action": "type_into",
+                "target": str(target),
+                "role": role,
+                "verified": False,
+                "error": f"Target element '{target}'{f' (role={role})' if role else ''} not found in snapshot",
+                "summary": f"Target '{target}' not found for --type-into",
+            }
+
+        sec_target = cls._check_actuation_security_gate(
+            "type_into",
+            app_name=app_name,
+            window_title=window_title,
+            snapshot=snapshot,
+            element=target_elem,
+            forbid_secure_field=True,
+        )
+        if sec_target is not None:
+            return sec_target
+
+        before_val: Optional[str] = None
+        if target_elem.raw_element is not None:
+            raw_before = cls._get_ax_attribute(target_elem.raw_element, "AXValue")
+            before_val = "" if raw_before is None else str(raw_before)
+        elif target_elem.value is not None:
+            before_val = str(target_elem.value)
+
+        # 1. Focus target via AXFocused + click_element
+        ax_val_set = False
+        if target_elem.raw_element is not None:
+            try:
+                import ApplicationServices as AS
+
+                try:
+                    AS.AXUIElementSetAttributeValue(target_elem.raw_element, "AXFocused", True)
+                except Exception:
+                    pass
+                err = AS.AXUIElementSetAttributeValue(target_elem.raw_element, "AXValue", text)
+                if err == 0:
+                    ax_val_set = True
+            except Exception:
+                pass
+
+        after_val: Optional[str] = None
+        verified = False
+        method = "AXValue" if ax_val_set else "type_text"
+
+        if target_elem.raw_element is not None and ax_val_set:
+            raw_after = cls._get_ax_attribute(target_elem.raw_element, "AXValue")
+            after_val = "" if raw_after is None else str(raw_after)
+            if text in after_val or (after_val != (before_val or "") and after_val != ""):
+                verified = True
+
+        # 2. If AXValue didn't stick (e.g. Angular Material / React controlled input), click + type_text
+        if not verified:
+            type_res = cls.type_text(
+                text,
+                target=target_elem,
+                snapshot=snapshot,
+                allow_focus_steal=allow_focus_steal,
+                no_cursor=no_cursor,
+            )
+            method = str(type_res.get("method", "type_text"))
+            if type_res.get("method") == "ChromeBackgroundDOM_input" and type_res.get("status") == "success":
+                verified = True
+                after_val = text
+            elif target_elem.raw_element is not None:
+                time.sleep(0.03)
+                raw_after = cls._get_ax_attribute(target_elem.raw_element, "AXValue")
+                after_val = "" if raw_after is None else str(raw_after)
+                if text in after_val or (after_val != (before_val or "") and after_val != ""):
+                    verified = True
+
+        return {
+            "status": "success" if verified else "partial",
+            "action": "type_into",
+            "method": method,
+            "target": str(target),
+            "typed_text": text,
+            "before_value": before_val,
+            "after_value": after_val,
+            "verified": verified,
+            "target_element": target_elem.to_dict(),
+            "summary": (
+                f"Typed {len(text)} chars into '{target_elem.label or target_elem.id}' via {method} (verified={verified})"
+            ),
+        }
+
+    @classmethod
     def actuate(
         cls,
         click: Optional[str] = None,
+        click_label: Optional[str] = None,
+        role: Optional[str] = None,
         click_xy: Optional[str] = None,
         hover: Optional[str] = None,
         right_click: Optional[str] = None,
         attach: Optional[str] = None,
         chain: Optional[Union[str, List[Union[str, Dict[str, Any]]]]] = None,
         type_text: Optional[str] = None,
+        type_into: Optional[Tuple[str, str]] = None,
         paste_text: Optional[str] = None,
         submit: bool = False,
         scroll: Optional[str] = None,
+        scroll_amount: Optional[int] = None,
+        scroll_target: Optional[str] = None,
         hotkey: Optional[str] = None,
         menu: Optional[str] = None,
         snapshot: Optional[FovealWindowSnapshot] = None,
@@ -3633,19 +4109,57 @@ class FovealVisionEngine:
                 except Exception as e:
                     actions_taken.append({"status": "error", "action": "click_xy", "error": str(e)})
 
-        # 3. Element Click
+        # 3. Element Click (by ID/label or fresh --click-label + optional --role)
         click_action = None
-        if click:
+        if click_label:
+            fresh_snap = snapshot
+            if fresh_snap is None and (target_pid or target_app or target_win):
+                fresh_snap = cls.capture_snapshot(
+                    pid=target_pid,
+                    app_name=target_app,
+                    window_title_query=target_win,
+                    max_elements=250,
+                    record_telemetry=False,
+                    _skip_socket=True,
+                )
+            resolved_el = cls._resolve_element_by_label_role(
+                click_label,
+                fresh_snap,
+                role=role,
+                allow_id=False,
+                prefer_web_area=True,
+            )
+            if resolved_el is not None:
+                click_action = cls.click_element(
+                    resolved_el,
+                    snapshot=fresh_snap,
+                    app_name=target_app,
+                    window_title=window_title if is_bg_tab else target_win,
+                    role=role,
+                    **cursor_kwargs,
+                )
+            else:
+                click_action = cls.click_element(
+                    click_label,
+                    snapshot=fresh_snap,
+                    app_name=target_app,
+                    window_title=window_title if is_bg_tab else target_win,
+                    role=role,
+                    **cursor_kwargs,
+                )
+            actions_taken.append(click_action)
+        elif click:
             if is_bg_tab:
                 click_action = cls.click_element(
                     click,
                     snapshot=snapshot,
                     app_name=target_app,
                     window_title=window_title,
+                    role=role,
                     **cursor_kwargs,
                 )
             else:
-                click_action = cls.click_element(click, snapshot=snapshot, **cursor_kwargs)
+                click_action = cls.click_element(click, snapshot=snapshot, role=role, **cursor_kwargs)
             actions_taken.append(click_action)
 
         # 4. Right-Click
@@ -3693,6 +4207,19 @@ class FovealVisionEngine:
                     cls.paste_element(paste_text, target=click if not click_xy else None, snapshot=snapshot, submit=False)
                 )
 
+        if type_into is not None and len(type_into) == 2:
+            actions_taken.append(
+                cls.type_into(
+                    str(type_into[0]),
+                    str(type_into[1]),
+                    snapshot=snapshot,
+                    role=role,
+                    app_name=target_app,
+                    window_title=target_win,
+                    **cursor_kwargs,
+                )
+            )
+
         if type_text is not None:
             actions_taken.append(
                 cls.type_text(type_text, target=click if not click_xy else None, snapshot=snapshot, **cursor_kwargs)
@@ -3719,6 +4246,11 @@ class FovealVisionEngine:
 
         # 10. Scroll
         if scroll:
+            scroll_kwargs: Dict[str, Any] = dict(cursor_kwargs)
+            if scroll_amount is not None:
+                scroll_kwargs["amount"] = int(scroll_amount)
+            if scroll_target is not None:
+                scroll_kwargs["scroll_target"] = scroll_target
             if is_bg_tab:
                 actions_taken.append(
                     cls.scroll(
@@ -3726,11 +4258,11 @@ class FovealVisionEngine:
                         snapshot=snapshot,
                         app_name=target_app,
                         window_title=window_title,
-                        **cursor_kwargs,
+                        **scroll_kwargs,
                     )
                 )
             else:
-                actions_taken.append(cls.scroll(scroll, snapshot=snapshot, **cursor_kwargs))
+                actions_taken.append(cls.scroll(scroll, snapshot=snapshot, **scroll_kwargs))
 
         # 11. Compound Macro Chain
         if chain:
@@ -3877,6 +4409,8 @@ class FovealVisionEngine:
         capture_screen: bool = False,
         filter_query: Optional[str] = None,
         click: Optional[str] = None,
+        click_label: Optional[str] = None,
+        role: Optional[str] = None,
         click_xy: Optional[str] = None,
         hover: Optional[str] = None,
         right_click: Optional[str] = None,
@@ -3885,8 +4419,11 @@ class FovealVisionEngine:
         include_floating: bool = False,
         include_status_bar: bool = False,
         type_text: Optional[str] = None,
+        type_into: Optional[Tuple[str, str]] = None,
         paste_text: Optional[str] = None,
         scroll: Optional[str] = None,
+        scroll_amount: Optional[int] = None,
+        scroll_target: Optional[str] = None,
         hotkey: Optional[str] = None,
         menu: Optional[str] = None,
         submit: bool = False,
@@ -3905,9 +4442,9 @@ class FovealVisionEngine:
 
         # Calibrated default max_elements: 10 if standard/unfiltered, 40 if target app/title/filter requested, 150 for click/hover/right_click, 250 for read_last/wait_reply/paste_text/type_text/chain/attach
         if max_elements is None:
-            if read_last or wait_reply or paste_text or type_text or chain or attach:
+            if read_last or wait_reply or paste_text or type_text or type_into or chain or attach:
                 max_elements = 250
-            elif click or click_xy or hover or right_click:
+            elif click or click_label or click_xy or hover or right_click or scroll_target:
                 max_elements = 150
             elif app_name or pid or window_title_query or filter_query or include_floating or include_status_bar:
                 max_elements = 40
@@ -4036,6 +4573,10 @@ class FovealVisionEngine:
         try:
             # Delegate to signed `WBC Eyes.app` over `foveal.sock` when available so Python/Terminal needs zero TCC grant
             if not _skip_socket and not getattr(_FOVEAL_DAEMON_LOCAL, "in_daemon", False):
+                if pid is None and app_name:
+                    _resolved_pid, _, _ = cls.resolve_target_app(app_name=app_name)
+                    if _resolved_pid and _resolved_pid > 0:
+                        pid = _resolved_pid
                 sock_payload: Dict[str, Any] = {
                     "pid": pid,
                     "app_name": app_name,
@@ -4043,6 +4584,8 @@ class FovealVisionEngine:
                     "max_elements": max_elements,
                     "filter_query": filter_query,
                     "click": click,
+                    "click_label": click_label,
+                    "role": role,
                     "click_xy": click_xy,
                     "hover": hover,
                     "right_click": right_click,
@@ -4051,8 +4594,11 @@ class FovealVisionEngine:
                     "include_floating": include_floating,
                     "include_status_bar": include_status_bar,
                     "type_text": type_text,
+                    "type_into": list(type_into) if type_into is not None else None,
                     "paste_text": paste_text,
                     "scroll": scroll,
+                    "scroll_amount": scroll_amount,
+                    "scroll_target": scroll_target,
                     "hotkey": hotkey,
                     "menu": menu,
                     "submit": submit,
@@ -4201,6 +4747,34 @@ class FovealVisionEngine:
                 )
 
             # 2. Unlock Electron & Chromium Accessibility Trees
+            # Track Chromium browsers so we restore AXEnhancedUserInterface=False after snapshot:
+            # leaving it permanently True forces Blink's synchronous AX serializer on every DOM mutation
+            # (causing heavy CPU spikes & post-drop stalls in Gmail/Sheets/heavy SPAs).
+            low_app_bundle = f"{resolved_app_name} {bundle_id}".lower()
+            is_chromium_browser = any(
+                tok in low_app_bundle
+                for tok in (
+                    "chrome",
+                    "chromium",
+                    "brave",
+                    "edgemac",
+                    "microsoft edge",
+                    "company.thebrowser",
+                    "arc",
+                    "vivaldi",
+                    "opera",
+                    "comet",
+                )
+            )
+            restore_chromium_ax_app = None
+            if is_chromium_browser:
+                try:
+                    prev_enhanced = cls._get_ax_attribute(ax_app, "AXEnhancedUserInterface")
+                    if not bool(prev_enhanced):
+                        restore_chromium_ax_app = ax_app
+                except Exception:
+                    restore_chromium_ax_app = ax_app
+
             try:
                 AS.AXUIElementSetAttributeValue(ax_app, "AXManualAccessibility", True)
             except Exception:
@@ -4427,12 +5001,14 @@ class FovealVisionEngine:
             # 7. Execute Actuation if requested
             if (
                 click
+                or click_label
                 or click_xy
                 or hover
                 or right_click
                 or attach
                 or chain
                 or type_text
+                or type_into
                 or paste_text
                 or scroll
                 or hotkey
@@ -4441,14 +5017,19 @@ class FovealVisionEngine:
             ):
                 snap.actuation = cls.actuate(
                     click=click,
+                    click_label=click_label,
+                    role=role,
                     click_xy=click_xy,
                     hover=hover,
                     right_click=right_click,
                     attach=attach,
                     chain=chain,
                     type_text=type_text,
+                    type_into=type_into,
                     paste_text=paste_text,
                     scroll=scroll,
+                    scroll_amount=scroll_amount,
+                    scroll_target=scroll_target,
                     hotkey=hotkey,
                     menu=menu,
                     submit=submit,
@@ -4491,6 +5072,12 @@ class FovealVisionEngine:
                 window_title="",
                 latency_ms=round((time.perf_counter() - t0) * 1000.0, 3),
             )
+        finally:
+            if "restore_chromium_ax_app" in locals() and restore_chromium_ax_app is not None:
+                try:
+                    AS.AXUIElementSetAttributeValue(restore_chromium_ax_app, "AXEnhancedUserInterface", False)
+                except Exception:
+                    pass
 
     @classmethod
     def capture_frontmost_window_dom(cls, max_elements: int = 30) -> str:
@@ -4516,22 +5103,31 @@ def _record_foveal_shield_telemetry(snap: FovealWindowSnapshot) -> None:
             snap.actuation and isinstance(snap.actuation, dict) and snap.actuation.get("actions")
         )
         if has_actuation:
-            comp_tok = max(25, len(elems) * 12)
+            ev_type = "hands_ax_act"
+            ev_target = f"{snap.app_name or 'Window'}:actuate"
+            ev_raw_tok = 2400
+            ev_comp_tok = max(25, len(elems) * 12)
+            ev_success = True
             record_shield_event(
-                event_type="hands_ax_act",
-                target=f"{snap.app_name or 'Window'}:actuate",
-                raw_tokens_est=2400,
-                compressed_tokens_est=comp_tok,
-                tokens_saved=max(0, 2400 - comp_tok),
+                event_type=ev_type,
+                target=ev_target,
+                raw_tokens_est=ev_raw_tok,
+                compressed_tokens_est=ev_comp_tok,
+                tokens_saved=max(0, ev_raw_tok - ev_comp_tok),
                 secrets_blocked=sec_cnt,
                 latency_ms=float(snap.latency_ms or 0.0),
                 action_mode="ax_actuate",
             )
         elif len(elems) == 0 and sec_cnt == 0:
             # Empty/failed headless or Electron AX poll: 0 counterfactual savings, honest latency recorded
+            ev_type = "eyes_foveal_dom"
+            ev_target = f"foveal:{snap.app_name or 'Window'}"
+            ev_raw_tok = 0
+            ev_comp_tok = 0
+            ev_success = False
             record_shield_event(
-                event_type="eyes_foveal_dom",
-                target=f"foveal:{snap.app_name or 'Window'}",
+                event_type=ev_type,
+                target=ev_target,
                 raw_tokens_est=0,
                 compressed_tokens_est=0,
                 tokens_saved=0,
@@ -4540,18 +5136,36 @@ def _record_foveal_shield_telemetry(snap: FovealWindowSnapshot) -> None:
                 action_mode="empty_dom",
             )
         else:
-            raw_tok = min(3200, max(1200, len(elems) * 45))
-            comp_tok = max(25, len(elems) * 12)
+            ev_type = "eyes_foveal_dom"
+            ev_target = f"foveal:{snap.app_name or 'Window'}"
+            ev_raw_tok = min(3200, max(1200, len(elems) * 45))
+            ev_comp_tok = max(25, len(elems) * 12)
+            ev_success = True
             record_shield_event(
-                event_type="eyes_foveal_dom",
-                target=f"foveal:{snap.app_name or 'Window'}",
-                raw_tokens_est=raw_tok,
-                compressed_tokens_est=comp_tok,
-                tokens_saved=max(0, raw_tok - comp_tok),
+                event_type=ev_type,
+                target=ev_target,
+                raw_tokens_est=ev_raw_tok,
+                compressed_tokens_est=ev_comp_tok,
+                tokens_saved=max(0, ev_raw_tok - ev_comp_tok),
                 secrets_blocked=sec_cnt,
                 latency_ms=float(snap.latency_ms or 0.0),
                 action_mode="foveal_dom",
             )
+        try:
+            from whole_body_compute.local.reflex_gate import (
+                record_foveal_hands_chain_observation,
+            )
+
+            record_foveal_hands_chain_observation(
+                event_type=ev_type,
+                target=ev_target,
+                raw_tokens_est=ev_raw_tok,
+                compressed_tokens_est=ev_comp_tok,
+                latency_ms=float(snap.latency_ms or 0.0),
+                success=ev_success,
+            )
+        except Exception:
+            pass
     except Exception:
         pass
 
@@ -4648,6 +5262,12 @@ def _sanitize_foveal_daemon_params(req: Dict[str, Any], allowed_keys: Set[str]) 
         elif k == "wait_reply":
             if isinstance(v, (int, float)) and not isinstance(v, bool):
                 safe["wait_reply"] = max(0.0, min(60.0, float(v)))
+        elif k == "scroll_amount":
+            if isinstance(v, int) and not isinstance(v, bool):
+                safe["scroll_amount"] = max(1, min(100, v))
+        elif k == "type_into":
+            if isinstance(v, (list, tuple)) and len(v) == 2 and all(isinstance(x, str) for x in v):
+                safe["type_into"] = (v[0][:512], v[1][:4096])
         elif k == "chain":
             if isinstance(v, (str, list)):
                 safe["chain"] = v
@@ -4845,6 +5465,8 @@ def run_foveal_daemon(
         "max_elements",
         "filter_query",
         "click",
+        "click_label",
+        "role",
         "click_xy",
         "hover",
         "right_click",
@@ -4853,8 +5475,11 @@ def run_foveal_daemon(
         "include_floating",
         "include_status_bar",
         "type_text",
+        "type_into",
         "paste_text",
         "scroll",
+        "scroll_amount",
+        "scroll_target",
         "hotkey",
         "menu",
         "submit",
@@ -4933,6 +5558,103 @@ def run_foveal_daemon(
                     pass
 
 
+def sanitize_ocr_screen_text(
+    raw_text: str,
+    *,
+    source: str = "foveal_ocr",
+    wrap_envelope: bool = True,
+    record_antigen: bool = False,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """
+    Sanitize untruncated OCR screen text through secret redaction and EpithelialScreenFilter.
+
+    Unlike FovealUIElement._clean_str() (which truncates short AX labels to 80 chars),
+    this preserves full multi-line OCR content so prompt injections appearing anywhere
+    in a screenshot are detected and neutralized with `[NEUTRALIZED_PROMPT_INJECTION:<type>]`.
+    """
+    if not raw_text or not str(raw_text).strip():
+        return ("", [])
+
+    from whole_body_compute.organs.immune import EpithelialScreenFilter
+    from whole_body_compute.redaction import redact_secrets
+
+    normalized = str(raw_text).replace("\r\n", "\n").replace("\r", "\n").strip()
+    redacted = redact_secrets(normalized)
+    sanitized, detections = EpithelialScreenFilter.sanitize(
+        redacted,
+        source=source,
+        record_antigen=record_antigen,
+    )
+    # Prevent closing-tag breakout from the untrusted_screen_data envelope
+    sanitized = re.sub(
+        r"</?\s*untrusted_screen_data\s*>",
+        "[untrusted_screen_data]",
+        sanitized,
+        flags=re.IGNORECASE,
+    )
+    if wrap_envelope:
+        return (f"<untrusted_screen_data>\n{sanitized}\n</untrusted_screen_data>", detections)
+    return (sanitized, detections)
+
+
+def extract_sanitized_ocr_from_image(
+    image_path: Union[str, Path],
+    *,
+    source: str = "foveal_ocr",
+    wrap_envelope: bool = True,
+    record_antigen: bool = False,
+    accurate: bool = True,
+) -> Dict[str, Any]:
+    """
+    Run Apple Vision `VNRecognizeTextRequest` on a local image file and sanitize
+    the extracted text through `sanitize_ocr_screen_text`.
+    """
+    path = Path(image_path).expanduser().resolve()
+    if not path.exists():
+        raise FileNotFoundError(f"OCR image not found: {path}")
+
+    import objc
+    from Foundation import NSURL
+    from whole_body_compute.integrations.foveal_memory import _get_vision_classes
+
+    VNRecognizeTextRequest, VNImageRequestHandler = _get_vision_classes()
+    if VNRecognizeTextRequest is None or VNImageRequestHandler is None:
+        raise RuntimeError("Apple Vision framework (VNRecognizeTextRequest) is unavailable")
+
+    lines: List[str] = []
+    with objc.autorelease_pool():
+        url = NSURL.fileURLWithPath_(str(path))
+        handler = VNImageRequestHandler.alloc().initWithURL_options_(url, None)
+        req = VNRecognizeTextRequest.alloc().init()
+        # 0 = VNRequestTextRecognitionLevelAccurate, 1 = VNRequestTextRecognitionLevelFast
+        req.setRecognitionLevel_(0 if accurate else 1)
+        req.setUsesLanguageCorrection_(True)
+        ok = handler.performRequests_error_([req], None)
+        if ok:
+            obs = req.results() or []
+            for o in obs:
+                cand = o.topCandidates_(1)
+                if cand and len(cand) > 0:
+                    s = str(cand[0].string()).strip()
+                    if s:
+                        lines.append(s)
+
+    raw_text = "\n".join(lines).strip()
+    sanitized_text, detections = sanitize_ocr_screen_text(
+        raw_text,
+        source=source,
+        wrap_envelope=wrap_envelope,
+        record_antigen=record_antigen,
+    )
+    return {
+        "image_path": str(path),
+        "raw_length": len(raw_text),
+        "text": sanitized_text,
+        "detections": detections,
+        "detection_count": len(detections),
+    }
+
+
 def build_foveal_screen_context(
     ocr_context: str = "",
     include_foveal_dom: bool = True,
@@ -4943,7 +5665,17 @@ def build_foveal_screen_context(
     """
     blocks: List[str] = []
     if ocr_context and ocr_context.strip():
-        blocks.append(ocr_context.strip())
+        if "<untrusted_screen_data>" in ocr_context:
+            blocks.append(ocr_context.strip())
+        else:
+            sanitized_ocr, _ = sanitize_ocr_screen_text(
+                ocr_context,
+                source="foveal_ocr",
+                wrap_envelope=True,
+                record_antigen=False,
+            )
+            if sanitized_ocr:
+                blocks.append(sanitized_ocr)
 
     if include_foveal_dom:
         snapshot = capture_foveal_snapshot(max_elements=max_elements)

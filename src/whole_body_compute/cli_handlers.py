@@ -6,17 +6,157 @@ Foveal Eyes, and Git Fastpath subcommands in the Whole Body Compute CLI.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import sys
 import time
 from typing import Any, Optional
 
-from whole_body_compute.cli_parser import SINGLE_ORGAN_DISPATCH
-from whole_body_compute.doctor import (
-    check_organ_immune_system,
-    format_organ_doctor_table,
+_LAZY_DOCTOR_ATTRS = frozenset(
+    {
+        "check_organ_immune_system",
+        "format_organ_doctor_table",
+    }
 )
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_DOCTOR_ATTRS:
+        doc_mod = importlib.import_module("whole_body_compute.doctor")
+        val = getattr(doc_mod, name)
+        globals()[name] = val
+        return val
+    if name == "SINGLE_ORGAN_DISPATCH":
+        parser_mod = importlib.import_module("whole_body_compute.cli_parser")
+        val = parser_mod.SINGLE_ORGAN_DISPATCH
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _raw_search_agents_docs(
+    query: str,
+    docs_dir: Any = None,
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    """Zero-dependency raw-file fallback over `.agents/*.md` for Community/open-core builds."""
+    import re
+    from pathlib import Path
+
+    query_clean = (query or "").strip()
+    if not query_clean:
+        return []
+
+    target_dir = Path(docs_dir) if docs_dir is not None else (Path.cwd() / ".agents")
+    if not target_dir.is_dir():
+        return []
+
+    heading_re = re.compile(r"^(#{1,4})\s+(.+?)\s*#*\s*$")
+    fence_re = re.compile(r"^\s*(`{3,}|~{3,})")
+    tok_re = re.compile(r"[a-z0-9][a-z0-9_\-]*")
+    query_lower = query_clean.lower()
+
+    tokens: list[str] = []
+    seen_tok: set[str] = set()
+    for tok in tok_re.findall(query_lower):
+        if tok not in seen_tok:
+            seen_tok.add(tok)
+            tokens.append(tok)
+        if "-" in tok or "_" in tok:
+            for part in re.split(r"[-_]+", tok):
+                if len(part) >= 2 and part not in seen_tok:
+                    seen_tok.add(part)
+                    tokens.append(part)
+
+    results: list[dict[str, Any]] = []
+    for md_path in sorted(p for p in target_dir.glob("*.md") if p.is_file()):
+        try:
+            text = md_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        try:
+            rel_path = md_path.resolve().relative_to(target_dir.resolve().parent).as_posix()
+        except Exception:
+            rel_path = f"{target_dir.name}/{md_path.name}"
+
+        lines = text.splitlines()
+        cur_heading = ""
+        cur_start = 1
+        cur_lines: list[str] = []
+        in_fence = False
+        fence_char = ""
+        fence_len = 0
+        sections: list[tuple[str, int, int, str]] = []
+
+        def _flush(end_ln: int) -> None:
+            if not cur_lines:
+                return
+            body_txt = "\n".join(cur_lines).strip()
+            if body_txt or cur_heading:
+                sections.append((cur_heading or md_path.stem, cur_start, end_ln, body_txt))
+
+        for idx, line in enumerate(lines, start=1):
+            fm = fence_re.match(line)
+            if fm:
+                marker = fm.group(1)
+                if not in_fence:
+                    in_fence = True
+                    fence_char = marker[0]
+                    fence_len = len(marker)
+                elif marker[0] == fence_char and len(marker) >= fence_len:
+                    in_fence = False
+                cur_lines.append(line)
+                continue
+            if not in_fence:
+                hm = heading_re.match(line)
+                if hm:
+                    if cur_lines:
+                        _flush(idx - 1)
+                    cur_heading = hm.group(2).strip()
+                    cur_start = idx
+                    cur_lines = [line]
+                    continue
+            cur_lines.append(line)
+        _flush(len(lines))
+
+        fname_lower = md_path.stem.lower()
+        for heading, ls, le, body_txt in sections:
+            h_low = heading.lower()
+            b_low = body_txt.lower()
+            sc = 0.0
+            if query_lower in h_low:
+                sc += 12.0
+            if query_lower in b_low:
+                sc += 6.0
+            if query_lower in fname_lower:
+                sc += 4.0
+            for tok in tokens:
+                if tok in h_low:
+                    sc += 4.0
+                if tok in fname_lower:
+                    sc += 2.0
+                hits = b_low.count(tok)
+                if hits:
+                    sc += min(hits, 5) * 1.2
+            if sc <= 0.0:
+                continue
+            compact = re.sub(r"\s+", " ", body_txt).strip()
+            snippet = compact if len(compact) <= 220 else compact[:219].rstrip() + "…"
+            results.append(
+                {
+                    "file_path": rel_path,
+                    "heading": heading,
+                    "line_start": ls,
+                    "line_end": le,
+                    "anchor": f"{rel_path}:L{ls}-L{le}",
+                    "snippet": snippet,
+                    "score": round(sc, 3),
+                }
+            )
+
+    results.sort(key=lambda r: (-float(r["score"]), r["file_path"], int(r["line_start"])))
+    return results[: max(1, int(limit))]
 
 
 def _resolve_pro_gate_key_and_pitch(cmd: str) -> tuple[str, str]:
@@ -159,6 +299,15 @@ def render_pro_upgrade_card(
         if cohort_id
         else f"https://wholebodycompute.com/checkout/{required_tier}"
     )
+    from whole_body_compute.license import TIER_CATALOG
+
+    comm_tier = TIER_CATALOG.get("community", {})
+    comm_bbb_lim = comm_tier.get("daily_interception_limit", 100)
+    comm_off_lim = comm_tier.get("daily_silicon_offload_limit")
+    comm_bbb_str = "Unlimited BBB Shields" if comm_bbb_lim is None else f"{comm_bbb_lim}/day BBB Shields"
+    comm_off_str = "Unlimited Silicon Offloads" if comm_off_lim is None else f"{comm_off_lim}/day Silicon Offloads"
+    comm_quota_line = f"Quotas: {comm_bbb_str} • {comm_off_str}"
+
     proof_lines = _build_local_roi_proof_lines()
     lines = [
         "",
@@ -169,7 +318,8 @@ def render_pro_upgrade_card(
         f"║  Required Tier:  {tier_label:<59} ║",
         "╠══════════════════════════════════════════════════════════════════════════════╣",
         "║  Open-Core Community includes unlimited `body audit-spend`, `body context`,  ║",
-        "║  `body begin`, `body eyes`, `body hands`, 50/day BBB slices & 25 offloads.  ║",
+        "║  `body begin`, `body eyes`, `body hands` (100% Free Forever).                ║",
+        f"║  {comm_quota_line:<74}  ║",
         "║                                                                              ║",
         *proof_lines,
         "║                                                                              ║",
@@ -190,7 +340,6 @@ def cmd_immune(args: argparse.Namespace) -> int:
     blob_id = getattr(args, "blob", None)
     is_json = getattr(args, "json", False)
     if blob_id:
-        import sys
         from whole_body_compute.organs.immune_vault import read_airlock_blob_slice
 
         lines_spec = getattr(args, "lines", None)
@@ -203,21 +352,56 @@ def cmd_immune(args: argparse.Namespace) -> int:
             print(f"❌ {res.get('error', 'Airlock blob not found')}", file=sys.stderr)
         return 0 if res.get("found") else 1
 
+    if getattr(args, "rotate_logs", False):
+        from whole_body_compute.organs.immune_slicers import rotate_immune_audit_log
+
+        rot_res = rotate_immune_audit_log(force=False)
+        if is_json:
+            print(json.dumps(rot_res, indent=2))
+        elif rot_res.get("rotated"):
+            prev_mb = float(rot_res.get("previous_size_bytes", 0)) / (1024 * 1024)
+            new_mb = float(rot_res.get("size_bytes", 0)) / (1024 * 1024)
+            print(
+                f"✅ Rotated {rot_res.get('path')} ({prev_mb:.2f} MiB -> {new_mb:.2f} MiB; "
+                f"archives: {', '.join(rot_res.get('archives') or [])})"
+            )
+        else:
+            sz_mb = float(rot_res.get("size_bytes", 0)) / (1024 * 1024)
+            max_mb = float(rot_res.get("max_bytes", 0)) / (1024 * 1024)
+            print(
+                f"ℹ️  Audit log rotation skipped ({rot_res.get('reason', 'below_threshold')}: "
+                f"{sz_mb:.2f} MiB <= {max_mb:.2f} MiB)"
+            )
+        return 0
+
+    if getattr(args, "watch", False):
+        from whole_body_compute.organs.immune_stream import run_bbb_live_stream
+
+        return run_bbb_live_stream(
+            bot=getattr(args, "bot", "all") or "all",
+            show_hooks=bool(getattr(args, "hooks", False)),
+            show_prompt=bool(getattr(args, "show_prompt", False)),
+        )
+
     from whole_body_compute.organs.immune import (
         format_immune_scorecard_table,
         get_immune_pre_post_scorecard,
     )
 
-    organ_res = check_organ_immune_system()
+    _self = sys.modules[__name__]
+    organ_res = _self.check_organ_immune_system()
     window = getattr(args, "window", "all") or "all"
+    bot = getattr(args, "bot", "all") or "all"
     show_tools = getattr(args, "tools", False)
     show_blocked = getattr(args, "blocked", False)
+    show_hooks = getattr(args, "hooks", False)
 
     sc = get_immune_pre_post_scorecard(
         limit=50,
         window=window,
         show_tools=show_tools,
         show_blocked=show_blocked,
+        bot=bot,
     )
 
     if is_json:
@@ -235,13 +419,15 @@ def cmd_immune(args: argparse.Namespace) -> int:
             "total_organs": 1,
             "organs": [organ_res],
         }
-        print(format_organ_doctor_table(fake_report))
+        print(_self.format_organ_doctor_table(fake_report))
         print(
             format_immune_scorecard_table(
                 limit=10,
                 window=window,
                 show_tools=show_tools,
                 show_blocked=show_blocked,
+                bot=bot,
+                show_hooks=show_hooks,
             )
         )
         print()
@@ -250,6 +436,143 @@ def cmd_immune(args: argparse.Namespace) -> int:
 
 
 cmd_bbb = cmd_immune
+
+
+def _record_local_cli_file_touches(
+    modified_paths: list[str] | str,
+    repo_root: str | os.PathLike[str] | None = None,
+) -> None:
+    """Safely record local Metal CLI edits (`body implement` / `body loop`) in git_fastpath `session_edits`."""
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        from pathlib import Path
+
+        from whole_body_compute.local.git_fastpath import (
+            record_file_touch,
+            resolve_repo_root,
+        )
+
+        raw_list = [modified_paths] if isinstance(modified_paths, (str, os.PathLike)) else list(modified_paths)
+        valid_paths: list[str] = []
+        base_dir = Path(repo_root).expanduser().resolve() if repo_root is not None else None
+        resolved_root = resolve_repo_root(base_dir)
+        if not (resolved_root / ".git").exists():
+            for rp in raw_list:
+                cand = Path(str(rp)).expanduser()
+                if not cand.is_absolute() and base_dir is not None:
+                    cand = base_dir / cand
+                cand_rt = resolve_repo_root(cand.parent)
+                if (cand_rt / ".git").exists():
+                    resolved_root = cand_rt
+                    break
+        if not (resolved_root / ".git").exists():
+            return
+
+        root_resolved = resolved_root.resolve()
+        for rp in raw_list:
+            if not rp:
+                continue
+            cand = Path(str(rp)).expanduser()
+            if not cand.is_absolute():
+                cand = (base_dir / cand) if base_dir is not None else (root_resolved / cand)
+            if cand.exists() and cand.resolve().is_relative_to(root_resolved):
+                valid_paths.append(str(cand.resolve()))
+
+        if valid_paths:
+            record_file_touch(valid_paths, repo_root=resolved_root)
+
+
+def cmd_implement(args: argparse.Namespace) -> int:
+    """Execute `body implement` on-device edit and register file touch in git_fastpath `session_edits`."""
+    from pathlib import Path
+
+    from whole_body_compute.local.implementer import main as implement_main
+
+    target_str = str(args.target)
+    no_apply = bool(getattr(args, "no_apply", False))
+    impl_argv = [target_str, "-i", str(args.instruction), "-m", str(args.model_coder)]
+    if no_apply:
+        impl_argv.append("--no-apply")
+    if getattr(args, "json", False):
+        impl_argv.append("--json")
+
+    target_p = Path(target_str).expanduser()
+    pre_bytes: bytes | None = None
+    if not no_apply and target_p.is_file():
+        try:
+            pre_bytes = target_p.read_bytes()
+        except OSError:
+            pre_bytes = None
+
+    rc = int(implement_main(impl_argv))
+    if rc == 0 and not no_apply and target_p.is_file():
+        changed = True
+        if pre_bytes is not None:
+            try:
+                changed = target_p.read_bytes() != pre_bytes
+            except OSError:
+                changed = True
+        if changed:
+            _record_local_cli_file_touches(str(target_p), repo_root=target_p.parent)
+    return rc
+
+
+def cmd_loop(args: argparse.Namespace) -> int:
+    """Execute `body loop` autonomous local fix loop and register modified files in git_fastpath `session_edits`."""
+    import io
+
+    from whole_body_compute.local.agent_loop import main as loop_main
+
+    repo_root = str(getattr(args, "repo_root", ".") or ".")
+    is_json = bool(getattr(args, "json", False))
+    loop_argv = [str(args.goal), "-m", str(args.model), "-t", str(args.max_turns)]
+    if repo_root != ".":
+        loop_argv.extend(["--repo-root", repo_root])
+    if getattr(args, "context", None) is not None:
+        loop_argv.extend(["--context", str(args.context)])
+    if is_json:
+        loop_argv.append("--json")
+
+    buf = io.StringIO()
+    orig_stdout = sys.stdout
+
+    class _TeeStdout:
+        def write(self, data: str) -> int:
+            buf.write(data)
+            return orig_stdout.write(data)
+
+        def flush(self) -> None:
+            orig_stdout.flush()
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(orig_stdout, attr)
+
+    try:
+        sys.stdout = _TeeStdout()  # type: ignore[assignment]
+        rc = int(loop_main(loop_argv))
+    finally:
+        sys.stdout = orig_stdout
+
+    out_text = buf.getvalue()
+
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        modified: list[str] = []
+        if is_json and out_text.strip():
+            parsed = json.loads(out_text)
+            if isinstance(parsed, dict):
+                modified = [str(p) for p in (parsed.get("modified_files") or []) if p]
+        elif out_text:
+            for line in out_text.splitlines():
+                if line.startswith("Modified Files:"):
+                    raw_mods = line.split("Modified Files:", 1)[1].strip()
+                    modified = [p.strip() for p in raw_mods.split(",") if p.strip()]
+                    break
+        if modified:
+            _record_local_cli_file_touches(modified, repo_root=repo_root)
+    return rc
 
 
 def cmd_commit(args: argparse.Namespace) -> int:
@@ -266,12 +589,33 @@ def cmd_commit(args: argparse.Namespace) -> int:
         session_id=args.session_id,
         zone=getattr(args, "zone", None),
     )
+    feat_attr = None
+    if res.get("status") == "ok":
+        try:
+            from whole_body_compute.features import record_commit_for_active_feature
+
+            feat_res = record_commit_for_active_feature(
+                res,
+                explicit_feature=getattr(args, "feature", None),
+                disabled=bool(getattr(args, "no_feature", False)),
+            )
+            if feat_res:
+                feat_attr = {
+                    "feature_key": feat_res["feature_key"],
+                    "resolution": feat_res.get("resolution"),
+                    "confidence": feat_res.get("confidence"),
+                }
+                res["feature_attribution"] = feat_attr
+        except Exception:
+            pass
     if getattr(args, "json", False):
         print(json.dumps(res, indent=2))
     else:
         output = res.get("receipt") or res.get("error") or res.get("status")
         if output:
             print(output)
+        if feat_attr:
+            print(f"  🏷️  Feature: {feat_attr['feature_key']} ({feat_attr['resolution']})")
     return 0 if res.get("status") in ("ok", "clean") else 1
 
 
@@ -420,6 +764,277 @@ def _render_community_context_banner(metrics_dict: dict[str, Any]) -> str:
         )
     lines.append("─" * 80 + "\n")
     return "\n".join(lines)
+
+
+def _open_spend_dashboard(url: str) -> bool:
+    """Open Spend dashboard URL unless headless/test suppression env vars are set."""
+    if os.environ.get("WBC_HEADLESS") == "1" or os.environ.get("WBC_TESTING") == "1":
+        return False
+    import webbrowser
+
+    return bool(webbrowser.open(url))
+
+
+def cmd_spend(args: argparse.Namespace) -> int:
+    """Render Universal AI Spend, 3-Tier Savings Range & Conditioning receipt (`body spend`)."""
+    from whole_body_compute.conditioning import (
+        get_universal_finops_and_conditioning_bundle,
+    )
+    from whole_body_compute.port_registry import resolve_service_url
+    from whole_body_compute.universal_spend import format_universal_spend_receipt
+
+    window = str(getattr(args, "window", "30d") or "30d").lower()
+    if window not in ("7d", "30d", "all"):
+        window = "30d"
+    sync_providers = bool(getattr(args, "sync_providers", False))
+    open_browser = bool(getattr(args, "open", False))
+    is_json = bool(getattr(args, "json", False))
+
+    bundle = get_universal_finops_and_conditioning_bundle(
+        window=window,
+        sync_providers=sync_providers,
+        use_cache=not sync_providers,
+    )
+
+    if open_browser:
+        base_url = resolve_service_url("telemetry", default=9383)
+        target_url = f"{base_url}/?tab=spend"
+        opened = _open_spend_dashboard(target_url)
+        bundle["dashboard_url"] = target_url
+        bundle["opened_browser"] = opened
+
+    if is_json:
+        print(json.dumps(bundle, indent=2, default=str))
+        return 0
+
+    spend = bundle.get("spend") or {}
+    cond = bundle.get("conditioning") or {}
+    lift = bundle.get("day0_lift") or {}
+    checkins = bundle.get("checkins") or {}
+    pulse = checkins.get("menu_bar_pulse") or {}
+
+    receipt = format_universal_spend_receipt(spend)
+    score = int(cond.get("score", 0) or 0)
+    zone = str(cond.get("zone") or "STRAINED")
+    streak_days = int(cond.get("clean_context_streak_days", 0) or 0)
+    streak_threads = int(cond.get("clean_context_streak_threads", 0) or 0)
+    lift_pct = float(lift.get("headline_lift_pct", 0.0) or 0.0)
+    footer = (
+        f"Compute Conditioning: Score {score}/100 ({zone}) · "
+        f"Streak {streak_days}d ({streak_threads} thr) · "
+        f"Day-0 Lift {lift_pct:+.1f}%"
+    )
+    print("\n" + receipt)
+    print(footer)
+    if pulse.get("has_unread") and pulse.get("menu_title"):
+        print(f"Check-In: {pulse['menu_title']}")
+    if open_browser:
+        status_note = "Opened" if bundle.get("opened_browser") else "Headless suppressed"
+        print(f"Dashboard ({status_note}): {bundle.get('dashboard_url')}")
+    print()
+    return 0
+
+
+def _format_age(ts: float | None, now: float) -> str:
+    """Format a Unix timestamp into a compact relative age string."""
+    if ts is None or ts <= 0:
+        return "n/a"
+    delta = max(0, int(now - ts))
+    if delta < 60:
+        return f"{delta}s ago"
+    if delta < 3600:
+        return f"{delta // 60}m ago"
+    if delta < 86400:
+        return f"{delta // 3600}h ago"
+    return f"{delta // 86400}d ago"
+
+
+def _safe_sqlite_table_counts(
+    db_path: Any,
+    tables: dict[str, str | None],
+    *,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Read file size, row counts, 24h deltas, and latest timestamp for SQLite tables (read-only)."""
+    import sqlite3
+    import time
+    from pathlib import Path
+
+    path = Path(db_path).expanduser()
+    if not path.exists():
+        return {"path": str(path), "exists": False, "size_mb": 0.0, "counts": {}, "last_24h": {}, "last_updated": None}
+    ref_now = time.time() if now is None else now
+    cutoff_24h = ref_now - 86400.0
+    stat = path.stat()
+    size_mb = round(stat.st_size / (1024 * 1024), 2)
+    counts: dict[str, int] = {}
+    last_24h: dict[str, int] = {}
+    latest_ts: float = stat.st_mtime
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1.0)
+        for tbl, ts_col in tables.items():
+            try:
+                row = conn.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()
+                if row is not None:
+                    counts[tbl] = int(row[0])
+                if ts_col:
+                    r24 = conn.execute(
+                        f'SELECT COUNT(*), MAX("{ts_col}") FROM "{tbl}" WHERE "{ts_col}" >= ?',
+                        (cutoff_24h,),
+                    ).fetchone()
+                    if r24 is not None:
+                        last_24h[tbl] = int(r24[0] or 0)
+                        if r24[1] is not None:
+                            latest_ts = max(latest_ts, float(r24[1]))
+            except sqlite3.Error:
+                pass
+    except sqlite3.Error:
+        pass
+    finally:
+        if conn is not None:
+            conn.close()
+    return {
+        "path": str(path),
+        "exists": True,
+        "size_mb": size_mb,
+        "counts": counts,
+        "last_24h": last_24h,
+        "last_updated": _format_age(latest_ts, ref_now),
+    }
+
+
+def _collect_unified_memory_stats() -> dict[str, Any]:
+    """Collect unified read-only stats across Hippocampus DotMemory, symbols.db, and reflex_gates.sqlite."""
+    import time
+    from pathlib import Path
+
+    from whole_body_compute.local.dot_memory import get_dot_store
+    from whole_body_compute.local.symbols import _get_default_symbols_db
+
+    now = time.time()
+    store = get_dot_store()
+    impact = store.get_memory_impact_summary()
+    dot_stats = _safe_sqlite_table_counts(
+        store.db_path,
+        {
+            "memories": "created_at",
+            "state_capsules": "created_at",
+            "episodic_timeline": "timestamp",
+            "scout_digest_cache": "updated_at",
+            "shield_savings_ledger": "timestamp",
+            "memory_recall_events": "created_at",
+        },
+        now=now,
+    )
+
+    symbols_path = _get_default_symbols_db()
+    symbols_stats = _safe_sqlite_table_counts(
+        symbols_path,
+        {"symbols": None, "file_meta": "mtime", "files_meta": "mtime"},
+        now=now,
+    )
+
+    try:
+        from whole_body_compute.procedural_telemetry import get_wbc_data_dir
+
+        reflex_path = (get_wbc_data_dir() / "reflex_gates.sqlite").expanduser()
+    except Exception:
+        reflex_path = Path.home() / ".whole_body_compute" / "reflex_gates.sqlite"
+    reflex_stats = _safe_sqlite_table_counts(
+        reflex_path,
+        {"reflex_models": "updated_at", "reflex_samples": "created_at"},
+        now=now,
+    )
+
+    return {
+        "hippocampus": impact,
+        "stores": {
+            "dot_memory": dot_stats,
+            "symbols": symbols_stats,
+            "reflex_gates": reflex_stats,
+        },
+    }
+
+
+def _print_hippocampus_scorecard(imp: dict[str, Any]) -> None:
+    """Print the Hippocampus Recall & Outcome Scorecard."""
+    hr = f"{imp['helpful_rate_pct']:.1f}%" if imp["helpful_rate_pct"] is not None else "calibrating (0 resolved)"
+    print("📊 [Hippocampus Recall & Outcome Scorecard]")
+    print("─" * 84)
+    print(
+        f"  • Active Facts:      {imp['active_facts']} active "
+        f"({imp['archived_facts']} archived/superseded)"
+    )
+    print(
+        f"  • Embedded Coverage: {imp['embedded_active']}/{imp['active_facts']} "
+        f"({imp['embedded_coverage_pct']:.1f}% Q4/vector indexed)"
+    )
+    print(
+        f"  • Recall Utilization:{imp['utilized_active']}/{imp['active_facts']} "
+        f"({imp['utilization_pct']:.1f}% recalled • {imp['total_recalls']} total hits)"
+    )
+    print(
+        f"  • Causal Outcomes:   {imp['helpful_outcomes']} helpful / "
+        f"{imp['harmful_outcomes']} harmful -> {hr}"
+    )
+    print("─" * 84)
+    print()
+
+
+def _print_unified_memory_stats(stats: dict[str, Any]) -> None:
+    """Print unified stats for Hippocampus DotMemory and daily-active SQLite stores."""
+    _print_hippocampus_scorecard(stats["hippocampus"])
+
+    stores = stats["stores"]
+    dot = stores["dot_memory"]
+    sym = stores["symbols"]
+    ref = stores["reflex_gates"]
+
+    dot_c = dot["counts"]
+    dot_24 = dot.get("last_24h", {})
+    sym_c = sym["counts"]
+    sym_24 = sym.get("last_24h", {})
+    ref_c = ref["counts"]
+    ref_24 = ref.get("last_24h", {})
+
+    print("🗄️  [Daily-Active Memory & Reflex Stores]")
+    print("─" * 84)
+    if dot["exists"]:
+        print(
+            f"  • dot_memory.db ({dot['size_mb']:.2f} MB • {dot.get('last_updated') or 'n/a'}): "
+            f"{dot_c.get('state_capsules', 0):,} flush capsules (+{dot_24.get('state_capsules', 0):,} 24h) • "
+            f"{dot_c.get('episodic_timeline', 0):,} timeline (+{dot_24.get('episodic_timeline', 0):,} 24h)"
+        )
+        print(
+            f"    ↳ {dot_c.get('scout_digest_cache', 0):,} scout digests (+{dot_24.get('scout_digest_cache', 0):,} 24h) • "
+            f"{dot_c.get('shield_savings_ledger', 0):,} shield events (+{dot_24.get('shield_savings_ledger', 0):,} 24h) • "
+            f"+{dot_24.get('memory_recall_events', 0):,} recalls 24h"
+        )
+    else:
+        print(f"  • dot_memory.db: not found ({dot['path']})")
+
+    if sym["exists"]:
+        files_cnt = sym_c.get("file_meta", sym_c.get("files_meta", 0))
+        files_24 = sym_24.get("file_meta", sym_24.get("files_meta", 0))
+        print(
+            f"  • symbols.db ({sym['size_mb']:.2f} MB • {sym.get('last_updated') or 'n/a'}): "
+            f"{sym_c.get('symbols', 0):,} AST symbols • "
+            f"{files_cnt:,} indexed files (+{files_24:,} touched 24h)"
+        )
+    else:
+        print(f"  • symbols.db: not found ({sym['path']})")
+
+    if ref["exists"]:
+        print(
+            f"  • reflex_gates.sqlite ({ref['size_mb']:.2f} MB • {ref.get('last_updated') or 'n/a'}): "
+            f"{ref_c.get('reflex_models', 0):,} trained gates • "
+            f"{ref_c.get('reflex_samples', 0):,} reflex samples (+{ref_24.get('reflex_samples', 0):,} 24h)"
+        )
+    else:
+        print(f"  • reflex_gates.sqlite: not found ({ref['path']})")
+    print("─" * 84)
+    print()
 
 
 def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> Optional[int]:
@@ -583,6 +1198,7 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
         spawn_app = getattr(args, "spawn_app", "Antigravity") or "Antigravity"
         submit_spawned = not bool(getattr(args, "no_submit", False))
         evict_models = getattr(args, "evict_models", False)
+        spawn_model = getattr(args, "model", None)
         is_json = getattr(args, "json", False)
 
         res = UltradianGlymphaticFlush.run_flush(
@@ -597,7 +1213,30 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
             spawn_app=spawn_app,
             submit_spawned=submit_spawned,
             evict_models=evict_models,
+            model=spawn_model,
         )
+        feat_attr = None
+        try:
+            from whole_body_compute.features import record_flush_for_active_feature
+
+            feat_res = record_flush_for_active_feature(
+                res,
+                explicit_feature=getattr(args, "feature", None),
+                disabled=bool(getattr(args, "no_feature", False)),
+            )
+            if feat_res:
+                feat_attr = {
+                    "feature_key": feat_res["feature_key"],
+                    "resolution": feat_res.get("resolution"),
+                    "confidence": feat_res.get("confidence"),
+                }
+                res["feature_attribution"] = feat_attr
+                prompt_str = res.get("resumption_prompt") or ""
+                badge = f"[Active Feature: {feat_attr['feature_key']}]"
+                if prompt_str and badge not in prompt_str:
+                    res["resumption_prompt"] = f"{badge}\n{prompt_str}"
+        except Exception:
+            pass
 
         if is_json:
             print(json.dumps(res, indent=2))
@@ -605,6 +1244,11 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
             print("\n🧠 [Ultradian Glymphatic Flush & Context Handoff]")
             print("=" * 80)
             print(f"  • Capsule ID:     {res['capsule_id']} (Conv: {res['short_id']})")
+            if feat_attr:
+                print(
+                    f"  • Feature:        {feat_attr['feature_key']} "
+                    f"({feat_attr['resolution']}, conf {feat_attr['confidence']:.2f})"
+                )
             print(
                 f"  • Saturation:     CSI {res['csi']:.3f} • Tier: {res['health_tier']} "
                 f"({res['steps']} steps, {res['transcript_kb']:.0f} KB)"
@@ -696,6 +1340,24 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
         return 0
 
     if cmd in ("report", "metrics", "scorecard", "kpi"):
+        if getattr(args, "subscriptions", False):
+            from whole_body_compute.subscription_audit import (
+                compute_subscription_burst_audit,
+                format_subscription_burst_table,
+            )
+
+            sub_days = max(1, int(getattr(args, "days", 28) or 28))
+            inc_bench = bool(getattr(args, "include_benchmarks", True))
+            sub_report = compute_subscription_burst_audit(
+                days=sub_days,
+                include_benchmarks=inc_bench,
+            )
+            if getattr(args, "json", False):
+                print(json.dumps(sub_report, indent=2))
+            else:
+                print(format_subscription_burst_table(sub_report))
+            return 0
+
         if getattr(args, "by_model", False):
             return _handle_by_model_leaderboard(args)
 
@@ -738,6 +1400,9 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                 print(f"📄 Synchronized Canonical 5-Pillar Metrics Ledger -> `{report['ledger_path']}`\n")
         return 0
 
+    if cmd == "spend":
+        return cmd_spend(args)
+
     if cmd in ("audit-spend", "audit", "roi", "finops"):
         from pathlib import Path
         from whole_body_compute.finops_audit import (
@@ -762,6 +1427,9 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
         lowering = bool(getattr(args, "lowering", False))
         raw_ci_dir = getattr(args, "ci_dir", None)
         ci_dir_path = Path(raw_ci_dir).expanduser() if raw_ci_dir else None
+        grok_flag = bool(getattr(args, "grok", False))
+        raw_grok_dir = getattr(args, "grok_dir", None)
+        grok_dir_path = Path(raw_grok_dir).expanduser() if raw_grok_dir else None
         by_client = bool(getattr(args, "by_client", False))
         client_slug = getattr(args, "client_slug", None)
         sync_edge = bool(getattr(args, "sync_edge", False))
@@ -794,9 +1462,13 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                 if str(disc_p) not in import_paths:
                     import_paths.append(str(disc_p))
         use_cloud_api = bool(getattr(args, "cloud", False))
-        admin_key = getattr(args, "anthropic_admin_key", None) or (
-            os.environ.get("ANTHROPIC_ADMIN_API_KEY") if use_cloud_api else None
-        )
+        explicit_admin_key = getattr(args, "anthropic_admin_key", None)
+        if explicit_admin_key or use_cloud_api:
+            from whole_body_compute.cloud_audit import resolve_anthropic_admin_key
+
+            admin_key = resolve_anthropic_admin_key(explicit_admin_key, allow_keychain=use_cloud_api)
+        else:
+            admin_key = None
 
         isolated_harness_env = any(
             os.environ.get(k)
@@ -814,12 +1486,15 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                 "CONTINUE_SESSIONS_DIR",
                 "ZED_THREADS_DIR",
                 "GEMINI_CLI_DIR",
+                "GROK_BOT_DIR",
+                "GROKBOT_DIR",
                 "WBC_AUDIT_HOME_DIR",
             )
         )
         shield_summary = None
         if not unshielded_only and (
-            (not isolated_harness_env and ci_dir_path is None) or bool(os.environ.get("WBC_SHIELD_DB_PATH"))
+            (not isolated_harness_env and ci_dir_path is None and grok_dir_path is None)
+            or bool(os.environ.get("WBC_SHIELD_DB_PATH"))
         ):
             try:
                 from whole_body_compute.shield import ShieldTelemetryLedger
@@ -838,7 +1513,7 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
 
         import inspect
 
-        audit_kwargs: Dict[str, Any] = {
+        audit_kwargs: dict[str, Any] = {
             "days": days,
             "price_per_m": price_per_m,
             "seats": seats,
@@ -854,6 +1529,8 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                 audit_kwargs["ci_dir"] = ci_dir_path
             if "lowering" in _sig_params:
                 audit_kwargs["lowering"] = lowering
+            if "grok_dir" in _sig_params and grok_dir_path is not None:
+                audit_kwargs["grok_dir"] = grok_dir_path
         except (TypeError, ValueError):
             pass
 
@@ -863,26 +1540,55 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
         if isinstance(audit.get("lowering_analysis"), dict):
             audit["lowering_analysis"] = sanitize_lowering_analysis(audit["lowering_analysis"])
 
+        grok_active_sessions = int(
+            (((audit.get("harness_breakdown") or {}).get("grok_bot")) or {}).get("threads", 0)
+        )
+        grok_report = None
+        if grok_flag or grok_dir_path is not None or (lowering and grok_active_sessions > 0):
+            from whole_body_compute.grok_audit import inspect_grok_bot_telemetry
+
+            grok_in_p = price_per_m if explicit_price else 2.0
+            grok_out_p = round(price_per_m * 5.0, 2) if explicit_price else 10.0
+            grok_report = inspect_grok_bot_telemetry(
+                grok_dir=grok_dir_path,
+                days=days,
+                in_price_per_m=grok_in_p,
+                out_price_per_m=grok_out_p,
+            )
+            audit["grok_bot_telemetry"] = grok_report
+
         cloud_sources = []
         if import_paths or use_cloud_api or admin_key:
             from whole_body_compute.cloud_audit import (
                 fetch_anthropic_cloud_usage,
                 format_cloud_audit_section,
                 parse_cloud_export,
+                reconcile_cloud_csv_sources,
             )
 
             for imp in import_paths:
                 cloud_sources.append(parse_cloud_export(imp, days=days, price_per_m=price_per_m))
             if use_cloud_api or admin_key:
                 cloud_sources.append(fetch_anthropic_cloud_usage(admin_key or "", days=days))
+            cloud_sources = reconcile_cloud_csv_sources(cloud_sources)
             audit["cloud_usage"] = cloud_sources
 
         show_team = bool((explicit_seats and seats > 1) or export_path)
         if export_path:
             out_p = Path(export_path)
             out_p.parent.mkdir(parents=True, exist_ok=True)
+            md_receipt = format_unified_audit_markdown_receipt(audit, show_team=show_team)
+            if grok_report is not None and "## Grok Bot" not in md_receipt:
+                from whole_body_compute.grok_audit import format_grok_audit_section
+
+                md_receipt = (
+                    md_receipt.rstrip()
+                    + "\n"
+                    + format_grok_audit_section(grok_report, markdown=True)
+                    + "\n"
+                )
             out_p.write_text(
-                format_unified_audit_markdown_receipt(audit, show_team=show_team),
+                md_receipt,
                 encoding="utf-8",
             )
             audit["exported_receipt_path"] = str(out_p)
@@ -944,19 +1650,59 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                     cli_mode=True,
                 )
             )
+            if grok_report is not None:
+                from whole_body_compute.grok_audit import format_grok_audit_section
+
+                print(format_grok_audit_section(grok_report, color=use_color))
             if cloud_sources:
                 print(format_cloud_audit_section(cloud_sources))
-            if by_client or client_slug:
+            show_proxy_section = bool(by_client or client_slug) or (
+                not unshielded_only
+                and (
+                    (not isolated_harness_env and ci_dir_path is None and grok_dir_path is None)
+                    or bool(os.environ.get("WBC_SHIELD_DB_PATH") or os.environ.get("WBC_DATA_DIR"))
+                )
+            )
+            if show_proxy_section:
                 try:
                     from whole_body_compute.cloud_audit import format_proxy_client_receipt
-                    from whole_body_compute.proxy.chore_router import load_clients_config
                     from whole_body_compute.shield import get_proxy_client_summary
 
                     p_sum = get_proxy_client_summary(
                         window=(f"{days}d" if days > 0 else "all"),
                         client_filter=client_slug,
                     )
-                    print(format_proxy_client_receipt(p_sum, clients_cfg=load_clients_config()))
+                    cli_calls = int(p_sum.get("claude_cli_calls") or 0)
+                    if by_client or client_slug:
+                        clients_cfg = {}
+                        try:
+                            from whole_body_compute.proxy.chore_router import load_clients_config
+
+                            loaded_cfg = load_clients_config()
+                            if isinstance(loaded_cfg, dict):
+                                clients_cfg = loaded_cfg
+                        except Exception:
+                            pass
+                        print(format_proxy_client_receipt(p_sum, clients_cfg=clients_cfg))
+                    elif cli_calls > 0:
+                        print(f"\n💸 FinOps API Proxy - Route Accounting ({p_sum.get('window', 'all')}):")
+
+                    if (by_client or client_slug) and int(p_sum.get("total_calls") or 0) > 0 or cli_calls > 0:
+                        local_calls = int(p_sum.get("local_metal_calls") or 0)
+                        local_saved = float(p_sum.get("local_metal_saved_usd") or 0.0)
+                        cache_saved = float(p_sum.get("cache_saved_usd") or 0.0)
+                        cli_avoided = float(p_sum.get("claude_cli_api_avoided_usd") or 0.0)
+                        cli_sub_eq = float(p_sum.get("claude_cli_subscription_equiv_usd") or 0.0)
+                        print(
+                            f"   • Local Metal ($0.00 compute): ${local_saved:,.4f} saved ({local_calls:,} calls) • "
+                            f"Prompt Cache Savings: ${cache_saved:,.4f}"
+                        )
+                        if cli_calls > 0:
+                            print(
+                                f"   • Shifted to Claude Subscription Quota - API Meter Avoided via Claude CLI: "
+                                f"${cli_avoided:,.4f} (burned ~${cli_sub_eq:,.4f} Claude Pro/Max quota across "
+                                f"{cli_calls:,} calls - not $0 compute)"
+                            )
                 except Exception:
                     pass
             if auto_dl_missing:
@@ -996,11 +1742,15 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
             LicenseManager,
             build_checkout_url,
             format_license_and_pricing_card,
+            format_license_status_summary,
+            normalize_license_key,
         )
 
         mgr = LicenseManager()
         set_t = getattr(args, "set_tier", None)
-        act_key = getattr(args, "activate_key", None) or getattr(args, "license_key_pos", None)
+        raw_act_flag = getattr(args, "activate_key", None)
+        raw_pos = getattr(args, "license_key_pos", None)
+        raw_extra = getattr(args, "license_key_extra", None)
         polar_org = getattr(args, "polar_org_id", None)
         deact = getattr(args, "deactivate", False)
         offline = getattr(args, "offline", False)
@@ -1014,9 +1764,37 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
         daily_int = getattr(args, "daily_interceptions", 0)
         daily_off = getattr(args, "daily_silicon_offloads", 0)
         daily_ac = getattr(args, "daily_anti_cheat_blocks", 0)
+        verbose = bool(getattr(args, "verbose", False))
         is_json = getattr(args, "json", False)
 
+        explicit_activate_subcmd = bool(
+            isinstance(raw_pos, str) and raw_pos.strip().lower() == "activate"
+        )
+        if raw_act_flag is not None:
+            act_key = normalize_license_key(raw_act_flag)
+        elif explicit_activate_subcmd:
+            act_key = normalize_license_key(raw_extra)
+        elif raw_pos is not None:
+            act_key = normalize_license_key(raw_pos)
+        else:
+            act_key = ""
+
+        missing_activate_key = bool(
+            not act_key
+            and (
+                explicit_activate_subcmd
+                or (
+                    cmd == "activate"
+                    and not any((reinstall_wheel, wheel_path, deact, set_t, chk_f, open_checkout))
+                )
+            )
+        )
+
         try:
+            if missing_activate_key:
+                raise ValueError(
+                    "Missing license key. Usage: `body activate <KEY>` or `body license activate <KEY>`."
+                )
             if act_key:
                 status = mgr.activate_polar_key(
                     act_key,
@@ -1119,7 +1897,10 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
         if is_json:
             print(json.dumps(status, indent=2))
         else:
-            print(format_license_and_pricing_card(status))
+            if verbose or cmd in ("pricing", "upgrade", "plan"):
+                print(format_license_and_pricing_card(status))
+            else:
+                print(format_license_status_summary(status))
             if open_checkout and status.get("checkout_opened"):
                 co = status["checkout_opened"]
                 state_tag = "Opened in browser" if co["opened_browser"] else "Checkout link ready"
@@ -1186,7 +1967,7 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == symbol:
                         s_ln = max(1, node.lineno)
                         e_ln = min(len(lines), getattr(node, "end_lineno", s_ln + 50))
-                        numbered = [f"{s_ln + i:4d}: {l}" for i, l in enumerate(lines[s_ln - 1 : e_ln])]
+                        numbered = [f"{s_ln + i:4d}: {ln}" for i, ln in enumerate(lines[s_ln - 1 : e_ln])]
                         matched_slice = f"# Zoom Symbol `{symbol}` in {fpath.name} (L{s_ln}-L{e_ln})\n" + "\n".join(numbered)
                         break
                 res = matched_slice
@@ -1306,7 +2087,179 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
         rewind_query = getattr(args, "rewind", None)
         decay = getattr(args, "decay", False)
         decompose_transcript = getattr(args, "decompose", None)
+        where_query = getattr(args, "where", None)
+        docs_query = getattr(args, "docs", None)
+        refresh_hot_map = bool(getattr(args, "refresh_hot_map", False))
+        stats_flag = bool(getattr(args, "stats", False))
         is_json = getattr(args, "json", False)
+
+        if stats_flag:
+            stats = _collect_unified_memory_stats()
+            if is_json:
+                print(json.dumps(stats, indent=2))
+            else:
+                _print_unified_memory_stats(stats)
+            return 0
+
+        if docs_query is not None:
+            t0_docs = time.perf_counter()
+            docs_limit = max(1, int(getattr(args, "where_limit", 8) or 8))
+            used_fallback = False
+            try:
+                doc_mod = importlib.import_module("whole_body_compute.local.doc_index")
+                if getattr(doc_mod, "__wbc_pro_stub__", False):
+                    raise NotImplementedError("doc_index is a Community Pro stub")
+                search_fn = getattr(doc_mod, "search_doc_sections", None)
+                if not callable(search_fn):
+                    raise AttributeError("search_doc_sections unavailable")
+                matches = search_fn(docs_query, limit=docs_limit)
+                if not isinstance(matches, list):
+                    raise TypeError("search_doc_sections returned non-list")
+            except (ImportError, NotImplementedError, AttributeError, TypeError, RuntimeError):
+                used_fallback = True
+                matches = _raw_search_agents_docs(docs_query, limit=docs_limit)
+
+            rendered_lines: list[str] = []
+            for m in matches:
+                anchor = m.get("anchor") or f"{m['file_path']}:L{m['line_start']}-L{m['line_end']}"
+                rendered_lines.append(f"{anchor}  {m['heading']}")
+                if m.get("snippet"):
+                    rendered_lines.append(f"  {m['snippet']}")
+
+            if matches and ("PYTEST_CURRENT_TEST" not in os.environ or os.environ.get("WBC_SHIELD_DB_PATH")):
+                try:
+                    from pathlib import Path
+
+                    from whole_body_compute.shield import record_shield_event
+
+                    seen_files: set[str] = set()
+                    raw_bytes = 0
+                    for m in matches:
+                        fp = str(m.get("file_path") or "")
+                        if not fp or fp in seen_files:
+                            continue
+                        seen_files.add(fp)
+                        p = Path(fp)
+                        if not p.is_absolute():
+                            p = Path.cwd() / p
+                        if p.is_file():
+                            raw_bytes += p.stat().st_size
+                    served_bytes = len("\n".join(rendered_lines).encode("utf-8"))
+                    raw_tok = max(1, raw_bytes // 4)
+                    comp_tok = max(1, served_bytes // 4)
+                    saved_tok = max(0, raw_tok - comp_tok)
+                    if saved_tok > 0:
+                        record_shield_event(
+                            event_type="doc_section_served",
+                            target=f"docs:{docs_query[:60]}",
+                            raw_tokens_est=raw_tok,
+                            compressed_tokens_est=comp_tok,
+                            tokens_saved=saved_tok,
+                            latency_ms=round((time.perf_counter() - t0_docs) * 1000.0, 2),
+                            action_mode="raw_fallback" if used_fallback else "doc_index_hit",
+                        )
+                except Exception:  # noqa: BLE001, S110
+                    pass
+
+            if is_json:
+                print(
+                    json.dumps(
+                        {
+                            "query": docs_query,
+                            "count": len(matches),
+                            "fallback": used_fallback,
+                            "matches": matches,
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                if not matches:
+                    print(f"No .agents doc sections found for '{docs_query}'.")
+                else:
+                    print("\n".join(rendered_lines))
+            return 0
+
+        if where_query is not None:
+            from whole_body_compute.local.hot_map import where_is
+
+            t0_where = time.perf_counter()
+            where_limit = max(1, int(getattr(args, "where_limit", 10) or 10))
+            matches = where_is(where_query, limit=where_limit)
+            rendered_where: list[str] = []
+            for m in matches:
+                sig = f"  {m['signature']}" if m.get("signature") else ""
+                kind_s = f"{m['kind']} " if m.get("kind") else ""
+                rendered_where.append(f"{m['file_path']}:{m['line_start']}-{m['line_end']}  {kind_s}{m['name']}{sig}")
+
+            if matches and ("PYTEST_CURRENT_TEST" not in os.environ or os.environ.get("WBC_SHIELD_DB_PATH")):
+                try:
+                    from pathlib import Path
+
+                    from whole_body_compute.shield import record_shield_event
+
+                    # Conservative: count up to 3 unique matched source files avoided
+                    seen_files: set[str] = set()
+                    raw_bytes = 0
+                    for m in matches:
+                        fp = str(m.get("file_path") or "")
+                        if not fp or fp in seen_files:
+                            continue
+                        seen_files.add(fp)
+                        p = Path(fp)
+                        if not p.is_absolute():
+                            p = Path.cwd() / p
+                        if p.is_file():
+                            raw_bytes += p.stat().st_size
+                        if len(seen_files) >= 3:
+                            break
+                    served_bytes = len("\n".join(rendered_where).encode("utf-8"))
+                    raw_tok = max(1, raw_bytes // 4)
+                    comp_tok = max(1, served_bytes // 4)
+                    saved_tok = max(0, raw_tok - comp_tok)
+                    if saved_tok > 0:
+                        record_shield_event(
+                            event_type="symbol_where_served",
+                            target=f"where:{where_query[:60]}",
+                            raw_tokens_est=raw_tok,
+                            compressed_tokens_est=comp_tok,
+                            tokens_saved=saved_tok,
+                            latency_ms=round((time.perf_counter() - t0_where) * 1000.0, 2),
+                            action_mode="symbols_ro_hit",
+                        )
+                except Exception:  # noqa: BLE001, S110
+                    pass
+
+            if is_json:
+                print(
+                    json.dumps(
+                        {
+                            "query": where_query,
+                            "count": len(matches),
+                            "matches": matches,
+                        },
+                        indent=2,
+                    )
+                )
+            else:
+                if not matches:
+                    print(f"No symbol matches found for '{where_query}'.")
+                else:
+                    print("\n".join(rendered_where))
+            return 0
+
+        if refresh_hot_map:
+            from whole_body_compute.local.hot_map import (
+                render_hot_map_block,
+                sync_hot_map_cards,
+            )
+
+            sync_res = sync_hot_map_cards(force=True)
+            if is_json:
+                print(json.dumps(sync_res, indent=2))
+            else:
+                print(render_hot_map_block(force_refresh=False))
+            return 0
 
         if (
             remember_fact is not None
@@ -1350,6 +2303,7 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                     store._record_memory_recall_events(
                         hit_ids,
                         mode="cli_recall",
+                        conv_id=os.environ.get("WBC_CONVERSATION_ID", ""),
                         elapsed_ms=(time.monotonic() - t0_rec) * 1000.0,
                         top_score=float(matches[0].get("score", 0.0)) if matches else 0.0,
                     )
@@ -1484,6 +2438,9 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                 except ValueError:
                     pass
 
+        if getattr(args, "paste_stdin", False) and getattr(args, "paste_text", None) is None:
+            args.paste_text = sys.stdin.read()
+
         has_target = bool(
             getattr(args, "app", None)
             or getattr(args, "pid", None)
@@ -1491,6 +2448,7 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
             or getattr(args, "filter", None)
             or getattr(args, "max_elements", None)
             or raw_click
+            or getattr(args, "click_label", None)
             or raw_click_xy
             or getattr(args, "hover", None)
             or getattr(args, "right_click", None)
@@ -1499,6 +2457,7 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
             or getattr(args, "floating", False)
             or getattr(args, "status_bar", False)
             or getattr(args, "type_text", None)
+            or getattr(args, "type_into", None)
             or getattr(args, "paste_text", None)
             or getattr(args, "scroll", None)
             or getattr(args, "hotkey", None)
@@ -1518,6 +2477,13 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
             organ_name = "The Hands" if cmd == "hands" else "The Eyes"
             organ_sub = "Goose, Tactile & Foveal Actuation" if cmd == "hands" else "Foveal DOM, Tactile & Vagus"
 
+            raw_type_into = getattr(args, "type_into", None)
+            type_into_tuple = (
+                (str(raw_type_into[0]), str(raw_type_into[1]))
+                if isinstance(raw_type_into, (list, tuple)) and len(raw_type_into) == 2
+                else None
+            )
+
             req_payload = {
                 "pid": getattr(args, "pid", None),
                 "app_name": getattr(args, "app", None),
@@ -1525,6 +2491,8 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                 "max_elements": getattr(args, "max_elements", None),
                 "filter_query": getattr(args, "filter", None),
                 "click": raw_click,
+                "click_label": getattr(args, "click_label", None),
+                "role": getattr(args, "role", None),
                 "click_xy": raw_click_xy,
                 "hover": getattr(args, "hover", None),
                 "right_click": getattr(args, "right_click", None),
@@ -1533,8 +2501,11 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                 "include_floating": getattr(args, "floating", False),
                 "include_status_bar": getattr(args, "status_bar", False),
                 "type_text": getattr(args, "type_text", None),
+                "type_into": list(type_into_tuple) if type_into_tuple else None,
                 "paste_text": getattr(args, "paste_text", None),
                 "scroll": getattr(args, "scroll", None),
+                "scroll_amount": getattr(args, "scroll_amount", None),
+                "scroll_target": getattr(args, "scroll_target", None),
                 "hotkey": getattr(args, "hotkey", None),
                 "menu": getattr(args, "menu", None),
                 "submit": getattr(args, "submit", False),
@@ -1594,6 +2565,8 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                 max_elements=getattr(args, "max_elements", None),
                 filter_query=getattr(args, "filter", None),
                 click=raw_click,
+                click_label=getattr(args, "click_label", None),
+                role=getattr(args, "role", None),
                 click_xy=raw_click_xy,
                 hover=getattr(args, "hover", None),
                 right_click=getattr(args, "right_click", None),
@@ -1602,8 +2575,11 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                 include_floating=getattr(args, "floating", False),
                 include_status_bar=getattr(args, "status_bar", False),
                 type_text=getattr(args, "type_text", None),
+                type_into=type_into_tuple,
                 paste_text=getattr(args, "paste_text", None),
                 scroll=getattr(args, "scroll", None),
+                scroll_amount=getattr(args, "scroll_amount", None),
+                scroll_target=getattr(args, "scroll_target", None),
                 hotkey=getattr(args, "hotkey", None),
                 menu=getattr(args, "menu", None),
                 submit=getattr(args, "submit", False),
@@ -1623,7 +2599,8 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
             print(snap.to_context_block(max_elements=max_show))
             return 0
 
-    if cmd in SINGLE_ORGAN_DISPATCH:
+    _organ_dispatch = sys.modules[__name__].SINGLE_ORGAN_DISPATCH
+    if cmd in _organ_dispatch:
         if cmd == "sleep":
             _require_pro_cli_feature("rem_sleep_lora")
             from whole_body_compute.pro_loader import (
@@ -1635,7 +2612,7 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
 
             if is_open_core_stubbed() and load_pro_module("rem_sleep") is None:
                 raise ProUpgradeRequiredError(UPGRADE_MESSAGE)
-        organ_res = SINGLE_ORGAN_DISPATCH[cmd]()
+        organ_res = _organ_dispatch[cmd]()
         if getattr(args, "json", False):
             if cmd in ("bbb", "immune"):
                 from whole_body_compute.organs.immune import get_immune_pre_post_scorecard
@@ -1657,7 +2634,7 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                 "total_organs": 1,
                 "organs": [organ_res],
             }
-            print(format_organ_doctor_table(fake_report))
+            print(sys.modules[__name__].format_organ_doctor_table(fake_report))
             if cmd in ("bbb", "immune"):
                 from whole_body_compute.organs.immune import format_immune_scorecard_table
 
@@ -1668,27 +2645,7 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                     from whole_body_compute.local.dot_memory import get_dot_store
 
                     imp = get_dot_store().get_memory_impact_summary()
-                    hr = f"{imp['helpful_rate_pct']:.1f}%" if imp["helpful_rate_pct"] is not None else "calibrating (0 resolved)"
-                    print("📊 [Hippocampus Recall & Outcome Scorecard]")
-                    print("─" * 84)
-                    print(
-                        f"  • Active Facts:      {imp['active_facts']} active "
-                        f"({imp['archived_facts']} archived/superseded)"
-                    )
-                    print(
-                        f"  • Embedded Coverage: {imp['embedded_active']}/{imp['active_facts']} "
-                        f"({imp['embedded_coverage_pct']:.1f}% Q4/vector indexed)"
-                    )
-                    print(
-                        f"  • Recall Utilization:{imp['utilized_active']}/{imp['active_facts']} "
-                        f"({imp['utilization_pct']:.1f}% recalled • {imp['total_recalls']} total hits)"
-                    )
-                    print(
-                        f"  • Causal Outcomes:   {imp['helpful_outcomes']} helpful / "
-                        f"{imp['harmful_outcomes']} harmful -> {hr}"
-                    )
-                    print("─" * 84)
-                    print()
+                    _print_hippocampus_scorecard(imp)
                 except Exception:
                     pass
             elif cmd == "heart":
@@ -1717,6 +2674,8 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
 
     if cmd == "proxy":
         action = str(getattr(args, "proxy_action", "start") or "start").lower()
+        if getattr(args, "status", False):
+            action = "status"
         is_json = bool(getattr(args, "json", False))
         if action in ("status", "report"):
             from whole_body_compute.cloud_audit import format_proxy_client_receipt
@@ -1739,6 +2698,22 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
                 except Exception:
                     pass
                 print(format_proxy_client_receipt(p_sum, clients_cfg=clients_cfg))
+                local_calls = int(p_sum.get("local_metal_calls") or 0)
+                local_saved = float(p_sum.get("local_metal_saved_usd") or 0.0)
+                cache_saved = float(p_sum.get("cache_saved_usd") or 0.0)
+                cli_calls = int(p_sum.get("claude_cli_calls") or 0)
+                cli_avoided = float(p_sum.get("claude_cli_api_avoided_usd") or 0.0)
+                cli_sub_eq = float(p_sum.get("claude_cli_subscription_equiv_usd") or 0.0)
+                print(
+                    f"   • Local Metal ($0.00 compute): ${local_saved:,.4f} saved ({local_calls:,} calls) • "
+                    f"Prompt Cache Savings: ${cache_saved:,.4f}"
+                )
+                if cli_calls > 0:
+                    print(
+                        f"   • Shifted to Claude Subscription Quota - API Meter Avoided via Claude CLI: "
+                        f"${cli_avoided:,.4f} (burned ~${cli_sub_eq:,.4f} Claude Pro/Max quota across "
+                        f"{cli_calls:,} calls - not $0 compute)"
+                    )
             return 0
 
         if getattr(args, "daemon", False):
@@ -1788,4 +2763,75 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
             bouncer_argv.extend(["--memory-db", str(args.memory_db)])
         return int(bouncer_main(bouncer_argv) or 0)
 
+    if cmd == "implement":
+        return cmd_implement(args)
+
+    if cmd == "loop":
+        return cmd_loop(args)
+
+    if cmd == "memo":
+        return cmd_memo(args)
+
     return None
+
+
+def cmd_memo(args: argparse.Namespace) -> int:
+    """Delegate `body memo <action>` to the MeMo v1 recall CLI (`run_memo_cli`)."""
+    from whole_body_compute.memory.memo_recall import run_memo_cli
+
+    memo_argv: list[str] = []
+    if getattr(args, "socket_path", None) is not None:
+        memo_argv.extend(["--socket", str(args.socket_path)])
+    if getattr(args, "adapters_dir", None) is not None:
+        memo_argv.extend(["--adapters-dir", str(args.adapters_dir)])
+    if getattr(args, "idle_ttl_sec", None) is not None:
+        memo_argv.extend(["--idle-ttl", str(args.idle_ttl_sec)])
+
+    action = str(getattr(args, "memo_action", "") or "")
+    if not action:
+        return 2
+    memo_argv.append(action)
+
+    if action == "ask":
+        memo_argv.append(str(args.question))
+        mode = getattr(args, "mode", None)
+        if mode is not None:
+            memo_argv.extend(["--mode", str(mode)])
+        if getattr(args, "db_path", None) is not None:
+            memo_argv.extend(["--db-path", str(args.db_path)])
+        if getattr(args, "top_k", None) is not None:
+            memo_argv.extend(["--top-k", str(args.top_k)])
+        batch = list(getattr(args, "batch", None) or [])
+        if batch:
+            memo_argv.append("--batch")
+            memo_argv.extend(str(q) for q in batch)
+        if getattr(args, "cold", False):
+            memo_argv.append("--cold")
+        if getattr(args, "max_tokens", None) is not None:
+            memo_argv.extend(["--max-tokens", str(args.max_tokens)])
+    elif action == "sync":
+        if getattr(args, "corpus_dir", None) is not None:
+            memo_argv.extend(["--corpus-dir", str(args.corpus_dir)])
+        if getattr(args, "db_path", None) is not None:
+            memo_argv.extend(["--db-path", str(args.db_path)])
+
+    if getattr(args, "json", False):
+        memo_argv.append("--json")
+
+    return int(run_memo_cli(memo_argv))
+
+
+def cmd_subagent_stats(args: argparse.Namespace) -> int:
+    """Display subagent context-offload & snowball token savings statistics."""
+    from whole_body_compute.subagent_stats import (
+        format_subagent_stats_table,
+        get_subagent_stats,
+    )
+
+    days: int | None = None if getattr(args, "all", False) else int(getattr(args, "days", 30))
+    stats = get_subagent_stats(days=days)
+    if getattr(args, "json", False):
+        print(json.dumps(stats, indent=2))
+    else:
+        print("\n" + format_subagent_stats_table(stats) + "\n")
+    return 0

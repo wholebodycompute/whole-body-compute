@@ -31,14 +31,14 @@ WBC_EYES_TEAM_ID = "Y25SHBA3P5"
 WBC_APP_NAME = "Whole Body Compute.app"
 WBC_APP_EXECUTABLE_NAME = "WholeBodyCompute"
 WBC_EYES_BUNDLE_ID = "com.wholebodycompute.app"
-WBC_EYES_APP_VERSION = "0.1.8"
+WBC_EYES_APP_VERSION = "0.1.19"
 WBC_EYES_RELEASE_ZIP_URL = (
     f"https://github.com/wholebodycompute/whole-body-compute/releases/download/"
     f"v{WBC_EYES_APP_VERSION}/Whole-Body-Compute-{WBC_EYES_APP_VERSION}.zip"
 )
 # Populate with the 64-char SHA-256 printed by:
 #   ./scripts/build_wbc_eyes_app.sh --notarize --install
-WBC_EYES_PINNED_SHA256 = "270337c7384f0f58119f50dfe86ccce2a4d472f52c9e51fd5c300ecb887e3b15"
+WBC_EYES_PINNED_SHA256 = "834cbfd095c83bedfeacf79951bc7952f1f9c96c8f9964f499682cfab46df70a"
 _FORBIDDEN_EYES_ENTITLEMENTS: Tuple[str, ...] = (
     "com.apple.security.cs.disable-library-validation",
     "com.apple.security.cs.allow-dyld-environment-variables",
@@ -50,6 +50,7 @@ DAEMON_LABELS: Tuple[str, ...] = (
     "com.wholebodycompute.foveal",
     "com.wholebodycompute.foveal-memory",
     "com.wholebodycompute.ears",
+    "com.wholebodycompute.hermes-observer",
     "com.wholebodycompute.remsleep",
     "com.wholebodycompute.telemetry",
     "com.wholebodycompute.proxy",
@@ -59,6 +60,7 @@ COMMUNITY_DAEMON_LABELS: Tuple[str, ...] = (
     "com.wholebodycompute.foveal",
     "com.wholebodycompute.foveal-memory",
     "com.wholebodycompute.ears",
+    "com.wholebodycompute.hermes-observer",
 )
 
 PRO_DAEMON_LABELS: Tuple[str, ...] = (
@@ -172,23 +174,91 @@ def resolve_body_program_args(subcommand_args: Sequence[str]) -> List[str]:
     return [sys.executable, "-m", "whole_body_compute.cli", *subcommand_args]
 
 
-def resolve_foveal_http_program_args() -> List[str]:
-    """Resolve portable `ProgramArguments` for the `:9382` Foveal Memory HTTP server."""
+def resolve_foveal_memory_port(
+    launch_agents_dir: Optional[Path | str] = None,
+    default: int = 9382,
+) -> int:
+    """
+    Resolve the Foveal Memory HTTP port, preserving custom multi-login ports.
+
+    Precedence:
+      1. `WBC_FOVEAL_PORT` environment variable (if valid integer in 1..65535)
+      2. Per-user `~/.whole_body_compute/run/ports.json` (when present & matching UID)
+      3. Existing `--port` or `WBC_FOVEAL_PORT` in installed `com.wholebodycompute.foveal-memory.plist`
+      4. `default` (9382)
+    """
+    from whole_body_compute.port_registry import read_registered_service_port
+
+    env_port = os.environ.get("WBC_FOVEAL_PORT", "").strip()
+    if env_port:
+        try:
+            parsed = int(env_port)
+            if 1 <= parsed <= 65535:
+                return parsed
+        except ValueError:
+            pass
+
+    reg_port = read_registered_service_port("foveal_memory")
+    if reg_port is not None:
+        return reg_port
+
+    plist_path = resolve_launch_agents_dir(launch_agents_dir) / "com.wholebodycompute.foveal-memory.plist"
+    if plist_path.is_file():
+        try:
+            parsed_plist = plistlib.loads(plist_path.read_bytes())
+            if isinstance(parsed_plist, dict):
+                prog_args = parsed_plist.get("ProgramArguments")
+                if isinstance(prog_args, list):
+                    for idx, arg in enumerate(prog_args):
+                        arg_str = str(arg)
+                        if arg_str == "--port" and idx + 1 < len(prog_args):
+                            try:
+                                p = int(str(prog_args[idx + 1]).strip())
+                                if 1 <= p <= 65535:
+                                    return p
+                            except ValueError:
+                                pass
+                        elif arg_str.startswith("--port="):
+                            try:
+                                p = int(arg_str.split("=", 1)[1].strip())
+                                if 1 <= p <= 65535:
+                                    return p
+                            except ValueError:
+                                pass
+                plist_env = parsed_plist.get("EnvironmentVariables")
+                if isinstance(plist_env, dict):
+                    plist_env_port = str(plist_env.get("WBC_FOVEAL_PORT", "")).strip()
+                    if plist_env_port:
+                        try:
+                            p = int(plist_env_port)
+                            if 1 <= p <= 65535:
+                                return p
+                        except ValueError:
+                            pass
+        except (OSError, ValueError, plistlib.InvalidFileException):
+            pass
+
+    return int(default)
+
+
+def resolve_foveal_http_program_args(port: Optional[int] = None) -> List[str]:
+    """Resolve portable `ProgramArguments` for the Foveal Memory HTTP server."""
+    resolved_port = str(int(port) if port is not None else resolve_foveal_memory_port())
     explicit_bin = os.environ.get("WBC_DAEMON_BODY_BIN", "").strip()
     if explicit_bin and (_is_safe_explicit_bin(explicit_bin) or "PYTEST_CURRENT_TEST" in os.environ):
         sibling_override_mcp = Path(explicit_bin).parent / "foveal-vision-mcp"
-        return [str(sibling_override_mcp), "--serve-http", "--host", "127.0.0.1", "--port", "9382"]
+        return [str(sibling_override_mcp), "--serve-http", "--host", "127.0.0.1", "--port", resolved_port]
 
     sibling_mcp = Path(sys.executable).resolve().parent / "foveal-vision-mcp"
     if sibling_mcp.is_file() and os.access(sibling_mcp, os.X_OK) and not _is_temp_path(str(sibling_mcp)):
-        return [str(sibling_mcp), "--serve-http", "--host", "127.0.0.1", "--port", "9382"]
+        return [str(sibling_mcp), "--serve-http", "--host", "127.0.0.1", "--port", resolved_port]
 
     which_mcp = shutil.which("foveal-vision-mcp")
     if which_mcp and not _is_temp_path(which_mcp):
-        return [str(Path(which_mcp).resolve()), "--serve-http", "--host", "127.0.0.1", "--port", "9382"]
+        return [str(Path(which_mcp).resolve()), "--serve-http", "--host", "127.0.0.1", "--port", resolved_port]
 
     if sibling_mcp.is_file() and os.access(sibling_mcp, os.X_OK):
-        return [str(sibling_mcp), "--serve-http", "--host", "127.0.0.1", "--port", "9382"]
+        return [str(sibling_mcp), "--serve-http", "--host", "127.0.0.1", "--port", resolved_port]
 
     return [
         sys.executable,
@@ -198,8 +268,23 @@ def resolve_foveal_http_program_args() -> List[str]:
         "--host",
         "127.0.0.1",
         "--port",
-        "9382",
+        resolved_port,
     ]
+
+
+def resolve_hermes_observer_program_args() -> List[str]:
+    """Resolve portable `ProgramArguments` for the hourly Hermes Observer."""
+    explicit_bin = os.environ.get("WBC_DAEMON_BODY_BIN", "").strip()
+    if explicit_bin and (_is_safe_explicit_bin(explicit_bin) or "PYTEST_CURRENT_TEST" in os.environ):
+        sibling_python = Path(explicit_bin).parent / "python3"
+        return [str(sibling_python), "-m", "whole_body_compute.integrations.hermes_observer"]
+
+    resolved_python = sys.executable or shutil.which("python3") or "python3"
+    if _is_temp_path(resolved_python):
+        which_py = shutil.which("python3")
+        if which_py and not _is_temp_path(which_py):
+            resolved_python = str(Path(which_py).resolve())
+    return [resolved_python, "-m", "whole_body_compute.integrations.hermes_observer"]
 
 
 def _compute_file_sha256(file_path: Path) -> str:
@@ -513,6 +598,27 @@ def download_and_install_wbc_eyes_app(
     }
 
 
+def _detect_developer_id_identity() -> str:
+    """Auto-detect a valid `Developer ID Application:` identity in macOS Keychain so TCC Accessibility stays bound to Team ID."""
+    if sys.platform != "darwin" or not shutil.which("security"):
+        return ""
+    try:
+        proc = subprocess.run(
+            ["security", "find-identity", "-v", "-p", "codesigning"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        for line in (proc.stdout or "").splitlines():
+            m = re.search(r'"(Developer ID Application:[^"]+)"', line)
+            if m:
+                return m.group(1).strip()
+    except Exception:
+        pass
+    return ""
+
+
 def install_wbc_eyes_app(
     url: Optional[str] = None,
     expected_sha256: Optional[str] = None,
@@ -537,7 +643,29 @@ def install_wbc_eyes_app(
         or WBC_EYES_PINNED_SHA256
     ).strip().lower()
 
-    if not from_source and _is_valid_pinned_sha256(resolved_sha):
+    repo_root = Path(__file__).resolve().parents[2]
+    build_script = repo_root / "scripts" / "build_wbc_eyes_app.sh"
+    swift_plist = repo_root / "macos" / "WholeBodyCompute" / "Info.plist"
+    prefer_local_checkout = False
+    if (
+        not from_source
+        and url is None
+        and expected_sha256 is None
+        and not os.environ.get("WBC_EYES_APP_URL", "").strip()
+        and not os.environ.get("WBC_EYES_APP_SHA256", "").strip()
+        and build_script.is_file()
+        and swift_plist.is_file()
+        and shutil.which("swift")
+    ):
+        try:
+            pl_data = plistlib.loads(swift_plist.read_bytes())
+            local_ver = str(pl_data.get("CFBundleShortVersionString", "")).strip()
+            if local_ver and local_ver != WBC_EYES_APP_VERSION:
+                prefer_local_checkout = True
+        except Exception:
+            pass
+
+    if not from_source and not prefer_local_checkout and _is_valid_pinned_sha256(resolved_sha):
         return download_and_install_wbc_eyes_app(
             url=url,
             expected_sha256=resolved_sha,
@@ -545,9 +673,6 @@ def install_wbc_eyes_app(
             install_dir=install_dir,
             require_notarized=require_notarized,
         )
-
-    repo_root = Path(__file__).resolve().parents[2]
-    build_script = repo_root / "scripts" / "build_wbc_eyes_app.sh"
     if not from_source and not _is_valid_pinned_sha256(resolved_sha):
         if not build_script.is_file():
             return download_and_install_wbc_eyes_app(
@@ -565,7 +690,7 @@ def install_wbc_eyes_app(
         }
 
     cmd = [str(build_script), "--native-only"]
-    ident = os.environ.get("CODESIGN_IDENTITY", "").strip()
+    ident = os.environ.get("CODESIGN_IDENTITY", "").strip() or _detect_developer_id_identity()
     if ident:
         cmd.extend(["--identity", ident])
     else:
@@ -663,8 +788,14 @@ def resolve_wbc_eyes_app_executable(auto_build: bool = False) -> Optional[Path]:
         build_script = repo_root / "scripts" / "build_wbc_eyes_app.sh"
         if build_script.is_file() and shutil.which("swift"):
             try:
+                auto_ident = os.environ.get("CODESIGN_IDENTITY", "").strip() or _detect_developer_id_identity()
+                build_cmd = [str(build_script), "--native-only", "--install-data-dir"]
+                if auto_ident:
+                    build_cmd.extend(["--identity", auto_ident])
+                else:
+                    build_cmd.append("--adhoc")
                 subprocess.run(
-                    [str(build_script), "--adhoc", "--native-only", "--install-data-dir"],
+                    build_cmd,
                     capture_output=True,
                     text=True,
                     timeout=90,
@@ -732,10 +863,21 @@ def _default_daemon_path_env() -> str:
     return ":".join(parts)
 
 
+def _supervise_daemon_program_args(
+    program_args: List[str],
+    wbc_app_executable: Optional[str],
+) -> List[str]:
+    """Wrap Python daemon `ProgramArguments` under `WholeBodyCompute --supervise-daemon` when available."""
+    if not wbc_app_executable or not program_args:
+        return program_args
+    return [wbc_app_executable, "--supervise-daemon", *program_args]
+
+
 def build_launchd_plist_specs(
     logs_dir: Optional[Path] = None,
     include_pro: Optional[bool] = None,
     auto_build_eyes_app: bool = False,
+    launch_agents_dir: Optional[Path | str] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """Construct clean, portable macOS `launchd` plist dictionaries."""
     resolved_logs = resolve_daemon_logs_dir(logs_dir)
@@ -746,7 +888,13 @@ def build_launchd_plist_specs(
         "WBC_AMBIENT_DISCOVERY": os.environ.get("WBC_AMBIENT_DISCOVERY", "1").strip() or "1",
     }
 
+    foveal_port = resolve_foveal_memory_port(launch_agents_dir=launch_agents_dir)
+    fm_env_vars = dict(env_vars)
+    if foveal_port != 9382 or os.environ.get("WBC_FOVEAL_PORT", "").strip():
+        fm_env_vars["WBC_FOVEAL_PORT"] = str(foveal_port)
+
     foveal_args, using_wbc_eyes_app = resolve_foveal_daemon_program_args(auto_build=auto_build_eyes_app)
+    wbc_app_exec = foveal_args[0] if using_wbc_eyes_app and foveal_args else None
     foveal_spec: Dict[str, Any] = {
         "Label": "com.wholebodycompute.foveal",
     }
@@ -769,8 +917,11 @@ def build_launchd_plist_specs(
         "com.wholebodycompute.foveal": foveal_spec,
         "com.wholebodycompute.foveal-memory": {
             "Label": "com.wholebodycompute.foveal-memory",
-            "ProgramArguments": resolve_foveal_http_program_args(),
-            "EnvironmentVariables": dict(env_vars),
+            "AssociatedBundleIdentifiers": WBC_EYES_BUNDLE_ID,
+            "ProgramArguments": _supervise_daemon_program_args(
+                resolve_foveal_http_program_args(port=foveal_port), wbc_app_exec
+            ),
+            "EnvironmentVariables": fm_env_vars,
             "RunAtLoad": True,
             "KeepAlive": True,
             "ProcessType": "Background",
@@ -780,7 +931,9 @@ def build_launchd_plist_specs(
         "com.wholebodycompute.ears": {
             "Label": "com.wholebodycompute.ears",
             "AssociatedBundleIdentifiers": WBC_EYES_BUNDLE_ID,
-            "ProgramArguments": resolve_ears_daemon_program_args(),
+            "ProgramArguments": _supervise_daemon_program_args(
+                resolve_ears_daemon_program_args(), wbc_app_exec
+            ),
             "EnvironmentVariables": dict(env_vars),
             "RunAtLoad": True,
             "KeepAlive": True,
@@ -788,12 +941,33 @@ def build_launchd_plist_specs(
             "StandardOutPath": str(resolved_logs / "ears_daemon.log"),
             "StandardErrorPath": str(resolved_logs / "ears_daemon.log"),
         },
+        "com.wholebodycompute.hermes-observer": {
+            "Label": "com.wholebodycompute.hermes-observer",
+            "AssociatedBundleIdentifiers": WBC_EYES_BUNDLE_ID,
+            "ProgramArguments": _supervise_daemon_program_args(
+                resolve_hermes_observer_program_args(), wbc_app_exec
+            ),
+            "EnvironmentVariables": dict(env_vars),
+            "StartInterval": 3600,
+            "RunAtLoad": True,
+            "ProcessType": "Background",
+            "LowPriorityIO": True,
+            "StandardOutPath": str(resolved_logs / "hermes_observer.log"),
+            "StandardErrorPath": str(resolved_logs / "hermes_observer.log"),
+        },
     }
 
     if pro_enabled:
+        from whole_body_compute.port_registry import resolve_service_port
+
+        telemetry_port = resolve_service_port("telemetry", default=9383)
+        proxy_port = resolve_service_port("proxy", default=9381)
         specs["com.wholebodycompute.remsleep"] = {
             "Label": "com.wholebodycompute.remsleep",
-            "ProgramArguments": resolve_body_program_args(["rem-sleep"]),
+            "AssociatedBundleIdentifiers": WBC_EYES_BUNDLE_ID,
+            "ProgramArguments": _supervise_daemon_program_args(
+                resolve_body_program_args(["rem-sleep"]), wbc_app_exec
+            ),
             "EnvironmentVariables": dict(env_vars),
             "StartCalendarInterval": {"Hour": 3, "Minute": 30},
             "ProcessType": "Background",
@@ -803,7 +977,11 @@ def build_launchd_plist_specs(
         }
         specs["com.wholebodycompute.telemetry"] = {
             "Label": "com.wholebodycompute.telemetry",
-            "ProgramArguments": resolve_body_program_args(["hud", "--host", "127.0.0.1", "--port", "9383"]),
+            "AssociatedBundleIdentifiers": WBC_EYES_BUNDLE_ID,
+            "ProgramArguments": _supervise_daemon_program_args(
+                resolve_body_program_args(["hud", "--host", "127.0.0.1", "--port", str(telemetry_port)]),
+                wbc_app_exec,
+            ),
             "EnvironmentVariables": dict(env_vars),
             "RunAtLoad": True,
             "KeepAlive": True,
@@ -813,7 +991,11 @@ def build_launchd_plist_specs(
         }
         specs["com.wholebodycompute.proxy"] = {
             "Label": "com.wholebodycompute.proxy",
-            "ProgramArguments": resolve_body_program_args(["proxy", "--host", "127.0.0.1", "--port", "9381"]),
+            "AssociatedBundleIdentifiers": WBC_EYES_BUNDLE_ID,
+            "ProgramArguments": _supervise_daemon_program_args(
+                resolve_body_program_args(["proxy", "--host", "127.0.0.1", "--port", str(proxy_port)]),
+                wbc_app_exec,
+            ),
             "EnvironmentVariables": dict(env_vars),
             "RunAtLoad": True,
             "KeepAlive": True,
@@ -914,6 +1096,7 @@ def manage_launchd_daemon(
             logs_dir=resolved_logs,
             include_pro=include_pro,
             auto_build_eyes_app=(not dry_run and not skip_launchctl),
+            launch_agents_dir=agents_dir,
         )
         active_map = _query_launchctl_state() if not skip_launchctl else {}
         written_plists: List[str] = []
@@ -921,8 +1104,27 @@ def manage_launchd_daemon(
         msgs: List[str] = []
 
         if not dry_run:
+            from whole_body_compute.port_registry import cap_log_file_inplace
+
             agents_dir.mkdir(parents=True, exist_ok=True)
             resolved_logs.mkdir(parents=True, exist_ok=True)
+            for log_target in (
+                resolved_logs / "foveal_http.log",
+                resolved_logs / "foveal_http_err.log",
+            ):
+                try:
+                    cap_log_file_inplace(log_target)
+                except OSError:
+                    pass
+            if not _is_isolated_or_temp_home() and "PYTEST_CURRENT_TEST" not in os.environ:
+                for legacy_log in (
+                    Path.home() / ".whole_body" / "foveal_http.log",
+                    Path.home() / ".whole_body" / "foveal_http_err.log",
+                ):
+                    try:
+                        cap_log_file_inplace(legacy_log)
+                    except OSError:
+                        pass
 
         for label, spec in specs.items():
             plist_path = agents_dir / f"{label}.plist"
@@ -1047,22 +1249,29 @@ def manage_launchd_daemon(
         }
 
     # default: status
+    from whole_body_compute.port_registry import resolve_service_port
+
     active_map = _query_launchctl_state()
+    fm_port = resolve_foveal_memory_port(launch_agents_dir=agents_dir)
+    tel_port = resolve_service_port("telemetry", default=9383)
     foveal_plist = agents_dir / "com.wholebodycompute.foveal.plist"
     fm_plist = agents_dir / "com.wholebodycompute.foveal-memory.plist"
     ears_plist = agents_dir / "com.wholebodycompute.ears.plist"
+    hermes_plist = agents_dir / "com.wholebodycompute.hermes-observer.plist"
     rem_plist = agents_dir / "com.wholebodycompute.remsleep.plist"
     tel_plist = agents_dir / "com.wholebodycompute.telemetry.plist"
 
     fov_active = "com.wholebodycompute.foveal" in active_map
     fm_active = "com.wholebodycompute.foveal-memory" in active_map
     ears_active = "com.wholebodycompute.ears" in active_map
+    hermes_active = "com.wholebodycompute.hermes-observer" in active_map
     rem_active = "com.wholebodycompute.remsleep" in active_map
     tel_active = "com.wholebodycompute.telemetry" in active_map
 
     fov_pid = active_map.get("com.wholebodycompute.foveal", "-")
     fm_pid = active_map.get("com.wholebodycompute.foveal-memory", "-")
     ears_pid = active_map.get("com.wholebodycompute.ears", "-")
+    hermes_pid = active_map.get("com.wholebodycompute.hermes-observer", "-")
     tel_pid = active_map.get("com.wholebodycompute.telemetry", "-")
 
     pro_unlocked = _is_pro_daemon_unlocked() if include_pro is None else bool(include_pro)
@@ -1101,10 +1310,11 @@ def manage_launchd_daemon(
         "│ Daemon                          │ Status     │ Target   │ Details                                          │",
         "├─────────────────────────────────┼────────────┼──────────┼──────────────────────────────────────────────────┤",
         f"│ com.wholebodycompute.foveal        │ {'🟢 ACTIVE  ' if fov_active and fov_pid != '-' else '⚪ STOPPED '} │ PID {fov_pid.ljust(4)} │ {foveal_plist.name} • Foveal + Ambient Observer │",
-        f"│ com.wholebodycompute.foveal-memory │ {'🟢 ACTIVE  ' if fm_active and fm_pid != '-' else '⚪ STOPPED '} │ PID {fm_pid.ljust(4)} │ {fm_plist.name} • Local Foveal HTTP :9382  │",
+        f"│ com.wholebodycompute.foveal-memory │ {'🟢 ACTIVE  ' if fm_active and fm_pid != '-' else '⚪ STOPPED '} │ PID {fm_pid.ljust(4)} │ {fm_plist.name} • Local Foveal HTTP :{fm_port}  │",
         f"│ com.wholebodycompute.ears          │ {'🟢 ACTIVE  ' if ears_active and ears_pid != '-' else '⚪ STOPPED '} │ PID {ears_pid.ljust(4)} │ {ears_plist.name} • Hold Fn AST Dictation  │",
+        f"│ com.wholebodycompute.hermes-observer│ {'🟢 LOADED  ' if hermes_active else '⚪ UNLOADED'} │ 3600s    │ {hermes_plist.name} • Hourly Hermes Observer │",
         f"│ com.wholebodycompute.remsleep      │ {rem_status_cell} │ 03:30 AM │ {rem_plist.name} • Nightly REM consolidation    │",
-        f"│ com.wholebodycompute.telemetry     │ {tel_status_cell} │ PID {tel_pid.ljust(4)} │ {tel_plist.name} • Biometric HUD on :9383  │",
+        f"│ com.wholebodycompute.telemetry     │ {tel_status_cell} │ PID {tel_pid.ljust(4)} │ {tel_plist.name} • Biometric HUD on :{tel_port}  │",
         "└─────────────────────────────────┴────────────┴──────────┴──────────────────────────────────────────────────┘",
         f"🌙 Last REM Sleep Activity: {last_run_summary}",
         "💡 Manage daemons: `body daemon install` • `body daemon logs` • `body daemon uninstall`",
@@ -1116,8 +1326,9 @@ def manage_launchd_daemon(
         "pro_daemons_unlocked": pro_unlocked,
         "foveal": {"active": fov_active, "pid": fov_pid, "plist": str(foveal_plist), "installed": foveal_plist.is_file()},
         "rem_sleep": {"active": rem_active, "plist": str(rem_plist), "installed": rem_plist.is_file()},
-        "foveal_memory": {"active": fm_active, "pid": fm_pid, "plist": str(fm_plist), "installed": fm_plist.is_file()},
+        "foveal_memory": {"active": fm_active, "pid": fm_pid, "port": fm_port, "plist": str(fm_plist), "installed": fm_plist.is_file()},
         "ears": {"active": ears_active, "pid": ears_pid, "plist": str(ears_plist), "installed": ears_plist.is_file()},
+        "hermes_observer": {"active": hermes_active, "pid": hermes_pid, "plist": str(hermes_plist), "installed": hermes_plist.is_file()},
         "telemetry": {"active": tel_active, "pid": tel_pid, "plist": str(tel_plist), "installed": tel_plist.is_file()},
         "message": "\n".join(msg),
     }

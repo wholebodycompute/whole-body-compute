@@ -179,6 +179,8 @@ public enum FovealEngine {
             )
 
         let click = Self.nonEmptyString(req["click"])
+        let clickLabel = Self.nonEmptyString(req["click_label"])
+        let role = Self.nonEmptyString(req["role"])
         let clickXY = Self.nonEmptyString(req["click_xy"])
         let hover = Self.nonEmptyString(req["hover"])
         let rightClick = Self.nonEmptyString(req["right_click"])
@@ -186,8 +188,22 @@ public enum FovealEngine {
         let chainRaw = req["chain"]
         let hasChain = (chainRaw as? String)?.isEmpty == false || (chainRaw as? [Any])?.isEmpty == false
         let typeText = req["type_text"] as? String
+        let typeInto: (String, String)? = {
+            if let arr = req["type_into"] as? [String], arr.count == 2, !arr[0].trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return (arr[0], arr[1])
+            }
+            if let arr = req["type_into"] as? [Any], arr.count == 2,
+               let target = arr[0] as? String, !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let text = arr[1] as? String
+            {
+                return (target, text)
+            }
+            return nil
+        }()
         let pasteText = req["paste_text"] as? String
         let scroll = Self.nonEmptyString(req["scroll"])
+        let scrollAmount = (req["scroll_amount"] as? Int) ?? (req["scroll_amount"] as? NSNumber)?.intValue
+        let scrollTarget = Self.nonEmptyString(req["scroll_target"])
         let hotkey = Self.nonEmptyString(req["hotkey"])
         let menu = Self.nonEmptyString(req["menu"])
         let waitReply: Double? = {
@@ -197,20 +213,20 @@ public enum FovealEngine {
         }()
 
         let hasActuation = (
-            click != nil || clickXY != nil || hover != nil || rightClick != nil
-            || attach != nil || hasChain || typeText != nil || pasteText != nil
+            click != nil || clickLabel != nil || clickXY != nil || hover != nil || rightClick != nil
+            || attach != nil || hasChain || typeText != nil || typeInto != nil || pasteText != nil
             || scroll != nil || hotkey != nil || menu != nil || submit
         )
 
         var maxElements = (req["max_elements"] as? Int) ?? (req["max_elements"] as? NSNumber)?.intValue
         if let current = maxElements {
-            if (readLast || waitReply != nil || pasteText != nil || typeText != nil || hasChain || attach != nil), current < 250 {
+            if (readLast || waitReply != nil || pasteText != nil || typeText != nil || typeInto != nil || hasChain || attach != nil), current < 250 {
                 maxElements = 250
             }
         } else {
-            if readLast || waitReply != nil || pasteText != nil || typeText != nil || hasChain || attach != nil {
+            if readLast || waitReply != nil || pasteText != nil || typeText != nil || typeInto != nil || hasChain || attach != nil {
                 maxElements = 250
-            } else if click != nil || clickXY != nil || hover != nil || rightClick != nil {
+            } else if click != nil || clickLabel != nil || clickXY != nil || hover != nil || rightClick != nil || scrollTarget != nil {
                 maxElements = 150
             } else if appNameArg != nil || pidArg != nil || titleQuery != nil || filterQuery != nil || includeFloating || includeStatusBar {
                 maxElements = 40
@@ -259,15 +275,20 @@ public enum FovealEngine {
         if hasActuation {
             let actRes = actuate(
                 click: click,
+                clickLabel: clickLabel,
+                role: role,
                 clickXY: clickXY,
                 hover: hover,
                 rightClick: rightClick,
                 attach: attach,
                 chainRaw: chainRaw,
                 typeText: typeText,
+                typeInto: typeInto,
                 pasteText: pasteText,
                 submit: submit,
                 scroll: scroll,
+                scrollAmount: scrollAmount,
+                scrollTarget: scrollTarget,
                 hotkey: hotkey,
                 menu: menu,
                 snapshot: snap,
@@ -387,6 +408,20 @@ public enum FovealEngine {
             )
         }
 
+        // Self-process guard: never call AXUIElementCreateApplication(getpid()) or unlockAccessibilityTree
+        // against Whole Body Compute itself, which deadlocks SwiftUI's _MovableLock on the main thread.
+        if targetPid == getpid() {
+            return captureSelfProcessSnapshot(
+                pid: Int(targetPid),
+                appName: resolvedApp,
+                bundleID: bundleID,
+                windowTitleQuery: windowTitleQuery,
+                filterQuery: filterQuery,
+                nowTs: nowTs,
+                t0: t0
+            )
+        }
+
         guard AXIsProcessTrusted() else {
             return FovealSnapshotRecord(
                 appName: resolvedApp,
@@ -404,6 +439,25 @@ public enum FovealEngine {
         }
 
         let axApp = AXUIElementCreateApplication(targetPid)
+        // Track Chromium browsers so we restore AXEnhancedUserInterface=false after snapshot:
+        // leaving it permanently true forces Blink's synchronous AX serializer on every DOM mutation
+        // (causing heavy CPU spikes & post-drop stalls in Gmail/Sheets/heavy SPAs).
+        let lowAppBundle = "\(resolvedApp) \(bundleID)".lowercased()
+        let isChromiumBrowser = [
+            "chrome", "chromium", "brave", "edgemac", "microsoft edge",
+            "company.thebrowser", "arc", "vivaldi", "opera", "comet",
+        ].contains(where: { lowAppBundle.contains($0) })
+        let shouldRestoreChromiumAX = isChromiumBrowser && !getAXBool(
+            axApp,
+            attribute: "AXEnhancedUserInterface",
+            defaultValue: false,
+            killSwitch: killSwitch
+        )
+        defer {
+            if shouldRestoreChromiumAX {
+                _ = AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+            }
+        }
         unlockAccessibilityTree(axApp, killSwitch: killSwitch)
 
         let rawFocused = getAXElement(axApp, attribute: "AXFocusedUIElement", killSwitch: killSwitch)
@@ -532,15 +586,20 @@ public enum FovealEngine {
 
     public static func actuate(
         click: String? = nil,
+        clickLabel: String? = nil,
+        role: String? = nil,
         clickXY: String? = nil,
         hover: String? = nil,
         rightClick: String? = nil,
         attach: String? = nil,
         chainRaw: Any? = nil,
         typeText: String? = nil,
+        typeInto: (String, String)? = nil,
         pasteText: String? = nil,
         submit: Bool = false,
         scroll: String? = nil,
+        scrollAmount: Int? = nil,
+        scrollTarget: String? = nil,
         hotkey: String? = nil,
         menu: String? = nil,
         snapshot: FovealSnapshotRecord,
@@ -567,7 +626,7 @@ public enum FovealEngine {
             windowTitle: effWin,
             snapshot: snapshot,
             element: nil,
-            forbidSecureField: (typeText != nil || pasteText != nil) && click == nil
+            forbidSecureField: (typeText != nil || pasteText != nil || typeInto != nil) && click == nil && clickLabel == nil
         ) {
             return [
                 "status": "error",
@@ -613,6 +672,18 @@ public enum FovealEngine {
         if let click {
             actionsTaken.append(performClickElement(
                 target: click,
+                role: role,
+                snapshot: snapshot,
+                allowFocusSteal: allowFocusSteal,
+                noCursor: noCursor,
+                killSwitch: killSwitch
+            ))
+        }
+
+        if let clickLabel {
+            actionsTaken.append(performClickElement(
+                target: clickLabel,
+                role: role,
                 snapshot: snapshot,
                 allowFocusSteal: allowFocusSteal,
                 noCursor: noCursor,
@@ -657,10 +728,24 @@ public enum FovealEngine {
             ))
         }
 
+        if let typeInto {
+            actionsTaken.append(performTypeText(
+                text: typeInto.1,
+                target: typeInto.0,
+                role: role,
+                snapshot: snapshot,
+                pid: targetPid,
+                allowFocusSteal: allowFocusSteal,
+                noCursor: noCursor,
+                killSwitch: killSwitch
+            ))
+        }
+
         if let typeText {
             actionsTaken.append(performTypeText(
                 text: typeText,
-                target: clickXY == nil ? click : nil,
+                target: clickXY == nil ? (click ?? clickLabel) : nil,
+                role: role,
                 snapshot: snapshot,
                 pid: targetPid,
                 allowFocusSteal: allowFocusSteal,
@@ -704,6 +789,8 @@ public enum FovealEngine {
         if let scroll {
             actionsTaken.append(performScroll(
                 direction: scroll,
+                amount: scrollAmount,
+                scrollTarget: scrollTarget,
                 snapshot: snapshot,
                 pid: targetPid,
                 allowFocusSteal: allowFocusSteal,
@@ -869,14 +956,31 @@ public enum FovealEngine {
         return "kCGHIDEventTap"
     }
 
-    private static func findMatchingElement(target: String, in snapshot: FovealSnapshotRecord) -> FovealElementRecord? {
+    private static func findMatchingElement(
+        target: String,
+        role: String? = nil,
+        in snapshot: FovealSnapshotRecord
+    ) -> FovealElementRecord? {
         let clean = target.trimmingCharacters(in: .whitespacesAndNewlines)
         let low = clean.lowercased()
-        if let exact = snapshot.interactiveElements.first(where: { $0.id.lowercased() == low }) {
-            return exact
+        let roleLow = role?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let pool: [FovealElementRecord]
+        if let roleLow, !roleLow.isEmpty {
+            pool = snapshot.interactiveElements.filter { $0.role.lowercased() == roleLow }
+        } else {
+            pool = snapshot.interactiveElements
         }
-        return snapshot.interactiveElements.first { el in
-            let cand = "\(el.label) \(el.value ?? "") \(el.description) \(el.role)".lowercased()
+        if let exactID = pool.first(where: { $0.id.lowercased() == low }) {
+            return exactID
+        }
+        if let exactLabel = pool.first(where: {
+            $0.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == low
+                || $0.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == low
+        }) {
+            return exactLabel
+        }
+        return pool.first { el in
+            let cand = "\(el.label) \(el.title) \(el.value ?? "") \(el.description) \(el.role)".lowercased()
             return cand.contains(low)
         }
     }
@@ -902,18 +1006,20 @@ public enum FovealEngine {
 
     private static func performClickElement(
         target: String,
+        role: String? = nil,
         snapshot: FovealSnapshotRecord,
         allowFocusSteal: Bool,
         noCursor: Bool,
         killSwitch: KillSwitch
     ) -> [String: Any] {
         if killSwitch.isPaused { return killSwitchErrorPayload() }
-        guard let elem = findMatchingElement(target: target, in: snapshot) else {
+        guard let elem = findMatchingElement(target: target, role: role, in: snapshot) else {
             return [
                 "status": "error",
                 "method": "none",
                 "target": target,
-                "error": "Element '\(target)' not found in snapshot",
+                "role": role ?? NSNull(),
+                "error": "Element '\(target)'\(role != nil ? " (role=\(role!))" : "") not found in snapshot",
                 "summary": "Element '\(target)' not found"
             ]
         }
@@ -1177,20 +1283,37 @@ public enum FovealEngine {
         ]
     }
 
-    private static func resolveInputTarget(target: String?, snapshot: FovealSnapshotRecord) -> FovealElementRecord? {
-        if let target {
-            return findMatchingElement(target: target, in: snapshot)
+    private static func isBrowserOmnibox(_ el: FovealElementRecord, appName: String) -> Bool {
+        let appLow = appName.lowercased()
+        let isBrowser = ["chrome", "safari", "arc", "brave", "edge", "firefox", "opera", "vivaldi", "chromium"].contains(where: { appLow.contains($0) })
+        guard isBrowser else { return false }
+        let meta = "\(el.label) \(el.title) \(el.description) \(el.identifier ?? "")".lowercased()
+        if ["address and search bar", "address bar", "omnibox", "location", "search or enter website"].contains(where: { meta.contains($0) }) {
+            return true
         }
-        if let foc = snapshot.focusedElement, ["AXTextField", "AXTextArea", "AXSearchField"].contains(foc.role) {
+        return el.role == "AXTextField" && el.bbox.1 < 120.0
+    }
+
+    private static func resolveInputTarget(target: String?, role: String? = nil, snapshot: FovealSnapshotRecord) -> FovealElementRecord? {
+        if let target {
+            return findMatchingElement(target: target, role: role, in: snapshot)
+        }
+        if let foc = snapshot.focusedElement,
+           ["AXTextField", "AXTextArea", "AXSearchField"].contains(foc.role),
+           !isBrowserOmnibox(foc, appName: snapshot.appName)
+        {
             return foc
         }
-        for el in snapshot.interactiveElements {
+        let roleLow = role?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for el in snapshot.interactiveElements where !isBrowserOmnibox(el, appName: snapshot.appName) {
+            if let roleLow, !roleLow.isEmpty, el.role.lowercased() != roleLow { continue }
             let low = "\(el.label) \(el.description) \(el.title)".lowercased()
             if ["prompt", "message", "composer", "chat"].contains(where: { low.contains($0) }) {
                 return el
             }
         }
-        for el in snapshot.interactiveElements where ["AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"].contains(el.role) {
+        for el in snapshot.interactiveElements where ["AXTextArea", "AXTextField", "AXSearchField", "AXComboBox"].contains(el.role) && !isBrowserOmnibox(el, appName: snapshot.appName) {
+            if let roleLow, !roleLow.isEmpty, el.role.lowercased() != roleLow { continue }
             return el
         }
         return snapshot.focusedElement ?? snapshot.interactiveElements.first(where: { $0.role == "AXWebArea" })
@@ -1204,10 +1327,11 @@ public enum FovealEngine {
         killSwitch: KillSwitch
     ) -> Bool {
         if killSwitch.isPaused { return false }
+        if let pid, pid == getpid() { return false }
 
         // 1. Direct background AXValue write first (0 clipboard mutation, 0 keyboard events)
         var rawTarget = targetElem?.rawElement
-        if rawTarget == nil, let pid, pid > 0 {
+        if rawTarget == nil, let pid, pid > 0, pid != getpid() {
             let axApp = AXUIElementCreateApplication(pid)
             rawTarget = getAXElement(axApp, attribute: "AXFocusedUIElement", killSwitch: killSwitch)
         }
@@ -1258,6 +1382,13 @@ public enum FovealEngine {
         killSwitch: KillSwitch
     ) -> [String: Any] {
         if killSwitch.isPaused { return killSwitchErrorPayload() }
+        if pid == getpid() || snapshot.pid == Int(getpid()) {
+            return [
+                "status": "error",
+                "action": "paste",
+                "error": "Cannot paste into Whole Body Compute.app itself"
+            ]
+        }
         let targetElem = resolveInputTarget(target: target, snapshot: snapshot)
         if let secErr = checkActuationSecurityGate(
             actionName: "paste",
@@ -1290,6 +1421,7 @@ public enum FovealEngine {
     private static func performTypeText(
         text: String,
         target: String?,
+        role: String? = nil,
         snapshot: FovealSnapshotRecord,
         pid: pid_t?,
         allowFocusSteal: Bool,
@@ -1297,7 +1429,17 @@ public enum FovealEngine {
         killSwitch: KillSwitch
     ) -> [String: Any] {
         if killSwitch.isPaused { return killSwitchErrorPayload() }
-        let targetElem = resolveInputTarget(target: target, snapshot: snapshot)
+        let targetElem = resolveInputTarget(target: target, role: role, snapshot: snapshot)
+        if let target, targetElem == nil {
+            return [
+                "status": "error",
+                "action": "type_into",
+                "target": target,
+                "role": role ?? NSNull(),
+                "error": "Target input '\(target)'\(role != nil ? " (role=\(role!))" : "") not found in snapshot",
+                "summary": "Target input '\(target)' not found"
+            ]
+        }
         if let secErr = checkActuationSecurityGate(
             actionName: "type_text",
             appName: snapshot.appName,
@@ -1311,7 +1453,7 @@ public enum FovealEngine {
         }
 
         if let target {
-            _ = performClickElement(target: target, snapshot: snapshot, allowFocusSteal: allowFocusSteal, noCursor: noCursor, killSwitch: killSwitch)
+            _ = performClickElement(target: target, role: role, snapshot: snapshot, allowFocusSteal: allowFocusSteal, noCursor: noCursor, killSwitch: killSwitch)
         }
 
         var axSet = false
@@ -1319,6 +1461,27 @@ public enum FovealEngine {
             _ = AXUIElementSetAttributeValue(raw, "AXFocused" as CFString, kCFBooleanTrue)
             if AXUIElementSetAttributeValue(raw, kAXValueAttribute as CFString, text as CFTypeRef) == .success {
                 axSet = true
+                // Fire a real DOM `input` event for Angular/React reactive form controls in browsers
+                let appLow = snapshot.appName.lowercased()
+                let isBrowser = ["chrome", "safari", "arc", "brave", "edge", "firefox", "opera", "vivaldi", "chromium"].contains(where: { appLow.contains($0) })
+                if isBrowser, !killSwitch.isPaused {
+                    for kc: CGKeyCode in [49, 51] { // Space then Backspace
+                        if let d = CGEvent(keyboardEventSource: nil, virtualKey: kc, keyDown: true),
+                           let u = CGEvent(keyboardEventSource: nil, virtualKey: kc, keyDown: false)
+                        {
+                            _ = postKeyEvent(d, pid: pid, allowFocusSteal: allowFocusSteal, killSwitch: killSwitch)
+                            Thread.sleep(forTimeInterval: 0.015)
+                            _ = postKeyEvent(u, pid: pid, allowFocusSteal: allowFocusSteal, killSwitch: killSwitch)
+                            Thread.sleep(forTimeInterval: 0.015)
+                        }
+                    }
+                    return [
+                        "status": "success",
+                        "method": "AXValue+input_nudge",
+                        "target_element": targetElem?.toDictionary() ?? NSNull(),
+                        "summary": "Typed \(text.count) chars via AXValue + DOM input nudge"
+                    ]
+                }
             }
         }
 
@@ -1334,17 +1497,41 @@ public enum FovealEngine {
         }
 
         var quartzOK = false
-        if let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
-           let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false),
-           !killSwitch.isPaused
-        {
-            var utf16 = Array(text.utf16)
-            down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-            up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: &utf16)
-            let mode = postKeyEvent(down, pid: pid, allowFocusSteal: allowFocusSteal, killSwitch: killSwitch)
-            Thread.sleep(forTimeInterval: 0.01)
-            _ = postKeyEvent(up, pid: pid, allowFocusSteal: allowFocusSteal, killSwitch: killSwitch)
-            quartzOK = !mode.hasPrefix("blocked_")
+        let utf16All = Array(text.utf16)
+        if !utf16All.isEmpty, !killSwitch.isPaused {
+            // Quartz CGEventKeyboardSetUnicodeString silently truncates payloads > 20 UTF-16 code units.
+            // Chunk into 16-code-unit slices (matching EarsEngine) so long license keys & tokens type losslessly.
+            let chunkSize = 16
+            var allPosted = true
+            var offset = 0
+            while offset < utf16All.count {
+                if killSwitch.isPaused {
+                    allPosted = false
+                    break
+                }
+                let end = min(offset + chunkSize, utf16All.count)
+                var slice = Array(utf16All[offset..<end])
+                guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true),
+                      let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false)
+                else {
+                    allPosted = false
+                    break
+                }
+                down.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
+                up.keyboardSetUnicodeString(stringLength: slice.count, unicodeString: &slice)
+                let mode = postKeyEvent(down, pid: pid, allowFocusSteal: allowFocusSteal, killSwitch: killSwitch)
+                Thread.sleep(forTimeInterval: 0.004)
+                _ = postKeyEvent(up, pid: pid, allowFocusSteal: allowFocusSteal, killSwitch: killSwitch)
+                if mode.hasPrefix("blocked_") {
+                    allPosted = false
+                    break
+                }
+                offset = end
+                if offset < utf16All.count {
+                    Thread.sleep(forTimeInterval: 0.004)
+                }
+            }
+            quartzOK = allPosted
         }
 
         let method = (axSet && quartzOK) ? "AXValue+CGEvent" : (axSet ? "AXValue" : (quartzOK ? "CGEvent" : "failed"))
@@ -1470,6 +1657,14 @@ public enum FovealEngine {
         guard let targetPid = resolvedPid, targetPid > 0 else {
             return ["status": "error", "action": "menu", "path": menuPath, "error": "Could not resolve target PID"]
         }
+        if targetPid == getpid() {
+            return [
+                "status": "error",
+                "action": "menu",
+                "path": menuPath,
+                "error": "Cannot run AXMenuBar automation against Whole Body Compute.app itself"
+            ]
+        }
 
         let axApp = AXUIElementCreateApplication(targetPid)
         guard let menuBar = getAXElement(axApp, attribute: "AXMenuBar", killSwitch: killSwitch) else {
@@ -1510,6 +1705,8 @@ public enum FovealEngine {
 
     private static func performScroll(
         direction: String,
+        amount: Int? = nil,
+        scrollTarget: String? = nil,
         snapshot: FovealSnapshotRecord,
         pid: pid_t?,
         allowFocusSteal: Bool,
@@ -1519,11 +1716,80 @@ public enum FovealEngine {
         if killSwitch.isPaused { return killSwitchErrorPayload() }
         let d = direction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let axAct = (d == "down" || d == "bottom") ? "AXScrollDownByPage" : "AXScrollUpByPage"
+        let repeats = max(1, min(20, amount ?? 1))
+        let lineMag = Int32(max(1, min(100, amount ?? 5)))
+        let wheelDeltaY: Int32 = (d == "bottom") ? -max(20, lineMag) : ((d == "top") ? max(20, lineMag) : ((d == "down") ? -lineMag : lineMag))
+
+        if let scrollTarget,
+           let targetElem = findMatchingElement(target: scrollTarget, in: snapshot)
+        {
+            // For nested overflow-y: auto SPA containers, dispatch Quartz scroll wheel directly at target (cx, cy)
+            if !noCursor, !killSwitch.isPaused {
+                let pt = CGPoint(x: targetElem.center.0, y: targetElem.center.1)
+                if let moveEv = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) {
+                    moveEv.post(tap: .cghidEventTap)
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: wheelDeltaY, wheel2: 0, wheel3: 0) {
+                    ev.location = pt
+                    ev.post(tap: .cghidEventTap)
+                    return [
+                        "status": "success",
+                        "action": "scroll",
+                        "direction": d,
+                        "scroll_target": scrollTarget,
+                        "amount": Int(abs(wheelDeltaY)),
+                        "coordinates": [targetElem.center.0, targetElem.center.1],
+                        "ax_scroll": false,
+                        "quartz_scroll": true,
+                        "cursor_moved": true,
+                        "summary": String(format: "Scrolled %@ (%d lines) at '%@' (%.1f, %.1f) via Quartz wheel", d, abs(wheelDeltaY), scrollTarget, targetElem.center.0, targetElem.center.1)
+                    ]
+                }
+            }
+            if var cur = targetElem.rawElement {
+                for _ in 0..<12 {
+                    var roleRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(cur, kAXRoleAttribute as CFString, &roleRef) == .success,
+                       let r = roleRef as? String,
+                       ["AXScrollArea", "AXWebArea", "AXList", "AXTable"].contains(r),
+                       !killSwitch.isPaused,
+                       AXUIElementPerformAction(cur, axAct as CFString) == .success
+                    {
+                        if repeats > 1 {
+                            for _ in 1..<repeats where !killSwitch.isPaused {
+                                _ = AXUIElementPerformAction(cur, axAct as CFString)
+                            }
+                        }
+                        return [
+                            "status": "success",
+                            "action": "scroll",
+                            "direction": d,
+                            "scroll_target": scrollTarget,
+                            "ax_scroll": true,
+                            "quartz_scroll": false,
+                            "cursor_moved": false,
+                            "summary": "Scrolled \(d) on target '\(scrollTarget)' via background AXScroll (0 cursor impact)"
+                        ]
+                    }
+                    var parentRef: CFTypeRef?
+                    guard AXUIElementCopyAttributeValue(cur, kAXParentAttribute as CFString, &parentRef) == .success,
+                          let p = parentRef, CFGetTypeID(p) == AXUIElementGetTypeID()
+                    else { break }
+                    cur = (p as! AXUIElement)
+                }
+            }
+        }
 
         for el in snapshot.interactiveElements where ["AXScrollArea", "AXWebArea", "AXList", "AXTable"].contains(el.role) {
             if let raw = el.rawElement, !killSwitch.isPaused,
                AXUIElementPerformAction(raw, axAct as CFString) == .success
             {
+                if repeats > 1 {
+                    for _ in 1..<repeats where !killSwitch.isPaused {
+                        _ = AXUIElementPerformAction(raw, axAct as CFString)
+                    }
+                }
                 return [
                     "status": "success",
                     "action": "scroll",
@@ -1849,6 +2115,99 @@ public enum FovealEngine {
             "window_title_changed": titleChanged,
             "post_element_count": post.interactiveElements.count
         ]
+    }
+
+    private static func captureSelfProcessSnapshot(
+        pid: Int,
+        appName: String,
+        bundleID: String,
+        windowTitleQuery: String?,
+        filterQuery: String?,
+        nowTs: Double,
+        t0: CFAbsoluteTime
+    ) -> FovealSnapshotRecord {
+        let readWindows: () -> (String, (Double, Double, Double, Double), [FovealElementRecord]) = {
+            let primaryH = Double(NSScreen.screens.first?.frame.height ?? NSScreen.main?.frame.height ?? 900.0)
+            let cocoaToQuartz: (NSRect) -> (Double, Double, Double, Double) = { rect in
+                let qx = Double(rect.origin.x)
+                let qy = primaryH - Double(rect.origin.y + rect.size.height)
+                return (qx, qy, Double(rect.size.width), Double(rect.size.height))
+            }
+
+            let allWins = NSApp?.windows ?? []
+            let queryLow = windowTitleQuery?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let filterLow = filterQuery?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+
+            let candidateWins = allWins.filter { w in
+                guard w.isVisible || !queryLow.isEmpty else { return false }
+                if !queryLow.isEmpty {
+                    return w.title.lowercased().contains(queryLow)
+                }
+                return w.frame.width >= 40 && w.frame.height >= 24
+            }
+
+            let chosen = candidateWins.first(where: { $0.isKeyWindow })
+                ?? candidateWins.first(where: { $0.isMainWindow })
+                ?? candidateWins.first
+                ?? allWins.first(where: { !queryLow.isEmpty ? $0.title.lowercased().contains(queryLow) : !$0.title.isEmpty })
+
+            var winTitle = ""
+            var winBBox = (0.0, 0.0, 0.0, 0.0)
+            var syntheticElems: [FovealElementRecord] = []
+
+            if let w = chosen {
+                winTitle = w.title
+                winBBox = cocoaToQuartz(w.frame)
+                let center = (winBBox.0 + winBBox.2 * 0.5, winBBox.1 + winBBox.3 * 0.5)
+                let elem = FovealElementRecord(
+                    id: "e1",
+                    role: "AXWindow",
+                    title: winTitle,
+                    label: winTitle.isEmpty ? appName : winTitle,
+                    description: "Whole Body Compute window (read-only self snapshot)",
+                    value: nil,
+                    bbox: winBBox,
+                    center: center,
+                    focused: w.isKeyWindow,
+                    enabled: true,
+                    subrole: "AXStandardWindow",
+                    identifier: nil,
+                    depth: 0,
+                    isSecure: false,
+                    rawElement: nil
+                )
+                if filterLow.isEmpty
+                    || elem.title.lowercased().contains(filterLow)
+                    || elem.label.lowercased().contains(filterLow)
+                    || elem.role.lowercased().contains(filterLow)
+                {
+                    syntheticElems.append(elem)
+                }
+            }
+
+            return (winTitle, winBBox, syntheticElems)
+        }
+
+        let (winTitle, winBBox, elems): (String, (Double, Double, Double, Double), [FovealElementRecord])
+        if Thread.isMainThread {
+            (winTitle, winBBox, elems) = readWindows()
+        } else {
+            (winTitle, winBBox, elems) = DispatchQueue.main.sync(execute: readWindows)
+        }
+
+        return FovealSnapshotRecord(
+            appName: appName.isEmpty ? "Whole Body Compute" : appName,
+            bundleID: bundleID,
+            pid: pid,
+            windowTitle: winTitle,
+            windowBBox: winBBox,
+            focusedElement: elems.first(where: { $0.focused }),
+            interactiveElements: elems,
+            timestamp: nowTs,
+            latencyMs: (CFAbsoluteTimeGetCurrent() - t0) * 1000.0,
+            headlessRoute: "SELF_PROCESS_SAFE_SNAPSHOT",
+            filterQuery: filterQuery
+        )
     }
 
     // MARK: - AX Helpers

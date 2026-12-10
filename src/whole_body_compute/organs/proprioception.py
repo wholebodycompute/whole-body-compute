@@ -15,6 +15,7 @@ Implements Phase 1 of `docs/AGENT_PROPRIOCEPTION_MASTER_PLAN.md`:
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from dataclasses import dataclass
@@ -51,6 +52,12 @@ HARNESS_ENVELOPES: Dict[str, Dict[str, int]] = {
     "goose": {
         "native_line_ceiling": 1000,
         "native_byte_ceiling": 100000,
+        "post_output_line_ceiling": 500,
+        "post_output_byte_ceiling": 36000,
+    },
+    "hermes": {
+        "native_line_ceiling": 800,
+        "native_byte_ceiling": 46080,
         "post_output_line_ceiling": 500,
         "post_output_byte_ceiling": 36000,
     },
@@ -191,6 +198,8 @@ class InteroceptiveState:
     transcript_kb: float = 0.0
     retry_churn_active: bool = False
     retry_churn_count: int = 0
+    live_context_tokens: int = 0
+    planner_turns: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -202,6 +211,8 @@ class InteroceptiveState:
             "transcript_kb": self.transcript_kb,
             "retry_churn_active": self.retry_churn_active,
             "retry_churn_count": self.retry_churn_count,
+            "live_context_tokens": self.live_context_tokens,
+            "planner_turns": self.planner_turns,
         }
 
 
@@ -548,6 +559,8 @@ def _normalize_harness_label(raw_label: str) -> Optional[str]:
         return "windsurf"
     if norm in ("goose", "goose_cli", "block_goose"):
         return "goose"
+    if norm in ("hermes", "hermes_agent", "nous_hermes"):
+        return "hermes"
     if norm in ("generic", "default", "unknown", "custom"):
         return "generic"
     return None
@@ -560,7 +573,7 @@ def detect_host_harness(
     """
     Detect the active host harness in <0.03ms from payload structure, tool naming
     conventions, or environment overrides.
-    Returns one of: 'antigravity', 'claude_code', 'cursor', 'windsurf', 'goose', 'generic'.
+    Returns one of: 'antigravity', 'claude_code', 'cursor', 'windsurf', 'goose', 'hermes', 'generic'.
     """
     p = payload if isinstance(payload, dict) else {}
 
@@ -632,7 +645,17 @@ def detect_host_harness(
     ):
         return "windsurf"
 
-    # 5. Claude Code markers
+    # 5. Hermes Agent markers (checked before Claude Code because Hermes hooks also
+    #    use `hook_event_name` and `tool_input`)
+    if (
+        hook_evt in ("pre_tool_call", "post_tool_call", "pre_llm_call", "pre_verify")
+        or ("profile" in p and "tool_input" in p and "hook_event_name" in p)
+        or "hermes_session" in p
+        or "hermes" in client_ua
+    ):
+        return "hermes"
+
+    # 6. Claude Code markers
     if (
         t_name in _CLAUDE_CODE_TOOLS
         or "hook_event_name" in p
@@ -895,10 +918,80 @@ def get_fast_thermal_state(payload: Optional[Dict[str, Any]] = None) -> str:
     return _THERMAL_CACHE_STATE
 
 
+def _extract_planner_tokens_from_entry(entry: Dict[str, Any]) -> Optional[int]:
+    """Extract `int(input_tokens) + int(cache_read_tokens)` from a PLANNER_RESPONSE dict."""
+    containers = [entry]
+    for key in ("usage", "metadata"):
+        sub = entry.get(key)
+        if isinstance(sub, dict):
+            containers.append(sub)
+            if isinstance(sub.get("usage"), dict):
+                containers.append(sub["usage"])
+    for c in containers:
+        inp = c.get("input_tokens")
+        if inp is None:
+            inp = c.get("inputTokens")
+        cache_r = c.get("cache_read_tokens")
+        if cache_r is None:
+            cache_r = c.get("cacheReadTokens")
+        if cache_r is None:
+            cache_r = c.get("cache_read_input_tokens")
+        if inp is not None or cache_r is not None:
+            try:
+                total = int(inp or 0) + int(cache_r or 0)
+                if total > 0:
+                    return total
+            except (ValueError, TypeError):
+                continue
+    return None
+
+
+def _probe_agy_tail_telemetry(logs_dir: str) -> Tuple[Optional[int], int]:
+    """
+    Fast (<0.15ms) tail probe on Antigravity `transcript.jsonl` to extract:
+      - `live_context_tokens`: `input_tokens + cache_read_tokens` from most recent PLANNER_RESPONSE
+      - `planner_turns`: count of `"PLANNER_RESPONSE"` lines when file <= 128 KB, else 0
+    """
+    t_path = os.path.join(logs_dir, "transcript.jsonl")
+    try:
+        st = os.stat(t_path)
+        size = st.st_size
+        if size <= 0:
+            return None, 0
+        with open(t_path, "rb") as fh:
+            if size <= 131072:
+                raw = fh.read()
+                planner_turns = raw.count(b'"PLANNER_RESPONSE"')
+                tail_bytes = raw[-32768:] if len(raw) > 32768 else raw
+            else:
+                fh.seek(max(0, size - 32768))
+                tail_bytes = fh.read()
+                planner_turns = 0
+    except OSError:
+        return None, 0
+
+    live_context_tokens: Optional[int] = None
+    for raw_line in reversed(tail_bytes.splitlines()):
+        if b"PLANNER_RESPONSE" not in raw_line:
+            continue
+        try:
+            entry = json.loads(raw_line)
+        except Exception:
+            continue
+        if isinstance(entry, dict) and entry.get("type") == "PLANNER_RESPONSE":
+            toks = _extract_planner_tokens_from_entry(entry)
+            if toks is not None:
+                live_context_tokens = toks
+                break
+
+    return live_context_tokens, planner_turns
+
+
 def estimate_subconscious_csi(
     step_idx: int,
     transcript_kb: float = 0.0,
     explicit_csi: Optional[float] = None,
+    live_context_tokens: int = 0,
 ) -> float:
     """
     Compute cognitive adenosine saturation index (`csi_est` in `[0.0, 1.5]`) in <0.01ms.
@@ -922,7 +1015,8 @@ def estimate_subconscious_csi(
 
     step_component = max(0, int(step_idx)) / 36.0
     kb_component = max(0.0, float(transcript_kb)) / 900.0
-    return round(max(step_component, kb_component), 2)
+    tok_component = max(0.0, float(live_context_tokens)) / 260_000.0
+    return round(max(step_component, kb_component, tok_component), 2)
 
 
 def resolve_homeostatic_regime(
@@ -966,11 +1060,13 @@ def resolve_homeostatic_regime(
     return "GREEN_ELASTIC"
 
 
-DEFAULT_FLUSH_KB_THRESHOLD = 1200.0
+DEFAULT_FLUSH_KB_THRESHOLD = 500.0
+DEFAULT_FLUSH_TOKEN_THRESHOLD = 100_000
+DEFAULT_FLUSH_TURN_THRESHOLD = 30
 
 
 def _resolve_flush_kb_threshold() -> float:
-    """Resolve user-configurable transcript KB threshold for `body flush --auto` reflex cue (default 1200.0 KB)."""
+    """Resolve user-configurable transcript KB threshold for `body flush --auto` reflex cue (default 500.0 KB)."""
     env_val = os.environ.get("WBC_FLUSH_KB_THRESHOLD")
     if env_val:
         try:
@@ -994,6 +1090,28 @@ def _resolve_flush_step_threshold() -> int:
     return 0
 
 
+def _resolve_flush_token_threshold() -> int:
+    """Resolve live context token threshold for `body flush --auto` reflex cue (default 100,000)."""
+    env_val = os.environ.get("WBC_FLUSH_TOKEN_THRESHOLD")
+    if env_val:
+        try:
+            return max(0, int(env_val))
+        except ValueError:
+            pass
+    return DEFAULT_FLUSH_TOKEN_THRESHOLD
+
+
+def _resolve_flush_turn_threshold() -> int:
+    """Resolve planner-turn threshold for `body flush --auto` reflex cue (default 30)."""
+    env_val = os.environ.get("WBC_FLUSH_TURN_THRESHOLD")
+    if env_val:
+        try:
+            return max(0, int(env_val))
+        except ValueError:
+            pass
+    return DEFAULT_FLUSH_TURN_THRESHOLD
+
+
 def format_autonomic_reflex_cue(intero: InteroceptiveState) -> Optional[str]:
     """
     Subconscious Firewall Invariant 3:
@@ -1005,7 +1123,7 @@ def format_autonomic_reflex_cue(intero: InteroceptiveState) -> Optional[str]:
       - Pure Saturation Gating (Option B - `transcript_kb < WBC_FLUSH_KB_THRESHOLD` under normal thermals):
         tightens auto-slices silently to <=80L + Predictive AST without interrupting coding flow with
         premature `body flush --auto` handoff nags; reserves `body flush --auto` strictly for genuine
-        transcript saturation (`transcript_kb >= 1200.0` KB or optional `WBC_FLUSH_STEP_THRESHOLD`).
+        transcript saturation (`transcript_kb >= 500.0` KB, `live_context_tokens >= 100,000`, `planner_turns >= 30`, or optional `WBC_FLUSH_STEP_THRESHOLD`).
     """
     if intero.thermal_state in ("SERIOUS", "CRITICAL"):
         return (
@@ -1025,8 +1143,13 @@ def format_autonomic_reflex_cue(intero: InteroceptiveState) -> Optional[str]:
         )
     flush_kb_threshold = _resolve_flush_kb_threshold()
     flush_step_threshold = _resolve_flush_step_threshold()
-    if intero.transcript_kb >= flush_kb_threshold or (
-        flush_step_threshold > 0 and intero.step_idx >= flush_step_threshold
+    flush_token_threshold = _resolve_flush_token_threshold()
+    flush_turn_threshold = _resolve_flush_turn_threshold()
+    if (
+        intero.transcript_kb >= flush_kb_threshold
+        or (flush_step_threshold > 0 and intero.step_idx >= flush_step_threshold)
+        or (flush_token_threshold > 0 and intero.live_context_tokens >= flush_token_threshold)
+        or (flush_turn_threshold > 0 and intero.planner_turns >= flush_turn_threshold)
     ):
         return (
             f"[⚠️ Step {intero.step_idx} (CSI {intero.csi_est:.2f}): "
@@ -1117,6 +1240,19 @@ def compute_sensory_vector(
         resolved_step_idx = 0
 
     transcript_kb = 0.0
+    live_context_tokens = 0
+    planner_turns = 0
+    if p.get("live_context_tokens") is not None:
+        try:
+            live_context_tokens = max(0, int(p["live_context_tokens"]))
+        except (ValueError, TypeError):
+            live_context_tokens = 0
+    if p.get("planner_turns") is not None:
+        try:
+            planner_turns = max(0, int(p["planner_turns"]))
+        except (ValueError, TypeError):
+            planner_turns = 0
+
     if p.get("transcript_kb") is not None:
         try:
             transcript_kb = float(p["transcript_kb"])
@@ -1141,6 +1277,16 @@ def compute_sensory_vector(
                     except OSError:
                         pass
                 transcript_kb = round(raw_bytes_len / 1024.0, 1)
+                if harness_name == "antigravity" and (
+                    live_context_tokens == 0 or planner_turns == 0
+                ):
+                    probed_toks, probed_turns = _probe_agy_tail_telemetry(
+                        os.path.dirname(t_path_str)
+                    )
+                    if live_context_tokens == 0 and probed_toks:
+                        live_context_tokens = probed_toks
+                    if planner_turns == 0 and probed_turns > 0:
+                        planner_turns = probed_turns
             except OSError:
                 transcript_kb = 0.0
         else:
@@ -1159,12 +1305,29 @@ def compute_sensory_vector(
                         break
                     except OSError:
                         continue
+                if live_context_tokens == 0 or planner_turns == 0:
+                    probed_toks, probed_turns = _probe_agy_tail_telemetry(logs_dir)
+                    if live_context_tokens == 0 and probed_toks:
+                        live_context_tokens = probed_toks
+                    if planner_turns == 0 and probed_turns > 0:
+                        planner_turns = probed_turns
+
+    if harness_name == "antigravity":
+        if planner_turns > 0:
+            effective_step_idx = planner_turns
+        elif step_idx is None:
+            effective_step_idx = max(0, resolved_step_idx // 4)
+        else:
+            effective_step_idx = resolved_step_idx
+    else:
+        effective_step_idx = resolved_step_idx
 
     explicit_csi = p.get("csi_est") if p.get("csi_est") is not None else p.get("csi")
     csi_est = estimate_subconscious_csi(
-        step_idx=resolved_step_idx,
+        step_idx=effective_step_idx,
         transcript_kb=transcript_kb,
         explicit_csi=explicit_csi,
+        live_context_tokens=live_context_tokens,
     )
     thermal_state = get_fast_thermal_state(p)
 
@@ -1196,13 +1359,13 @@ def compute_sensory_vector(
     )
 
     regime = resolve_homeostatic_regime(
-        step_idx=resolved_step_idx,
+        step_idx=effective_step_idx,
         csi_est=csi_est,
         thermal_state=thermal_state,
         truncation_cascade_active=trunc_active,
     )
     intero = InteroceptiveState(
-        step_idx=resolved_step_idx,
+        step_idx=effective_step_idx,
         csi_est=csi_est,
         thermal_state=thermal_state,
         truncation_cascade_active=trunc_active,
@@ -1210,6 +1373,8 @@ def compute_sensory_vector(
         transcript_kb=transcript_kb,
         retry_churn_active=resolved_churn_active,
         retry_churn_count=resolved_churn_count,
+        live_context_tokens=live_context_tokens,
+        planner_turns=planner_turns,
     )
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 4)

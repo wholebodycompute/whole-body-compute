@@ -36,6 +36,7 @@ class BenchmarkResult:
     cost_usd: float
     timestamp: float
     notes: str = ""
+    prefill_tok_per_sec: float = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -330,6 +331,7 @@ class LocalBenchmarkRunner:
             prompt_tokens = getattr(usage, "prompt_token_count", None) or max(1, len(prompt) // 4)
             output_tokens = getattr(usage, "candidates_token_count", None) or token_count or 1
             tok_per_sec = round(output_tokens / gen_time, 1)
+            prefill_tok_per_sec = round(prompt_tokens / (ttfb_ms / 1000.0), 1) if ttfb_ms > 0 else 0.0
 
             res = BenchmarkResult(
                 test_name=test_name,
@@ -343,6 +345,7 @@ class LocalBenchmarkRunner:
                 cost_usd=0.0,
                 timestamp=time.time(),
                 notes="Live Metal 4 GPU execution",
+                prefill_tok_per_sec=prefill_tok_per_sec,
             )
             self.save_result(res)
             return res
@@ -385,7 +388,11 @@ class LocalBenchmarkRunner:
                     r.test_name[:20],
                     r.target_engine[:20],
                     f"{r.ttfb_ms} ms",
-                    f"{r.tok_per_sec} tok/s",
+                    (
+                        f"{r.tok_per_sec} tok/s (in: {r.prefill_tok_per_sec})"
+                        if r.prefill_tok_per_sec > 0
+                        else f"{r.tok_per_sec} tok/s"
+                    ),
                     f"{r.prompt_tokens} in / {r.output_tokens} out",
                     "$0.00" if r.cost_usd == 0 else f"${r.cost_usd:.4f}",
                 ]

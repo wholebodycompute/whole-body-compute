@@ -17,11 +17,8 @@ import hashlib
 import hmac
 import json
 import os
-import socket
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -84,6 +81,14 @@ def build_checkout_url(
     return f"{base}{sep}{urllib.parse.urlencode(params)}"
 
 
+def normalize_license_key(key: Optional[str]) -> str:
+    """Strip harmless surrounding whitespace and matching quotes from a pasted license key."""
+    cleaned = (key or "").strip()
+    while len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"', "`"):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
 def _classify_activation_failure(err_msg: str) -> str:
     """Classify activation failure into a zero-PII category for conversion funnel diagnostics."""
     low = (err_msg or "").lower()
@@ -95,6 +100,30 @@ def _classify_activation_failure(err_msg: str) -> str:
         return "revoked_or_disabled"
     if "network error" in low or "timed out" in low:
         return "network_error"
+    if (
+        "ed25519" in low
+        or "cryptographic signature" in low
+        or "signature" in low
+        or "signed offline license" in low
+        or "offline license token" in low
+        or "offline license encoding" in low
+        or "unsigned offline" in low
+    ):
+        return "offline_signature_invalid"
+    if (
+        "usage:" in low
+        or "cli usage" in low
+        or "unrecognized argument" in low
+        or "invalid argument" in low
+    ):
+        return "cli_usage_error"
+    if (
+        "cannot be empty" in low
+        or "missing license key" in low
+        or "no license key" in low
+        or low.strip() == "missing key"
+    ):
+        return "missing_key"
     if "empty" in low or "format" in low or "too short" in low or "maximum allowed length" in low:
         return "invalid_key_format"
     if "wheel" in low:
@@ -129,6 +158,18 @@ def _is_expired_iso(expires_at: Any) -> bool:
         return dt.timestamp() <= time.time()
     except ValueError:
         return False
+
+
+def _polar_urlopen(req: Any, *, timeout: float = 10.0) -> Any:
+    """Open a Polar API request, attaching a fallback CA bundle if Python's default SSL store is empty."""
+    import urllib.request
+
+    from whole_body_compute.pro_loader import build_fallback_ssl_context
+
+    fallback_ctx = build_fallback_ssl_context()
+    if fallback_ctx is not None:
+        return urllib.request.urlopen(req, timeout=timeout, context=fallback_ctx)
+    return urllib.request.urlopen(req, timeout=timeout)
 
 
 def _format_polar_error_detail(err_payload: Any, fallback: str) -> str:
@@ -500,6 +541,8 @@ TIER_CATALOG: Dict[str, Dict[str, Any]] = {
 FEATURE_MIN_TIER: Dict[str, str] = {
     "audit-spend": "community",
     "audit": "community",
+    "universal_spend_dashboard": "community",
+    "compute_conditioning": "community",
     "begin": "community",
     "doctor": "community",
     "eyes": "community",
@@ -668,12 +711,14 @@ class LicenseManager:
     ) -> Dict[str, Any]:
         """Activate and verify a Polar.sh license key (online or offline) and install Pro plugin wheel."""
         prev_tier = self.get_active_tier()
+        normalized_key = normalize_license_key(key)
+        effective_offline = bool(offline or normalized_key.startswith(OFFLINE_LICENSE_TOKEN_PREFIX))
         try:
             return self._activate_polar_key_impl(
-                key=key,
+                key=normalized_key,
                 organization_id=organization_id,
                 label=label,
-                offline=offline,
+                offline=effective_offline,
                 wheel_path=wheel_path,
                 wheel_url=wheel_url,
                 install_wheel=install_wheel,
@@ -683,7 +728,7 @@ class LicenseManager:
             _emit_license_telemetry(
                 "wbc_license_activation_failed",
                 {
-                    "mode": "polar_offline" if offline else "polar_online",
+                    "mode": "polar_offline" if effective_offline else "polar_online",
                     "previous_tier": prev_tier,
                     "failure_category": _classify_activation_failure(str(exc)),
                 },
@@ -701,10 +746,13 @@ class LicenseManager:
         install_wheel: Optional[bool] = None,
         previous_tier: str = "community",
     ) -> Dict[str, Any]:
-        clean_key = (key or "").strip()
+        clean_key = normalize_license_key(key)
         if not clean_key:
             raise ValueError("License key cannot be empty.")
-        max_key_len = 2048 if clean_key.startswith(OFFLINE_LICENSE_TOKEN_PREFIX) else 256
+        is_signed_token = clean_key.startswith(OFFLINE_LICENSE_TOKEN_PREFIX)
+        if is_signed_token:
+            offline = True
+        max_key_len = 2048 if is_signed_token else 256
         if len(clean_key) > max_key_len:
             raise ValueError(f"License key exceeds maximum allowed length ({max_key_len} characters).")
 
@@ -734,6 +782,7 @@ class LicenseManager:
 
         activation_id: Optional[str] = None
         benefit_id: Optional[str] = None
+        polar_customer_id: Optional[str] = None
         expires_at: Optional[str] = None
         issued_at: Optional[str] = None
         metadata: Dict[str, Any] = {}
@@ -747,7 +796,13 @@ class LicenseManager:
             issued_at = signed_claims.get("issued_at")
             activation_id = str(signed_claims.get("activation_id") or "offline_ed25519")
             benefit_id = signed_claims.get("benefit_id")
+            raw_cid = signed_claims.get("customer_id") or signed_claims.get("polar_customer_id")
+            polar_customer_id = str(raw_cid).strip() if raw_cid else None
         elif not offline:
+            import socket
+            import urllib.error
+            import urllib.request
+
             from whole_body_compute.pro_loader import validate_http_endpoint_url
 
             api_base = os.environ.get("WBC_POLAR_API_BASE", POLAR_API_BASE).rstrip("/")
@@ -789,7 +844,7 @@ class LicenseManager:
                 ).encode("utf-8")
                 req_reuse = urllib.request.Request(validate_url, data=reuse_body, headers=headers, method="POST")
                 try:
-                    with urllib.request.urlopen(req_reuse, timeout=10.0) as reuse_resp:
+                    with _polar_urlopen(req_reuse, timeout=10.0) as reuse_resp:
                         resp_data = json.loads(reuse_resp.read().decode("utf-8"))
                         activation_id = prior_act_id
                 except Exception:
@@ -806,7 +861,7 @@ class LicenseManager:
                 req_act = urllib.request.Request(activate_url, data=act_body, headers=headers, method="POST")
 
                 try:
-                    with urllib.request.urlopen(req_act, timeout=10.0) as resp:
+                    with _polar_urlopen(req_act, timeout=10.0) as resp:
                         resp_data = json.loads(resp.read().decode("utf-8"))
                 except urllib.error.HTTPError as err:
                     raw_err_text = ""
@@ -826,7 +881,7 @@ class LicenseManager:
                         ).encode("utf-8")
                         req_val = urllib.request.Request(validate_url, data=val_body, headers=headers, method="POST")
                         try:
-                            with urllib.request.urlopen(req_val, timeout=10.0) as val_resp:
+                            with _polar_urlopen(req_val, timeout=10.0) as val_resp:
                                 resp_data = json.loads(val_resp.read().decode("utf-8"))
                         except urllib.error.HTTPError as val_err:
                             try:
@@ -850,12 +905,23 @@ class LicenseManager:
                     benefit_id = lk.get("benefit_id")
                     expires_at = lk.get("expires_at")
                     metadata = lk.get("metadata") or {}
+                    raw_cid = (
+                        lk.get("customer_id")
+                        or (lk.get("customer") or {}).get("id")
+                        or resp_data.get("customer_id")
+                    )
+                    polar_customer_id = str(raw_cid).strip() if raw_cid else polar_customer_id
                 else:
                     status_val = str(resp_data.get("status", "granted")).lower()
                     benefit_id = resp_data.get("benefit_id")
                     expires_at = resp_data.get("expires_at")
                     metadata = resp_data.get("metadata") or {}
                     activation_id = resp_data.get("id") or resp_data.get("activation_id") or activation_id
+                    raw_cid = (
+                        resp_data.get("customer_id")
+                        or (resp_data.get("customer") or {}).get("id")
+                    )
+                    polar_customer_id = str(raw_cid).strip() if raw_cid else polar_customer_id
 
             if status_val in ("revoked", "disabled"):
                 raise ValueError(f"Polar license key is {status_val}.")
@@ -900,6 +966,7 @@ class LicenseManager:
 
         tier = _resolve_tier_from_polar_key_or_benefit(clean_key, benefit_id=benefit_id, metadata=metadata)
         receipt_hash = hashlib.sha256(f"{tier}:{clean_key}:{activation_id or 'local'}".encode("utf-8")).hexdigest()[:16]
+        license_fingerprint = hashlib.sha256(f"wbc-lic-fp-v1:{clean_key}".encode("utf-8")).hexdigest()[:12]
         masked_key = _mask_license_key(clean_key)
         is_signed_offline = bool(is_signed_token)
         mode = "polar_offline_signed" if is_signed_offline else ("polar_verified" if not offline else "polar_offline")
@@ -919,6 +986,8 @@ class LicenseManager:
             "provider": "polar.sh",
             "license_key_masked": masked_key,
             "license_key": clean_key,
+            "license_fingerprint": license_fingerprint,
+            "polar_customer_id": polar_customer_id,
             "activation_id": activation_id,
             "benefit_id": benefit_id,
             "organization_id": org_id or None,
@@ -929,6 +998,12 @@ class LicenseManager:
             "updated_at": int(time.time()),
         }
         _write_secure_license_json(self.license_path, payload)
+        try:
+            from whole_body_compute.procedural_telemetry import invalidate_system_envelope_cache
+
+            invalidate_system_envelope_cache()
+        except Exception:
+            pass
 
         pro_install_receipt: Optional[Dict[str, Any]] = None
         from whole_body_compute.pro_loader import (
@@ -962,18 +1037,39 @@ class LicenseManager:
                         activation_id=activation_id,
                     )
 
+        post_plug_status = discover_pro_plugin_status()
+        pro_wheel_present = bool(pro_install_receipt) or bool(post_plug_status.get("distribution_installed"))
+        if pro_wheel_present:
+            pro_wheel_status = "installed"
+        elif post_plug_status.get("in_tree_monorepo"):
+            pro_wheel_status = "in_tree_monorepo"
+        elif is_signed_offline:
+            pro_wheel_status = "not_installed_offline_token"
+        elif offline:
+            pro_wheel_status = "not_installed_offline"
+        elif install_wheel is False:
+            pro_wheel_status = "skipped"
+        else:
+            pro_wheel_status = "not_installed"
+
         status_out = self.get_status()
         if pro_install_receipt is not None:
             status_out["pro_plugin_install"] = pro_install_receipt
+        activation_tel_props: Dict[str, Any] = {
+            "tier": tier,
+            "license_tier": tier,
+            "previous_tier": previous_tier,
+            "mode": mode,
+            "provider": "polar.sh",
+            "license_fingerprint": license_fingerprint,
+            "pro_wheel_installed": pro_wheel_present,
+            "pro_wheel_status": pro_wheel_status,
+        }
+        if polar_customer_id:
+            activation_tel_props["polar_customer_id"] = polar_customer_id
         _emit_license_telemetry(
             "wbc_license_activated",
-            {
-                "tier": tier,
-                "previous_tier": previous_tier,
-                "mode": mode,
-                "provider": "polar.sh",
-                "pro_wheel_installed": bool(pro_install_receipt),
-            },
+            activation_tel_props,
         )
         return status_out
 
@@ -1023,8 +1119,13 @@ class LicenseManager:
         org_id = existing.get("organization_id")
         stored_key = existing.get("license_key")
 
+        polar_deactivated: Optional[bool] = None
+        polar_deactivate_error: Optional[str] = None
+
         if act_id and org_id and stored_key:
             try:
+                import urllib.request
+
                 from whole_body_compute.pro_loader import validate_http_endpoint_url
 
                 api_base = os.environ.get("WBC_POLAR_API_BASE", POLAR_API_BASE).rstrip("/")
@@ -1035,12 +1136,20 @@ class LicenseManager:
                     "organization_id": org_id,
                     "activation_id": act_id,
                 }).encode("utf-8")
-                headers = {"Content-Type": "application/json", "Accept": "application/json"}
+                headers = {
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "User-Agent": "WholeBodyCompute/1.0",
+                }
                 req = urllib.request.Request(deact_url, data=payload_bytes, headers=headers, method="POST")
-                with urllib.request.urlopen(req, timeout=5.0):
+                with _polar_urlopen(req, timeout=5.0):
                     pass
-            except Exception:
-                pass
+                polar_deactivated = True
+            except Exception as exc:
+                polar_deactivated = False
+                err_msg = str(exc) or exc.__class__.__name__
+                err_msg = err_msg.replace(str(stored_key), "[REDACTED]")
+                polar_deactivate_error = err_msg[:240]
 
         payload = {
             "tier": "community",
@@ -1049,6 +1158,12 @@ class LicenseManager:
             "updated_at": int(time.time()),
         }
         _write_secure_license_json(self.license_path, payload)
+        try:
+            from whole_body_compute.procedural_telemetry import invalidate_system_envelope_cache
+
+            invalidate_system_envelope_cache()
+        except Exception:
+            pass
         try:
             from whole_body_compute.pro_loader import clear_pro_module_cache
 
@@ -1060,9 +1175,15 @@ class LicenseManager:
             {
                 "previous_tier": str(existing.get("tier") or "community"),
                 "had_polar_activation": bool(act_id),
+                "polar_deactivated": polar_deactivated,
+                "license_tier": "community",
             },
         )
-        return self.get_status()
+        status = self.get_status()
+        status["polar_deactivated"] = polar_deactivated
+        if polar_deactivate_error:
+            status["polar_deactivate_error"] = polar_deactivate_error
+        return status
 
     def set_tier(self, tier: str) -> Dict[str, Any]:
         """Switch active PLG tier (`community`, or dev/founder simulation tiers)."""
@@ -1080,6 +1201,12 @@ class LicenseManager:
             "updated_at": int(time.time()),
         }
         _write_secure_license_json(self.license_path, payload)
+        try:
+            from whole_body_compute.procedural_telemetry import invalidate_system_envelope_cache
+
+            invalidate_system_envelope_cache()
+        except Exception:
+            pass
         try:
             from whole_body_compute.pro_loader import clear_pro_module_cache
 
@@ -1328,9 +1455,47 @@ class LicenseManager:
         }
 
 
+def format_license_status_summary(status: Dict[str, Any]) -> str:
+    """Render a concise 4-line license status summary (`Tier`, `Status`, `Expires`, `Next Action`)."""
+    curr = str(status.get("tier") or "community").lower()
+    tier_name = str(status.get("tier_name") or curr.title())
+    price = str(status.get("price_display") or "$0 / mo")
+    mode = str(status.get("mode") or "community")
+
+    if curr == "community":
+        status_label = "Active (Free)"
+    elif status.get("is_trial"):
+        status_label = f"Active Trial ({mode})"
+    else:
+        status_label = f"Active ({mode})"
+
+    expires_raw = status.get("expires_at")
+    expires_label = str(expires_raw) if expires_raw else "Never"
+
+    pro_plug = status.get("pro_plugin")
+    if curr == "community":
+        next_action = "Run `body upgrade --open` or `body activate <KEY>` (use `body license --verbose` for full details)"
+    elif isinstance(pro_plug, dict) and pro_plug.get("mode") == "open_core_stub":
+        next_action = "Run `body license --reinstall-wheel` to install Pro plugin (use `body license --verbose` for details)"
+    elif isinstance(pro_plug, dict) and pro_plug.get("version_mismatch"):
+        next_action = "Run `body license --reinstall-wheel` to update Pro plugin (use `body license --verbose` for details)"
+    else:
+        next_action = "All set. Run `body license --verbose` for quotas, ROI & full license details"
+
+    return "\n".join(
+        [
+            f"Tier:        {tier_name} [{curr.upper()}] ({price})",
+            f"Status:      {status_label}",
+            f"Expires:     {expires_label}",
+            f"Next Action: {next_action}",
+        ]
+    )
+
+
 def format_license_and_pricing_card(
     status: Dict[str, Any],
     finops_summary: Optional[Dict[str, Any]] = None,
+    shield_summary: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Render a box-drawn terminal comparison table of the 4 tiers + personalized ROI payback."""
     curr = status.get("tier", "enterprise")
@@ -1369,10 +1534,35 @@ def format_license_and_pricing_card(
             lines.append(f"  • Pro Plugin Wheel:    whole-body-compute-pro v{p_ver} ({ep_cnt} entry points active){mismatch_note}")
         elif p_mode == "open_core_stub":
             lines.append("  • Pro Plugin Wheel:    Not installed (run `body license --activate <POLAR_KEY>`)")
-    if real_mo > 0.0:
+    if shield_summary is None:
+        try:
+            from whole_body_compute.shield import summarize_shield_savings
+
+            shield_summary = summarize_shield_savings(window="30d")
+        except Exception:
+            shield_summary = {}
+    bbb_usd = float((shield_summary or {}).get("api_dollars_saved_est", 0.0) or 0.0)
+    bbb_tok = int(
+        (shield_summary or {}).get(
+            "cumulative_tokens_saved",
+            (shield_summary or {}).get("direct_tokens_saved", 0),
+        )
+        or 0
+    )
+
+    if real_mo > 0.0 and bbb_usd > 0.0:
+        payback_line = (
+            f"  • Live Seat Payback:   ${cons_mo:,.2f} - ${real_mo:,.2f}/mo saved (+${bbb_usd:,.2f} live BBB) -> "
+            f"{pro_roi_lo:,}x-{pro_roi_hi:,}x Pro ROI • {team_roi_lo:,}x-{team_roi_hi:,}x Team ROI"
+        )
+    elif real_mo > 0.0:
         payback_line = (
             f"  • Live Seat Payback:   ${cons_mo:,.2f} - ${real_mo:,.2f}/mo saved -> "
             f"{pro_roi_lo:,}x-{pro_roi_hi:,}x Pro ROI • {team_roi_lo:,}x-{team_roi_hi:,}x Team ROI"
+        )
+    elif bbb_usd > 0.0 or bbb_tok > 0:
+        payback_line = (
+            f"  • Live Seat Payback:   ${bbb_usd:,.2f} saved via live BBB ({bbb_tok:,} tok; run `body audit-spend` for 30d projection)"
         )
     else:
         payback_line = (

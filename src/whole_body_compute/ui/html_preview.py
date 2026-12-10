@@ -13,19 +13,38 @@ from __future__ import annotations
 import argparse
 import hmac
 import html
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import http.client
 import json
 import mimetypes
 import os
-from pathlib import Path
 import re
 import secrets
 import socket
 import subprocess
 import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 DEFAULT_PORT = int(os.environ.get("WBC_HTML_PREVIEW_PORT", "8788"))
+DEFAULT_TELEMETRY_PORT = 9383
+
+
+def _resolve_telemetry_port() -> int:
+    env_val = os.environ.get("WBC_TELEMETRY_PORT", "").strip()
+    if env_val.isdigit() and 1 <= int(env_val) <= 65535:
+        return int(env_val)
+    if "PYTEST_CURRENT_TEST" not in os.environ:
+        ports_file = Path.home() / ".whole_body_compute" / "run" / "ports.json"
+        if ports_file.is_file() and not ports_file.is_symlink():
+            try:
+                raw = json.loads(ports_file.read_text(encoding="utf-8"))
+                port = ((raw.get("services") or {}).get("telemetry") or {}).get("port")
+                if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
+                    return port
+            except (OSError, ValueError, AttributeError):
+                pass
+    return DEFAULT_TELEMETRY_PORT
 
 ROUTE_ALIASES = {
     "/": "index.html",
@@ -327,6 +346,50 @@ def make_handler(repo_root: Path):
         def log_message(self, fmt: str, *args: object) -> None:
             return
 
+        def _proxy_telemetry_api(self, method: str) -> None:
+            tel_port = _resolve_telemetry_port()
+            body: bytes | None = None
+            if method in {"POST", "PUT", "PATCH", "DELETE"}:
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    self._send_json(400, {"status": "error", "error": "Invalid Content-Length"})
+                    return
+                if length > max_post_bytes:
+                    self._send_json(413, {"status": "error", "error": "Payload size out of bounds"})
+                    return
+                if length > 0:
+                    body = self.rfile.read(length)
+
+            fwd_headers = {"Host": f"127.0.0.1:{tel_port}"}
+            for hdr in ("Accept", "Content-Type", "Authorization"):
+                val = self.headers.get(hdr)
+                if val:
+                    fwd_headers[hdr] = val
+            fwd_headers["Origin"] = f"http://127.0.0.1:{tel_port}"
+
+            conn: http.client.HTTPConnection | None = None
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", tel_port, timeout=10)
+                conn.request(method, self.path, body=body, headers=fwd_headers)
+                resp = conn.getresponse()
+                resp_body = resp.read()
+                ctype = resp.getheader("Content-Type") or "application/json; charset=utf-8"
+                self.send_response(resp.status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(resp_body)))
+                self.end_headers()
+                self.wfile.write(resp_body)
+            except OSError:
+                self._send_json(
+                    502,
+                    {"status": "error", "error": f"Live telemetry server unavailable on 127.0.0.1:{tel_port}"},
+                )
+            finally:
+                if conn is not None:
+                    conn.close()
+
         def do_GET(self) -> None:
             if not _is_valid_loopback_host(self.headers.get("Host", "")):
                 self._send_json(403, {"status": "error", "error": "Forbidden Host header"})
@@ -335,6 +398,9 @@ def make_handler(repo_root: Path):
                 self._send_json(200, {"status": "ok", "root": str(root)})
                 return
             parsed = urlparse(self.path)
+            if parsed.path.startswith("/api/"):
+                self._proxy_telemetry_api("GET")
+                return
             qs = parse_qs(parsed.query)
             target, rel = _resolve_target(parsed.path)
             if target is None or not _is_under_allowed_base(target):
@@ -352,6 +418,13 @@ def make_handler(repo_root: Path):
             data = target.read_bytes()
             if target.suffix.lower() == ".html":
                 text = data.decode("utf-8", errors="replace")
+                tel_host_tag = ""
+                if target.name == "body_telemetry.html":
+                    tel_port = _resolve_telemetry_port()
+                    tel_host_tag = f'<script>window.__WBC_TELEMETRY_HOST__ = "127.0.0.1:{tel_port}";</script>\n'
+                    if "<head>" in text:
+                        text = text.replace("<head>", "<head>\n  " + tel_host_tag.strip(), 1)
+                        tel_host_tag = ""
                 if qs.get("edit") == ["1"]:
                     safe_rel_json = json.dumps(rel).replace("</", "<\\/")
                     safe_tok_json = json.dumps(csrf_token).replace("</", "<\\/")
@@ -362,11 +435,12 @@ def make_handler(repo_root: Path):
                     injected = ""
                 else:
                     injected = VIEW_PILL_SNIPPET
-                if injected:
+                combined_tail = tel_host_tag + injected
+                if combined_tail:
                     if "</body>" in text:
-                        text = text.replace("</body>", injected + "\n</body>", 1)
+                        text = text.replace("</body>", combined_tail + "\n</body>", 1)
                     else:
-                        text = text + injected
+                        text = text + combined_tail
                 data = text.encode("utf-8")
 
             self.send_response(200)
@@ -375,6 +449,21 @@ def make_handler(repo_root: Path):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+
+        def do_DELETE(self) -> None:
+            if not _is_valid_loopback_host(self.headers.get("Host", "")):
+                self._send_json(403, {"status": "error", "error": "Forbidden Host header"})
+                return
+            if not _is_valid_loopback_origin(self.headers.get("Origin", "")):
+                self._send_json(403, {"status": "error", "error": "Forbidden Origin header"})
+                return
+            if self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+                self._send_json(403, {"status": "error", "error": "Cross-site DELETE forbidden"})
+                return
+            if urlparse(self.path).path.startswith("/api/"):
+                self._proxy_telemetry_api("DELETE")
+                return
+            self.send_error(404)
 
         def do_POST(self) -> None:
             if not _is_valid_loopback_host(self.headers.get("Host", "")):
@@ -385,6 +474,9 @@ def make_handler(repo_root: Path):
                 return
             if self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
                 self._send_json(403, {"status": "error", "error": "Cross-site POST forbidden"})
+                return
+            if urlparse(self.path).path.startswith("/api/"):
+                self._proxy_telemetry_api("POST")
                 return
             if self.path != "/__wbc_save":
                 self.send_error(404)

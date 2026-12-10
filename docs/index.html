@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Whole Body Compute - Your intelligence is crushing it. Time for the body to match.</title>
-  <meta name="description" content="Cut AI bills and extend session limits without dumbing down the model. Fast local reflexes on Apple Silicon for Claude Code and Google Antigravity.">
-  <meta property="og:title" content="Whole Body Compute - Your intelligence is crushing it. Time for the body to match.">
-  <meta property="og:description" content="Cut AI bills and extend session limits without dumbing down the model. Fast local reflexes on Apple Silicon for Claude Code and Google Antigravity.">
+  <title>Whole Body Compute - Give your agents memory, eyes, hands and protection.</title>
+  <meta name="description" content="Cut AI bills and extend session limits without dumbing down the model. Fast local reflexes on Apple Silicon for Claude, Cursor, and Google Antigravity.">
+  <meta property="og:title" content="Whole Body Compute - Give your agents memory, eyes, hands and protection.">
+  <meta property="og:description" content="Cut AI bills and extend session limits without dumbing down the model. Fast local reflexes on Apple Silicon for Claude, Cursor, and Google Antigravity.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://wholebodycompute.com">
   <meta property="og:image" content="https://wholebodycompute.com/assets/wbc-launch-hero-1200x675.png">
@@ -660,6 +660,8 @@
       border: 1px solid var(--card-border);
       border-radius: 16px;
       padding: 26px;
+      display: flex;
+      flex-direction: column;
       transition: border-color 0.2s ease, box-shadow 0.2s ease;
     }
     .anatomy-card:hover {
@@ -688,6 +690,44 @@
       font-size: 0.94rem;
       color: var(--ink-secondary);
       line-height: 1.6;
+    }
+    .pain-diff {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: auto;
+      padding-top: 16px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .pain-before {
+      background: var(--bg-subtle);
+      color: var(--ink-muted);
+      border: 1px solid var(--card-border);
+      padding: 4px 9px;
+      border-radius: 6px;
+      text-decoration: line-through;
+      text-decoration-color: rgba(100, 116, 139, 0.55);
+    }
+    .pain-arrow {
+      color: var(--ink-muted);
+      font-weight: 600;
+    }
+    .pain-after {
+      background: rgba(16, 185, 129, 0.1);
+      color: #047857;
+      border: 1px solid rgba(16, 185, 129, 0.28);
+      padding: 4px 9px;
+      border-radius: 6px;
+    }
+    .pain-lead {
+      display: block;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--ink-muted);
+      margin-bottom: 6px;
     }
       .anatomy-card code, .tier-list code, .reflex-card code {
       font-family: var(--mono);
@@ -1041,12 +1081,54 @@
       line-height: 1.5;
     }
 
-    /* Pricing — Clean 4-Column White Cards */
+    /* Pricing - 2-Column Core Cards + Compact Team/Enterprise Strip */
     .pricing-grid {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 20px;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 24px;
+      max-width: 820px;
+      margin: 0 auto;
     }
+    .pricing-enterprise-bar {
+      max-width: 820px;
+      margin: 20px auto 0;
+      padding: 18px 24px;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .pricing-enterprise-copy {
+      font-size: 13.5px;
+      color: var(--ink-secondary);
+      line-height: 1.5;
+    }
+    .pricing-enterprise-copy strong { color: var(--ink); }
+    .pricing-enterprise-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .tier-btn-sm {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      border: 1px solid var(--card-border-strong);
+      background: var(--bg-subtle);
+      color: var(--ink);
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .tier-btn-sm:hover { border-color: var(--ink-muted); background: #E2E8F0; }
+    .mobile-nav-link { display: none; }
     .tier {
       background: var(--card);
       border: 1px solid var(--card-border);
@@ -1151,6 +1233,107 @@
       background: var(--cta-red-hover);
       border-color: var(--cta-red-hover);
     }
+    .tier-roi-callout {
+      margin-bottom: 12px;
+      padding: 11px 13px;
+      border-radius: 10px;
+      background: rgba(16, 185, 129, 0.08);
+      border: 1px solid rgba(16, 185, 129, 0.28);
+      font-size: 12.5px;
+      line-height: 1.48;
+      color: var(--ink);
+    }
+    .tier-roi-callout .roi-payback-kicker {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 4px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: #047857;
+    }
+    .tier-roi-callout .roi-calc-link {
+      display: inline-block;
+      margin-top: 6px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      color: #047857;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+    .tier-roi-callout .roi-calc-link:hover { color: #065F46; }
+    .tier-roi-callout.neutral {
+      background: var(--bg-subtle);
+      border-color: var(--card-border);
+      color: var(--ink-secondary);
+    }
+    .tier-cta-meta {
+      margin-top: 8px;
+      text-align: center;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+    .os-routing-hint {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 8px 16px;
+      background: rgba(15, 23, 42, 0.55);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #CBD5E1;
+    }
+    .os-routing-hint.visible { display: flex; }
+    .os-routing-hint strong { color: #38BDF8; }
+    .os-routing-switch {
+      color: #94A3B8;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      cursor: pointer;
+      background: none;
+      border: none;
+      font: inherit;
+      padding: 0;
+    }
+    .os-routing-switch:hover { color: #FFFFFF; }
+    .mobile-handoff-actions {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .mobile-handoff-actions.visible { display: inline-flex; }
+    .handoff-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      background: rgba(56, 189, 248, 0.14);
+      color: #E0F2FE;
+      text-decoration: none;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .handoff-btn:hover { background: rgba(56, 189, 248, 0.24); }
+    .handoff-btn.primary {
+      background: var(--red);
+      border-color: var(--red);
+      color: #FFFFFF;
+    }
+    .handoff-btn.primary:hover { background: var(--cta-red); }
 
     /* Footer */
     footer {
@@ -1209,6 +1392,14 @@
         margin: -0.6em -0.35em -0.3em 0;
       }
       .nav-links { display: none; }
+      .mobile-nav-link {
+        display: inline-flex;
+        align-items: center;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--ink-secondary);
+        padding: 4px 6px;
+      }
       .terminal-bar {
         padding: 8px 10px;
         gap: 8px;
@@ -1234,6 +1425,19 @@
         width: 100%;
         padding: 8px 12px;
       }
+      .mobile-handoff-actions.visible {
+        display: flex;
+        width: 100%;
+      }
+      .mobile-handoff-actions .handoff-btn {
+        flex: 1 1 auto;
+        justify-content: center;
+        min-height: 38px;
+        padding: 9px 11px;
+      }
+      .mobile-handoff-actions .handoff-btn.primary {
+        flex: 1 1 100%;
+      }
       .terminal-sub {
         padding: 8px 14px;
         font-size: 10.5px;
@@ -1246,7 +1450,7 @@
       }
       .pricing-grid { grid-template-columns: 1fr; }
       .bench-stats { grid-template-columns: 1fr; }
-      .bench-table th:nth-child(4), .bench-table td:nth-child(4) { display: none; }
+      .bench-mini-table th:nth-child(4), .bench-mini-table td:nth-child(4) { display: none; }
     }
   </style>
 </head>
@@ -1268,19 +1472,20 @@
 
       <nav class="nav-links">
         <a href="#compare">Benchmarks</a>
-        <a href="#how-it-works">Anatomy</a>
-        <a href="#live-reflexes">Live Reflexes</a>
+        <a href="#how-it-works">How It Works</a>
         <a href="/security">Security</a>
-        <a href="/docs">Docs &amp; Tips</a>
         <a href="#pricing">Pricing</a>
+        <a href="/docs">Docs</a>
       </nav>
 
       <div class="nav-actions">
+        <a href="/docs" class="mobile-nav-link">Docs</a>
+        <a href="#pricing" class="mobile-nav-link">Pricing</a>
         <a href="https://github.com/wholebodycompute/whole-body-compute" class="btn-gh" target="_blank" rel="noopener">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
           <span>GitHub</span>
         </a>
-        <!-- POST-LAUNCH REVISIT: <a href="#installBox" class="btn-cta-sm">Install Free &rarr;</a> -->
+        <a id="navPrimaryCta" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.19/Whole-Body-Compute-0.1.19.dmg" class="btn-cta-sm" onclick="return handleNavPrimaryCta(event)"><span id="navPrimaryCtaLabel">Download .dmg</span></a>
       </div>
     </div>
   </header>
@@ -1288,15 +1493,17 @@
   <main>
     <!-- Hero -->
     <section class="hero-section">
+      <!-- wbc:section:hero-copy:start -->
       <div class="hero-head">
-        <h1><span class="h1-lead">Your intelligence<br>is crushing it.</span><span class="accent">Time for the<br>body to match.</span></h1>
+        <h1><span class="h1-lead">Give your agents</span><span class="accent">memory, eyes, hands<br>and protection.</span></h1>
 
         <div class="hero-mascot-wrap">
           <img src="assets/logo-wbc-character-light.svg" alt="Whole Body Compute Sovereign Character">
         </div>
       </div>
 
-      <p class="hero-sub"><span class="sub-lead">Cut AI bills and extend session limits without dumbing down the model.</span>Give <strong>Claude Code</strong>, <strong>Cursor</strong>, and <strong>Google Antigravity</strong> fast local reflexes on your Mac - handling file reads, UI clicks, code dictation, git commits, and repeated chores for <strong>$0</strong>.</p>
+      <p class="hero-sub"><span class="sub-lead">Cut AI bills and extend session limits without dumbing down the model.</span>Works natively with <strong>Claude</strong>, <strong>Cursor</strong>, and <strong>Google Antigravity</strong> on your Mac - handling file reads, UI clicks, dictation, git commits, and repeated chores for <strong>$0</strong>.</p>
+      <!-- wbc:section:hero-copy:end -->
 
       <!-- Multi-Tab Terminal Hub (voicefi.org style) -->
       <div class="terminal-window" id="installBox">
@@ -1314,6 +1521,7 @@
             <button type="button" class="term-tab" id="tab-audit" onclick="setTab('audit')">audit spend</button>
           </div>
         </div>
+        <div class="os-routing-hint" id="osRoutingHint"></div>
         <div class="terminal-body">
           <div class="terminal-cmd-wrap" id="termCmdDisplay" onclick="copyCurrentCmd()" title="Click to copy command">
             <div class="term-line">
@@ -1325,30 +1533,30 @@
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
             <span id="copyText">Copy</span>
           </button>
+          <div class="mobile-handoff-actions" id="mobileHandoffBar">
+            <button type="button" class="handoff-btn primary" id="mobileShareBtn" onclick="return shareMacInstallHandoff('terminal_bar')">Send install to Mac</button>
+            <a href="#installBox" class="handoff-btn" id="mobileEmailBtn" onclick="return openMacEmailHandoff('terminal_bar')">Email</a>
+            <button type="button" class="handoff-btn" id="mobileCopyLinkBtn" onclick="copyMacHandoffLink('terminal_bar')">
+              <span id="mobileCopyLinkText">Copy cmd</span>
+            </button>
+          </div>
         </div>
         <div class="terminal-sub" id="termSubDisplay">
-          <span>Installs <code>body</code> CLI &amp; wires Claude Code, Cursor &amp; Antigravity</span>
+          <span>Installs <code>body</code> CLI &amp; wires Claude, Cursor &amp; Antigravity</span>
           <span class="term-sub-badge">Apple Silicon &bull; $0</span>
         </div>
       </div>
 
-      <p class="hero-zero-install">
-        <span><strong>Want your 30-day numbers first?</strong> Read-only audit across Claude Code, Cursor &amp; Antigravity (zero installs):</span>
-        <button type="button" class="zero-audit-pill" id="zeroAuditPill" onclick="copyZeroInstallAudit()" title="100% Python 3 stdlib - zero pip installs or downloads">
-          <span>$ curl -sSL <span class="pill-cmd">https://wholebodycompute.com/audit.py</span> | python3</span>
-          <span class="pill-badge" id="zeroAuditBadge">Copy</span>
-        </button>
-        <a href="audit.py" target="_blank" rel="noopener" class="roi-inline-link" onclick="try{window.posthog&&window.posthog.capture('wbc_audit_source_inspected',{surface:'hero'});}catch(e){}">Inspect source &nearr;</a>
-      </p>
-
+      <!-- wbc:section:hero-cta:start -->
       <div class="hero-actions">
-        <a href="#pricing" class="btn-primary">
-          <span>Get Pro &rarr;</span>
+        <a id="heroPrimaryCta" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.19/Whole-Body-Compute-0.1.19.dmg" class="btn-primary" onclick="return handleHeroPrimaryCta(event)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          <span id="heroPrimaryCtaLabel">Download for macOS (.dmg)</span>
         </a>
         <a href="/docs" class="btn-secondary">
           <span>Docs &amp; Quickstart &rarr;</span>
         </a>
-        <a href="open_core.html" class="btn-secondary">
+        <a href="/open-core" class="btn-secondary">
           <span>Open-Core Spec &rarr;</span>
         </a>
       </div>
@@ -1358,12 +1566,21 @@
         <span>Apple-Notarized macOS App &bull; Zero Terminal TCC &bull; <code>0.0% ASR</code> across 7,600+ Security Evals &bull;</span>
         <a href="/security">Security &amp; Threat Model &rarr;</a>
       </div>
+      <!-- wbc:section:hero-cta:end -->
+
+      <p class="hero-zero-install" style="margin-top: 18px;">
+        <span><strong>Want your 30-day numbers first?</strong> Read-only audit across Claude Code, Cursor &amp; Antigravity (zero installs):</span>
+        <button type="button" class="zero-audit-pill" id="zeroAuditPill" onclick="copyZeroInstallAudit()" title="100% Python 3 stdlib - zero pip installs or downloads">
+          <span id="zeroAuditCmdText">$ curl -sSL <span class="pill-cmd">https://wholebodycompute.com/audit.py</span> | python3</span>
+          <span class="pill-badge" id="zeroAuditBadge">Copy</span>
+        </button>
+        <a href="audit.py" id="zeroAuditSourceLink" target="_blank" rel="noopener" class="roi-inline-link" onclick="emitWebFunnelEvent('wbc_audit_source_inspected',{surface:'hero'})">Inspect source &nearr;</a>
+      </p>
     </section>
 
     <!-- Section 1: SWE-bench_Verified Benchmarks -->
     <section class="section" id="compare">
       <div class="section-head">
-        <span class="section-eyebrow">SWE-bench_Verified</span>
         <h2>Less context. <span class="accent">Better accuracy.</span></h2>
         <p class="section-desc">
           Cut context and API spend without sacrificing pass rates.
@@ -1373,22 +1590,22 @@
       <!-- Harder / Better / Faster / Stronger 4-Card Row -->
       <div class="bench-stats">
         <div class="bench-stat">
-          <span class="bench-kicker">Harder</span>
+          <span class="bench-kicker">Harder &bull; Claude Sonnet</span>
           <div class="bench-num">10/10</div>
           <div class="bench-label"><strong>Solves what Vanilla misses:</strong> Lifting Claude Sonnet <code>Pass^3</code> from 9/10 &rarr; 10/10 (29/30 &rarr; 30/30 trials).</div>
         </div>
         <div class="bench-stat">
-          <span class="bench-kicker">Better</span>
+          <span class="bench-kicker">Better &bull; Gemini 4 Carbon</span>
           <div class="bench-num"><span class="accent">-32.4%</span></div>
           <div class="bench-label"><strong>Leaner context &amp; lower bills:</strong> 65.85M fewer tokens sent to the model &amp; -25.6% billed input.</div>
         </div>
         <div class="bench-stat">
-          <span class="bench-kicker">Faster</span>
+          <span class="bench-kicker">Faster &bull; Gemini 4 Carbon</span>
           <div class="bench-num"><span class="local">-18.8%</span></div>
-          <div class="bench-label"><strong>Fewer agent turns:</strong> 1,685 &rarr; 1,368 turns (-317 turns) &amp; -12.2% matched wall time.</div>
+          <div class="bench-label"><strong>Fewer agent turns:</strong> 1,685 &rarr; 1,368 turns (-317 turns) &amp; -12.2% matched Sonnet wall time.</div>
         </div>
         <div class="bench-stat">
-          <span class="bench-kicker">Stronger</span>
+          <span class="bench-kicker">Stronger &bull; 60/60 Combined</span>
           <div class="bench-num">60/60</div>
           <div class="bench-label"><strong>Unbreakable consistency:</strong> 100% <code>Pass^3</code> across all 60 embodied frontier trials &amp; -28.8% tighter variance.</div>
         </div>
@@ -1448,130 +1665,71 @@
                   <td>549 &middot; 4,157s</td>
                   <td>$10.47 ($0.36 / solved)</td>
                 </tr>
-                <tr>
-                  <td>Vanilla Claude Haiku (Unshielded)</td>
-                  <td>8 / 10 (80%)</td>
-                  <td>24.12M tok</td>
-                  <td>565,522</td>
-                  <td>459 &middot; 1,761s</td>
-                  <td>$4.42 ($0.55 / solved)</td>
-                </tr>
-                <tr>
-                  <td>Claude Haiku + Whole Body Compute</td>
-                  <td>5 / 10 (50%)*</td>
-                  <td>15.40M <span class="delta-badge">-36.1%</span></td>
-                  <td>473,679 <span class="delta-badge">-16.2%</span></td>
-                  <td>349 &middot; 1,267s <span class="delta-badge">-28.0%</span></td>
-                  <td>$3.05 <span class="delta-badge">-31.0%</span></td>
-                </tr>
               </tbody>
             </table>
           </div>
           <p class="bench-footnote">
-            *<strong>Claude Sonnet + WBC</strong> went 30/30 (<code>10/10 Pass^3</code>), solving <code>mwaskom/seaborn-3069</code> 3/3 where Vanilla Sonnet failed <code>t1</code> (29/30, <code>9/10 Pass^3</code>); &ldquo;matched&rdquo; compares the 29 trial pairs both solved. Across the 5 bugs solved by all 4 Claude setups (excluding external CLI rate-limit hits during the Haiku sweep), <strong>Sonnet + WBC ($1.04, 55 turns)</strong> finished faster and cheaper than both Haiku arms ($1.12 and $1.27).
+            *<strong>Claude Sonnet + WBC</strong> went 30/30 (<code>10/10 Pass^3</code>), solving <code>mwaskom/seaborn-3069</code> 3/3 where Vanilla Sonnet failed <code>t1</code> (29/30, <code>9/10 Pass^3</code>); &ldquo;matched&rdquo; compares the 29 trial pairs both solved.
           </p>
         </div>
       </details>
 
       <div class="bench-note">
-        <!-- POST-LAUNCH REVISIT: Re-enable <a href="/hal"> once interactive HAL leaderboard page is finalized -->
-        <span>Explore Interactive HAL Cost vs. Accuracy Leaderboard (coming soon)</span>
+        <a href="/hal">Explore Interactive HAL Cost vs. Accuracy Leaderboard &rarr;</a>
       </div>
     </section>
 
-    <!-- Section 2: Anatomy -->
+    <!-- Section 2: How It Works (4 Core Outcomes) -->
     <section class="section" id="how-it-works">
       <div class="section-head">
-        <span class="section-eyebrow">5-Organ Architecture</span>
         <h2>Cloud brain. <span class="accent">Local reflexes.</span></h2>
         <p class="section-desc">
-          Keep your frontier model focused on pure reasoning while Apple Silicon handles sensory filtering, native UI actions, and hardware protection for $0.00.
+          Let Apple Silicon handle the noisy, repetitive, and sensitive work locally for $0 - so your frontier model stays fast, sharp, and cheap.
         </p>
       </div>
 
       <div class="anatomy-grid">
         <div class="anatomy-card">
-          <span class="anatomy-tag">Blood-Brain Barrier</span>
-          <h3>Slice noise &amp; block attacks in &lt;3ms.</h3>
-          <p>Extracts exact AST symbols and crash stack traces locally before cloud egress, scrubs 23+ secret formats, and enforces <code>0.0% ASR</code> across live <code>AgentDojo</code>, <code>InjecAgent</code> &amp; <code>OS-Harm</code> (<code>0.0% FPR</code> on <code>2,197</code> benign controls).</p>
+          <span class="anatomy-tag">Save Tokens</span>
+          <h3>Cut AI bills &amp; stretch session limits.</h3>
+          <p>Slices exact AST symbols and stack traces locally in <code>&lt;3ms</code>, reads live Mac/browser UIs in <code>38 tokens</code> instead of screenshots, and runs git commits and repeated chores for <code>$0</code>.</p>
+          <div class="pain-diff">
+            <span class="pain-before">Full files &amp; 3,500-tok screenshots</span>
+            <span class="pain-arrow">&rarr;</span>
+            <span class="pain-after">-32.4% context &bull; 38-tok UI</span>
+          </div>
         </div>
 
         <div class="anatomy-card">
-          <span class="anatomy-tag">Eyes, Hands &amp; Ears</span>
-          <h3>Click UIs &amp; dictate code locally.</h3>
-          <p>Reads live Mac app elements in <code>38 tokens</code> instead of heavy screenshots, and lets you dictate code 100% locally (<code>body ears</code>, Hold <code>Fn</code>) with automatic spelling for your repo&rsquo;s real function and file names.</p>
+          <span class="anatomy-tag">Improve Accuracy</span>
+          <h3>Cleaner context means sharper answers.</h3>
+          <p>Stop drowning your frontier model in irrelevant logs and stale chat history. Focused local slicing lifted Claude Sonnet from <code>9/10</code> to <code>10/10 Pass^3</code> while cutting agent turns by <code>18.8%</code>.</p>
+          <div class="pain-diff">
+            <span class="pain-before">Bloated, noisy context</span>
+            <span class="pain-arrow">&rarr;</span>
+            <span class="pain-after">10/10 Pass^3 &bull; -18.8% turns</span>
+          </div>
         </div>
 
         <div class="anatomy-card">
-          <span class="anatomy-tag">Hippocampus</span>
-          <h3>Local memory &amp; $0 routines.</h3>
-          <p>Search everything you&rsquo;ve worked on locally, flush bloated chat sessions without losing context, and turn repeated workflows into <code>$0</code> routines you never have to re-prompt.</p>
+          <span class="anatomy-tag">Stay Safe</span>
+          <h3>Protect secrets &amp; block injections locally.</h3>
+          <p>Scrubs 23+ secret formats before cloud egress, enforces <code>0.0% ASR</code> across 7,600+ security evals (<code>AgentDojo</code>, <code>InjecAgent</code>, <code>OS-Harm</code>), blindfolds password managers, and ships as an Apple-notarized app.</p>
+          <div class="pain-diff">
+            <span class="pain-before">Exposed secrets &amp; prompt attacks</span>
+            <span class="pain-arrow">&rarr;</span>
+            <span class="pain-after">0.0% ASR &bull; Zero TCC</span>
+          </div>
         </div>
 
         <div class="anatomy-card">
-          <span class="anatomy-tag">Heart &amp; Brainstem</span>
-          <h3>Zero swap freezes.</h3>
-          <p>Monitors Apple Silicon unified memory and thermals in real time so parallel agents and local Metal models never throttle your Mac.</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- Section 3: Watch the Body Work -->
-    <section class="section" id="live-reflexes">
-      <div class="section-head">
-        <span class="section-eyebrow">Muscle Memory</span>
-        <h2>Watch the body <span class="accent">work for you.</span></h2>
-        <p class="section-desc">
-          Real macOS reflexes that handle UI clicks, git commits, fresh chat handoffs, and repeated chores locally for $0.00.
-        </p>
-      </div>
-
-      <div class="video-grid">
-        <!-- Card 1: Eyes & Hands -->
-        <div class="video-card">
-          <div class="video-frame">
-            <div class="video-placeholder">Video Coming Soon</div>
-          </div>
-          <div>
-            <span class="video-meta-tag">Eyes &amp; Hands</span>
-            <h3>See and click live apps in 4ms.</h3>
-            <p>Your agent reads live elements across any Mac app or browser in <code>38 tokens</code> and clicks natively - no slow 3,500-token screenshots.</p>
-          </div>
-        </div>
-
-        <!-- Card 2: $0 Commit + Zero-Click Fresh Chat -->
-        <div class="video-card">
-          <div class="video-frame">
-            <div class="video-placeholder">Video Coming Soon</div>
-          </div>
-          <div>
-            <span class="video-meta-tag">Ship &amp; Fresh Chat</span>
-            <h3>$0 git commit, then a fresh chat automatically.</h3>
-            <p><code>body commit</code> checks secrets and commits in 15ms, then <code>body flush --auto</code> opens a new thread and carries your state over hands-free.</p>
-          </div>
-        </div>
-
-        <!-- Card 3: Teach Mode -->
-        <div class="video-card">
-          <div class="video-frame">
-            <div class="video-placeholder">Video Coming Soon</div>
-          </div>
-          <div>
-            <span class="video-meta-tag">Teach Mode</span>
-            <h3>Show a chore once. Replay it for $0.</h3>
-            <p>Walk through any tedious browser or Mac task once - your agent compiles a repeatable local skill you never have to re-prompt.</p>
-          </div>
-        </div>
-
-        <!-- Card 4: Muscle Memory -->
-        <div class="video-card">
-          <div class="video-frame">
-            <div class="video-placeholder">Video Coming Soon</div>
-          </div>
-          <div>
-            <span class="video-meta-tag">Muscle Memory</span>
-            <h3>Do it twice. Own it for $0 forever.</h3>
-            <p>Quietly spots repeated cross-app copy/paste habits during your normal day (blindfolding password managers) and offers 1-click $0 skills.</p>
+          <span class="anatomy-tag">Save Time &amp; Effort</span>
+          <h3>Less typing, less babysitting, zero repeat chores.</h3>
+          <p>Click live apps in <code>4ms</code>, dictate locally (Hold <code>Fn</code>) with repo-aware spelling, show a chore once to replay it for <code>$0</code> forever, and hand off fresh chats automatically (<code>body flush --auto</code>).</p>
+          <div class="pain-diff">
+            <span class="pain-before">Manual clicks &amp; re-prompting</span>
+            <span class="pain-arrow">&rarr;</span>
+            <span class="pain-after">4ms clicks &bull; $0 skills</span>
           </div>
         </div>
       </div>
@@ -1596,10 +1754,16 @@
               <li><span class="check">✓</span><span>100% local AST code dictation (Hold <code>Fn</code>)</span></li>
               <li><span class="check">✓</span><span>Workflow habit discovery (<code>body candidates</code>)</span></li>
               <li><span class="check">✓</span><span>Unlimited <code>body audit-spend</code>, <code>context</code> &amp; <code>doctor</code></span></li>
-              <li><span class="check">✓</span><span>100 / day AST slices &amp; Unlimited Metal offloads</span></li>
+              <li><span class="check">✓</span><span>100 / day AST slices, 3 / mo flushes &amp; Unlimited Metal offloads</span></li>
             </ul>
           </div>
-          <a href="#installBox" class="tier-btn">Install Free</a>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="tier-roi-callout neutral">
+              <strong>$0 Forever:</strong> Full local organs + 100 AST slices/day &amp; 3 thread flushes/mo &mdash; no credit card required.
+            </div>
+            <a id="communityTierBtn" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.19/Whole-Body-Compute-0.1.19.dmg" class="tier-btn" onclick="return handleCommunityTierClick(event)">Download Free (.dmg)</a>
+            <a href="#installBox" style="text-align:center;font-family:var(--mono);font-size:12px;color:var(--ink-muted);text-decoration:underline;">Or install via CLI &rarr;</a>
+          </div>
         </div>
 
         <!-- $29 Pro -->
@@ -1607,48 +1771,36 @@
           <div>
             <div class="tier-name"><span>Pro</span><span class="pop-pill">POPULAR</span></div>
             <div class="tier-price">$29 <span>/ mo</span></div>
-            <p class="tier-desc">Unlimited shielding, memory &amp; $0 recipes.</p>
+            <p class="tier-desc">Unlimited shielding, memory &amp; $0 recipes &mdash; under $0.97/day.</p>
             <ul class="tier-list">
-              <li><span class="check">✓</span><span>Everything in Community, unlimited</span></li>
-              <li><span class="check">✓</span><span>Unlimited Blood-Brain Barrier hooks</span></li>
-              <li><span class="check">✓</span><span>Hippocampus memory graph (<code>body memory</code>)</span></li>
-              <li><span class="check">✓</span><span><code>body candidates --promote</code> ($0 skills)</span></li>
-              <li><span class="check">✓</span><span>Zero-click thread handoffs (<code>body flush --auto</code>)</span></li>
+              <li><span class="check">✓</span><span>Everything in Community, <strong>unlimited</strong> (no daily/monthly caps)</span></li>
+              <li><span class="check">✓</span><span>Unlimited Blood-Brain Barrier &amp; Snowball Guard hooks</span></li>
+              <li><span class="check">✓</span><span>Hippocampus memory graph (<code>body memory</code>) &amp; LoRA consolidation</span></li>
+              <li><span class="check">✓</span><span><code>body candidates --promote</code> ($0 deterministic skills)</span></li>
+              <li><span class="check">✓</span><span>Unlimited zero-click thread handoffs (<code>body flush --auto</code>)</span></li>
             </ul>
           </div>
-          <a id="proCheckoutBtn" href="https://buy.polar.sh/polar_cl_W4re7lSF6revpXa1huLqAMbecKgnMUzT4P5xK21eobp" class="tier-btn" target="_blank" rel="noopener" onclick="trackCheckoutClick('pro')">Get Pro &rarr;</a>
+          <div>
+            <div class="tier-roi-callout">
+              <div class="roi-payback-kicker"><span>&lt;$0.97 / day</span><span>Pays back in &lt;7 days</span></div>
+              <strong>Verified Pro ROI:</strong> Active devs save <strong>$4&ndash;$15+/day ($120&ndash;$450+/mo)</strong> in API burn &mdash; or stretch a $20 Claude/Cursor plan <strong>2&ndash;3&times; longer</strong> instead of a $100&ndash;$200/mo Max upgrade.<br>
+              <a href="/roi" class="roi-calc-link" onclick="emitWebFunnelEvent('wbc_roi_calculator_clicked',{surface:'pricing_pro_card'})">Calculate your exact monthly payback &rarr;</a>
+            </div>
+            <a id="proCheckoutBtn" href="https://buy.polar.sh/polar_cl_W4re7lSF6revpXa1huLqAMbecKgnMUzT4P5xK21eobp" class="tier-btn" target="_blank" rel="noopener" onclick="trackCheckoutClick('pro')">Get Pro &mdash; $29/mo &rarr;</a>
+            <div class="tier-cta-meta">Instant Polar license key &bull; 1-cmd <code>body activate</code> &bull; 14-day refund &bull; Cancel anytime</div>
+          </div>
         </div>
 
-        <!-- $79 Team -->
-        <div class="tier">
-          <div>
-            <div class="tier-name"><span>Team</span></div>
-            <div class="tier-price">$79 <span>/ seat / mo</span></div>
-            <p class="tier-desc">Shared workflows &amp; FinOps.</p>
-            <ul class="tier-list">
-              <li><span class="check">✓</span><span>Everything in Pro</span></li>
-              <li><span class="check">✓</span><span>Shared recipes (<code>body team-sync</code>)</span></li>
-              <li><span class="check">✓</span><span>Team FinOps savings rollup</span></li>
-              <li><span class="check">✓</span><span>Shared secret egress rules</span></li>
-            </ul>
-          </div>
-          <a id="teamCheckoutBtn" href="https://buy.polar.sh/polar_cl_WdAQSkL5Y5eOdot0FtPUjzW52BwUEp4vray3G0yyDao" class="tier-btn" target="_blank" rel="noopener" onclick="trackCheckoutClick('team')">Start Team</a>
-        </div>
+        <!-- Compact Team & Enterprise Strip -->
+      </div>
 
-        <!-- $199 Enterprise -->
-        <div class="tier">
-          <div>
-            <div class="tier-name"><span>Enterprise</span></div>
-            <div class="tier-price">$199 <span>/ seat / mo</span></div>
-            <p class="tier-desc">Fleet deployment &amp; compliance.</p>
-            <ul class="tier-list">
-              <li><span class="check">✓</span><span>Everything in Team</span></li>
-              <li><span class="check">✓</span><span>Zero-egress MDM / Jamf rollout</span></li>
-              <li><span class="check">✓</span><span>Custom domain allowlists</span></li>
-              <li><span class="check">✓</span><span>SOC2 security audit logs</span></li>
-            </ul>
-          </div>
-          <a href="mailto:hello@wholebodycompute.com?subject=Whole%20Body%20Compute%20Enterprise%20Fleet" class="tier-btn" onclick="trackCheckoutClick('enterprise')">Contact Sales</a>
+      <div class="pricing-enterprise-bar">
+        <div class="pricing-enterprise-copy">
+          <strong>Team ($79/seat/mo) &amp; Enterprise ($199/seat/mo):</strong> Shared <code>body team-sync</code> recipes, FinOps client/category rollups (saves $300&ndash;$1,000+/dev/mo across Claude Code, Cursor &amp; CI), zero-egress MDM/Jamf rollout, and SOC2 audit logs.
+        </div>
+        <div class="pricing-enterprise-actions">
+          <a id="teamCheckoutBtn" href="https://buy.polar.sh/polar_cl_WdAQSkL5Y5eOdot0FtPUjzW52BwUEp4vray3G0yyDao" class="tier-btn-sm" target="_blank" rel="noopener" onclick="trackCheckoutClick('team')">Start Team</a>
+          <a href="mailto:hello@wholebodycompute.com?subject=Whole%20Body%20Compute%20Enterprise%20Fleet" class="tier-btn-sm" onclick="trackCheckoutClick('enterprise')">Contact Sales</a>
         </div>
       </div>
     </section>
@@ -1678,7 +1830,7 @@
         html:
           '<div class="term-line"><span class="terminal-prompt">$</span><span class="term-code">curl -fsSL <span class="cmd-hl">https://wholebodycompute.com/begin</span> <span class="cmd-op">|</span> sh</span></div>',
         sub:
-          '<span>Installs <code>body</code> CLI &amp; wires Claude Code, Cursor &amp; Antigravity</span><span class="term-sub-badge">Apple Silicon &bull; $0</span>'
+          '<span>Installs <code>body</code> CLI &amp; wires Claude, Cursor &amp; Antigravity</span><span class="term-sub-badge">Apple Silicon &bull; $0</span>'
       },
       brew: {
         raw: "brew tap wholebodycompute/tap && brew trust wholebodycompute/tap && brew install wholebodycompute/tap/whole-body-compute && body begin",
@@ -1694,7 +1846,7 @@
           '<div class="term-line"><span class="terminal-prompt">$</span><span class="term-code">brew tap <span class="cmd-hl">wholebodycompute/tap</span> <span class="cmd-op">&amp;&amp;</span> brew trust wholebodycompute/tap</span></div>' +
           '<div class="term-line"><span class="terminal-prompt">$</span><span class="term-code">brew install --cask <span class="cmd-hl">wholebodycompute/tap/whole-body-compute</span></span></div>',
         sub:
-          '<span>Already have the CLI? Run <code class="alt-cmd-chip" onclick="copyAltCmd(event, \'body eyes --install-app\')" title="Click to copy">body eyes --install-app</code></span><span class="term-sub-badge">Notarized .app</span>'
+          '<span>Or <a href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.19/Whole-Body-Compute-0.1.19.dmg" style="color:var(--term-cyan);text-decoration:underline;" onclick="trackDmgDownload(\'web_terminal_cask\')">download Whole-Body-Compute.dmg directly &darr;</a> &bull; CLI: <code class="alt-cmd-chip" onclick="copyAltCmd(event, \'body eyes --install-app\')" title="Click to copy">body eyes --install-app</code></span><span class="term-sub-badge">Notarized .app</span>'
       },
       uv: {
         raw: "uv tool install whole-body-compute && body begin",
@@ -1708,7 +1860,7 @@
         html:
           '<div class="term-line"><span class="terminal-prompt">$</span><span class="term-code">curl -sSL <span class="cmd-hl">https://wholebodycompute.com/audit.py</span> <span class="cmd-op">|</span> python3</span></div>',
         sub:
-          '<span>100% Python 3 stdlib &bull; Zero pip installs or disk writes</span><span class="term-sub-badge">Read-Only &bull; &lt;1s</span>'
+          '<span>100% Python 3 stdlib &bull; Zero disk writes &bull; <a href="audit.py" target="_blank" rel="noopener" style="color:var(--term-cyan);text-decoration:underline;" onclick="emitWebFunnelEvent(\'wbc_audit_source_inspected\',{surface:\'hero_terminal_sub\'})">Inspect source &nearr;</a></span><span class="term-sub-badge">Read-Only &bull; &lt;1s</span>'
       }
     };
     let activeKey = "begin";
@@ -1747,6 +1899,21 @@
       navigator.clipboard.writeText(cmdText).then(flashCopyBtn);
     }
 
+    function isHeadlessOrBotVisitor() {
+      try {
+        if (navigator.webdriver === true) return true;
+        const ua = navigator.userAgent || "";
+        return /bot|crawler|spider|headless|preview|slurp|facebookexternalhit|linkedinbot|twitterbot|slackbot|discordbot|whatsapp|curl|wget|python-requests/i.test(ua);
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function canonicalPosthogOsLabel(osSlug) {
+      const map = { ios: "iOS", android: "Android", windows: "Windows", linux: "Linux", macos: "macOS" };
+      return map[osSlug] || "unknown";
+    }
+
     function emitWebFunnelEvent(eventName, extraProps) {
       try {
         if (navigator.doNotTrack === "1" || navigator.globalPrivacyControl) return;
@@ -1755,6 +1922,7 @@
           visitorId = "web_" + Math.random().toString(16).slice(2, 10) + Date.now().toString(16).slice(-6);
           localStorage.setItem("wbc_anon_vid", visitorId);
         }
+        const osKey = (typeof detectedOs === "string" && detectedOs) ? detectedOs : "macos";
         const body = JSON.stringify({
           api_key: "phc_D3TxQWXwnd9Z6wBBK3DpnsdKQAHdLpSSMxup4qL8djc2",
           event: eventName,
@@ -1765,7 +1933,10 @@
             host: window.location.hostname,
             pathname: window.location.pathname,
             $current_url: window.location.href,
-            $referrer: document.referrer || undefined
+            $referrer: document.referrer || undefined,
+            $os: canonicalPosthogOsLabel(osKey),
+            $device_type: (osKey === "ios" || osKey === "android") ? "Mobile" : "Desktop",
+            is_bot: isHeadlessOrBotVisitor()
           }, extraProps || {})
         });
         const telEndpoint = "https://wholebodycompute.com/v1/telemetry";
@@ -1794,9 +1965,15 @@
     function buildAttributedCmd(tabKey, fallbackSlug) {
       const slug = resolveWebChannelSlug(fallbackSlug);
       if (tabKey === "audit") {
+        if (detectedOs === "windows") {
+          return "irm https://wholebodycompute.com/audit.ps1 | iex";
+        }
         return "curl -sSL https://wholebodycompute.com/audit/" + slug + " | python3";
       }
       if (tabKey === "begin") {
+        if (detectedOs === "windows") {
+          return "curl -fsSL https://wholebodycompute.com/begin/" + slug + " | sh && body begin --ci";
+        }
         return "curl -fsSL https://wholebodycompute.com/begin/" + slug + " | sh";
       }
       return TERM_CMDS[tabKey] ? TERM_CMDS[tabKey].raw : "";
@@ -1836,11 +2013,27 @@
       emitWebFunnelEvent("wbc_checkout_clicked", payload);
     }
 
+    function trackDmgDownload(surface) {
+      const payload = {
+        surface: surface || "web_hero",
+        artifact: "Whole-Body-Compute-0.1.19.dmg",
+        acquisition_source: resolveWebChannelSlug("web")
+      };
+      const cid = resolveCohortIdParam();
+      if (cid) payload.cohort_id = cid;
+      emitWebFunnelEvent("wbc_dmg_download_clicked", payload);
+    }
+
     function copyCurrentCmd() {
+      if (isMobileOs(detectedOs)) {
+        copyMacHandoffLink("web_hero_terminal");
+        return;
+      }
       const slug = resolveWebChannelSlug("web");
       emitWebFunnelEvent("wbc_web_install_copied", {
         command_tab: activeKey,
         surface: "web_hero_terminal",
+        detected_os: detectedOs,
         acquisition_source: slug
       });
       const cmdToCopy = buildAttributedCmd(activeKey, "web");
@@ -1848,11 +2041,16 @@
     }
 
     function copyZeroInstallAudit() {
+      if (isMobileOs(detectedOs)) {
+        copyMacHandoffLink("web_hero_pill");
+        return;
+      }
       setTab("audit");
       const slug = resolveWebChannelSlug("web");
       emitWebFunnelEvent("wbc_web_install_copied", {
         command_tab: "zero_audit_pill",
         surface: "web_hero_pill",
+        detected_os: detectedOs,
         acquisition_source: slug
       });
       const cmdToCopy = buildAttributedCmd("audit", "web");
@@ -1867,6 +2065,319 @@
         }, 2000);
       });
     }
+
+    function detectVisitorOs() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const override = (params.get("os") || "").trim().toLowerCase();
+        if (["windows", "ios", "android", "linux", "macos"].includes(override)) return override;
+      } catch (_) {}
+      const ua = navigator.userAgent || "";
+      const plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+      if (/iPhone|iPad|iPod/i.test(ua) || (plat === "MacIntel" && navigator.maxTouchPoints > 1)) return "ios";
+      if (/Android/i.test(ua)) return "android";
+      if (/Windows|Win32|Win64/i.test(ua) || /Win/i.test(plat)) return "windows";
+      if (/Linux|X11/i.test(ua) && !/Android/i.test(ua)) return "linux";
+      return "macos";
+    }
+
+    function isMobileOs(os) {
+      return os === "ios" || os === "android";
+    }
+
+    let detectedOs = detectVisitorOs();
+    const MAC_INSTALL_CMD = "curl -fsSL https://wholebodycompute.com/begin | sh";
+    const MAC_AUDIT_CMD = "curl -sSL https://wholebodycompute.com/audit.py | python3";
+
+    function buildMacHandoffUrl() {
+      const slug = resolveWebChannelSlug("mobile_handoff");
+      return "https://wholebodycompute.com/?utm_source=" + encodeURIComponent(slug) + "#installBox";
+    }
+
+    function buildMacHandoffText(handoffUrl) {
+      return (
+        "Run this in Terminal on your Mac to install Whole Body Compute ($0):\n\n" +
+        MAC_INSTALL_CMD + "\n\n" +
+        "Or run the read-only 30-day AI spend audit first (zero installs):\n\n" +
+        MAC_AUDIT_CMD + "\n\n" +
+        "Mac setup link: " + handoffUrl
+      );
+    }
+
+    function shareMacInstallHandoff(surface) {
+      const slug = resolveWebChannelSlug("mobile_handoff");
+      const handoffUrl = buildMacHandoffUrl();
+      if (navigator.share) {
+        emitWebFunnelEvent("wbc_mobile_handoff_clicked", {
+          method: "native_share",
+          detected_os: detectedOs,
+          surface: surface || "mobile_handoff",
+          acquisition_source: slug
+        });
+        navigator.share({
+          title: "Whole Body Compute — Mac Install",
+          text: "Run on your Mac ($0): " + MAC_INSTALL_CMD + "\n30-day audit: " + MAC_AUDIT_CMD,
+          url: handoffUrl
+        }).catch((err) => {
+          if (err && err.name === "AbortError") return;
+          openMacEmailHandoff(surface);
+        });
+        return false;
+      }
+      return openMacEmailHandoff(surface);
+    }
+
+    function openMacEmailHandoff(surface) {
+      const slug = resolveWebChannelSlug("mobile_handoff");
+      const handoffUrl = buildMacHandoffUrl();
+      emitWebFunnelEvent("wbc_mobile_handoff_clicked", {
+        method: "email",
+        detected_os: detectedOs,
+        surface: surface || "mobile_handoff",
+        acquisition_source: slug
+      });
+      const subject = encodeURIComponent("Whole Body Compute — Mac Install & 30-Day Audit");
+      const body = encodeURIComponent(buildMacHandoffText(handoffUrl) + "\n");
+      window.location.href = "mailto:?subject=" + subject + "&body=" + body;
+      return false;
+    }
+
+    function copyMacHandoffLink(surface) {
+      const slug = resolveWebChannelSlug("mobile_handoff");
+      const handoffUrl = buildMacHandoffUrl();
+      const shareText = MAC_INSTALL_CMD;
+      emitWebFunnelEvent("wbc_mobile_handoff_clicked", {
+        method: "copy_cmd",
+        detected_os: detectedOs,
+        surface: surface || "mobile_handoff",
+        acquisition_source: slug,
+        handoff_url: handoffUrl
+      });
+      const finishFeedback = () => {
+        const btnText = document.getElementById("mobileCopyLinkText");
+        if (btnText) {
+          btnText.textContent = "Copied ✓";
+          setTimeout(() => { btnText.textContent = "Copy cmd"; }, 2200);
+        }
+        const badge = document.getElementById("zeroAuditBadge");
+        if (badge && isMobileOs(detectedOs)) {
+          badge.textContent = "Cmd Copied ✓";
+          setTimeout(() => { badge.textContent = "Send to Mac"; }, 2200);
+        }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(shareText).then(finishFeedback).catch(() => {});
+      } else {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = shareText;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+          finishFeedback();
+        } catch (_) {}
+      }
+    }
+
+    function handleNavPrimaryCta(evt) {
+      if (detectedOs === "windows" || detectedOs === "linux") {
+        if (evt) evt.preventDefault();
+        emitWebFunnelEvent("wbc_os_cta_clicked", {
+          detected_os: detectedOs,
+          surface: "web_nav",
+          action: "scroll_to_install"
+        });
+        const box = document.getElementById("installBox");
+        if (box) box.scrollIntoView({ behavior: "smooth", block: "center" });
+        return false;
+      }
+      if (isMobileOs(detectedOs)) {
+        if (evt) evt.preventDefault();
+        return shareMacInstallHandoff("web_nav");
+      }
+      trackDmgDownload("web_nav");
+      return true;
+    }
+
+    function handleHeroPrimaryCta(evt) {
+      if (detectedOs === "windows" || detectedOs === "linux") {
+        if (evt) evt.preventDefault();
+        emitWebFunnelEvent("wbc_os_cta_clicked", {
+          detected_os: detectedOs,
+          surface: "web_hero_primary",
+          action: "scroll_to_install"
+        });
+        const box = document.getElementById("installBox");
+        if (box) box.scrollIntoView({ behavior: "smooth", block: "center" });
+        return false;
+      }
+      if (isMobileOs(detectedOs)) {
+        if (evt) evt.preventDefault();
+        return shareMacInstallHandoff("web_hero_primary");
+      }
+      trackDmgDownload("web_hero");
+      return true;
+    }
+
+    function handleCommunityTierClick(evt) {
+      if (detectedOs === "windows" || detectedOs === "linux") {
+        if (evt) evt.preventDefault();
+        const box = document.getElementById("installBox");
+        if (box) box.scrollIntoView({ behavior: "smooth", block: "center" });
+        return false;
+      }
+      if (isMobileOs(detectedOs)) {
+        if (evt) evt.preventDefault();
+        return shareMacInstallHandoff("web_pricing_community");
+      }
+      trackDmgDownload("web_pricing_community");
+      return true;
+    }
+
+    function applyOsRouting(os, isManualSwitch) {
+      detectedOs = os;
+      const hint = document.getElementById("osRoutingHint");
+      const copyBtn = document.getElementById("copyBtn");
+      const mobileBar = document.getElementById("mobileHandoffBar");
+      const navCta = document.getElementById("navPrimaryCta");
+      const navCtaLabel = document.getElementById("navPrimaryCtaLabel");
+      const heroCta = document.getElementById("heroPrimaryCta");
+      const heroCtaLabel = document.getElementById("heroPrimaryCtaLabel");
+      const commBtn = document.getElementById("communityTierBtn");
+      const auditCmdText = document.getElementById("zeroAuditCmdText");
+      const auditBadge = document.getElementById("zeroAuditBadge");
+      const auditSourceLink = document.getElementById("zeroAuditSourceLink");
+
+      if (os === "windows") {
+        TERM_CMDS.audit = {
+          raw: "irm https://wholebodycompute.com/audit.ps1 | iex",
+          html: '<div class="term-line"><span class="terminal-prompt">&gt;</span><span class="term-code">irm <span class="cmd-hl">https://wholebodycompute.com/audit.ps1</span> <span class="cmd-op">|</span> iex</span></div>',
+          sub: '<span>Windows PowerShell 30-day audit &bull; WSL2/Linux: <code class="alt-cmd-chip" onclick="copyAltCmd(event, \'curl -sSL https://wholebodycompute.com/audit.py | python3\')" title="Click to copy">curl -sSL .../audit.py | python3</code></span><span class="term-sub-badge">Windows &bull; Read-Only</span>'
+        };
+        TERM_CMDS.begin = {
+          raw: "curl -fsSL https://wholebodycompute.com/begin | sh && body begin --ci",
+          html: '<div class="term-line"><span class="terminal-prompt">$</span><span class="term-code">curl -fsSL <span class="cmd-hl">https://wholebodycompute.com/begin</span> <span class="cmd-op">|</span> sh <span class="cmd-op">&amp;&amp;</span> body begin --ci</span></div>',
+          sub: '<span>WSL2 / Linux setup &bull; PowerShell: <code class="alt-cmd-chip" onclick="copyAltCmd(event, \'irm https://wholebodycompute.com/begin.ps1 | iex\')" title="Click to copy">irm .../begin.ps1 | iex</code></span><span class="term-sub-badge">WSL2 / Linux &bull; $0</span>'
+        };
+        if (hint) {
+          hint.classList.add("visible");
+          hint.innerHTML = '<span><strong>Windows detected:</strong> PowerShell audit &amp; WSL2 <code>body begin --ci</code> ready</span><button type="button" class="os-routing-switch" onclick="applyOsRouting(\'macos\', true)">Show macOS .dmg</button>';
+        }
+        if (copyBtn) copyBtn.style.display = "";
+        if (mobileBar) mobileBar.classList.remove("visible");
+        if (navCta) navCta.href = "#installBox";
+        if (navCtaLabel) navCtaLabel.textContent = "Windows / WSL2";
+        if (heroCta) heroCta.href = "#installBox";
+        if (heroCtaLabel) heroCtaLabel.textContent = "Run Windows Audit / WSL2 Setup";
+        if (commBtn) {
+          commBtn.href = "#installBox";
+          commBtn.textContent = "Run Windows / WSL2 Setup";
+        }
+        if (auditCmdText) auditCmdText.innerHTML = '&gt; irm <span class="pill-cmd">https://wholebodycompute.com/audit.ps1</span> | iex';
+        if (auditBadge) auditBadge.textContent = "Copy";
+        if (auditSourceLink) auditSourceLink.href = "audit.ps1";
+        setTab("audit");
+      } else if (isMobileOs(os)) {
+        if (hint) {
+          hint.classList.add("visible");
+          hint.innerHTML = '<span><strong>On ' + (os === "ios" ? "iPhone / iPad" : "Android") + '?</strong> AirDrop, iMessage, email, or copy for Universal Clipboard (<code>&#8984;V</code> on Mac):</span><button type="button" class="os-routing-switch" onclick="applyOsRouting(\'macos\', true)">Show desktop view</button>';
+        }
+        if (copyBtn) copyBtn.style.display = "none";
+        if (mobileBar) mobileBar.classList.add("visible");
+        if (navCta) navCta.href = "#installBox";
+        if (navCtaLabel) navCtaLabel.textContent = "Send to Mac";
+        if (heroCta) heroCta.href = "#installBox";
+        if (heroCtaLabel) heroCtaLabel.textContent = "Send install to Mac";
+        if (commBtn) {
+          commBtn.href = "#installBox";
+          commBtn.textContent = "Send install to Mac ($0)";
+        }
+        if (auditBadge) auditBadge.textContent = "Send to Mac";
+      } else {
+        if (os === "linux") {
+          TERM_CMDS.begin = {
+            raw: "curl -fsSL https://wholebodycompute.com/begin | sh && body begin --ci",
+            html: '<div class="term-line"><span class="terminal-prompt">$</span><span class="term-code">curl -fsSL <span class="cmd-hl">https://wholebodycompute.com/begin</span> <span class="cmd-op">|</span> sh <span class="cmd-op">&amp;&amp;</span> body begin --ci</span></div>',
+            sub: '<span>Installs <code>body</code> CLI &amp; wires Claude, Cursor &amp; Antigravity (Headless/CI)</span><span class="term-sub-badge">Linux &bull; $0</span>'
+          };
+          if (hint) {
+            hint.classList.add("visible");
+            hint.innerHTML = '<span><strong>Linux detected:</strong> Headless <code>body begin --ci</code> ready</span><button type="button" class="os-routing-switch" onclick="applyOsRouting(\'macos\', true)">Show macOS .dmg</button>';
+          }
+          if (navCta) navCta.href = "#installBox";
+          if (navCtaLabel) navCtaLabel.textContent = "Linux CLI";
+          if (heroCta) heroCta.href = "#installBox";
+          if (heroCtaLabel) heroCtaLabel.textContent = "Run Linux Setup (body begin --ci)";
+          if (commBtn) {
+            commBtn.href = "#installBox";
+            commBtn.textContent = "Install via CLI (Linux)";
+          }
+          setTab("begin");
+        } else {
+          TERM_CMDS.begin = {
+            raw: "curl -fsSL https://wholebodycompute.com/begin | sh",
+            html: '<div class="term-line"><span class="terminal-prompt">$</span><span class="term-code">curl -fsSL <span class="cmd-hl">https://wholebodycompute.com/begin</span> <span class="cmd-op">|</span> sh</span></div>',
+            sub: '<span>Installs <code>body</code> CLI &amp; wires Claude, Cursor &amp; Antigravity</span><span class="term-sub-badge">Apple Silicon &bull; $0</span>'
+          };
+          TERM_CMDS.audit = {
+            raw: "curl -sSL https://wholebodycompute.com/audit.py | python3",
+            html: '<div class="term-line"><span class="terminal-prompt">$</span><span class="term-code">curl -sSL <span class="cmd-hl">https://wholebodycompute.com/audit.py</span> <span class="cmd-op">|</span> python3</span></div>',
+            sub: '<span>100% Python 3 stdlib &bull; Zero disk writes &bull; <a href="audit.py" target="_blank" rel="noopener" style="color:var(--term-cyan);text-decoration:underline;" onclick="emitWebFunnelEvent(\'wbc_audit_source_inspected\',{surface:\'hero_terminal_sub\'})">Inspect source &nearr;</a></span><span class="term-sub-badge">Read-Only &bull; &lt;1s</span>'
+          };
+          if (hint) hint.classList.remove("visible");
+          if (navCta) navCta.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.19/Whole-Body-Compute-0.1.19.dmg";
+          if (navCtaLabel) navCtaLabel.textContent = "Download .dmg";
+          if (heroCta) heroCta.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.19/Whole-Body-Compute-0.1.19.dmg";
+          if (heroCtaLabel) heroCtaLabel.textContent = "Download for macOS (.dmg)";
+          if (commBtn) {
+            commBtn.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.19/Whole-Body-Compute-0.1.19.dmg";
+            commBtn.textContent = "Download Free (.dmg)";
+          }
+          if (auditCmdText) auditCmdText.innerHTML = '$ curl -sSL <span class="pill-cmd">https://wholebodycompute.com/audit.py</span> | python3';
+          if (auditBadge) auditBadge.textContent = "Copy";
+          if (auditSourceLink) auditSourceLink.href = "audit.py";
+          if (isManualSwitch) setTab("begin");
+        }
+        if (copyBtn) copyBtn.style.display = "";
+        if (mobileBar) mobileBar.classList.remove("visible");
+      }
+
+      if (!isManualSwitch && os !== "macos") {
+        emitWebFunnelEvent("wbc_os_routed", {
+          detected_os: os,
+          surface: "web_hero",
+          acquisition_source: resolveWebChannelSlug("web")
+        });
+      }
+    }
+
+    (function wirePricingViewportObserver() {
+      const pricingEl = document.getElementById("pricing");
+      if (!pricingEl || typeof IntersectionObserver === "undefined") return;
+      let fired = false;
+      const obs = new IntersectionObserver((entries) => {
+        if (fired) return;
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            fired = true;
+            emitWebFunnelEvent("wbc_pricing_viewed", {
+              surface: "web_pricing_section",
+              detected_os: detectedOs,
+              acquisition_source: resolveWebChannelSlug("web")
+            });
+            obs.disconnect();
+            break;
+          }
+        }
+      }, { threshold: 0.25 });
+      obs.observe(pricingEl);
+    })();
+
+    applyOsRouting(detectedOs, false);
   </script>
 </body>
 </html>

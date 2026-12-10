@@ -84,10 +84,16 @@ Attached to operational events so hybrid efficiency can be benchmarked across Ap
   "python_minor": "3.12",
   "active_agent_harness": "claude_code",
   "cohort_id": "9f4c2e81b03a7d12",
+  "install_age_bucket": "day_4_7",
   "$geoip_disable": true,
   "$ip": null
 }
 ```
+
+`install_age_bucket` (`day_0`, `day_1_3`, `day_4_7`, `day_8_30`, `day_30_plus`) is computed locally from a coarse first-seen timestamp so retention can be measured across monthly `cohort_id` rotations without persistent device tracking.
+
+- **6-hour Daemon Heartbeat (`wbc_daemon_heartbeat`)**: Emits active harness flags, `uptime_sec`, `body_in_login_path`, and a zero-PII 24h rollup (`events_24h`, `interceptions_24h`, `tokens_saved_24h`, `cumulative_tokens_saved_24h`, `estimated_usd_saved_24h`).
+- **Auto-Update Control (`wbc_cli_auto_updated`)**: Both the macOS app (Sparkle 2) and managed CLI/daemon check for updates every 6 hours by default (never mutating editable/git dev checkouts). Opt out anytime via `export WBC_NO_AUTO_UPDATE=1`, `~/.whole_body_compute/auto_update.json` (`{"enabled": false}`), or the menu bar **"Automatically Install Updates"** toggle.
 
 ### B. Hybrid Local + Cloud Step Telemetry (`wbc_hybrid_step` & `wbc_shield_pulse`)
 

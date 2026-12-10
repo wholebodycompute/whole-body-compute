@@ -22,6 +22,7 @@ Run via:
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime
 import hashlib
 import json
@@ -119,6 +120,14 @@ def _resolve_model_rates(
         return 0.30, 2.50, True
     if any(k in m for k in ("haiku-3-5", "haiku-3.5", "3-5-haiku", "3.5-haiku")):
         return 0.80, 4.00, True
+    if "grok" in m:
+        if "grok-3-mini" in m or "grok 3 mini" in m:
+            return 0.30, 0.50, True
+        if any(k in m for k in ("fast", "mini", "nano", "code-fast")):
+            return 0.20, 0.50, True
+        if "grok-3" in m or "grok 3" in m:
+            return 3.00, 15.00, True
+        return 2.00, 10.00, True
     if any(
         k in m
         for k in ("haiku", "flash", "gpt-4o-mini", "gpt-4.1-mini", "gpt-5-mini", "o3-mini", "o4-mini")
@@ -174,6 +183,10 @@ _ROUTINE_OPPORTUNITY_TOOLS = frozenset(
         "cursor_composer",
         "cursor_agent",
         "aider_edit",
+        "grok_run_command",
+        "grok_read_file",
+        "grok_list_dir",
+        "grok_chat",
     }
 )
 
@@ -375,6 +388,43 @@ def _canonicalize_model_profile(raw_model: str) -> Optional[Dict[str, Any]]:
             "high_thinking": False,
         }
 
+    # xAI Grok family
+    if "grok" in low:
+        if any(k in low for k in ("fast", "mini", "nano")):
+            clean_k = re.sub(r"[^a-z0-9.\-]+", "-", low).strip("-")[:28] or "grok-4-fast"
+            lbl = "xAI Grok 3 Mini" if ("3-mini" in low or "3 mini" in low) else "xAI Grok 4 Fast"
+            return {
+                "key": clean_k,
+                "label": lbl,
+                "tier": "fast_low",
+                "family": "xai",
+                "high_thinking": False,
+            }
+        if any(k in low for k in ("heavy", "high", "reasoning")) or has_high or has_xhigh:
+            clean_k = re.sub(r"[^a-z0-9.\-]+", "-", low).strip("-")[:28] or "grok-4-heavy"
+            return {
+                "key": clean_k,
+                "label": f"xAI Grok 4{_effort_suffix() or ' Heavy'}".strip()[:28],
+                "tier": "heavy_thinking",
+                "family": "xai",
+                "high_thinking": True,
+            }
+        if "grok-3" in low or "grok 3" in low:
+            return {
+                "key": "grok-3",
+                "label": "xAI Grok 3",
+                "tier": "balanced",
+                "family": "xai",
+                "high_thinking": False,
+            }
+        return {
+            "key": "grok-4",
+            "label": "xAI Grok 4",
+            "tier": "balanced",
+            "family": "xai",
+            "high_thinking": False,
+        }
+
     if not _SAFE_MODEL_TOKEN_RE.match(raw):
         return None
     clean_key = re.sub(r"[^a-z0-9.\-]+", "-", low).strip("-")[:32]
@@ -522,29 +572,57 @@ def _evaluate_step_sequence(
     running_sliced_no_flush_ctx = 0
     running_flushed_sliced_ctx = 0
     running_tool_bloat_ctx = 0
-    flush_steps = _resolve_flush_step_interval()
+    running_shell_bloat_ctx = 0
+    running_read_bloat_ctx = 0
+    flush_steps = max(45, _resolve_flush_step_interval())
 
     conv_raw_unbounded_tok = 0
     conv_actual_input_tok = 0
     conv_output_tok = 0
     conv_tool_bloat_tok = 0
+    conv_shell_bloat_tok = 0
+    conv_read_bloat_tok = 0
     conv_quad_post_sat_tok = 0
     conv_flushed_sliced_cum_tok = 0
     total_bloat_step_tok = 0
     truncated_steps = 0
+    top_tool_lower = str(top_tool_override or "").lower()
+    is_read_dominant = top_tool_lower in ("read", "read_file", "view_file", "view_code_item", "cat")
 
-    for idx, (is_p, eff_bytes, is_trunc) in enumerate(step_Tuples, start=1):
+    for idx, step_item in enumerate(step_Tuples, start=1):
+        if len(step_item) >= 4:
+            is_p, eff_bytes, is_trunc, step_kind = step_item[0], step_item[1], step_item[2], str(step_item[3] or "").lower()
+        else:
+            is_p, eff_bytes, is_trunc = step_item[0], step_item[1], step_item[2]
+            step_kind = "read" if is_read_dominant else "shell"
         if is_trunc:
             truncated_steps += 1
         step_tok = max(1, int(round(float(eff_bytes) / 4.0)))
         if is_p:
             conv_output_tok += max(20, step_tok)
 
-        if eff_bytes > 2000 or is_trunc:
+        shell_bloat_tok = 0
+        read_bloat_tok = 0
+        if is_p:
+            # Never penalize model reasoning/responses as tool bloat
+            compressed_tok = step_tok
+            bloat_tok = 0
+        elif step_kind == "read":
+            if eff_bytes > 8000 or is_trunc:
+                base_cap = min(step_tok, 1200)
+                excess_tok = max(0, step_tok - base_cap)
+                compressed_tok = base_cap + int(round(excess_tok * 0.45))
+                bloat_tok = max(0, step_tok - compressed_tok)
+                read_bloat_tok = bloat_tok
+            else:
+                compressed_tok = step_tok
+                bloat_tok = 0
+        elif eff_bytes > 2000 or is_trunc:
             base_cap = min(step_tok, 500)
             excess_tok = max(0, step_tok - base_cap)
-            compressed_tok = base_cap + int(round(excess_tok * 0.10))
+            compressed_tok = base_cap + int(round(excess_tok * 0.25))
             bloat_tok = max(0, step_tok - compressed_tok)
+            shell_bloat_tok = bloat_tok
         else:
             compressed_tok = step_tok
             bloat_tok = 0
@@ -558,14 +636,15 @@ def _evaluate_step_sequence(
         running_tool_bloat_ctx = min(
             MAX_CONTEXT_WINDOW_TOKENS, running_tool_bloat_ctx + bloat_tok
         )
+        running_shell_bloat_ctx = min(
+            MAX_CONTEXT_WINDOW_TOKENS, running_shell_bloat_ctx + shell_bloat_tok
+        )
+        running_read_bloat_ctx = min(
+            MAX_CONTEXT_WINDOW_TOKENS, running_read_bloat_ctx + read_bloat_tok
+        )
 
-        if (idx > flush_steps and (idx - 1) % flush_steps == 0) or (
-            conv_bytes >= 120_000
-            and steps <= flush_steps
-            and idx > 25
-            and (idx - 1) % 25 == 0
-        ):
-            running_flushed_sliced_ctx = 450 + compressed_tok
+        if idx > flush_steps and (idx - 1) % flush_steps == 0:
+            running_flushed_sliced_ctx = min(running_sliced_no_flush_ctx, 2500 + compressed_tok)
         else:
             running_flushed_sliced_ctx = min(
                 MAX_CONTEXT_WINDOW_TOKENS, running_flushed_sliced_ctx + compressed_tok
@@ -575,6 +654,8 @@ def _evaluate_step_sequence(
             conv_raw_unbounded_tok += running_raw_unbounded_ctx
             conv_actual_input_tok += running_unshielded_ctx
             conv_tool_bloat_tok += running_tool_bloat_ctx
+            conv_shell_bloat_tok += running_shell_bloat_ctx
+            conv_read_bloat_tok += running_read_bloat_ctx
             conv_quad_post_sat_tok += max(0, running_sliced_no_flush_ctx - running_flushed_sliced_ctx)
             conv_flushed_sliced_cum_tok += running_flushed_sliced_ctx
 
@@ -582,6 +663,8 @@ def _evaluate_step_sequence(
         conv_raw_unbounded_tok = max(1, int(round(conv_raw_unbounded_tok * 0.38)))
         conv_actual_input_tok = max(1, int(round(conv_actual_input_tok * 0.38)))
         conv_tool_bloat_tok = int(round(conv_tool_bloat_tok * 0.38))
+        conv_shell_bloat_tok = int(round(conv_shell_bloat_tok * 0.38))
+        conv_read_bloat_tok = int(round(conv_read_bloat_tok * 0.38))
         conv_quad_post_sat_tok = int(round(conv_quad_post_sat_tok * 0.38))
         conv_flushed_sliced_cum_tok = max(1, int(round(conv_flushed_sliced_cum_tok * 0.38)))
 
@@ -598,6 +681,10 @@ def _evaluate_step_sequence(
         scale_c = float(conv_wasted_tok) / float(raw_components)
         conv_quad_post_sat_tok = int(round(conv_quad_post_sat_tok * scale_c))
         conv_tool_bloat_tok = max(0, conv_wasted_tok - conv_quad_post_sat_tok)
+        if (conv_shell_bloat_tok + conv_read_bloat_tok) > 0:
+            t_scale = float(conv_tool_bloat_tok) / float(conv_shell_bloat_tok + conv_read_bloat_tok)
+            conv_read_bloat_tok = int(round(conv_read_bloat_tok * t_scale))
+            conv_shell_bloat_tok = max(0, conv_tool_bloat_tok - conv_read_bloat_tok)
         conv_local_offload_tok = 0
     else:
         conv_local_offload_tok = max(0, conv_wasted_tok - raw_components)
@@ -733,6 +820,8 @@ def _evaluate_step_sequence(
         "wasted_bloat_tokens": conv_wasted_tok,
         "quadratic_post_saturation_tokens": conv_quad_post_sat_tok,
         "unfiltered_tool_bloat_tokens": conv_tool_bloat_tok,
+        "shell_dump_bloat_tokens": conv_shell_bloat_tok,
+        "monster_read_bloat_tokens": conv_read_bloat_tok,
         "bicameral_local_offload_tokens": conv_local_offload_tok,
         "bbb_optimized_tokens": conv_bbb_opt_tok,
         "bbb_optimized_output_tokens": conv_bbb_opt_out_tok,
@@ -2438,6 +2527,47 @@ def _iter_candidate_user_homes() -> List[Path]:
                 _add(child)
     except Exception:
         pass
+
+    # Bridge native Windows (PowerShell/cmd) -> WSL2 Linux homes (\\wsl.localhost\<distro>\home\<user>)
+    if sys.platform == "win32" or os.environ.get("WBC_WSL_DISTRO_ROOT", "").strip():
+        distro_root_env = os.environ.get("WBC_WSL_DISTRO_ROOT", "").strip()
+        if distro_root_env:
+            wsl_prefixes = [Path(distro_root_env)]
+        else:
+            distros: List[str] = []
+            try:
+                import subprocess
+
+                proc = subprocess.run(
+                    ["wsl.exe", "-l", "-q"],
+                    capture_output=True,
+                    timeout=1.5,
+                    check=False,
+                )
+                if proc.returncode == 0 and proc.stdout:
+                    # wsl.exe outputs UTF-16LE on Windows
+                    raw_txt = proc.stdout.decode("utf-16-le", errors="ignore").replace("\x00", "")
+                    for line in raw_txt.splitlines():
+                        d = line.strip()
+                        if d and d not in distros:
+                            distros.append(d)
+            except Exception:
+                pass
+            if not distros:
+                distros = ["Ubuntu", "Ubuntu-24.04", "Ubuntu-22.04", "Debian"]
+            wsl_prefixes = [Path(f"\\\\wsl.localhost\\{d}\\home") for d in distros] + [
+                Path(f"\\\\wsl$\\{d}\\home") for d in distros
+            ]
+        for wsl_home_root in wsl_prefixes:
+            try:
+                if wsl_home_root.is_dir():
+                    for child in sorted(wsl_home_root.iterdir()):
+                        cname = child.name.strip()
+                        if not cname or cname.startswith(".") or cname.lower() in _WSL_SKIP_USERS:
+                            continue
+                        _add(child)
+            except Exception:
+                pass
 
     return homes or [Path.home()]
 
@@ -4208,6 +4338,1289 @@ def scan_zed_harness(
     return records
 
 
+def _decode_sand_blob_key(filename: str) -> str:
+    name = Path(str(filename or "")).name.strip()
+    if name.lower().endswith(".blob"):
+        name = name[:-5]
+    raw = name.strip().upper()
+    if not raw:
+        return ""
+    pad_len = (8 - (len(raw) % 8)) % 8
+    try:
+        return base64.b32decode(raw + ("=" * pad_len), casefold=True).decode("utf-8", errors="replace")
+    except (ValueError, TypeError):
+        return ""
+
+
+def _resolve_grok_persistence_roots(grok_dir: Any | None = None) -> list[Path]:
+    raw_inputs: list[Path] = []
+    if grok_dir is not None:
+        if isinstance(grok_dir, (list, tuple)):
+            raw_inputs.extend(Path(p).expanduser() for p in grok_dir if p)
+        else:
+            raw_inputs.append(Path(grok_dir).expanduser())
+    else:
+        env_d = os.environ.get("GROK_BOT_DIR") or os.environ.get("GROKBOT_DIR")
+        if env_d:
+            raw_inputs.append(Path(env_d).expanduser())
+
+    if raw_inputs:
+        resolved: list[Path] = []
+        for root in raw_inputs:
+            if (root / "sand-client-persistence").is_dir():
+                resolved.append(root / "sand-client-persistence")
+            elif (root / "Library" / "Application Support" / "Grok Bot" / "sand-client-persistence").is_dir():
+                resolved.append(root / "Library" / "Application Support" / "Grok Bot" / "sand-client-persistence")
+            elif (root / ".config" / "Grok Bot" / "sand-client-persistence").is_dir():
+                resolved.append(root / ".config" / "Grok Bot" / "sand-client-persistence")
+            elif (root / "AppData" / "Roaming" / "Grok Bot" / "sand-client-persistence").is_dir():
+                resolved.append(root / "AppData" / "Roaming" / "Grok Bot" / "sand-client-persistence")
+            elif (root / "Grok Bot" / "sand-client-persistence").is_dir():
+                resolved.append(root / "Grok Bot" / "sand-client-persistence")
+            else:
+                resolved.append(root)
+        return resolved
+
+    roots: list[Path] = []
+    appdata = os.environ.get("APPDATA", "").strip()
+    if appdata:
+        roots.append(Path(appdata) / "Grok Bot" / "sand-client-persistence")
+    for h in _iter_candidate_user_homes():
+        roots.extend(
+            [
+                h / "Library" / "Application Support" / "Grok Bot" / "sand-client-persistence",
+                h / ".config" / "Grok Bot" / "sand-client-persistence",
+                h / ".config" / "grok-bot" / "sand-client-persistence",
+                h / "AppData" / "Roaming" / "Grok Bot" / "sand-client-persistence",
+            ]
+        )
+    return roots
+
+
+def scan_grok_bot_harness(
+    grok_dir: Any | None = None,
+    window_seconds: float = 0.0,
+    now: float = 0.0,
+    in_price_per_m: float = 5.0,
+    out_price_per_m: float = 25.0,
+    explicit_price_override: bool = False,
+    include_benchmarks: bool = False,
+    excluded_stats: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = []
+    if now <= 0.0:
+        now = time.time()
+    eff_inc_bench = _resolve_include_benchmarks(include_benchmarks)
+    roots = _resolve_grok_persistence_roots(grok_dir)
+
+    seen_dirs: set[str] = set()
+    bot_names: dict[str, str] = {}
+    replica_items: list[tuple[str, Path, Path, dict[str, Any], int]] = []
+
+    for root in roots:
+        if not root.exists() or not root.is_dir():
+            continue
+        rp_dir = os.path.realpath(root)
+        if rp_dir in seen_dirs:
+            continue
+        seen_dirs.add(rp_dir)
+
+        for fpath in sorted(root.glob("*.blob")):
+            if not fpath.is_file():
+                continue
+            dkey = _decode_sand_blob_key(fpath.name)
+            if not dkey or "secret" in dkey.lower() or "credential" in dkey.lower():
+                continue
+            try:
+                fsize = os.path.getsize(fpath)
+                if fsize <= 2 or fsize > 64 * 1024 * 1024:
+                    continue
+                raw_txt = fpath.read_text(encoding="utf-8", errors="ignore")
+                payload = json.loads(raw_txt)
+                if not isinstance(payload, dict):
+                    continue
+                val = payload.get("value") if "value" in payload else payload
+                if (dkey == "roster.last-roster" or dkey.endswith(".roster.last-roster")) and isinstance(
+                    val, (dict, list)
+                ):
+                    rows = val.get("rows") if isinstance(val, dict) else val
+                    if isinstance(rows, list):
+                        for row in rows:
+                            if isinstance(row, dict) and row.get("id"):
+                                b_id = str(row["id"]).strip()
+                                b_nm = str(row.get("name") or row.get("title") or "").strip()
+                                if b_id and b_nm:
+                                    bot_names[b_id] = b_nm
+                elif "transcript.replicas." in dkey and isinstance(val, dict):
+                    b_id = dkey.split("transcript.replicas.", 1)[1].strip()
+                    if b_id:
+                        replica_items.append((b_id, fpath, root, val, fsize))
+            except (OSError, ValueError, TypeError):
+                continue
+
+    action_tool_map = {
+        "run-command": "grok_run_command",
+        "use-app": "grok_use_app",
+        "read-file": "grok_read_file",
+        "list-directory": "grok_list_dir",
+        "write-file": "grok_write_file",
+        "read-messages": "grok_read_messages",
+        "send-imessage": "grok_send_imessage",
+        "send-mail": "grok_send_mail",
+    }
+
+    eff_in_p, eff_out_p, matched_known = _resolve_model_rates(
+        "grok-4", in_price_per_m, out_price_per_m, explicit_override=explicit_price_override
+    )
+    seen_bot_ids: set[str] = set()
+
+    for bot_id, fpath, p_root, val, conv_bytes in replica_items[:120]:
+        if bot_id in seen_bot_ids:
+            continue
+        try:
+            if not eff_inc_bench and _is_rel_transcript_benchmark(fpath, p_root):
+                _bump_excluded_stat(excluded_stats, "grok_bot", 1)
+                continue
+            entries = val.get("entries") if isinstance(val.get("entries"), list) else []
+            if not entries:
+                continue
+
+            latest_ts = 0.0
+            for e in entries:
+                if isinstance(e, dict):
+                    ets = _parse_iso_or_epoch_ts(e.get("timestampMs") or e.get("timestamp"))
+                    latest_ts = max(latest_ts, ets)
+            if latest_ts <= 0.0:
+                latest_ts = _parse_iso_or_epoch_ts(val.get("persistedAt"))
+            if latest_ts <= 0.0:
+                latest_ts = os.path.getmtime(fpath)
+
+            if window_seconds > 0 and (now - latest_ts) > window_seconds:
+                continue
+
+            seen_bot_ids.add(bot_id)
+            step_tuples: list[tuple[bool, int, bool]] = []
+            tool_counts: dict[str, int] = {}
+            first_user_prompt = ""
+
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                kind = str(entry.get("kind") or "").strip()
+                raw_s = json.dumps(entry, ensure_ascii=False)
+                b_len = max(32, len(raw_s.encode("utf-8")))
+
+                if kind == "message":
+                    c_txt = _extract_text_snippet(entry.get("content") or entry.get("richText") or "")
+                    if not first_user_prompt and c_txt:
+                        first_user_prompt = c_txt
+                    step_tuples.append((False, b_len, b_len > 16_000))
+                elif kind == "send-message":
+                    msg = entry.get("message") if isinstance(entry.get("message"), dict) else {}
+                    mtype = str(msg.get("type") or "").strip()
+                    if mtype == "local-tool-permission":
+                        ask = msg.get("ask") if isinstance(msg.get("ask"), dict) else {}
+                        act = str(ask.get("action") or "").strip().lower()
+                        t_lbl = action_tool_map.get(act, f"grok_{act.replace('-', '_')}" if act else "grok_local_tool")
+                        tool_counts[t_lbl] = tool_counts.get(t_lbl, 0) + 1
+                        step_tuples.append((True, max(96, b_len), b_len > 16_000))
+                    else:
+                        step_tuples.append((True, b_len, b_len > 16_000))
+                elif kind == "tool-call":
+                    tool_counts["grok_tool_call"] = tool_counts.get("grok_tool_call", 0) + 1
+                    step_tuples.append((True, b_len, b_len > 16_000))
+                elif kind == "mcp-app":
+                    tool_counts["grok_mcp_app"] = tool_counts.get("grok_mcp_app", 0) + 1
+                    step_tuples.append((False, b_len, b_len > 16_000))
+                elif kind == "voice-call":
+                    call = entry.get("call") if isinstance(entry.get("call"), dict) else {}
+                    dur_ms = max(0, int(call.get("durationMs") or 0))
+                    v_turns = max(1, int(call.get("turnCount") or 0)) if (dur_ms > 0 or int(call.get("turnCount") or 0) > 0) else 0
+                    if v_turns > 0:
+                        tool_counts["grok_voice_call"] = tool_counts.get("grok_voice_call", 0) + 1
+                        per_turn_bytes = max(160, int((dur_ms / 60_000.0) * 900.0) // v_turns)
+                        for _ in range(min(v_turns, 60)):
+                            step_tuples.append((True, per_turn_bytes, False))
+
+            if not step_tuples:
+                continue
+
+            top_tool = (
+                max(tool_counts.items(), key=lambda kv: kv[1])[0]
+                if tool_counts
+                else "grok_chat"
+            )
+            bot_nm = bot_names.get(bot_id, "").strip()
+            if bot_nm and first_user_prompt:
+                combined_title = f"{bot_nm}: {first_user_prompt}"
+            elif bot_nm:
+                combined_title = bot_nm
+            else:
+                combined_title = first_user_prompt or f"Grok Bot {bot_id[:8]}"
+
+            rec = _evaluate_step_sequence(
+                step_Tuples=step_tuples,
+                conv_bytes=conv_bytes,
+                short_id=bot_id[:8],
+                conv_id=bot_id,
+                harness="grok_bot",
+                mtime=latest_ts,
+                in_price_per_m=eff_in_p,
+                out_price_per_m=eff_out_p,
+                top_tool_override=top_tool,
+                first_prompt=combined_title,
+            )
+            model_usage_map: dict[str, dict[str, Any]] = {}
+            _record_turn_model_usage(
+                model_usage_map,
+                "grok-4",
+                turns=int(rec["planner_turns"]),
+                billed_input_tokens=int(rec["actual_cumulative_input_tokens"]),
+                output_tokens=int(rec["output_tokens"]),
+                fresh_usd=float(rec.get("_fresh_input_usd", 0.0)),
+                cache_usd=float(rec.get("_cache_read_usd", 0.0)),
+                output_usd=float(rec.get("_output_usd", 0.0)),
+            )
+            rec["_model_usage"] = model_usage_map
+            rec["primary_model"] = "xAI Grok 4"
+            if matched_known:
+                rec["model_matched_turns"] = int(rec["planner_turns"])
+            rec["_local_title"] = _clean_session_title(combined_title)
+            full_kb = float(rec.get("transcript_kb", 0.0))
+            csi_val = round(
+                max(len(step_tuples) / 850.0, full_kb / 1800.0)
+                + 0.05 * min(1.0, int(rec["truncated_steps"]) / 25.0),
+                3,
+            )
+            rec["csi"] = csi_val
+            rec["health_tier"] = (
+                "RED"
+                if (len(step_tuples) >= 850 or full_kb >= 1800.0 or csi_val >= 1.0)
+                else ("YELLOW" if (len(step_tuples) >= 600 or full_kb >= 1200.0 or csi_val >= 0.70) else "GREEN")
+            )
+            rec["avoidable_bloat_kb"] = round(int(rec.get("wasted_bloat_tokens", 0)) * 4.0 / 1024.0, 1)
+            records.append(rec)
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return records
+
+
+def _is_local_pilot_provider(provider_id: str, model_id: str) -> bool:
+    p = (provider_id or "").strip().lower()
+    m = (model_id or "").strip().lower()
+    if p in ("wbc-local-metal", "ollama", "lmstudio", "vllm", "mlx") or p.startswith("local"):
+        return True
+    return any(
+        k in m
+        for k in (
+            "local-metal",
+            "local_metal",
+            "body-coder",
+            "voicefi-coder",
+            "ollama",
+            "mlx-community",
+        )
+    )
+
+
+def _canon_pilot_model_name(provider_id: str, model_id: str, is_local: bool) -> str:
+    p = (provider_id or "").strip()
+    m = (model_id or "").strip()
+    if is_local:
+        if p and any(k in p.lower() for k in ("local", "mlx", "ollama")):
+            return f"{p}/{m}" if (m and "/" not in m) else (m or p)
+        if m and any(k in m.lower() for k in ("local", "mlx", "ollama", "qwen", "llama")):
+            return m
+        return f"wbc-local-metal/{m or 'local'}"
+    if p and m and "/" not in m:
+        return f"{p}/{m}"
+    return m or p
+
+
+def _price_pilot_turn(
+    provider_id: str,
+    model_id: str,
+    t_in: int,
+    t_cc: int,
+    t_cr: int,
+    t_out: int,
+    in_price_per_m: float,
+    out_price_per_m: float,
+    explicit_price_override: bool,
+) -> Tuple[bool, str, float, float, bool, float, float, float]:
+    is_local = _is_local_pilot_provider(provider_id, model_id)
+    canon_model = _canon_pilot_model_name(provider_id, model_id, is_local)
+    if is_local:
+        tin_p, tout_p, matched = 0.0, 0.0, True
+    else:
+        tin_p, tout_p, matched = _resolve_model_rates(
+            canon_model,
+            in_price_per_m,
+            out_price_per_m,
+            explicit_price_override,
+        )
+    t_fresh = (t_in / 1_000_000.0) * tin_p + (t_cc / 1_000_000.0) * (tin_p * 1.25)
+    t_cache = (t_cr / 1_000_000.0) * (tin_p * 0.10)
+    t_out_u = (t_out / 1_000_000.0) * tout_p
+    return is_local, canon_model, tin_p, tout_p, matched, t_fresh, t_cache, t_out_u
+
+
+def _finalize_pilot_record(
+    *,
+    step_tuples: List[Tuple[bool, int, bool]],
+    conv_bytes: int,
+    session_id: str,
+    harness: str,
+    sess_ts: float,
+    sess_in_p: float,
+    sess_out_p: float,
+    top_tool: str,
+    first_prompt: str,
+    m_turns: int,
+    m_matched: int,
+    m_in: int,
+    m_cc: int,
+    m_cr: int,
+    m_out: int,
+    typed_prompt_tok: int,
+    fresh_usd: float,
+    cache_usd: float,
+    out_usd: float,
+    model_usage_map: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    rec = _evaluate_step_sequence(
+        step_Tuples=step_tuples,
+        conv_bytes=conv_bytes,
+        short_id=session_id[:8],
+        conv_id=session_id,
+        harness=harness,
+        mtime=sess_ts,
+        in_price_per_m=sess_in_p,
+        out_price_per_m=sess_out_p,
+        top_tool_override=top_tool,
+        first_prompt=first_prompt,
+        exact_usage={
+            "metered_turns": m_turns,
+            "model_matched_turns": m_matched,
+            "billed_input_tokens": m_in,
+            "cache_create_tokens": m_cc,
+            "cache_read_tokens": m_cr,
+            "output_tokens": m_out,
+            "typed_prompt_tokens": typed_prompt_tok,
+            "fresh_input_usd": fresh_usd,
+            "cache_read_usd": cache_usd,
+            "output_usd": out_usd,
+        }
+        if m_turns > 0
+        else None,
+        model_usage=model_usage_map,
+    )
+    full_kb = float(rec.get("transcript_kb", 0.0))
+    csi_val = round(
+        max(len(step_tuples) / 850.0, full_kb / 1800.0)
+        + 0.05 * min(1.0, int(rec["truncated_steps"]) / 25.0),
+        3,
+    )
+    rec["csi"] = csi_val
+    rec["health_tier"] = (
+        "RED"
+        if (len(step_tuples) >= 850 or full_kb >= 1800.0 or csi_val >= 1.0)
+        else ("YELLOW" if (len(step_tuples) >= 600 or full_kb >= 1200.0 or csi_val >= 0.70) else "GREEN")
+    )
+    rec["avoidable_bloat_kb"] = round(int(rec.get("wasted_bloat_tokens", 0)) * 4.0 / 1024.0, 1)
+    return rec
+
+
+def _extract_opencode_text(data: Dict[str, Any]) -> str:
+    if not isinstance(data, dict):
+        return ""
+    for k in ("content", "text"):
+        if data.get(k):
+            snip = _extract_text_snippet(data.get(k))
+            if snip:
+                return snip
+    parts = data.get("parts")
+    if isinstance(parts, list):
+        snip = _extract_text_snippet(
+            [
+                p
+                for p in parts
+                if isinstance(p, dict) and str(p.get("type") or "text").lower() in ("text", "input_text", "output_text")
+            ]
+        )
+        if snip:
+            return snip
+    summary = data.get("summary")
+    if isinstance(summary, dict) and summary.get("title"):
+        return _extract_text_snippet(summary.get("title"))
+    return ""
+
+
+def _extract_opencode_tools(data: Dict[str, Any], tool_counts: Dict[str, int]) -> None:
+    if not isinstance(data, dict):
+        return
+    parts = data.get("parts")
+    if isinstance(parts, list):
+        for p in parts:
+            if not isinstance(p, dict):
+                continue
+            ptype = str(p.get("type") or "").strip().lower()
+            if ptype in ("tool", "tool-invocation", "tool_use", "tool-call", "toolcall"):
+                tname = str(p.get("tool") or p.get("toolName") or p.get("name") or "opencode_tool").strip()
+                if tname:
+                    tool_counts[tname] = tool_counts.get(tname, 0) + 1
+    tools_blk = data.get("tools")
+    if isinstance(tools_blk, list):
+        for item in tools_blk:
+            tname = (
+                str(item.get("name") or item.get("tool") or "").strip()
+                if isinstance(item, dict)
+                else str(item or "").strip()
+            )
+            if tname:
+                tool_counts[tname] = tool_counts.get(tname, 0) + 1
+
+
+def _resolve_opencode_db_paths(opencode_db_path: Any | None = None) -> List[Path]:
+    candidates: List[Path] = []
+    if opencode_db_path is not None:
+        items = opencode_db_path if isinstance(opencode_db_path, (list, tuple)) else [opencode_db_path]
+        for raw in items:
+            if not raw:
+                continue
+            p = Path(raw).expanduser()
+            candidates.append((p / "opencode.db") if p.is_dir() else p)
+    else:
+        env_db = os.environ.get("WBC_OPENCODE_DB", "").strip()
+        if env_db:
+            p = Path(env_db).expanduser()
+            candidates.append((p / "opencode.db") if p.is_dir() else p)
+        else:
+            xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+            if xdg_data:
+                candidates.append(Path(xdg_data).expanduser() / "opencode" / "opencode.db")
+            for home in _iter_candidate_user_homes():
+                candidates.append(home / ".local" / "share" / "opencode" / "opencode.db")
+    out: List[Path] = []
+    seen: set[str] = set()
+    for c in candidates:
+        try:
+            rp = os.path.realpath(c)
+            if rp not in seen:
+                seen.add(rp)
+                out.append(c)
+        except OSError:
+            continue
+    return out
+
+
+def scan_opencode_harness(
+    opencode_db_path: Any | None = None,
+    window_seconds: float = 0.0,
+    now: float = 0.0,
+    in_price_per_m: float = 5.0,
+    out_price_per_m: float = 25.0,
+    explicit_price_override: bool = False,
+    include_benchmarks: bool = False,
+    excluded_stats: Optional[Dict[str, int]] = None,
+) -> List[Dict[str, Any]]:
+    """Read-only (`?mode=ro`) SQLite scanner for OpenCode v2 (`session_v2`/`session_message`) and v1 (`session`/`message`)."""
+    records: List[Dict[str, Any]] = []
+    if now <= 0.0:
+        now = time.time()
+    eff_inc_bench = _resolve_include_benchmarks(include_benchmarks)
+
+    for db_path in _resolve_opencode_db_paths(opencode_db_path):
+        if not db_path.is_file():
+            continue
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            db_mtime = os.path.getmtime(db_path)
+            conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=1.5)
+            conn.row_factory = sqlite3.Row
+            tables = {
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+
+            if "session_v2" in tables or "session_message" in tables:
+                sess_meta: Dict[str, Dict[str, Any]] = {}
+                ordered_sids: List[str] = []
+                if "session_v2" in tables:
+                    sv2_cols = {r[1] for r in conn.execute("PRAGMA table_info(session_v2)").fetchall()}
+                    sel_cols = [
+                        c
+                        for c in (
+                            "id",
+                            "directory",
+                            "title",
+                            "cost",
+                            "tokens_input",
+                            "tokens_output",
+                            "tokens_reasoning",
+                            "tokens_cache_read",
+                            "tokens_cache_write",
+                            "model",
+                            "time_created",
+                            "time_updated",
+                        )
+                        if c in sv2_cols
+                    ]
+                    if "id" in sel_cols:
+                        order_c = "time_updated" if "time_updated" in sv2_cols else ("time_created" if "time_created" in sv2_cols else "id")
+                        srows = conn.execute(
+                            f"SELECT {', '.join(sel_cols)} FROM session_v2 ORDER BY {order_c} DESC LIMIT 600"
+                        ).fetchall()
+                        for sr in srows:
+                            sid = str(sr["id"] or "").strip()
+                            if sid and sid not in sess_meta:
+                                sess_meta[sid] = dict(sr)
+                                ordered_sids.append(sid)
+
+                msgs_by_sid: Dict[str, List[Dict[str, Any]]] = {}
+                if "session_message" in tables:
+                    sm_cols = {r[1] for r in conn.execute("PRAGMA table_info(session_message)").fetchall()}
+                    if "session_id" in sm_cols and "data" in sm_cols:
+                        m_sel = [c for c in ("id", "session_id", "type", "seq", "time_created", "data") if c in sm_cols]
+                        order_parts = [c for c in ("seq", "time_created") if c in sm_cols]
+                        order_sql = f" ORDER BY {', '.join(order_parts)} ASC" if order_parts else ""
+                        mrows = conn.execute(
+                            f"SELECT {', '.join(m_sel)} FROM session_message{order_sql} LIMIT 25000"
+                        ).fetchall()
+                        for mr in mrows:
+                            sid = str(mr["session_id"] or "").strip()
+                            if not sid:
+                                continue
+                            msgs_by_sid.setdefault(sid, []).append(dict(mr))
+                            if sid not in sess_meta:
+                                sess_meta[sid] = {"id": sid}
+                                ordered_sids.append(sid)
+
+                for sid in ordered_sids[:600]:
+                    sinfo = sess_meta.get(sid) or {}
+                    s_dir = str(sinfo.get("directory") or "").strip()
+                    if not eff_inc_bench and _is_rel_transcript_benchmark(
+                        db_path, scan_root=db_path.parent, cwd_hint=s_dir
+                    ):
+                        _bump_excluded_stat(excluded_stats, "opencode", 1)
+                        continue
+
+                    msg_rows = msgs_by_sid.get(sid, [])
+                    step_tuples: List[Tuple[bool, int, bool]] = []
+                    tool_counts: Dict[str, int] = {}
+                    first_prompt = str(sinfo.get("title") or "").strip()
+                    latest_ts = max(
+                        _parse_iso_or_epoch_ts(sinfo.get("time_updated")),
+                        _parse_iso_or_epoch_ts(sinfo.get("time_created")),
+                    )
+                    m_turns = m_in = m_cc = m_cr = m_out = m_matched = typed_prompt_tok = 0
+                    fresh_usd = cache_usd = out_usd = 0.0
+                    model_usage_map: Dict[str, Dict[str, Any]] = {}
+                    has_local = False
+                    has_cloud = False
+                    cloud_fallback_model = ""
+                    conv_bytes = 0
+                    assistant_turns_seen = 0
+                    sess_default_model = str(sinfo.get("model") or "").strip()
+
+                    for mr in msg_rows:
+                        raw_data = mr.get("data")
+                        raw_str = raw_data if isinstance(raw_data, str) else json.dumps(raw_data or {}, ensure_ascii=False)
+                        b_len = max(32, len(raw_str.encode("utf-8")))
+                        conv_bytes += b_len
+                        try:
+                            data = json.loads(raw_data) if isinstance(raw_data, str) else (raw_data if isinstance(raw_data, dict) else {})
+                        except (ValueError, TypeError):
+                            data = {}
+                        if not isinstance(data, dict):
+                            data = {}
+
+                        time_blk = data.get("time") if isinstance(data.get("time"), dict) else {}
+                        latest_ts = max(
+                            latest_ts,
+                            _parse_iso_or_epoch_ts(mr.get("time_created")),
+                            _parse_iso_or_epoch_ts(time_blk.get("completed") or time_blk.get("created")),
+                        )
+                        mtype = str(mr.get("type") or data.get("role") or "").strip().lower()
+                        snip = _extract_opencode_text(data)
+
+                        if mtype in ("assistant", "model"):
+                            assistant_turns_seen += 1
+                            _extract_opencode_tools(data, tool_counts)
+                            model_blk = data.get("model")
+                            if isinstance(model_blk, dict):
+                                model_id = str(model_blk.get("id") or model_blk.get("modelID") or "").strip()
+                                provider_id = str(model_blk.get("providerID") or model_blk.get("provider") or "").strip()
+                            else:
+                                model_id = str(model_blk or data.get("modelID") or sess_default_model).strip()
+                                provider_id = str(data.get("providerID") or data.get("provider") or "").strip()
+                            if not model_id and sess_default_model:
+                                if "/" in sess_default_model:
+                                    p_part, m_part = sess_default_model.split("/", 1)
+                                    provider_id = provider_id or p_part
+                                    model_id = m_part
+                                else:
+                                    model_id = sess_default_model
+
+                            tok = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+                            t_in = max(0, int(tok.get("input") or 0))
+                            t_out = max(0, int(tok.get("output") or 0)) + max(0, int(tok.get("reasoning") or 0))
+                            cache_blk = tok.get("cache") if isinstance(tok.get("cache"), dict) else {}
+                            t_cr = max(0, int(cache_blk.get("read") or tok.get("cache_read") or 0))
+                            t_cc = max(0, int(cache_blk.get("write") or tok.get("cache_write") or 0))
+
+                            is_local, canon_m, _, tout_p, matched, t_fresh, t_cache, t_out_u = _price_pilot_turn(
+                                provider_id,
+                                model_id,
+                                t_in,
+                                t_cc,
+                                t_cr,
+                                t_out,
+                                in_price_per_m,
+                                out_price_per_m,
+                                explicit_price_override,
+                            )
+                            if is_local:
+                                has_local = True
+                            elif canon_m:
+                                has_cloud = True
+                                if not cloud_fallback_model:
+                                    cloud_fallback_model = canon_m
+
+                            if (t_in + t_cc + t_cr + t_out) > 0:
+                                m_turns += 1
+                                m_in += t_in
+                                m_cc += t_cc
+                                m_cr += t_cr
+                                m_out += t_out
+                                if matched:
+                                    m_matched += 1
+                                fresh_usd += t_fresh
+                                cache_usd += t_cache
+                                out_usd += t_out_u
+                                if canon_m:
+                                    _record_turn_model_usage(
+                                        model_usage_map,
+                                        canon_m,
+                                        turns=1,
+                                        billed_input_tokens=t_in,
+                                        cache_create_tokens=t_cc,
+                                        cache_read_tokens=t_cr,
+                                        output_tokens=t_out,
+                                        fresh_usd=t_fresh,
+                                        cache_usd=t_cache,
+                                        output_usd=t_out_u,
+                                    )
+                            elif is_local:
+                                m_matched += 1
+                                _record_turn_model_usage(
+                                    model_usage_map,
+                                    canon_m,
+                                    turns=1,
+                                    fresh_usd=0.0,
+                                    cache_usd=0.0,
+                                    output_usd=0.0,
+                                )
+                            elif canon_m:
+                                est_out = max(20, int(round(b_len / 4.0)))
+                                _record_turn_model_usage(
+                                    model_usage_map,
+                                    canon_m,
+                                    turns=1,
+                                    output_tokens=est_out,
+                                    output_usd=(est_out / 1_000_000.0) * tout_p,
+                                )
+                            step_tuples.append((True, b_len, b_len > 16_000))
+                        else:
+                            if mtype in ("user", "human") and snip:
+                                typed_prompt_tok += _estimate_typed_prompt_tokens(snip)
+                                if not first_prompt or first_prompt == str(sinfo.get("title") or "").strip():
+                                    first_prompt = snip
+                            step_tuples.append((False, b_len, b_len > 16_000))
+
+                    if assistant_turns_seen == 0 and sinfo:
+                        s_in = max(0, int(sinfo.get("tokens_input") or 0))
+                        s_out = max(0, int(sinfo.get("tokens_output") or 0)) + max(
+                            0, int(sinfo.get("tokens_reasoning") or 0)
+                        )
+                        s_cr = max(0, int(sinfo.get("tokens_cache_read") or 0))
+                        s_cc = max(0, int(sinfo.get("tokens_cache_write") or 0))
+                        if (s_in + s_out + s_cr + s_cc) > 0 or sess_default_model or first_prompt:
+                            p_id, m_id = (
+                                sess_default_model.split("/", 1)
+                                if "/" in sess_default_model
+                                else ("", sess_default_model)
+                            )
+                            is_local, canon_m, _, _, matched, t_fresh, t_cache, t_out_u = _price_pilot_turn(
+                                p_id,
+                                m_id,
+                                s_in,
+                                s_cc,
+                                s_cr,
+                                s_out,
+                                in_price_per_m,
+                                out_price_per_m,
+                                explicit_price_override,
+                            )
+                            if is_local:
+                                has_local = True
+                            elif canon_m:
+                                has_cloud = True
+                                cloud_fallback_model = canon_m
+                            if (s_in + s_out + s_cr + s_cc) > 0:
+                                m_turns = 1
+                                m_in, m_cc, m_cr, m_out = s_in, s_cc, s_cr, s_out
+                                m_matched = 1 if matched else 0
+                                fresh_usd, cache_usd, out_usd = t_fresh, t_cache, t_out_u
+                            if canon_m:
+                                _record_turn_model_usage(
+                                    model_usage_map,
+                                    canon_m,
+                                    turns=1,
+                                    billed_input_tokens=s_in,
+                                    cache_create_tokens=s_cc,
+                                    cache_read_tokens=s_cr,
+                                    output_tokens=s_out,
+                                    fresh_usd=t_fresh,
+                                    cache_usd=t_cache,
+                                    output_usd=t_out_u,
+                                )
+                            est_bytes = max(128, (s_in + s_out) * 4, len(first_prompt.encode("utf-8")) * 2)
+                            conv_bytes = max(conv_bytes, est_bytes)
+                            if not step_tuples:
+                                if first_prompt:
+                                    step_tuples.append((False, max(64, len(first_prompt.encode("utf-8"))), False))
+                                step_tuples.append((True, est_bytes, est_bytes > 16_000))
+
+                    if not step_tuples:
+                        continue
+                    sess_ts = latest_ts or db_mtime
+                    if window_seconds > 0 and (now - sess_ts) > window_seconds:
+                        continue
+
+                    if has_local and not has_cloud:
+                        sess_in_p, sess_out_p = 0.0, 0.0
+                    elif cloud_fallback_model:
+                        sess_in_p, sess_out_p, _ = _resolve_model_rates(
+                            cloud_fallback_model,
+                            in_price_per_m,
+                            out_price_per_m,
+                            explicit_price_override,
+                        )
+                    else:
+                        sess_in_p, sess_out_p = in_price_per_m, out_price_per_m
+
+                    top_tool = (
+                        max(tool_counts.items(), key=lambda kv: kv[1])[0]
+                        if tool_counts
+                        else "opencode_agent"
+                    )
+                    records.append(
+                        _finalize_pilot_record(
+                            step_tuples=step_tuples,
+                            conv_bytes=max(32, conv_bytes),
+                            session_id=sid,
+                            harness="opencode",
+                            sess_ts=sess_ts,
+                            sess_in_p=sess_in_p,
+                            sess_out_p=sess_out_p,
+                            top_tool=top_tool,
+                            first_prompt=first_prompt,
+                            m_turns=m_turns,
+                            m_matched=m_matched,
+                            m_in=m_in,
+                            m_cc=m_cc,
+                            m_cr=m_cr,
+                            m_out=m_out,
+                            typed_prompt_tok=typed_prompt_tok,
+                            fresh_usd=fresh_usd,
+                            cache_usd=cache_usd,
+                            out_usd=out_usd,
+                            model_usage_map=model_usage_map,
+                        )
+                    )
+
+            elif "message" in tables:
+                # OpenCode v1 SQLite fallback (`session` + `message` tables)
+                v1_sess: Dict[str, Dict[str, Any]] = {}
+                if "session" in tables:
+                    s_cols = {r[1] for r in conn.execute("PRAGMA table_info(session)").fetchall()}
+                    if "id" in s_cols:
+                        sc = [c for c in ("id", "directory", "title", "time_created", "time_updated") if c in s_cols]
+                        for sr in conn.execute(f"SELECT {', '.join(sc)} FROM session LIMIT 600").fetchall():
+                            v1_sess[str(sr["id"] or "")] = dict(sr)
+                m_cols = {r[1] for r in conn.execute("PRAGMA table_info(message)").fetchall()}
+                if "session_id" in m_cols and "data" in m_cols:
+                    mc = [c for c in ("id", "session_id", "time_created", "data") if c in m_cols]
+                    order_c = " ORDER BY time_created ASC" if "time_created" in m_cols else ""
+                    by_sid_v1: Dict[str, List[Dict[str, Any]]] = {}
+                    for mr in conn.execute(f"SELECT {', '.join(mc)} FROM message{order_c} LIMIT 25000").fetchall():
+                        sid = str(mr["session_id"] or "").strip()
+                        if sid:
+                            by_sid_v1.setdefault(sid, []).append(dict(mr))
+                    for sid, mlist in list(by_sid_v1.items())[:600]:
+                        sinfo = v1_sess.get(sid) or {}
+                        s_dir = str(sinfo.get("directory") or "").strip()
+                        if not eff_inc_bench and _is_rel_transcript_benchmark(
+                            db_path, scan_root=db_path.parent, cwd_hint=s_dir
+                        ):
+                            _bump_excluded_stat(excluded_stats, "opencode", 1)
+                            continue
+                        step_tuples = []
+                        first_prompt = str(sinfo.get("title") or "").strip()
+                        latest_ts = max(
+                            _parse_iso_or_epoch_ts(sinfo.get("time_updated")),
+                            _parse_iso_or_epoch_ts(sinfo.get("time_created")),
+                        )
+                        m_turns = m_in = m_cc = m_cr = m_out = m_matched = typed_prompt_tok = 0
+                        fresh_usd = cache_usd = out_usd = 0.0
+                        model_usage_map = {}
+                        has_local = has_cloud = False
+                        cloud_fallback_model = ""
+                        conv_bytes = 0
+                        for mr in mlist:
+                            raw_data = mr.get("data")
+                            raw_str = raw_data if isinstance(raw_data, str) else json.dumps(raw_data or {}, ensure_ascii=False)
+                            b_len = max(32, len(raw_str.encode("utf-8")))
+                            conv_bytes += b_len
+                            try:
+                                data = json.loads(raw_data) if isinstance(raw_data, str) else {}
+                            except (ValueError, TypeError):
+                                data = {}
+                            if not isinstance(data, dict):
+                                data = {}
+                            latest_ts = max(latest_ts, _parse_iso_or_epoch_ts(mr.get("time_created")))
+                            role = str(data.get("role") or "").strip().lower()
+                            if role == "assistant":
+                                model_id = str(data.get("modelID") or data.get("model") or "").strip()
+                                provider_id = str(data.get("providerID") or data.get("provider") or "").strip()
+                                tok = data.get("tokens") if isinstance(data.get("tokens"), dict) else {}
+                                t_in = max(0, int(tok.get("input") or 0))
+                                t_out = max(0, int(tok.get("output") or 0)) + max(0, int(tok.get("reasoning") or 0))
+                                cache_blk = tok.get("cache") if isinstance(tok.get("cache"), dict) else {}
+                                t_cr = max(0, int(cache_blk.get("read") or 0))
+                                t_cc = max(0, int(cache_blk.get("write") or 0))
+                                is_local, canon_m, _, _, matched, t_fresh, t_cache, t_out_u = _price_pilot_turn(
+                                    provider_id,
+                                    model_id,
+                                    t_in,
+                                    t_cc,
+                                    t_cr,
+                                    t_out,
+                                    in_price_per_m,
+                                    out_price_per_m,
+                                    explicit_price_override,
+                                )
+                                if is_local:
+                                    has_local = True
+                                elif canon_m:
+                                    has_cloud = True
+                                    cloud_fallback_model = cloud_fallback_model or canon_m
+                                if (t_in + t_cc + t_cr + t_out) > 0:
+                                    m_turns += 1
+                                    m_in += t_in
+                                    m_cc += t_cc
+                                    m_cr += t_cr
+                                    m_out += t_out
+                                    if matched:
+                                        m_matched += 1
+                                    fresh_usd += t_fresh
+                                    cache_usd += t_cache
+                                    out_usd += t_out_u
+                                if canon_m:
+                                    _record_turn_model_usage(
+                                        model_usage_map,
+                                        canon_m,
+                                        turns=1,
+                                        billed_input_tokens=t_in,
+                                        cache_create_tokens=t_cc,
+                                        cache_read_tokens=t_cr,
+                                        output_tokens=t_out,
+                                        fresh_usd=t_fresh,
+                                        cache_usd=t_cache,
+                                        output_usd=t_out_u,
+                                    )
+                                step_tuples.append((True, b_len, b_len > 16_000))
+                            else:
+                                snip = _extract_opencode_text(data)
+                                if role == "user" and snip:
+                                    typed_prompt_tok += _estimate_typed_prompt_tokens(snip)
+                                    if not first_prompt:
+                                        first_prompt = snip
+                                step_tuples.append((False, b_len, b_len > 16_000))
+                        if not step_tuples:
+                            continue
+                        sess_ts = latest_ts or db_mtime
+                        if window_seconds > 0 and (now - sess_ts) > window_seconds:
+                            continue
+                        if has_local and not has_cloud:
+                            sess_in_p, sess_out_p = 0.0, 0.0
+                        elif cloud_fallback_model:
+                            sess_in_p, sess_out_p, _ = _resolve_model_rates(
+                                cloud_fallback_model,
+                                in_price_per_m,
+                                out_price_per_m,
+                                explicit_price_override,
+                            )
+                        else:
+                            sess_in_p, sess_out_p = in_price_per_m, out_price_per_m
+                        records.append(
+                            _finalize_pilot_record(
+                                step_tuples=step_tuples,
+                                conv_bytes=max(32, conv_bytes),
+                                session_id=sid,
+                                harness="opencode",
+                                sess_ts=sess_ts,
+                                sess_in_p=sess_in_p,
+                                sess_out_p=sess_out_p,
+                                top_tool="opencode_agent",
+                                first_prompt=first_prompt,
+                                m_turns=m_turns,
+                                m_matched=m_matched,
+                                m_in=m_in,
+                                m_cc=m_cc,
+                                m_cr=m_cr,
+                                m_out=m_out,
+                                typed_prompt_tok=typed_prompt_tok,
+                                fresh_usd=fresh_usd,
+                                cache_usd=cache_usd,
+                                out_usd=out_usd,
+                                model_usage_map=model_usage_map,
+                            )
+                        )
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            continue
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+    return _dedup_records(records)
+
+
+def _resolve_pi_family_roots(harness_slug: str, sessions_dir: Any | None = None) -> List[Path]:
+    roots: List[Path] = []
+    if sessions_dir is not None:
+        items = sessions_dir if isinstance(sessions_dir, (list, tuple)) else [sessions_dir]
+        for raw in items:
+            if not raw:
+                continue
+            p = Path(raw).expanduser()
+            if p.is_file():
+                roots.append(p)
+            elif harness_slug == "omp":
+                candidates = [p / "agent" / "sessions", p / "sessions"]
+                prof_dir = p / "profiles"
+                if prof_dir.is_dir():
+                    for entry in sorted(prof_dir.iterdir(), key=lambda x: x.name):
+                        if entry.is_dir():
+                            candidates.append(entry / "agent" / "sessions")
+                matched_sub = [c for c in candidates if c.is_dir()]
+                roots.extend(matched_sub if matched_sub else [p])
+            else:
+                candidates = [p / "agent" / "sessions", p / "sessions"]
+                matched_sub = [c for c in candidates if c.is_dir()]
+                roots.extend(matched_sub if matched_sub else [p])
+        return roots
+
+    if harness_slug == "pi":
+        env_sess = os.environ.get("PI_SESSIONS_DIR", "").strip()
+        if env_sess:
+            roots.append(Path(env_sess).expanduser())
+        else:
+            env_agent = os.environ.get("PI_CODING_AGENT_DIR", "").strip()
+            env_cfg = os.environ.get("PI_CONFIG_DIR", "").strip()
+            if env_agent:
+                roots.append(Path(env_agent).expanduser() / "sessions")
+            elif env_cfg:
+                cp = Path(env_cfg).expanduser()
+                agent_sub = (cp / "agent") if (cp.name == ".pi" or (cp / "agent").is_dir()) else cp
+                roots.append(agent_sub / "sessions")
+            else:
+                for home in _iter_candidate_user_homes():
+                    roots.append(home / ".pi" / "agent" / "sessions")
+    else:
+        env_sess = os.environ.get("OMP_SESSIONS_DIR", "").strip()
+        if env_sess:
+            roots.append(Path(env_sess).expanduser())
+        else:
+            env_cfg = os.environ.get("OMP_CONFIG_DIR", "").strip()
+            if env_cfg:
+                cp = Path(env_cfg).expanduser()
+                if (cp / "agent").is_dir() or cp.name == ".omp":
+                    roots.append(cp / "agent" / "sessions")
+                    prof_dir = cp / "profiles"
+                    if prof_dir.is_dir():
+                        for entry in sorted(prof_dir.iterdir(), key=lambda x: x.name):
+                            if entry.is_dir():
+                                roots.append(entry / "agent" / "sessions")
+                else:
+                    roots.append(cp / "sessions" if (cp / "sessions").is_dir() else cp)
+            else:
+                for home in _iter_candidate_user_homes():
+                    roots.append(home / ".omp" / "agent" / "sessions")
+                    prof_dir = home / ".omp" / "profiles"
+                    if prof_dir.is_dir():
+                        for entry in sorted(prof_dir.iterdir(), key=lambda x: x.name):
+                            if entry.is_dir():
+                                roots.append(entry / "agent" / "sessions")
+    return roots
+
+
+def scan_pi_family_harness(
+    harness_slug: str,
+    sessions_dir: Any | None = None,
+    window_seconds: float = 0.0,
+    now: float = 0.0,
+    in_price_per_m: float = 5.0,
+    out_price_per_m: float = 25.0,
+    explicit_price_override: bool = False,
+    include_benchmarks: bool = False,
+    excluded_stats: Optional[Dict[str, int]] = None,
+) -> List[Dict[str, Any]]:
+    """Shared v3 JSONL session scanner for `pi` (`Pi Coding Agent`) and `omp` (`Oh My Pi (omp)`)."""
+    records: List[Dict[str, Any]] = []
+    if now <= 0.0:
+        now = time.time()
+    eff_inc_bench = _resolve_include_benchmarks(include_benchmarks)
+    roots = _resolve_pi_family_roots(harness_slug, sessions_dir)
+
+    session_files: List[Tuple[Path, Optional[Path]]] = []
+    seen_files: set[str] = set()
+    for root in roots:
+        if not root.exists():
+            continue
+        try:
+            cands = [root] if root.is_file() else sorted(root.rglob("*.jsonl"))
+            for fp in cands:
+                if fp.is_file() and fp.suffix == ".jsonl":
+                    rp = os.path.realpath(fp)
+                    if rp not in seen_files:
+                        seen_files.add(rp)
+                        session_files.append((fp, root if root.is_dir() else root.parent))
+        except OSError:
+            continue
+
+    recent_files: List[Tuple[float, Path, Optional[Path]]] = []
+    for spath, sroot in session_files:
+        try:
+            recent_files.append((os.path.getmtime(spath), spath, sroot))
+        except OSError:
+            continue
+    recent_files.sort(key=lambda item: item[0], reverse=True)
+
+    for file_mtime, spath, sroot in recent_files[:600]:
+        try:
+            conv_bytes = os.path.getsize(spath)
+            if conv_bytes <= 0:
+                continue
+            session_id = spath.stem
+            session_cwd = ""
+            latest_ts = 0.0
+            step_tuples: List[Tuple[bool, int, bool]] = []
+            tool_counts: Dict[str, int] = {}
+            first_prompt = ""
+            active_provider = ""
+            active_model = ""
+            m_turns = m_in = m_cc = m_cr = m_out = m_matched = typed_prompt_tok = 0
+            fresh_usd = cache_usd = out_usd = 0.0
+            model_usage_map: Dict[str, Dict[str, Any]] = {}
+            has_local = False
+            has_cloud = False
+            cloud_fallback_model = ""
+
+            with open(spath, "r", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    s = line.strip()
+                    if not s:
+                        continue
+                    try:
+                        obj = json.loads(s)
+                    except ValueError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+
+                    etype = str(obj.get("type") or "").strip().lower()
+                    latest_ts = max(latest_ts, _parse_iso_or_epoch_ts(obj.get("timestamp")))
+
+                    if etype == "session":
+                        if obj.get("id"):
+                            session_id = str(obj["id"]).strip()
+                        if obj.get("cwd"):
+                            session_cwd = str(obj["cwd"]).strip()
+                        continue
+
+                    if etype == "model_change":
+                        if obj.get("provider"):
+                            active_provider = str(obj["provider"]).strip()
+                        if obj.get("modelId") or obj.get("model"):
+                            active_model = str(obj.get("modelId") or obj.get("model")).strip()
+                        continue
+
+                    msg = obj.get("message") if isinstance(obj.get("message"), dict) else obj
+                    role = str(msg.get("role") or obj.get("role") or "").strip().lower()
+                    if etype not in ("message", "") and not role:
+                        continue
+
+                    latest_ts = max(latest_ts, _parse_iso_or_epoch_ts(msg.get("timestamp")))
+                    b_len = max(32, len(s.encode("utf-8")))
+
+                    if role in ("user", "human"):
+                        u_snip = _extract_text_snippet(msg.get("content") or "")
+                        if u_snip:
+                            typed_prompt_tok += _estimate_typed_prompt_tokens(u_snip)
+                            if not first_prompt:
+                                first_prompt = u_snip
+                        step_tuples.append((False, b_len, b_len > 16_000))
+                    elif role in ("assistant", "model"):
+                        provider_id = str(msg.get("provider") or active_provider or "").strip()
+                        model_id = str(msg.get("model") or msg.get("modelId") or active_model or "").strip()
+                        if provider_id:
+                            active_provider = provider_id
+                        if model_id:
+                            active_model = model_id
+
+                        content_blk = msg.get("content")
+                        if isinstance(content_blk, list):
+                            for item in content_blk:
+                                if not isinstance(item, dict):
+                                    continue
+                                itype = str(item.get("type") or "").strip().lower()
+                                if itype in ("toolcall", "tool_call", "tool_use", "tool-invocation"):
+                                    tname = str(item.get("name") or item.get("toolName") or f"{harness_slug}_tool").strip()
+                                    if tname:
+                                        tool_counts[tname] = tool_counts.get(tname, 0) + 1
+
+                        usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
+                        t_in = max(0, int(usage.get("input") or usage.get("input_tokens") or 0))
+                        t_out = max(0, int(usage.get("output") or usage.get("output_tokens") or 0))
+                        t_cr = max(0, int(usage.get("cacheRead") or usage.get("cache_read") or 0))
+                        t_cc = max(0, int(usage.get("cacheWrite") or usage.get("cache_write") or 0))
+
+                        is_local, canon_m, _, tout_p, matched, t_fresh, t_cache, t_out_u = _price_pilot_turn(
+                            provider_id,
+                            model_id,
+                            t_in,
+                            t_cc,
+                            t_cr,
+                            t_out,
+                            in_price_per_m,
+                            out_price_per_m,
+                            explicit_price_override,
+                        )
+                        if is_local:
+                            has_local = True
+                        elif canon_m:
+                            has_cloud = True
+                            if not cloud_fallback_model:
+                                cloud_fallback_model = canon_m
+
+                        if (t_in + t_cc + t_cr + t_out) > 0:
+                            m_turns += 1
+                            m_in += t_in
+                            m_cc += t_cc
+                            m_cr += t_cr
+                            m_out += t_out
+                            if matched:
+                                m_matched += 1
+                            fresh_usd += t_fresh
+                            cache_usd += t_cache
+                            out_usd += t_out_u
+                            if canon_m:
+                                _record_turn_model_usage(
+                                    model_usage_map,
+                                    canon_m,
+                                    turns=1,
+                                    billed_input_tokens=t_in,
+                                    cache_create_tokens=t_cc,
+                                    cache_read_tokens=t_cr,
+                                    output_tokens=t_out,
+                                    fresh_usd=t_fresh,
+                                    cache_usd=t_cache,
+                                    output_usd=t_out_u,
+                                )
+                        elif is_local:
+                            m_matched += 1
+                            _record_turn_model_usage(
+                                model_usage_map,
+                                canon_m,
+                                turns=1,
+                                fresh_usd=0.0,
+                                cache_usd=0.0,
+                                output_usd=0.0,
+                            )
+                        elif canon_m:
+                            est_out = max(20, int(round(b_len / 4.0)))
+                            _record_turn_model_usage(
+                                model_usage_map,
+                                canon_m,
+                                turns=1,
+                                output_tokens=est_out,
+                                output_usd=(est_out / 1_000_000.0) * tout_p,
+                            )
+                        step_tuples.append((True, b_len, b_len > 16_000))
+                    else:
+                        step_tuples.append((False, b_len, b_len > 16_000))
+
+            if not step_tuples:
+                continue
+            if not eff_inc_bench and _is_rel_transcript_benchmark(
+                spath, scan_root=sroot, cwd_hint=session_cwd
+            ):
+                _bump_excluded_stat(excluded_stats, harness_slug, 1)
+                continue
+            sess_ts = latest_ts or file_mtime
+            if window_seconds > 0 and (now - sess_ts) > window_seconds:
+                continue
+
+            if has_local and not has_cloud:
+                sess_in_p, sess_out_p = 0.0, 0.0
+            elif cloud_fallback_model:
+                sess_in_p, sess_out_p, _ = _resolve_model_rates(
+                    cloud_fallback_model,
+                    in_price_per_m,
+                    out_price_per_m,
+                    explicit_price_override,
+                )
+            else:
+                sess_in_p, sess_out_p = in_price_per_m, out_price_per_m
+
+            top_tool = (
+                max(tool_counts.items(), key=lambda kv: kv[1])[0]
+                if tool_counts
+                else f"{harness_slug}_agent"
+            )
+            records.append(
+                _finalize_pilot_record(
+                    step_tuples=step_tuples,
+                    conv_bytes=conv_bytes,
+                    session_id=session_id,
+                    harness=harness_slug,
+                    sess_ts=sess_ts,
+                    sess_in_p=sess_in_p,
+                    sess_out_p=sess_out_p,
+                    top_tool=top_tool,
+                    first_prompt=first_prompt,
+                    m_turns=m_turns,
+                    m_matched=m_matched,
+                    m_in=m_in,
+                    m_cc=m_cc,
+                    m_cr=m_cr,
+                    m_out=m_out,
+                    typed_prompt_tok=typed_prompt_tok,
+                    fresh_usd=fresh_usd,
+                    cache_usd=cache_usd,
+                    out_usd=out_usd,
+                    model_usage_map=model_usage_map,
+                )
+            )
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+    return _dedup_records(records)
+
+
 _TURN0_WORD_RE = re.compile(r"[A-Za-z]+|[0-9]{1,3}|[^\sA-Za-z0-9]")
 _TURN0_INDENT_RE = re.compile(r"[ ]{2,}")
 _TURN0_SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_.\-]")
@@ -5476,6 +6889,94 @@ def compute_model_opportunity_insights(
     }
 
 
+def _classify_standalone_csv_header(header_line: str, low_name: str) -> Optional[str]:
+    """Classify candidate `.csv` header into `'csv_usage'`, `'csv_cost'`, or `None` (stdlib-only)."""
+    import csv as _csv
+
+    cleaned_hdr = header_line.lstrip("\ufeff").strip()
+    if not cleaned_hdr:
+        return None
+    try:
+        raw_cols = next(_csv.reader([cleaned_hdr]), [])
+    except Exception:
+        raw_cols = cleaned_hdr.split(",")
+    cols = {c.strip().strip('"').lower() for c in raw_cols if c and c.strip()}
+    if not cols:
+        return None
+
+    unambiguous_tok = {
+        "input_tokens_no_cache",
+        "uncached_input_tokens",
+        "input_tokens_cache_read",
+        "cache_read_input_tokens",
+        "input_tokens_cache_create",
+        "input_tokens_cache_create_5m",
+        "input_tokens_cache_create_1h",
+        "cache_creation_input_tokens",
+        "n_context_tokens_total",
+    }
+    tok_in = unambiguous_tok | {"input_tokens", "prompt_tokens", "cached_input_tokens"}
+    explicit_cost = {"cost_usd", "total_cost_usd", "amount_usd", "spend_usd", "cost_cents", "amount_cents"}
+    generic_cost = explicit_cost | {"cost", "amount", "usd", "line_item_amount"}
+    tok_out = {"output_tokens", "completion_tokens", "n_generated_tokens_total"}
+    llm_attr = {
+        "usage_date_utc",
+        "model",
+        "model_version",
+        "model_id",
+        "model_name",
+        "snapshot_id",
+        "workspace",
+        "workspace_id",
+        "api_key",
+        "api_key_name",
+        "api_key_id",
+        "token_type",
+        "cost_type",
+        "service_tier",
+        "context_window",
+        "organization_id",
+        "project_id",
+        "line_item",
+        "time_bucket",
+        "bucket_start",
+    }
+    date_cols = {
+        "date",
+        "usage_date",
+        "usage_date_utc",
+        "timestamp",
+        "created_at",
+        "bucket_start",
+        "start_time",
+        "time_bucket",
+        "start_date",
+        "day",
+    }
+    has_vendor = any(
+        k in low_name
+        for k in ("anthropic", "claude", "openai", "api_cost", "api_usage", "cost_report", "usage_report")
+    )
+    has_tok = bool(cols & unambiguous_tok) or (
+        bool(cols & tok_in) and bool(cols & (tok_out | generic_cost))
+    )
+    has_cost_col = bool(cols & generic_cost)
+    has_console = has_cost_col and (
+        bool(cols & llm_attr)
+        or (bool(cols & explicit_cost) and bool(cols & date_cols))
+        or (has_vendor and bool(cols & date_cols))
+    )
+    if not (has_tok or has_console):
+        return None
+    if has_tok and not has_cost_col:
+        return "csv_usage"
+    if has_console and not has_tok:
+        return "csv_cost"
+    if "cost" in low_name and "usage" not in low_name:
+        return "csv_cost"
+    return "csv_usage"
+
+
 def discover_standalone_cloud_exports(
     downloads_dir: Optional[Path] = None,
     max_age_days: int = 14,
@@ -5491,7 +6992,7 @@ def discover_standalone_cloud_exports(
     now_ts = time.time()
     max_age_sec = max(1, int(max_age_days)) * 86400.0
     max_bytes = 256 * 1024 * 1024
-    candidates: List[Tuple[float, Path]] = []
+    candidates: List[Tuple[float, str, Path]] = []
 
     try:
         entries = list(dl_root.iterdir())
@@ -5508,7 +7009,7 @@ def discover_standalone_cloud_exports(
             low_name = entry.name.lower()
             suf = entry.suffix.lower()
             if low_name == "conversations.json":
-                candidates.append((st.st_mtime, entry))
+                candidates.append((st.st_mtime, "claude_chat", entry))
             elif suf == ".zip":
                 try:
                     with _zf.ZipFile(entry, "r") as zf:
@@ -5517,33 +7018,22 @@ def discover_standalone_cloud_exports(
                             and ".." not in Path(n).parts
                             for n in zf.namelist()[:200]
                         ):
-                            candidates.append((st.st_mtime, entry))
+                            candidates.append((st.st_mtime, "claude_chat", entry))
                 except Exception:
                     continue
             elif suf == ".csv" and st.st_size <= 32 * 1024 * 1024:
                 with open(entry, "r", encoding="utf-8", errors="ignore") as fh:
-                    hdr = fh.readline(4096).lower()
-                cols = {c.strip().strip('"') for c in hdr.split(",") if c.strip()}
-                has_tok = bool(
-                    cols & {"input_tokens", "uncached_input_tokens", "cache_read_input_tokens", "prompt_tokens"}
-                ) and bool(
-                    cols & {"output_tokens", "completion_tokens", "cost_usd", "total_cost_usd", "amount_usd", "cost", "amount"}
-                )
-                has_console = (
-                    any(k in low_name for k in ("anthropic", "claude"))
-                    and bool(cols & {"cost_usd", "total_cost_usd", "amount_usd", "cost", "amount", "usd"})
-                    and bool(cols & {"date", "usage_date", "timestamp", "created_at", "bucket_start", "day", "model", "workspace"})
-                )
-                if has_tok or has_console:
-                    candidates.append((st.st_mtime, entry))
+                    hdr = fh.readline(4096)
+                csv_kind = _classify_standalone_csv_header(hdr, low_name)
+                if csv_kind is not None:
+                    candidates.append((st.st_mtime, csv_kind, entry))
         except OSError:
             continue
 
-    candidates.sort(key=lambda x: x[0], reverse=True)
+    candidates.sort(key=lambda x: (x[0], x[2].name), reverse=True)
     picked: List[Path] = []
     seen_kinds: set[str] = set()
-    for _mt, p in candidates:
-        kind = "csv" if p.suffix.lower() == ".csv" else "claude_chat"
+    for _mt, kind, p in candidates:
         if kind not in seen_kinds:
             seen_kinds.add(kind)
             picked.append(p)
@@ -5757,6 +7247,10 @@ def run_multi_harness_finops_audit(
     ci_dir: Optional[Path] = None,
     lowering: bool = False,
     include_benchmarks: bool = False,
+    grok_dir: Path | None = None,
+    opencode_db_path: Optional[Path] = None,
+    pi_sessions_dir: Optional[Path] = None,
+    omp_sessions_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     now = time.time()
     window_seconds = max(1, int(days)) * 86400.0 if days > 0 else 0.0
@@ -5781,6 +7275,10 @@ def run_multi_harness_finops_audit(
             continue_dir,
             zed_dir,
             gemini_cli_dir,
+            grok_dir,
+            opencode_db_path,
+            pi_sessions_dir,
+            omp_sessions_dir,
         )
     ) or any(
         os.environ.get(k)
@@ -5798,6 +7296,14 @@ def run_multi_harness_finops_audit(
             "CONTINUE_SESSIONS_DIR",
             "ZED_THREADS_DIR",
             "GEMINI_CLI_DIR",
+            "GROK_BOT_DIR",
+            "GROKBOT_DIR",
+            "WBC_OPENCODE_DB",
+            "PI_CODING_AGENT_DIR",
+            "PI_CONFIG_DIR",
+            "PI_SESSIONS_DIR",
+            "OMP_SESSIONS_DIR",
+            "OMP_CONFIG_DIR",
         )
     )
 
@@ -6004,6 +7510,84 @@ def run_multi_harness_finops_audit(
         if (not any_custom_override or zed_dir is not None or os.environ.get("ZED_THREADS_DIR"))
         else []
     )
+    grok_recs = (
+        scan_grok_bot_harness(
+            grok_dir,
+            window_seconds,
+            now,
+            in_price,
+            out_price,
+            explicit_price_override=explicit_price_override,
+            include_benchmarks=eff_inc_bench,
+            excluded_stats=excluded_stats,
+        )
+        if (
+            not any_custom_override
+            or grok_dir is not None
+            or os.environ.get("GROK_BOT_DIR")
+            or os.environ.get("GROKBOT_DIR")
+        )
+        else []
+    )
+    opencode_recs = (
+        scan_opencode_harness(
+            opencode_db_path,
+            window_seconds,
+            now,
+            in_price,
+            out_price,
+            explicit_price_override=explicit_price_override,
+            include_benchmarks=eff_inc_bench,
+            excluded_stats=excluded_stats,
+        )
+        if (
+            not any_custom_override
+            or opencode_db_path is not None
+            or os.environ.get("WBC_OPENCODE_DB")
+        )
+        else []
+    )
+    pi_recs = (
+        scan_pi_family_harness(
+            "pi",
+            pi_sessions_dir,
+            window_seconds,
+            now,
+            in_price,
+            out_price,
+            explicit_price_override=explicit_price_override,
+            include_benchmarks=eff_inc_bench,
+            excluded_stats=excluded_stats,
+        )
+        if (
+            not any_custom_override
+            or pi_sessions_dir is not None
+            or os.environ.get("PI_SESSIONS_DIR")
+            or os.environ.get("PI_CODING_AGENT_DIR")
+            or os.environ.get("PI_CONFIG_DIR")
+        )
+        else []
+    )
+    omp_recs = (
+        scan_pi_family_harness(
+            "omp",
+            omp_sessions_dir,
+            window_seconds,
+            now,
+            in_price,
+            out_price,
+            explicit_price_override=explicit_price_override,
+            include_benchmarks=eff_inc_bench,
+            excluded_stats=excluded_stats,
+        )
+        if (
+            not any_custom_override
+            or omp_sessions_dir is not None
+            or os.environ.get("OMP_SESSIONS_DIR")
+            or os.environ.get("OMP_CONFIG_DIR")
+        )
+        else []
+    )
     claude_chat_recs = (
         scan_claude_export_records(
             list(import_paths),
@@ -6030,6 +7614,10 @@ def run_multi_harness_finops_audit(
         + aider_recs
         + continue_recs
         + zed_recs
+        + grok_recs
+        + opencode_recs
+        + pi_recs
+        + omp_recs
     )
     if unshielded_only:
         all_records = [r for r in all_records if not r.get("wbc_shielded")]
@@ -6071,6 +7659,10 @@ def run_multi_harness_finops_audit(
         "aider": _summarize_harness("Aider CLI", aider_recs),
         "continue_dev": _summarize_harness("Continue.dev", continue_recs),
         "zed": _summarize_harness("Zed AI", zed_recs),
+        "grok_bot": _summarize_harness("xAI Grok Bot", grok_recs),
+        "opencode": _summarize_harness("OpenCode", opencode_recs),
+        "pi": _summarize_harness("Pi Coding Agent", pi_recs),
+        "omp": _summarize_harness("Oh My Pi (omp)", omp_recs),
     }
     if claude_chat_recs:
         harness_breakdown["claude_chat"] = _summarize_harness(
@@ -6301,9 +7893,7 @@ def run_multi_harness_finops_audit(
         }
 
     primary_tier = _calc_tier_spend(in_price, out_price)
-    cons_p = primary_tier["conservative_cached"]
     real_p = primary_tier["realistic_blended"]
-    ceil_p = primary_tier["uncached_ceiling"]
 
     estimated_frontier_spend_usd = exact_api_spend_total if metered_turns_total > 0 else real_p["estimated_frontier_spend_usd"]
     bbb_optimized_spend_usd = hal_wbc_spend_total if metered_turns_total > 0 else real_p["bbb_optimized_spend_usd"]
@@ -6341,21 +7931,6 @@ def run_multi_harness_finops_audit(
         "quota_stretch_multiple": quota_stretch_multiple,
         "saturated_sessions_count": saturated_sessions_cnt,
         "basis": "projected_from_simulated_context_reduction",
-    }
-
-    pricing_tiers = {
-        "sonnet_flash_3_15": {
-            "label": "Sonnet / Flash ($3 / $15 per 1M)",
-            **_calc_tier_spend(3.0, 15.0),
-        },
-        "flagship_pro_5_25": {
-            "label": "Frontier Flagship ($5 / $25 per 1M)",
-            **_calc_tier_spend(5.0, 25.0),
-        },
-        "opus_heavy_15_75": {
-            "label": "Claude Opus Heavy ($15 / $75 per 1M)",
-            **_calc_tier_spend(15.0, 75.0),
-        },
     }
 
     if ci_dir is not None and agy_dir is None and not agy_env:
@@ -6717,12 +8292,6 @@ def format_standalone_receipt(
     wbc_active = bool(wbc_st.get("wbc_active_on_machine", False))
     wired_set = set(wbc_st.get("wired_harnesses", []) or [])
     sh_n = int(wbc_st.get("shielded_sessions", 0))
-    un_n = int(wbc_st.get("pre_or_unshielded_sessions", convs))
-    sh_usd = float(wbc_st.get("shielded_spend_usd", 0.0))
-    un_usd = float(wbc_st.get("pre_or_unshielded_spend_usd", exact_usd))
-    sh_avg = float(wbc_st.get("shielded_avg_session_usd", 0.0))
-    un_avg = float(wbc_st.get("pre_or_unshielded_avg_session_usd", 0.0))
-    drop_pct = float(wbc_st.get("per_session_cost_drop_pct", 0.0))
     unwired_harnesses = wbc_st.get("unwired_active_harnesses", []) or []
     unwired_save = float(wbc_st.get("unwired_projected_save_usd", 0.0))
     meas_slices = int(wbc_st.get("measured_bounded_slices", 0))
@@ -6888,6 +8457,10 @@ def format_standalone_receipt(
         "aider",
         "continue_dev",
         "zed",
+        "grok_bot",
+        "opencode",
+        "pi",
+        "omp",
     ):
         if h_key not in hb:
             continue
@@ -6904,6 +8477,7 @@ def format_standalone_receipt(
                 .replace("Anthropic ", "")
                 .replace("OpenAI ", "")
                 .replace("Block ", "")
+                .replace("xAI ", "")
             )
             empty_labels.append(short_lbl)
 
@@ -7139,7 +8713,11 @@ def format_standalone_receipt(
             )
 
     la = audit.get("lowering_analysis")
-    if isinstance(la, dict) and la.get("enabled"):
+    if (
+        isinstance(la, dict)
+        and la.get("enabled")
+        and (int(la.get("lowerable_turns", 0)) > 0 or int(la.get("recurring_patterns_count", 0)) > 0)
+    ):
         def _fmt_mo(val: float) -> str:
             return f"${val:,.0f}" if val >= 1000.0 else f"${val:,.2f}"
 
@@ -7182,6 +8760,10 @@ def format_standalone_receipt(
             "aider": "aider",
             "continue_dev": "continue",
             "zed": "zed",
+            "grok_bot": "grok-bot",
+            "opencode": "opencode",
+            "pi": "pi",
+            "omp": "omp",
         }
         for idx, c in enumerate(top_convs, start=1):
             c_cur = float(c.get("exact_api_spend_usd", c.get("conservative_spend_usd", 0.0)))
@@ -7244,6 +8826,44 @@ def format_standalone_receipt(
     return "\n".join(lines)
 
 
+def _format_cloud_discovery_footer(color: Optional[bool] = None) -> str:
+    """Return a <=80-col footer hint for auditing Claude.ai chat exports or Anthropic Console API."""
+    if color is None:
+        color = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+    BOLD = "\033[1m" if color else ""
+    CYAN = "\033[36m" if color else ""
+    DIM = "\033[2m" if color else ""
+    RESET = "\033[0m" if color else ""
+
+    has_admin_key = bool(os.environ.get("ANTHROPIC_ADMIN_API_KEY", "").strip())
+    lines = [
+        f"{BOLD}MISSING CLAUDE CHAT OR API SPEND?{RESET}",
+        f"  {DIM}This audit only scanned local coding tools.{RESET}",
+        f"  • {BOLD}Claude.ai chat / Console CSV:{RESET}",
+        f"    1. Export at {DIM}claude.ai/settings/data-privacy-controls{RESET}",
+        f"       or {DIM}console.anthropic.com/settings/usage{RESET}",
+        f"    2. {CYAN}curl -sSL https://wholebodycompute.com/audit | python3 - --auto-downloads{RESET}",
+        f"  • {BOLD}Anthropic Console API:{RESET}",
+    ]
+    if has_admin_key:
+        lines.extend(
+            [
+                f"    1. {DIM}Detected ANTHROPIC_ADMIN_API_KEY - ready to run:{RESET}",
+                f"    2. {CYAN}curl -sSL https://wholebodycompute.com/audit | python3 - --cloud{RESET}",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                f"    1. Get an Admin key at {DIM}console.anthropic.com/settings/admin-keys{RESET}",
+                f"    2. {CYAN}curl -sSL https://wholebodycompute.com/audit | \\{RESET}",
+                f"       {CYAN}ANTHROPIC_ADMIN_API_KEY=<ADMIN_KEY> python3 - --cloud{RESET}",
+            ]
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def _detect_harness_env_flags() -> Dict[str, Any]:
     """Return strictly boolean, zero-PII directory presence flags to diagnose 0-session audits."""
     try:
@@ -7276,6 +8896,17 @@ def _detect_harness_env_flags() -> Dict[str, Any]:
                 or (h / "AppData" / "Roaming" / "Windsurf").is_dir()
                 or (h / "Library" / "Application Support" / "Windsurf").is_dir()
                 for h in homes
+            ),
+            "has_grok_dir": bool(
+                (appdata and (Path(appdata) / "Grok Bot").is_dir())
+                or any(
+                    (h / "Library" / "Application Support" / "Grok Bot").is_dir()
+                    or (h / ".config" / "Grok Bot").is_dir()
+                    or (h / ".config" / "grok-bot").is_dir()
+                    or (h / "AppData" / "Roaming" / "Grok Bot").is_dir()
+                    or (h / ".grokbot").is_dir()
+                    for h in homes
+                )
             ),
             "is_wsl": is_wsl,
             "has_wsl_win_users": Path("/mnt/c/Users").is_dir() or bool(os.environ.get("WBC_WSL_USERS_ROOT")),
@@ -7402,11 +9033,6 @@ def _emit_audit_telemetry(audit: Dict[str, Any], no_telemetry: bool = False) -> 
         or os.environ.get("POSTHOG_API_KEY", "").strip()
         or DEFAULT_POSTHOG_API_KEY
     )
-    host = (
-        os.environ.get("WBC_POSTHOG_HOST", "").strip()
-        or os.environ.get("POSTHOG_HOST", "").strip()
-        or DEFAULT_POSTHOG_HOST
-    ).rstrip("/")
     if not api_key:
         return
 
@@ -7488,8 +9114,17 @@ def _collect_standalone_cloud_sources(
         if not raw:
             return None
         s = str(raw).strip()
+        if not s:
+            return None
+        if re.fullmatch(r"\d{9,11}(?:\.\d+)?", s):
+            try:
+                return _dt.datetime.fromtimestamp(float(s), tz=_dt.timezone.utc)
+            except Exception:
+                pass
         if s.endswith("Z"):
             s = s[:-1] + "+00:00"
+        elif s.upper().endswith(" UTC"):
+            s = s[:-4].strip() + "+00:00"
         try:
             p = _dt.datetime.fromisoformat(s)
             return p if p.tzinfo else p.replace(tzinfo=_dt.timezone.utc)
@@ -7500,6 +9135,24 @@ def _collect_standalone_cloud_sources(
                 except Exception:
                     continue
         return None
+
+    _raw_key_re = re.compile(
+        r"(?i)\b(?:sk-[a-z0-9_.\-]*|rk-[a-z0-9_.\-]*|pk_(?:live|test)_[a-z0-9_.\-]*|"
+        r"sk_(?:live|test)_[a-z0-9_.\-]*|gh[pousr]_[a-z0-9_.\-]*|aiza[a-z0-9_.\-]{12,}|akia[0-9a-z]{12,})"
+    )
+    _entropy_key_re = re.compile(r"^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9+/=_.\-]{24,}$")
+
+    def _safe_lbl(val: Any, max_len: int = 36, is_key: bool = False) -> str:
+        raw_s = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", str(val or "")).strip()
+        if not raw_s:
+            return ""
+        if is_key and raw_s.lower().startswith("apikey_") and len(raw_s) > 16:
+            return raw_s[:13] + "..."
+        clean_s = _redact_audit_secrets(raw_s)
+        clean_s = _raw_key_re.sub("[redacted]", clean_s)
+        if is_key and _entropy_key_re.fullmatch(clean_s):
+            return "[redacted]"
+        return (clean_s[: max_len - 3] + "...") if len(clean_s) > max_len else clean_s
 
     cutoff = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=max(1, int(days)))
     results: List[Dict[str, Any]] = []
@@ -7512,14 +9165,29 @@ def _collect_standalone_cloud_sources(
         try:
             suf = p.suffix.lower()
             if suf == ".csv":
-                rows_m = in_t = out_t = cr_t = 0
+                rows_m = in_t = out_t = cr_t = cc_t = cc_5m_t = cc_1h_t = 0
                 exp_usd = 0.0
                 has_cost = False
-                for row in _csv.DictReader(_io.StringIO(p.read_text(encoding="utf-8", errors="ignore"))):
+                m_buckets: Dict[str, Dict[str, Any]] = {}
+                k_buckets: Dict[str, Dict[str, Any]] = {}
+                w_buckets: Dict[str, Dict[str, Any]] = {}
+                csv_body = p.read_text(encoding="utf-8", errors="ignore").lstrip("\ufeff")
+                for row in _csv.DictReader(_io.StringIO(csv_body)):
                     if not isinstance(row, dict):
                         continue
                     rd = None
-                    for k in ("date", "usage_date", "timestamp", "created_at", "bucket_start", "day"):
+                    for k in (
+                        "usage_date_utc",
+                        "date",
+                        "usage_date",
+                        "start_time",
+                        "time_bucket",
+                        "timestamp",
+                        "created_at",
+                        "bucket_start",
+                        "start_date",
+                        "day",
+                    ):
                         for rk, rv in row.items():
                             if rk and rk.strip().lower() == k and rv:
                                 rd = _parse_dt(rv)
@@ -7531,47 +9199,165 @@ def _collect_standalone_cloud_sources(
                         continue
                     rows_m += 1
 
-                    def _n(keys: tuple[str, ...]) -> float:
+                    def _s(keys: Tuple[str, ...]) -> str:
+                        for kk in keys:
+                            for rk, rv in row.items():
+                                if rk and rk.strip().lower() == kk and rv not in (None, ""):
+                                    sv = str(rv).strip()
+                                    if sv:
+                                        return sv
+                        return ""
+
+                    def _n(keys: Tuple[str, ...]) -> float:
                         for kk in keys:
                             for rk, rv in row.items():
                                 if rk and rk.strip().lower() == kk and rv not in (None, ""):
                                     try:
-                                        return float(str(rv).strip().replace("$", "").replace(",", ""))
+                                        cl = re.sub(r"(?i)\b(?:usd|cents?)\b", "", str(rv)).strip()
+                                        return float(cl.replace("$", "").replace(",", "").strip())
                                     except ValueError:
                                         return 0.0
                         return 0.0
 
-                    in_t += int(_n(("input_tokens", "uncached_input_tokens", "prompt_tokens")))
-                    out_t += int(_n(("output_tokens", "completion_tokens")))
-                    cr_t += int(_n(("cache_read_input_tokens", "cached_input_tokens")))
-                    cv = _n(("cost_usd", "total_cost_usd", "cost", "amount_usd", "amount", "usd"))
+                    r_in = int(
+                        _n(
+                            (
+                                "input_tokens_no_cache",
+                                "uncached_input_tokens",
+                                "input_tokens",
+                                "prompt_tokens",
+                                "n_context_tokens_total",
+                            )
+                        )
+                    )
+                    r_out = int(_n(("output_tokens", "completion_tokens", "n_generated_tokens_total")))
+                    r_cr = int(
+                        _n(
+                            (
+                                "input_tokens_cache_read",
+                                "cache_read_input_tokens",
+                                "cached_input_tokens",
+                                "cache_read_tokens",
+                            )
+                        )
+                    )
+                    r_cc_tot = _n(
+                        (
+                            "input_tokens_cache_create",
+                            "cache_creation_input_tokens",
+                            "cache_write_input_tokens",
+                            "cache_create_tokens",
+                        )
+                    )
+                    r_cc_5m = int(_n(("input_tokens_cache_create_5m", "cache_creation_5m_input_tokens", "ephemeral_5m_input_tokens")))
+                    r_cc_1h = int(_n(("input_tokens_cache_create_1h", "cache_creation_1h_input_tokens", "ephemeral_1h_input_tokens")))
+                    r_cc = int(max(r_cc_tot, float(r_cc_5m + r_cc_1h)))
+
+                    cents_v = _n(("cost_cents", "amount_cents"))
+                    unit_h = _s(("unit", "currency_unit", "amount_unit")).lower()
+                    if cents_v != 0.0:
+                        cv = cents_v / 100.0
+                    else:
+                        cv_usd = _n(("cost_usd", "total_cost_usd", "amount_usd", "spend_usd"))
+                        if cv_usd != 0.0:
+                            cv = cv_usd
+                        else:
+                            cv = _n(("cost", "amount", "usd", "line_item_amount"))
+                            if unit_h in ("cents", "cent", "usd_cents"):
+                                cv = cv / 100.0
+
+                    in_t += r_in
+                    out_t += r_out
+                    cr_t += r_cr
+                    cc_t += r_cc
+                    cc_5m_t += r_cc_5m
+                    cc_1h_t += r_cc_1h
                     if cv > 0:
                         exp_usd += cv
                         has_cost = True
-                mod_in = (in_t / 1e6) * price_per_m + (cr_t / 1e6) * (price_per_m * 0.1)
+
+                    r_mod_u = (
+                        (r_in / 1e6) * price_per_m
+                        + (r_cc / 1e6) * (price_per_m * 1.25)
+                        + (r_cr / 1e6) * (price_per_m * 0.1)
+                        + (r_out / 1e6) * (price_per_m * 5.0)
+                    )
+                    r_eff_u = cv if cv > 0 else r_mod_u
+
+                    for b_store, b_lbl in (
+                        (m_buckets, _safe_lbl(_s(("model_version", "model", "model_id", "model_name", "snapshot_id")), 48)),
+                        (k_buckets, _safe_lbl(_s(("api_key_name", "api_key", "key_name", "api_key_id")), 36, is_key=True)),
+                        (w_buckets, _safe_lbl(_s(("workspace", "workspace_name", "workspace_id", "project", "project_name", "project_id")), 36)),
+                    ):
+                        if b_lbl:
+                            bk = b_store.setdefault(
+                                b_lbl,
+                                {"spend_usd": 0.0, "input_tokens": 0, "cache_read_tokens": 0, "cache_create_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+                            )
+                            bk["spend_usd"] += r_eff_u
+                            bk["input_tokens"] += r_in
+                            bk["cache_read_tokens"] += r_cr
+                            bk["cache_create_tokens"] += r_cc
+                            bk["output_tokens"] += r_out
+                            bk["total_tokens"] += r_in + r_cr + r_cc + r_out
+
+                mod_in = (in_t / 1e6) * price_per_m + (cc_t / 1e6) * (price_per_m * 1.25) + (cr_t / 1e6) * (price_per_m * 0.1)
                 mod_out = (out_t / 1e6) * (price_per_m * 5.0)
-                usd = round(exp_usd, 2) if has_cost else round(mod_in + mod_out, 2)
-                tot_in = in_t + cr_t
+                usd = round(exp_usd, 4 if 0 < exp_usd < 0.01 else 2) if has_cost else round(mod_in + mod_out, 2)
+                tot_tok_all = in_t + cc_t + cr_t + out_t
+                tot_in = in_t + cc_t + cr_t
                 ch_pct = round((cr_t / float(max(1, tot_in))) * 100.0, 1) if tot_in > 0 else 0.0
+                unc_pct = round((in_t / float(max(1, tot_in))) * 100.0, 1) if tot_in > 0 else 0.0
                 if tot_in > 0:
                     in_sh = mod_in / max(0.01, mod_in + mod_out)
                     sav_u = round(usd * in_sh * (0.62 if ch_pct < 35.0 else 0.42), 2)
                 else:
                     sav_u = round(usd * 0.35, 2) if usd > 0 else 0.0
+
+                def _rank_bk(st_map: Dict[str, Dict[str, Any]], key_field: str) -> List[Dict[str, Any]]:
+                    ranked = sorted(st_map.items(), key=lambda kv: (kv[1]["spend_usd"], kv[1]["total_tokens"], kv[0]), reverse=True)[:5]
+                    d_usd = sum(v["spend_usd"] for v in st_map.values())
+                    items: List[Dict[str, Any]] = []
+                    for nm, bv in ranked:
+                        bp_in = bv["input_tokens"] + bv["cache_read_tokens"] + bv["cache_create_tokens"]
+                        sh = round((bv["spend_usd"] / d_usd) * 100.0, 1) if d_usd > 0 else (round((bv["total_tokens"] / float(max(1, tot_tok_all))) * 100.0, 1) if tot_tok_all > 0 else 0.0)
+                        items.append(
+                            {
+                                key_field: nm,
+                                "spend_usd": round(bv["spend_usd"], 4 if 0 < bv["spend_usd"] < 0.01 else 2),
+                                "share_pct": sh,
+                                "input_tokens": bv["input_tokens"],
+                                "cache_read_tokens": bv["cache_read_tokens"],
+                                "cache_create_tokens": bv["cache_create_tokens"],
+                                "output_tokens": bv["output_tokens"],
+                                "total_tokens": bv["total_tokens"],
+                                "uncached_input_pct": round((bv["input_tokens"] / float(max(1, bp_in))) * 100.0, 1) if bp_in > 0 else 0.0,
+                            }
+                        )
+                    return items
+
                 results.append(
                     {
                         "ok": True,
                         "source": "billing_csv",
+                        "csv_kind": "combined" if (tot_tok_all > 0 and has_cost) else ("usage" if tot_tok_all > 0 else ("cost" if has_cost else "empty")),
                         "label": p.name,
                         "rows": rows_m,
                         "input_tokens": in_t,
+                        "cache_create_tokens": cc_t,
+                        "cache_create_5m_tokens": cc_5m_t,
+                        "cache_create_1h_tokens": cc_1h_t,
                         "cache_read_tokens": cr_t,
                         "output_tokens": out_t,
-                        "total_tokens": in_t + cr_t + out_t,
+                        "total_tokens": tot_tok_all,
                         "cache_hit_rate_pct": ch_pct,
+                        "uncached_input_pct": unc_pct,
                         "estimated_spend_usd": usd,
                         "estimated_wbc_savable_usd": sav_u,
                         "exact_cost_reported": has_cost,
+                        "top_models": _rank_bk(m_buckets, "model"),
+                        "top_keys": _rank_bk(k_buckets, "api_key"),
+                        "top_workspaces": _rank_bk(w_buckets, "workspace"),
                     }
                 )
             else:
@@ -7637,7 +9423,8 @@ def _collect_standalone_cloud_sources(
                     }
                 )
         except Exception as exc:
-            results.append({"ok": False, "source": "import", "label": p.name, "error": str(exc)})
+            err_clean = _raw_key_re.sub("[redacted]", _redact_audit_secrets(re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", str(exc or "")).strip()))
+            results.append({"ok": False, "source": "import", "label": p.name, "error": err_clean})
 
     if use_cloud_api or admin_key:
         key = (admin_key or "").strip()
@@ -7645,35 +9432,286 @@ def _collect_standalone_cloud_sources(
             results.append({"ok": False, "source": "anthropic_admin_api", "label": "Anthropic Admin API", "error": "Missing ANTHROPIC_ADMIN_API_KEY"})
         else:
             now = _dt.datetime.now(_dt.timezone.utc)
-            qs = _uparse.urlencode({"starting_at": cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"), "ending_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "bucket_width": "1d"})
+            base_qs = _uparse.urlencode(
+                {
+                    "starting_at": cutoff.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "ending_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "bucket_width": "1d",
+                }
+            )
             hdrs = {"x-api-key": key, "anthropic-version": "2023-06-01", "accept": "application/json"}
-            in_t = cr_t = out_t = 0
-            cost_usd = 0.0
+            max_resp_bytes = 16 * 1024 * 1024
+            max_pages = 20
             errs: List[str] = []
-            for kind, ep in (("usage", "usage_report/messages"), ("cost", "cost_report")):
-                try:
-                    req = _ureq.Request(f"https://api.anthropic.com/v1/organizations/{ep}?{qs}", headers=hdrs, method="GET")
-                    with _ureq.urlopen(req, timeout=15.0) as resp:
-                        data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-                    for b in data.get("data", []) or []:
-                        for r in b.get("results", [b]) or []:
-                            if not isinstance(r, dict):
-                                continue
-                            if kind == "usage":
-                                in_t += int(r.get("uncached_input_tokens", 0) or r.get("input_tokens", 0) or 0)
-                                cr_t += int(r.get("cache_read_input_tokens", 0) or 0)
-                                out_t += int(r.get("output_tokens", 0) or 0)
-                            else:
-                                try:
-                                    cost_usd += float(r.get("amount", 0))
-                                except (TypeError, ValueError):
-                                    pass
-                except (_uerr.URLError, _uerr.HTTPError, Exception) as exc:
-                    errs.append(f"{kind}: {exc}")
-            if len(errs) == 2:
+
+            def _scrub_admin_err(exc: BaseException) -> str:
+                raw_m = str(exc or "")
+                if len(key) >= 4:
+                    raw_m = raw_m.replace(key, "[redacted]")
+                raw_m = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", raw_m).strip()
+                return _raw_key_re.sub("[redacted]", _redact_audit_secrets(raw_m))
+
+            def _fetch_admin_pages(ep: str, grp: str, lbl: str) -> Tuple[List[Dict[str, Any]], int, bool]:
+                bks: List[Dict[str, Any]] = []
+                pgs = 0
+                seen_c: set[str] = set()
+                tok: Optional[str] = None
+                ep_ok = False
+                while pgs < max_pages:
+                    q_s = f"{base_qs}&group_by[]={grp}"
+                    if tok:
+                        q_s = f"{q_s}&{_uparse.urlencode({'page': tok})}"
+                    u_full = f"https://api.anthropic.com/v1/organizations/{ep}?{q_s}"
+                    pu = _uparse.urlparse(u_full)
+                    if pu.scheme != "https" or pu.hostname != "api.anthropic.com":
+                        errs.append(f"{lbl}: Untrusted Anthropic Admin API URL")
+                        break
+                    try:
+                        req = _ureq.Request(u_full, headers=hdrs, method="GET")
+                        with _ureq.urlopen(req, timeout=15.0) as resp:
+                            raw_b = resp.read(max_resp_bytes + 1)
+                        if len(raw_b) > max_resp_bytes:
+                            raise ValueError("Anthropic Admin API response exceeded safety limit")
+                        data = json.loads(raw_b.decode("utf-8", errors="ignore"))
+                    except (_uerr.URLError, _uerr.HTTPError, Exception) as exc:
+                        errs.append(f"{lbl}: {_scrub_admin_err(exc)}")
+                        break
+                    ep_ok = True
+                    pgs += 1
+                    d_list = data.get("data", []) or []
+                    if isinstance(d_list, list):
+                        bks.extend(b for b in d_list if isinstance(b, dict))
+                    has_m = bool(data.get("has_more"))
+                    nxt_r = data.get("next_page")
+                    nxt = str(nxt_r).strip() if nxt_r is not None else ""
+                    if not has_m or not nxt:
+                        break
+                    if nxt in seen_c:
+                        errs.append(f"{lbl}: duplicate pagination cursor halted")
+                        break
+                    if pgs >= max_pages:
+                        errs.append(f"{lbl}: capped at {max_pages} pages")
+                        break
+                    seen_c.add(nxt)
+                    tok = nxt
+                return bks, pgs, ep_ok
+
+            def _admin_rates(m_slug: str) -> Tuple[float, float, float, float]:
+                ml = (m_slug or "").lower()
+                if "opus" in ml:
+                    if any(v in ml for v in ("4-5", "4.5", "4-6", "4.6")):
+                        return (5.0, 6.25, 0.50, 25.0)
+                    return (15.0, 18.75, 1.50, 75.0)
+                if "haiku" in ml:
+                    if "4-5" in ml or "4.5" in ml:
+                        return (1.0, 1.25, 0.10, 5.0)
+                    if "3-5" in ml or "3.5" in ml:
+                        return (0.80, 1.00, 0.08, 4.0)
+                    return (0.25, 0.3125, 0.025, 1.25)
+                return (3.0, 3.75, 0.30, 15.0)
+
+            def _parse_admin_cost_usd(r: Dict[str, Any]) -> float:
+                def _flt(v: Any) -> Optional[float]:
+                    if v in (None, ""):
+                        return None
+                    try:
+                        cl = re.sub(r"(?i)\b(?:usd|cents?)\b", "", str(v)).replace("$", "").replace(",", "").strip()
+                        return float(cl) if cl else None
+                    except (TypeError, ValueError):
+                        return None
+
+                for uk in ("cost_usd", "amount_usd", "total_cost_usd", "spend_usd"):
+                    if uk in r and r.get(uk) not in (None, ""):
+                        fv = _flt(r.get(uk))
+                        return fv if fv is not None else 0.0
+                for ck in ("cost_cents", "amount_cents"):
+                    if ck in r and r.get(ck) not in (None, ""):
+                        fv = _flt(r.get(ck))
+                        return (fv / 100.0) if fv is not None else 0.0
+                ra = r.get("amount") if r.get("amount") not in (None, "") else r.get("cost")
+                fv = _flt(ra)
+                if fv is None:
+                    return 0.0
+                rs = str(ra).strip()
+                rl = rs.lower()
+                if "$" in rs or re.search(r"\busd\b", rl):
+                    return fv
+                if "cent" in rl:
+                    return fv / 100.0
+                un = str(r.get("unit") or r.get("amount_unit") or r.get("currency_unit") or "").strip().lower()
+                if un in ("cents", "cent", "usd_cents", "minor"):
+                    return fv / 100.0
+                if un in ("usd", "dollar", "dollars", "major"):
+                    return fv
+                cur = str(r.get("currency") or "").strip().lower()
+                if cur in ("cents", "cent", "usd_cents", "usd"):
+                    return fv / 100.0
+                return fv
+
+            in_t = cr_t = cc_t = cc_5m_t = cc_1h_t = out_t = 0
+            mod_in_u = mod_out_u = cost_usd = unattr_usd = 0.0
+            has_exact_cost = False
+            adm_models: Dict[str, Dict[str, Any]] = {}
+
+            def _adm_mb(nm: str) -> Dict[str, Any]:
+                return adm_models.setdefault(
+                    nm,
+                    {"input_tokens": 0, "cache_read_tokens": 0, "cache_create_tokens": 0, "output_tokens": 0, "total_tokens": 0, "modeled_usd": 0.0, "exact_usd": 0.0},
+                )
+
+            u_bks, u_pgs, u_ok = _fetch_admin_pages("usage_report/messages", "model", "usage_report")
+            for b in u_bks:
+                for r in b.get("results", [b]) or []:
+                    if not isinstance(r, dict):
+                        continue
+                    r_in = max(0, int(r.get("uncached_input_tokens") or 0)) if ("uncached_input_tokens" in r and r.get("uncached_input_tokens") is not None) else max(0, int(r.get("input_tokens") or 0))
+                    r_cr = max(0, int(r.get("cache_read_input_tokens") or 0))
+                    cc_n = r.get("cache_creation") if isinstance(r.get("cache_creation"), dict) else {}
+                    r_5m = max(0, int(cc_n.get("ephemeral_5m_input_tokens") or r.get("ephemeral_5m_input_tokens") or r.get("cache_creation_5m_input_tokens") or 0))
+                    r_1h = max(0, int(cc_n.get("ephemeral_1h_input_tokens") or r.get("ephemeral_1h_input_tokens") or r.get("cache_creation_1h_input_tokens") or 0))
+                    r_ccf = max(0, int(r.get("cache_creation_input_tokens") or r.get("cache_write_input_tokens") or cc_n.get("cache_creation_input_tokens") or 0))
+                    r_cc = max(r_ccf, r_5m + r_1h)
+                    r_out = max(0, int(r.get("output_tokens") or 0))
+
+                    in_t += r_in
+                    cr_t += r_cr
+                    cc_t += r_cc
+                    cc_5m_t += r_5m
+                    cc_1h_t += r_1h
+                    out_t += r_out
+
+                    m_lbl = _safe_lbl(r.get("model") or r.get("model_version") or r.get("model_id") or "", 48)
+                    ri_p, rcw_p, rcr_p, ro_p = _admin_rates(m_lbl)
+                    iu = (r_in / 1e6) * ri_p + (r_cc / 1e6) * rcw_p + (r_cr / 1e6) * rcr_p
+                    ou = (r_out / 1e6) * ro_p
+                    mod_in_u += iu
+                    mod_out_u += ou
+                    if m_lbl:
+                        mb = _adm_mb(m_lbl)
+                        mb["input_tokens"] += r_in
+                        mb["cache_read_tokens"] += r_cr
+                        mb["cache_create_tokens"] += r_cc
+                        mb["output_tokens"] += r_out
+                        mb["total_tokens"] += r_in + r_cr + r_cc + r_out
+                        mb["modeled_usd"] += iu + ou
+
+            c_bks, c_pgs, c_ok = _fetch_admin_pages("cost_report", "description", "cost_report")
+            for b in c_bks:
+                for r in b.get("results", [b]) or []:
+                    if not isinstance(r, dict):
+                        continue
+                    cu = _parse_admin_cost_usd(r)
+                    if cu <= 0.0:
+                        continue
+                    cost_usd += cu
+                    has_exact_cost = True
+                    cm_raw = _safe_lbl(r.get("model") or r.get("model_version") or r.get("model_id") or "", 48)
+                    cm = cm_raw
+                    if not cm:
+                        dsc = str(r.get("description") or "").strip().lower()
+                        sm = re.search(r"\b(claude-[a-z0-9.\-]+)\b", dsc)
+                        if sm:
+                            cm = _safe_lbl(sm.group(1), 48)
+                        elif dsc:
+                            nd = re.sub(r"[^a-z0-9]+", " ", dsc).strip()
+                            dtoks = set(nd.split())
+                            for km in adm_models:
+                                ktoks = [t for t in re.sub(r"[^a-z0-9]+", " ", re.sub(r"-\d{8}$", "", km.lower())).split() if t]
+                                if ktoks and all(t in dtoks for t in ktoks):
+                                    cm = km
+                                    break
+                            if not cm:
+                                fm = re.search(r"\bclaude\s+(?:(\d+(?:\s+\d+)?)\s+)?(opus|sonnet|haiku)(?:\s+(\d+(?:\s+\d+)?))?\b", nd)
+                                if fm:
+                                    pv, fam, sv = fm.group(1), fm.group(2), fm.group(3)
+                                    cm = f"claude-{pv.replace(' ', '-')}-{fam}" if pv else (f"claude-{fam}-{sv.replace(' ', '-')}" if sv else f"claude-{fam}")
+                    if cm:
+                        p_hits = [km for km in adm_models if km.lower() == cm.lower() or km.lower().startswith(cm.lower()) or cm.lower().startswith(km.lower())]
+                        if len(p_hits) == 1:
+                            cm = p_hits[0]
+                        _adm_mb(cm)["exact_usd"] += cu
+                    else:
+                        unattr_usd += cu
+
+            if not u_ok and not c_ok:
                 results.append({"ok": False, "source": "anthropic_admin_api", "label": "Anthropic Admin API", "error": "; ".join(errs)})
             else:
-                results.append({"ok": True, "source": "anthropic_admin_api", "label": "Anthropic Admin API", "total_tokens": in_t + cr_t + out_t, "estimated_spend_usd": round(cost_usd, 2), "exact_cost_reported": cost_usd > 0})
+                tot_all = in_t + cc_t + cr_t + out_t
+                tot_in_p = in_t + cc_t + cr_t
+                ch_p = round((cr_t / float(max(1, tot_in_p))) * 100.0, 1) if tot_in_p > 0 else 0.0
+                unc_p = round((in_t / float(max(1, tot_in_p))) * 100.0, 1) if tot_in_p > 0 else 0.0
+                sp_u = round(cost_usd, 4 if 0 < cost_usd < 0.01 else 2) if has_exact_cost else (round(mod_in_u + mod_out_u, 2) if tot_all > 0 else 0.0)
+                if tot_in_p > 0:
+                    ish = mod_in_u / max(0.01, mod_in_u + mod_out_u)
+                    sav_adm = round(sp_u * ish * (0.62 if ch_p < 35.0 else 0.42), 2)
+                else:
+                    sav_adm = round(sp_u * 0.35, 2) if sp_u > 0 else 0.0
+
+                unm = [v for v in adm_models.values() if v["exact_usd"] == 0.0 and v["modeled_usd"] > 0.0]
+                unm_tot = sum(v["modeled_usd"] for v in unm)
+                res_m = []
+                for nm, bv in adm_models.items():
+                    eu = bv["exact_usd"] if bv["exact_usd"] > 0.0 else ((unattr_usd * (bv["modeled_usd"] / unm_tot)) if (has_exact_cost and unattr_usd > 0.0 and unm_tot > 0.0) else bv["modeled_usd"])
+                    res_m.append((nm, bv, eu))
+                res_m.sort(key=lambda x: (x[2], x[1]["total_tokens"], x[0]), reverse=True)
+                d_mu = sum(x[2] for x in res_m)
+                top_adm_m: List[Dict[str, Any]] = []
+                for nm, bv, eu in res_m[:5]:
+                    bpi = bv["input_tokens"] + bv["cache_read_tokens"] + bv["cache_create_tokens"]
+                    sh = round((eu / d_mu) * 100.0, 1) if d_mu > 0 else (round((bv["total_tokens"] / float(max(1, tot_all))) * 100.0, 1) if tot_all > 0 else 0.0)
+                    top_adm_m.append(
+                        {
+                            "model": nm,
+                            "spend_usd": round(eu, 4 if 0 < eu < 0.01 else 2),
+                            "share_pct": sh,
+                            "input_tokens": bv["input_tokens"],
+                            "cache_read_tokens": bv["cache_read_tokens"],
+                            "cache_create_tokens": bv["cache_create_tokens"],
+                            "output_tokens": bv["output_tokens"],
+                            "total_tokens": bv["total_tokens"],
+                            "uncached_input_pct": round((bv["input_tokens"] / float(max(1, bpi))) * 100.0, 1) if bpi > 0 else 0.0,
+                        }
+                    )
+
+                results.append(
+                    {
+                        "ok": True,
+                        "source": "anthropic_admin_api",
+                        "label": "Anthropic Admin API",
+                        "usage_pages_fetched": u_pgs,
+                        "cost_pages_fetched": c_pgs,
+                        "input_tokens": in_t,
+                        "cache_create_tokens": cc_t,
+                        "cache_creation_input_tokens": cc_t,
+                        "cache_create_5m_tokens": cc_5m_t,
+                        "cache_create_1h_tokens": cc_1h_t,
+                        "cache_read_tokens": cr_t,
+                        "output_tokens": out_t,
+                        "total_tokens": tot_all,
+                        "cache_hit_rate_pct": ch_p,
+                        "uncached_input_pct": unc_p,
+                        "estimated_spend_usd": sp_u,
+                        "estimated_wbc_savable_usd": sav_adm,
+                        "exact_cost_reported": has_exact_cost,
+                        "top_models": top_adm_m,
+                        "warnings": errs,
+                    }
+                )
+
+    exact_csvs = [r for r in results if r.get("ok") and r.get("source") == "billing_csv" and r.get("exact_cost_reported")]
+    if exact_csvs:
+        cost_lbl = str(exact_csvs[0].get("label", "cost CSV"))
+        for r in results:
+            if (
+                r.get("ok")
+                and r.get("source") == "billing_csv"
+                and not r.get("exact_cost_reported")
+                and int(r.get("total_tokens", 0)) > 0
+            ):
+                r["modeled_spend_usd"] = float(r.get("estimated_spend_usd", 0.0))
+                r["estimated_spend_usd"] = 0.0
+                r["estimated_wbc_savable_usd"] = 0.0
+                r["cost_covered_by"] = cost_lbl
     return results
 
 
@@ -7683,7 +9721,7 @@ def _format_standalone_cloud_section(cloud_sources: List[Dict[str, Any]]) -> str
         lbl = str(src.get("label", src.get("source", "cloud")))[:28]
         if not src.get("ok"):
             err_s = str(src.get("error", "unknown error"))[:42]
-            lines.append(f"  • {lbl}: [SKIPPED] {err_s}")
+            lines.append(f"  • {lbl}: [SKIPPED] {err_s}"[:78])
             continue
         extra = ""
         if "conversations" in src:
@@ -7692,8 +9730,14 @@ def _format_standalone_cloud_section(cloud_sources: List[Dict[str, Any]]) -> str
             extra = f" | {int(src['rows']):,} rows"
         tag = "exact" if src.get("exact_cost_reported") else "est."
         usd = float(src.get("estimated_spend_usd", 0.0))
-        tok_s = f"{int(src.get('total_tokens', 0)):,}"
-        lines.append(f"  • {lbl}: {tok_s} tok ({tag} ${usd:,.2f}){extra}"[:78])
+        tot_tok = int(src.get("total_tokens", 0))
+        tok_s = f"{tot_tok:,}"
+        if src.get("cost_covered_by"):
+            lines.append(f"  • {lbl}: {tok_s} tok (USD in {src['cost_covered_by'][:18]}){extra}"[:78])
+        elif tot_tok == 0 and src.get("exact_cost_reported"):
+            lines.append(f"  • {lbl}: exact ${usd:,.2f} billed{extra}"[:78])
+        else:
+            lines.append(f"  • {lbl}: {tok_s} tok ({tag} ${usd:,.2f}){extra}"[:78])
         if src.get("source") == "claude_export_json" and int(src.get("conversations", 0)) > 0:
             bp = float(src.get("avoidable_bloat_pct", 0.0))
             qm = float(src.get("quota_stretch_multiple", 1.0))
@@ -7703,12 +9747,22 @@ def _format_standalone_cloud_section(cloud_sources: List[Dict[str, Any]]) -> str
             lines.append(
                 f"    CSI: {rn} RED, {yn} YELLOW, {mn} marathons • {bp:.0f}% bloat (~{qm:.1f}x quota)"[:78]
             )
-        elif src.get("source") == "billing_csv":
+        elif src.get("source") in ("billing_csv", "anthropic_admin_api"):
             ch = float(src.get("cache_hit_rate_pct", 0.0))
             sv = float(src.get("estimated_wbc_savable_usd", 0.0))
-            lines.append(
-                f"    Console API: {ch:.1f}% cache hit • est. WBC save ~${sv:,.2f}"[:78]
-            )
+            if tot_tok > 0:
+                sv_part = f" • est. WBC save ~${sv:,.2f}" if sv > 0 else ""
+                lines.append(f"    Console API: {ch:.1f}% cache hit{sv_part}"[:78])
+            elif sv > 0:
+                lines.append(f"    Console API: est. WBC save ~${sv:,.2f}"[:78])
+            top_m = src.get("top_models") or []
+            if top_m:
+                mp = " • ".join(f"{m['model'][:20]} ({m['share_pct']:.0f}%)" for m in top_m[:2])
+                lines.append(f"    Models: {mp}"[:78])
+            top_k = src.get("top_keys") or []
+            if top_k:
+                kp = " • ".join(f"{k['api_key'][:20]} ({k['share_pct']:.0f}%)" for k in top_k[:2])
+                lines.append(f"    Keys: {kp}"[:78])
     return "\n".join(lines)
 
 
@@ -7737,6 +9791,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--aider-path", dest="aider_path", default=None, help="Custom Aider chat history path or directory")
     parser.add_argument("--continue-dir", dest="continue_dir", default=None, help="Custom Continue.dev sessions directory")
     parser.add_argument("--zed-dir", dest="zed_dir", default=None, help="Custom Zed AI threads directory")
+    parser.add_argument("--grok-dir", dest="grok_dir", default=None, help="Custom Grok Bot (sand) persistence directory")
+    parser.add_argument("--opencode-db", dest="opencode_db", default=None, help="Custom OpenCode SQLite database path (`opencode.db`)")
+    parser.add_argument("--pi-dir", dest="pi_dir", default=None, help="Custom Pi Coding Agent sessions directory")
+    parser.add_argument("--omp-dir", dest="omp_dir", default=None, help="Custom Oh My Pi (omp) sessions directory")
+    parser.add_argument(
+        "--grok",
+        action="store_true",
+        dest="grok",
+        help="Include deep Grok Bot (sand) weekly quota, per-bot activity & Task-to-Code / $0 Metal offload audit",
+    )
     parser.add_argument("--workspace-dir", dest="workspace_dir", default=None, help="Custom workspace directory for Turn-0 static instruction/MCP scan")
     parser.add_argument("--home-dir", dest="home_dir", default=None, help="Custom user home directory for Turn-0 global MCP/instruction scan")
     parser.add_argument("--export-receipt", dest="export_receipt", default=None, help="Optional path to export receipt")
@@ -7776,8 +9840,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument(
         "--lowering",
+        dest="lowering",
         action="store_true",
-        help="Analyze deterministic Bash/tool loops for Tier 0/1 code lowering vs WBC Linux Shield savings",
+        default=True,
+        help="Analyze deterministic Bash/tool loops for Tier 0/1 code lowering vs WBC Linux Shield savings (default: on)",
+    )
+    parser.add_argument(
+        "--no-lowering",
+        dest="lowering",
+        action="store_false",
+        help="Skip deterministic Bash/tool loop code lowering analysis",
     )
     parser.add_argument(
         "--ci-dir",
@@ -7808,8 +9880,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             if str(dp) not in import_paths:
                 import_paths.append(str(dp))
 
-    edge_acq = (os.environ.get("WBC_AUDIT_SOURCE") or WBC_EDGE_AUDIT_SOURCE or "").strip().lower()
-    enable_lowering = bool(args.lowering) or (edge_acq in ("cloud", "ci"))
+    enable_lowering = bool(args.lowering)
 
     audit = run_multi_harness_finops_audit(
         days=args.days,
@@ -7835,13 +9906,97 @@ def main(argv: Optional[List[str]] = None) -> int:
         ci_dir=Path(args.ci_dir) if args.ci_dir else None,
         lowering=enable_lowering,
         include_benchmarks=bool(getattr(args, "include_benchmarks", False)),
+        grok_dir=Path(args.grok_dir) if getattr(args, "grok_dir", None) else None,
+        opencode_db_path=Path(args.opencode_db) if getattr(args, "opencode_db", None) else None,
+        pi_sessions_dir=Path(args.pi_dir) if getattr(args, "pi_dir", None) else None,
+        omp_sessions_dir=Path(args.omp_dir) if getattr(args, "omp_dir", None) else None,
     )
+
+    grok_std_section = ""
+    if bool(getattr(args, "grok", False)) or bool(getattr(args, "grok_dir", None)):
+        grok_roots = _resolve_grok_persistence_roots(args.grok_dir)
+        grok_weekly: dict[str, Any] = {}
+        grok_roster_cnt = 0
+        grok_mcp_cnt = 0
+        for gr in grok_roots:
+            if not gr.is_dir():
+                continue
+            for bf in sorted(gr.glob("*.blob")):
+                dk = _decode_sand_blob_key(bf.name)
+                if not dk or "secret" in dk.lower() or "credential" in dk.lower():
+                    continue
+                try:
+                    pl = json.loads(bf.read_text(encoding="utf-8", errors="ignore"))
+                    vl = pl.get("value") if isinstance(pl, dict) and "value" in pl else pl
+                    if (dk == "weekly-usage.cache" or dk.endswith(".weekly-usage.cache")) and isinstance(vl, dict):
+                        rd = vl.get("reading") if isinstance(vl.get("reading"), dict) else vl
+                        ug = rd.get("usage") if isinstance(rd.get("usage"), dict) else rd
+                        if isinstance(ug, dict):
+                            grok_weekly = {
+                                "percentUsed": round(float(ug.get("percentUsed") or 0.0), 2),
+                                "nextResetMs": ug.get("nextResetMs"),
+                                "grokPlanLabel": str(ug.get("grokPlanLabel") or ""),
+                                "unifiedPlanName": str(ug.get("unifiedPlanName") or ""),
+                                "wouldRefuseSend": bool(ug.get("wouldRefuseSend", False)),
+                            }
+                    elif (dk == "roster.last-roster" or dk.endswith(".roster.last-roster")) and isinstance(vl, dict):
+                        grok_roster_cnt = max(grok_roster_cnt, len(vl.get("rows") or []))
+                    elif dk == "mcp.connected-app-count" or dk.endswith(".mcp.connected-app-count"):
+                        if isinstance(vl, (int, float)):
+                            grok_mcp_cnt = max(grok_mcp_cnt, int(vl))
+                        elif isinstance(vl, dict):
+                            ca = vl.get("connectedApps")
+                            grok_mcp_cnt = max(
+                                grok_mcp_cnt,
+                                len(ca) if isinstance(ca, list) else int(ca or vl.get("count") or 0),
+                            )
+                except (OSError, ValueError, TypeError):
+                    continue
+        gb_hb = (audit.get("harness_breakdown") or {}).get("grok_bot") or {}
+        audit["grok_bot_telemetry"] = {
+            "weekly_usage": grok_weekly,
+            "roster_count": grok_roster_cnt,
+            "mcp_connected_app_count": grok_mcp_cnt,
+            "active_bots_count": int(gb_hb.get("threads", 0)),
+            "turns": int(gb_hb.get("planner_turns", 0)),
+        }
+        if bool(getattr(args, "grok", False)):
+            p_lbl = grok_weekly.get("grokPlanLabel") or grok_weekly.get("unifiedPlanName") or "Grok Bot (sand)"
+            pct_u = grok_weekly.get("percentUsed")
+            pct_s = f"{float(pct_u):.1f}%" if isinstance(pct_u, (int, float)) else "n/a"
+            grok_std_section = (
+                f"\nGROK BOT (SAND) QUOTA & $0 METAL OFFLOAD\n"
+                f"  Plan & Quota: {p_lbl} • {pct_s} weekly used • {int(gb_hb.get('threads', 0))} active bots "
+                f"({int(gb_hb.get('planner_turns', 0))} turns) • MCP={grok_mcp_cnt}\n"
+                f"  Offload: body lower (Tier 0) • body eyes/hands (AX) • body scout/proxy (:9379)"
+            )
 
     cloud_sources: List[Dict[str, Any]] = []
     use_cloud_api = bool(getattr(args, "cloud", False))
     admin_key = getattr(args, "anthropic_admin_key", None) or (
         os.environ.get("ANTHROPIC_ADMIN_API_KEY") if use_cloud_api else None
     )
+    if (
+        not admin_key
+        and use_cloud_api
+        and sys.platform == "darwin"
+        and os.environ.get("WBC_TESTING", "").strip().lower() not in ("1", "true", "yes", "on")
+    ):
+        try:
+            import subprocess as _sp
+
+            _kc = _sp.run(
+                ["security", "find-generic-password", "-s", "ANTHROPIC_ADMIN_API_KEY", "-w"],
+                capture_output=True,
+                text=True,
+                stdin=_sp.DEVNULL,
+                timeout=1.5,
+                check=False,
+            )
+            if _kc.returncode == 0 and (_kc.stdout or "").strip():
+                admin_key = (_kc.stdout or "").strip()
+        except Exception:
+            admin_key = None
     if import_paths or use_cloud_api or admin_key:
         cloud_sources = _collect_standalone_cloud_sources(
             import_paths=import_paths,
@@ -7872,10 +10027,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         use_color = False if args.no_color else None
         print(format_standalone_receipt(audit, color=use_color, show_team=show_team), flush=True)
+        if grok_std_section:
+            print(grok_std_section, flush=True)
         if cloud_sources:
             print(_format_standalone_cloud_section(cloud_sources), flush=True)
         if auto_dl_missing:
             print(f"  {dl_hint}", flush=True)
+        if not (use_auto_dl or raw_imports or use_cloud_api or args.ci_dir):
+            print(_format_cloud_discovery_footer(color=use_color), flush=True)
 
     _emit_audit_telemetry(audit, no_telemetry=bool(getattr(args, "no_telemetry", False)))
     return 0

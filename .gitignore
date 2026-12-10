@@ -45,6 +45,14 @@ __pycache__/
 *.pyc
 
 .claude/
+.codex/
+.cursor/
+.cursorrules
+.goose/
+.opencode/
+.github/copilot-instructions.md
+marketing/
+docs/*.legacy.html
 
 # Legal & patent provisional specifications (confidential during 12-month pendency)
 legal/
@@ -59,6 +67,7 @@ legal/*.md
 .wrangler/
 workers/**/.wrangler/
 recipes/candidates/
+!recipes/candidates/ambient_*.yaml
 
 # Internal/raw benchmark runs (already-tracked public HAL provenance files remain tracked)
 benchmarks/

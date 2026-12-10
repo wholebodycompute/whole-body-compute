@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import os
 import platform
+import sqlite3
 import subprocess
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import psutil
@@ -155,6 +157,193 @@ def _safe_usage_stats() -> Dict[str, Any]:
     except Exception:
         pass
     return {}
+
+
+def _safe_finops_and_conditioning_bundle(window_days: int) -> dict[str, Any]:
+    try:
+        from whole_body_compute.conditioning import (
+            get_universal_finops_and_conditioning_bundle,
+        )
+
+        win = f"{max(1, int(window_days))}d"
+        res = get_universal_finops_and_conditioning_bundle(
+            window=win,
+            sync_providers=False,
+            use_cache=True,
+        )
+        if isinstance(res, dict):
+            return res
+    except (ImportError, OSError, ValueError, RuntimeError):
+        return {}
+    return {}
+
+
+def _safe_nudge_compliance(since_days: float = 7.0) -> dict[str, Any]:
+    if os.environ.get("WBC_TESTING") == "1" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return {}
+    try:
+        from whole_body_compute.organs.immune_scorecard import compute_nudge_compliance
+
+        res = compute_nudge_compliance(since_days=since_days)
+        if isinstance(res, dict):
+            return res
+    except (ImportError, OSError, RuntimeError, ValueError):
+        return {}
+    return {}
+
+
+def _count_rem_sleep_runs(
+    usage_stats: Dict[str, Any],
+    *,
+    dot_db_path: Optional[Path] = None,
+    analytics_db_path: Optional[Path] = None,
+) -> int:
+    """
+    Count completed REM sleep passes across `usage_stats.json`, `dot_memory.db`
+    (`cognitive_telemetry_events`), and `analytics.db` (`events`), taking the max
+    across sinks so `body coach` stays aligned without double-counting.
+    """
+    ledger = usage_stats.get("usage_ledger") or {}
+    evts = ledger.get("events") or {}
+    cmds = ledger.get("commands") or {}
+    usage_ev_count = int((evts.get("wbc_rem_sleep_completed") or {}).get("count", 0) or 0)
+    usage_cmd_count = int((cmds.get("sleep") or {}).get("count", 0) or 0)
+
+    in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    env_data_dir = os.environ.get("WBC_DATA_DIR")
+
+    dot_cog_count = 0
+    resolved_dot: Optional[Path] = dot_db_path
+    if resolved_dot is None:
+        env_dot = (
+            os.environ.get("WBC_DOT_MEMORY_PATH")
+            or os.environ.get("WBC_DOT_MEMORY_DB")
+            or os.environ.get("VOICEFI_DOT_MEMORY_DB")
+        )
+        if env_dot:
+            resolved_dot = Path(env_dot).expanduser()
+        elif env_data_dir:
+            resolved_dot = (Path(env_data_dir) / "dot_memory.db").expanduser()
+        elif not in_pytest:
+            resolved_dot = (Path.home() / ".whole_body_compute" / "dot_memory.db").expanduser()
+    if resolved_dot is not None and resolved_dot.is_file():
+        try:
+            conn = sqlite3.connect(str(resolved_dot), timeout=0.5)
+            try:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM cognitive_telemetry_events
+                    WHERE event_type IN ('REM_SLEEP_COMPLETED', 'wbc_rem_sleep_completed')
+                      AND COALESCE(is_test, 0) = 0
+                    """
+                ).fetchone()
+                dot_cog_count = int(row[0] or 0) if row else 0
+            finally:
+                conn.close()
+        except Exception:
+            dot_cog_count = 0
+
+    analytics_ev_count = 0
+    resolved_analytics: Optional[Path] = analytics_db_path
+    if resolved_analytics is None:
+        env_adb = os.environ.get("WBC_ANALYTICS_DB") or os.environ.get("VOICEFI_ANALYTICS_DB")
+        if env_adb:
+            resolved_analytics = Path(env_adb).expanduser()
+        elif env_data_dir:
+            resolved_analytics = (Path(env_data_dir) / "analytics.db").expanduser()
+        elif not in_pytest:
+            resolved_analytics = (Path.home() / ".whole_body_compute" / "analytics.db").expanduser()
+    if resolved_analytics is not None and resolved_analytics.is_file():
+        try:
+            conn = sqlite3.connect(str(resolved_analytics), timeout=0.5)
+            try:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM events
+                    WHERE event_name IN ('wbc_rem_sleep_completed', 'rem_sleep_completed')
+                    """
+                ).fetchone()
+                analytics_ev_count = int(row[0] or 0) if row else 0
+            finally:
+                conn.close()
+        except Exception:
+            analytics_ev_count = 0
+
+    return max(usage_ev_count, usage_cmd_count, dot_cog_count, analytics_ev_count)
+
+
+def _load_flushed_conv_timestamps(dot_db_path: Optional[Path] = None) -> Dict[str, int]:
+    """
+    Return `{conv_id_or_short_id: max_created_at_epoch}` for non-test state capsules
+    persisted in `dot_memory.db` (`state_capsules`), so Coach does not keep
+    recommending `body flush` on threads that were already flushed.
+    """
+    in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    env_data_dir = os.environ.get("WBC_DATA_DIR")
+
+    resolved_dot: Optional[Path] = dot_db_path
+    if resolved_dot is None:
+        env_dot = (
+            os.environ.get("WBC_DOT_MEMORY_PATH")
+            or os.environ.get("WBC_DOT_MEMORY_DB")
+            or os.environ.get("VOICEFI_DOT_MEMORY_DB")
+        )
+        if env_dot:
+            resolved_dot = Path(env_dot).expanduser()
+        elif env_data_dir:
+            resolved_dot = (Path(env_data_dir) / "dot_memory.db").expanduser()
+        elif not in_pytest:
+            resolved_dot = (Path.home() / ".whole_body_compute" / "dot_memory.db").expanduser()
+
+    flushed: Dict[str, int] = {}
+    if resolved_dot is None or not resolved_dot.is_file():
+        return flushed
+
+    try:
+        conn = sqlite3.connect(f"file:{resolved_dot}?mode=ro", uri=True, timeout=0.5)
+        try:
+            rows = conn.execute(
+                """
+                SELECT conv_id, MAX(created_at)
+                FROM state_capsules
+                WHERE COALESCE(is_test, 0) = 0
+                GROUP BY conv_id
+                """
+            ).fetchall()
+            for cid_raw, ts_raw in rows:
+                if not cid_raw:
+                    continue
+                cid = str(cid_raw)
+                ts = int(ts_raw or 0)
+                if ts > flushed.get(cid, -1):
+                    flushed[cid] = ts
+                short = cid[:8]
+                if short and ts > flushed.get(short, -1):
+                    flushed[short] = ts
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+    return flushed
+
+
+def _is_flushed_thread(t: Dict[str, Any], flushed_ts_map: Dict[str, int]) -> bool:
+    """Return True if a conversation already has a flush capsule at or after its last activity."""
+    if t.get("flushed") is True:
+        return True
+    if not flushed_ts_map:
+        return False
+    cid = str(t.get("conv_id") or "")
+    sid = str(t.get("short_id") or "")
+    flushed_ts = flushed_ts_map.get(cid)
+    if flushed_ts is None and sid:
+        flushed_ts = flushed_ts_map.get(sid)
+    if flushed_ts is None:
+        return False
+    last_mod = float(t.get("last_modified_ts") or 0.0)
+    if last_mod <= 0.0:
+        return True
+    return float(flushed_ts) >= (last_mod - 5.0)
 
 
 def _safe_candidates() -> Dict[str, Any]:
@@ -344,7 +533,6 @@ def _build_starter_trial_actions(
     is_low_ram = bool(hardware.get("is_low_ram_mac"))
     tier = str(license_info.get("tier") or "community").lower()
     cmds = (usage_stats.get("usage_ledger") or {}).get("commands") or {}
-    evts = (usage_stats.get("usage_ledger") or {}).get("events") or {}
     mem = usage_stats.get("memory_learning") or {}
 
     if bool(update_info.get("update_available")):
@@ -396,7 +584,7 @@ def _build_starter_trial_actions(
         )
 
     total_mem = int(mem.get("total_memories", 0) or 0)
-    rem_runs = int((evts.get("wbc_rem_sleep_completed") or {}).get("count", 0) or 0)
+    rem_runs = _count_rem_sleep_runs(usage_stats)
     if total_mem == 0 or rem_runs == 0:
         actions.append(
             {
@@ -468,6 +656,7 @@ def _build_power_builder_actions(
     skills_rep: Dict[str, Any],
     candidates_rep: Dict[str, Any],
     usage_stats: Dict[str, Any],
+    flushed_conv_timestamps: Optional[Dict[str, int]] = None,
 ) -> List[Dict[str, Any]]:
     """Build deep telemetry optimization actions for Power Builders (100+ shield events)."""
     actions: List[Dict[str, Any]] = []
@@ -528,19 +717,114 @@ def _build_power_builder_actions(
             }
         )
 
-    # 3. Live Marathon Outliers
+    # 3. Live Marathon Outliers (Root Threads Only - never recommend `body flush` on completed child subagents)
     top_threads = audit_rep.get("top_bloated_conversations") or []
-    outliers = [t for t in top_threads if int(t.get("steps", 0) or 0) >= 60]
-    if outliers:
-        t0 = outliers[0]
+    subagent_ids_db: set[str] = set()
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            import sqlite3 as _sq
+
+            _agy_db = Path.home() / ".gemini" / "antigravity" / "conversation_summaries.db"
+            if _agy_db.is_file():
+                _con = _sq.connect(f"file:{_agy_db}?mode=ro", uri=True, timeout=0.3)
+                try:
+                    for (_cid,) in _con.execute(
+                        "SELECT conversation_id FROM conversation_summaries "
+                        "WHERE parent_conversation_id IS NOT NULL AND parent_conversation_id != ''"
+                    ).fetchall():
+                        if _cid:
+                            subagent_ids_db.add(str(_cid))
+                            subagent_ids_db.add(str(_cid)[:8])
+                finally:
+                    _con.close()
+        except Exception:
+            subagent_ids_db = set()
+
+    def _is_subagent_thread(t: Dict[str, Any]) -> bool:
+        if t.get("is_subagent") is True:
+            return True
+        cid = str(t.get("conv_id") or "")
+        sid = str(t.get("short_id") or "")
+        if subagent_ids_db and (cid in subagent_ids_db or sid in subagent_ids_db):
+            return True
+        if not subagent_ids_db:
+            return bool(t.get("parent_conv_id") or t.get("parent_conversation_id"))
+        return False
+
+    def _thread_spend_usd(t: Dict[str, Any]) -> float:
+        raw = t.get("exact_api_spend_usd")
+        if raw is not None:
+            return float(raw or 0.0)
+        return float(t.get("estimated_spend_usd", 0.0) or 0.0)
+
+    def _thread_savable_usd(t: Dict[str, Any]) -> float:
+        spend = _thread_spend_usd(t)
+        raw = t.get("conservative_savable_usd")
+        val = float(raw or 0.0) if raw is not None else float(t.get("usd_savable", 0.0) or 0.0)
+        if t.get("exact_api_spend_usd") is not None and spend >= 0.0:
+            return min(val, spend)
+        return val
+
+    def _thread_top_tool(t: Dict[str, Any]) -> str:
+        return str(t.get("top_offender_tool") or t.get("top_tool") or "read_file")
+
+    flushed_ts_map = (
+        flushed_conv_timestamps
+        if flushed_conv_timestamps is not None
+        else _load_flushed_conv_timestamps()
+    )
+
+    root_outliers = [
+        t
+        for t in top_threads
+        if int(t.get("steps", 0) or 0) >= 60
+        and not _is_subagent_thread(t)
+        and not _is_flushed_thread(t, flushed_ts_map)
+    ]
+    if root_outliers:
+        root_outliers.sort(
+            key=lambda t: (_thread_savable_usd(t), _thread_spend_usd(t), int(t.get("steps", 0) or 0)),
+            reverse=True,
+        )
+        t0 = root_outliers[0]
+        spend_usd = _thread_spend_usd(t0)
+        savable_usd = _thread_savable_usd(t0)
         actions.append(
             {
                 "id": "flush_marathon_outlier",
                 "priority": 86,
                 "title": f"Flush top marathon outlier `{t0.get('short_id', 'thread')}` ({int(t0.get('steps', 0))} steps)",
-                "why": f"Estimated ${float(t0.get('estimated_spend_usd', 0.0)):,.2f} spend (${float(t0.get('usd_savable', 0.0)):,.2f} savable) via `{t0.get('top_tool', 'read_file')}` bloat.",
+                "why": f"Metered ${spend_usd:,.2f} spend (${savable_usd:,.2f} savable) via `{_thread_top_tool(t0)}` bloat — snapshot a handoff capsule before continuing.",
                 "command": f"body flush --conv-id {t0.get('short_id', '')}",
-                "impact_tag": f"-${float(t0.get('usd_savable', 0.0)):,.2f} Savable",
+                "impact_tag": f"-${savable_usd:,.2f} Savable",
+                "zero_ram_safe": True,
+                "category": "bloat",
+            }
+        )
+
+    subagent_marathons = [
+        t
+        for t in top_threads
+        if _is_subagent_thread(t)
+        and (int(t.get("planner_turns", 0) or 0) >= 35 or int(t.get("steps", 0) or 0) >= 100)
+    ]
+    if subagent_marathons:
+        subagent_marathons.sort(
+            key=lambda t: (_thread_spend_usd(t), int(t.get("planner_turns", 0) or 0)),
+            reverse=True,
+        )
+        top_sub = subagent_marathons[0]
+        sub_total_usd = sum(_thread_spend_usd(t) for t in subagent_marathons)
+        sub_turns = int(top_sub.get("planner_turns", 0) or 0)
+        sub_steps = int(top_sub.get("steps", 0) or 0)
+        actions.append(
+            {
+                "id": "split_overscoped_subagents",
+                "priority": 84,
+                "title": f"Tighten {len(subagent_marathons)} overscoped subagent slice(s) (top `{top_sub.get('short_id', 'sub')}`: {sub_turns or sub_steps}{'t' if sub_turns else 's'})",
+                "why": f"Child subagents cannot be manually flushed (${sub_total_usd:,.2f} metered across {len(subagent_marathons)} runs) -> cap `wbc-builder` slices to <=3 files / <=30 turns & <=800L full reads.",
+                "command": "body context --by-model --include-subagents",
+                "impact_tag": f"${sub_total_usd:,.2f} Subagent Burn",
                 "zero_ram_safe": True,
                 "category": "bloat",
             }
@@ -549,8 +833,7 @@ def _build_power_builder_actions(
     # 4. Staged Ambient Candidates & REM Sleep
     staged_cnt = int(candidates_rep.get("staged_candidates_count", 0) or 0)
     cands = candidates_rep.get("candidates") or []
-    evts = (usage_stats.get("usage_ledger") or {}).get("events") or {}
-    rem_runs = int((evts.get("wbc_rem_sleep_completed") or {}).get("count", 0) or 0)
+    rem_runs = _count_rem_sleep_runs(usage_stats)
     if staged_cnt > 0 and cands:
         cid = str(cands[0].get("id") or "candidate")
         actions.append(
@@ -606,6 +889,8 @@ def build_coach_report(
     usage_override: Optional[Dict[str, Any]] = None,
     candidates_override: Optional[Dict[str, Any]] = None,
     hooks_override: Optional[Dict[str, Any]] = None,
+    nudge_compliance_override: dict[str, Any] | None = None,
+    finops_bundle_override: dict[str, Any] | None = None,
 ) -> Dict[str, Any]:
     """Assemble the stage-adaptive, RAM-aware Progress & Coach report."""
     hardware = dict(hardware_override) if hardware_override is not None else _detect_hardware_profile()
@@ -620,6 +905,17 @@ def build_coach_report(
     usage_stats = dict(usage_override) if usage_override is not None else _safe_usage_stats()
     candidates_rep = dict(candidates_override) if candidates_override is not None else _safe_candidates()
     hooks_info = dict(hooks_override) if hooks_override is not None else _safe_hooks_status()
+    nudge_rep = (
+        dict(nudge_compliance_override)
+        if nudge_compliance_override is not None
+        else _safe_nudge_compliance(since_days=7.0)
+    )
+    if finops_bundle_override is not None:
+        finops_bundle = dict(finops_bundle_override)
+    elif audit_override is None and shield_all_override is None:
+        finops_bundle = _safe_finops_and_conditioning_bundle(window_days)
+    else:
+        finops_bundle = {}
 
     shield_events = int(shield_all.get("total_events", 0) or 0)
     tier = str(license_info.get("tier") or "community").lower()
@@ -703,6 +999,8 @@ def build_coach_report(
     harness_coverage = _build_harness_coverage(audit_rep, shield_all, hooks_info)
     explainer = _build_audit_vs_shield_explainer(audit_summary, shield_all, harness_coverage)
 
+    flushed_ts_map = _load_flushed_conv_timestamps()
+
     if effective_mode == "starter_trial":
         coach_actions = _build_starter_trial_actions(
             hardware=hardware,
@@ -720,6 +1018,7 @@ def build_coach_report(
             skills_rep=skills_rep,
             candidates_rep=candidates_rep,
             usage_stats=usage_stats,
+            flushed_conv_timestamps=flushed_ts_map,
         )
 
     # Power-builder deep diagnostics (also safe to inspect via JSON)
@@ -728,11 +1027,17 @@ def build_coach_report(
             "short_id": str(t.get("short_id") or ""),
             "harness": str(t.get("harness") or "antigravity"),
             "steps": int(t.get("steps", 0) or 0),
+            "planner_turns": int(t.get("planner_turns", 0) or 0),
             "csi": float(t.get("csi", 0.0) or 0.0),
             "health_tier": str(t.get("health_tier") or "GREEN"),
+            "is_subagent": bool(t.get("parent_conv_id") or t.get("parent_conversation_id") or t.get("is_subagent")),
+            "parent_conv_id": t.get("parent_conv_id") or t.get("parent_conversation_id"),
+            "flushed": _is_flushed_thread(t, flushed_ts_map),
+            "exact_api_spend_usd": round(float(t.get("exact_api_spend_usd", 0.0) or 0.0), 2),
+            "conservative_savable_usd": round(float(t.get("conservative_savable_usd", 0.0) or 0.0), 2),
             "estimated_spend_usd": round(float(t.get("estimated_spend_usd", 0.0) or 0.0), 2),
             "usd_savable": round(float(t.get("usd_savable", 0.0) or 0.0), 2),
-            "top_tool": str(t.get("top_tool") or "none"),
+            "top_tool": str(t.get("top_offender_tool") or t.get("top_tool") or "none"),
         }
         for t in (audit_rep.get("top_bloated_conversations") or [])[:5]
     ]
@@ -748,13 +1053,12 @@ def build_coach_report(
         "turn0_tier": str(turn0_audit.get("status_tier") or "LEAN"),
     }
 
-    evts = (usage_stats.get("usage_ledger") or {}).get("events") or {}
     mem = usage_stats.get("memory_learning") or {}
     ambient_and_rem = {
         "staged_candidates_count": int(candidates_rep.get("staged_candidates_count", 0) or 0),
         "active_recipes_count": int(candidates_rep.get("active_recipes_count", 0) or 0),
         "staged_candidates": list(candidates_rep.get("candidates") or [])[:5],
-        "rem_sleep_runs": int((evts.get("wbc_rem_sleep_completed") or {}).get("count", 0) or 0),
+        "rem_sleep_runs": _count_rem_sleep_runs(usage_stats),
         "total_memories": int(mem.get("total_memories", 0) or 0),
         "state_capsules_saved": int(mem.get("state_capsules_saved", 0) or 0),
         "autonomy_ratchet": audit_rep.get("autonomy_ratchet") or {},
@@ -778,6 +1082,61 @@ def build_coach_report(
         "tier_breakdown": model_opps_raw.get("tier_breakdown") or {},
         "top_models": list(model_opps_raw.get("models") or [])[:5],
         "opportunities": list(model_opps_raw.get("opportunities") or [])[:3],
+    }
+
+    spend_blk = finops_bundle.get("spend") if isinstance(finops_bundle.get("spend"), dict) else {}
+    raw_sr = (
+        spend_blk.get("savings_range")
+        if isinstance(spend_blk.get("savings_range"), dict) and spend_blk.get("savings_range")
+        else (shield_all.get("savings_range") if isinstance(shield_all.get("savings_range"), dict) else {})
+    )
+    fallback_usd = round(float(shield_all.get("api_dollars_saved_est", 0.0) or 0.0), 2)
+    fallback_tok = int(shield_all.get("cumulative_tokens_saved", 0) or 0)
+    savings_range_block = {
+        "floor_usd": round(float(raw_sr.get("floor_usd", fallback_usd) or 0.0), 2),
+        "realistic_usd": round(float(raw_sr.get("realistic_usd", fallback_usd) or 0.0), 2),
+        "ceiling_usd": round(float(raw_sr.get("ceiling_usd", fallback_usd) or 0.0), 2),
+        "floor_tokens": int(raw_sr.get("floor_tokens", fallback_tok) or 0),
+        "realistic_tokens": int(raw_sr.get("realistic_tokens", fallback_tok) or 0),
+        "ceiling_tokens": int(raw_sr.get("ceiling_tokens", fallback_tok) or 0),
+    }
+    raw_dm = spend_blk.get("dual_metric") if isinstance(spend_blk.get("dual_metric"), dict) else {}
+    dual_metric_block = {
+        "api_equiv_usd": round(
+            float(raw_dm.get("api_equiv_usd", audit_summary["estimated_frontier_spend_usd"]) or 0.0),
+            2,
+        ),
+        "actual_billed_usd": round(float(raw_dm.get("actual_billed_usd", 0.0) or 0.0), 2),
+        "quota_runway_mult": round(float(raw_dm.get("quota_runway_mult", 1.0) or 1.0), 2),
+        "local_metal_value_usd": round(float(raw_dm.get("local_metal_value_usd", 0.0) or 0.0), 2),
+    }
+    raw_cond = finops_bundle.get("conditioning") if isinstance(finops_bundle.get("conditioning"), dict) else {}
+    conditioning_block = {
+        "score": int(raw_cond.get("score", 0) or 0),
+        "zone": str(raw_cond.get("zone") or "STRAINED"),
+        "clean_context_streak_days": int(raw_cond.get("clean_context_streak_days", 0) or 0),
+        "clean_context_streak_threads": int(raw_cond.get("clean_context_streak_threads", 0) or 0),
+        "pillars": dict(raw_cond.get("pillars") or {}),
+        "personal_bests": dict(raw_cond.get("personal_bests") or {}),
+    }
+    raw_lift = finops_bundle.get("day0_lift") if isinstance(finops_bundle.get("day0_lift"), dict) else {}
+    day0_lift_block = {
+        "has_active_data": bool(raw_lift.get("has_active_data", False)),
+        "baseline_mode": str(raw_lift.get("baseline_mode") or "unshielded_fallback"),
+        "badge_label": str(raw_lift.get("badge_label") or "Day-0 Origin Baseline"),
+        "headline_lift_pct": round(float(raw_lift.get("headline_lift_pct", 0.0) or 0.0), 1),
+        "avg_steps": dict(raw_lift.get("avg_steps") or {}),
+        "bloat_pct": dict(raw_lift.get("bloat_pct") or {}),
+        "marathon_rate_pct": dict(raw_lift.get("marathon_rate_pct") or {}),
+        "avg_api_equiv_per_thread": dict(raw_lift.get("avg_api_equiv_per_thread") or {}),
+        "highlights": list(raw_lift.get("highlights") or []),
+    }
+    raw_ci = finops_bundle.get("checkins") if isinstance(finops_bundle.get("checkins"), dict) else {}
+    ci_pulse = raw_ci.get("menu_bar_pulse") if isinstance(raw_ci.get("menu_bar_pulse"), dict) else {}
+    finops_checkins_block = {
+        "has_unread": bool(ci_pulse.get("has_unread", False)),
+        "menu_title": str(ci_pulse.get("menu_title") or ""),
+        "latest_checkin": raw_ci.get("latest_checkin"),
     }
 
     return {
@@ -804,6 +1163,12 @@ def build_coach_report(
         "audit_vs_shield_explainer": explainer,
         "harness_coverage": harness_coverage,
         "coach_actions": coach_actions,
+        "nudge_compliance": nudge_rep,
+        "savings_range": savings_range_block,
+        "dual_metric": dual_metric_block,
+        "conditioning": conditioning_block,
+        "day0_lift": day0_lift_block,
+        "finops_checkins": finops_checkins_block,
         "power_diagnostics": {
             "coverage_gaps": coverage_gaps_block,
             "skills_and_turn0": skills_block,
@@ -828,6 +1193,9 @@ def format_coach_report(report: Dict[str, Any]) -> str:
     cov = report.get("harness_coverage") or []
     actions = report.get("coach_actions") or []
     pdiag = report.get("power_diagnostics") or {}
+    sr = report.get("savings_range") or {}
+    cond = report.get("conditioning") or {}
+    lift = report.get("day0_lift") or {}
 
     mode_lbl = report.get("mode_label", "Coach")
     upd_note = (
@@ -847,12 +1215,21 @@ def format_coach_report(report: Dict[str, Any]) -> str:
         f"      • 30d Thread Audit:   {aud.get('conversations_scanned', 0):,} threads | avg {aud.get('avg_steps_per_thread', 0.0):.1f} steps/thread | {aud.get('bloat_pct', 0.0):.1f}% bloat (${aud.get('wasted_spend_usd', 0.0):,.2f} wasted)",
         f"      • True Cost Mix:      {mix.get('typed_prompt_pct', 0.0):.1f}% core prompt | {mix.get('tool_bloat_pct', 0.0):.1f}% tool output bloat | {mix.get('cache_reread_pct', 0.0):.1f}% quadratic re-reads",
         f"      • Live Shield Value:  Today ${sw_24.get('usd_saved', 0.0):,.2f} ({sw_24.get('events', 0):,} gates) | All-Time ${sw_all.get('usd_saved', 0.0):,.2f} ({sw_all.get('events', 0):,} gates, {sw_all.get('time_saved_display', '0.0s')})",
+        f"      • 3-Tier Savings Range: ${float(sr.get('realistic_usd', 0.0)):,.2f} Realistic (${float(sr.get('floor_usd', 0.0)):,.2f} floor - ${float(sr.get('ceiling_usd', 0.0)):,.2f} ceiling)",
+        f"      • Compute Conditioning: Score {int(cond.get('score', 0))}/100 ({cond.get('zone', 'STRAINED')}) | Streak: {int(cond.get('clean_context_streak_days', 0))}d ({int(cond.get('clean_context_streak_threads', 0))} threads)",
+        f"      • Day-0 Origin Lift:    {float(lift.get('headline_lift_pct', 0.0)):+.1f}% ({lift.get('badge_label', 'Day-0 Origin Baseline')})",
+    ]
+    if lift.get("highlights"):
+        lines.append(
+            f"      • Origin Deltas:        {' | '.join(str(h) for h in lift['highlights'][:2])}"
+        )
+    lines.extend([
         "",
         f"  [2] {exp.get('headline', 'Audit vs. Shield Reconciliation')}:",
         f"      {exp.get('explanation', '')}",
         "",
         "  [3] Harness & Hook Coverage:",
-    ]
+    ])
 
     if cov:
         for row in cov[:6]:
@@ -885,6 +1262,33 @@ def format_coach_report(report: Dict[str, Any]) -> str:
                 f"      • Shield Gaps ({gaps.get('hours', 5.0):g}h):  {gaps.get('events_scanned', 0):,} audit events | {len(gaps.get('graduated_reflex_gates', []))} graduated / {len(gaps.get('shadow_reflex_gates', []))} shadow reflex gates",
             ]
         )
+
+    nudge_rep = report.get("nudge_compliance") or {}
+    nudge_rows = nudge_rep.get("nudges") or {}
+    if isinstance(nudge_rows, dict) and nudge_rows:
+        lines.extend(
+            [
+                "",
+                "  [6] 7d Nudge Efficacy & Self-Tax (Transcript Replay):",
+                f"      {'Nudge':<28} | {'Fired':>5} | {'Actionable':>10} | {'Followed':>8} | {'Bounced':>7} | {'Net Efficacy':>12} | {'Net Tok':>10} | {'Verdict':<16}",
+                "      " + "-" * 114,
+            ]
+        )
+        for nid in ("body_eyes", "body_scout_context_tax", "bbb_scout_grep", "body_loop"):
+            row = nudge_rows.get(nid)
+            if not isinstance(row, dict):
+                continue
+            label = str(row.get("label") or nid)[:28]
+            fired = int(row.get("fired", 0) or 0)
+            actionable = int(row.get("actionable_firings", 0) or 0)
+            followed = int(row.get("followed", 0) or 0)
+            bounced = int(row.get("bounced_to_cloud", 0) or 0)
+            eff = float(row.get("net_efficacy_pct", 0.0) or 0.0)
+            net_tok = int(row.get("net_session_tokens_saved", 0) or 0)
+            verdict = str(row.get("verdict") or "TUNE")
+            lines.append(
+                f"      {label:<28} | {fired:>5} | {actionable:>10} | {followed:>8} | {bounced:>7} | {eff:>11.1f}% | {net_tok:>+10,} | {verdict:<16}"
+            )
 
     lines.append("=" * 88)
     return "\n".join(lines)

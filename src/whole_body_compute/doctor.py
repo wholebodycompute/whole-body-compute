@@ -13,7 +13,6 @@ try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows native fallback
     fcntl = None  # type: ignore[assignment]
-import importlib.metadata
 import json
 import os
 import platform
@@ -605,24 +604,109 @@ def check_local_llm_warmth(
     }
 
 
+def check_local_scout_health(
+    metal_url: str = "http://127.0.0.1:9379/v1/models",
+    timeout: float = 0.25,
+) -> Dict[str, Any]:
+    """Check Local Metal (:9379) reachability and 24h `local_scout` tracking in analytics.db."""
+    t0 = time.perf_counter()
+    metal_online = False
+    try:
+        req = urllib.request.Request(metal_url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            metal_online = int(getattr(resp, "status", 200)) < 400
+    except Exception:
+        metal_online = False
+
+    scout_runs_24h = 0
+    scout_tokens_saved_24h = 0
+    read_calls_24h = 0
+    db_ok = False
+    try:
+        import sqlite3
+        from whole_body_compute.local.telemetry import get_analytics_db_path
+
+        db_path = get_analytics_db_path()
+        if db_path.exists():
+            conn = sqlite3.connect(str(db_path), timeout=0.5)
+            try:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()}
+                meta_col = "metadata_json" if "metadata_json" in cols else "properties"
+                row = conn.execute(
+                    f"""
+                    SELECT COUNT(*),
+                           COALESCE(SUM(COALESCE(json_extract({meta_col}, '$.tokens_saved'), 0)), 0)
+                    FROM events
+                    WHERE event_name = 'hybrid_step'
+                      AND tool_name = 'local_scout'
+                      AND timestamp >= datetime('now', 'localtime', '-24 hours')
+                    """
+                ).fetchone()
+                if row:
+                    scout_runs_24h = int(row[0] or 0)
+                    scout_tokens_saved_24h = int(row[1] or 0)
+                t_exists = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_context_telemetry'"
+                ).fetchone()
+                if t_exists:
+                    r2 = conn.execute(
+                        "SELECT COALESCE(SUM(read_file_calls), 0) FROM session_context_telemetry WHERE updated_at >= strftime('%s','now','-1 day')"
+                    ).fetchone()
+                    if r2:
+                        read_calls_24h = int(r2[0] or 0)
+                db_ok = True
+            finally:
+                conn.close()
+    except Exception:
+        db_ok = False
+
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    if not metal_online and scout_runs_24h == 0:
+        status = "warn"
+        details = f"Metal :9379 offline; 0 local_scout runs/24h ({read_calls_24h} read_file calls). Start :9379 or run `body scout`."
+    elif not metal_online:
+        status = "warn"
+        details = f"Metal :9379 offline (AST airlock fallback); {scout_runs_24h} scout runs / {scout_tokens_saved_24h:,} tok saved (24h)."
+    elif scout_runs_24h == 0 and read_calls_24h >= 20:
+        status = "warn"
+        details = f"Metal :9379 online, but 0 local_scout runs in 24h despite {read_calls_24h} read_file calls (stale/unused)."
+    else:
+        status = "pass"
+        details = f"Metal :9379 online | {scout_runs_24h} scout runs, {scout_tokens_saved_24h:,} tok saved (24h) [{elapsed_ms:.0f}ms]"
+
+    return {
+        "name": "Local Scout Health",
+        "status": status,
+        "details": details,
+        "metal_online": metal_online,
+        "scout_runs_24h": scout_runs_24h,
+        "scout_tokens_saved_24h": scout_tokens_saved_24h,
+        "read_calls_24h": read_calls_24h,
+        "analytics_db_ok": db_ok,
+        "latency_ms": elapsed_ms,
+    }
+
+
 def run_pipe_health_check(socket_path: Optional[str] = None) -> Dict[str, Any]:
     """
-    Execute the 4-point instant pipe & latency check concurrently in under 200ms.
+    Execute the 5-point instant pipe & latency check concurrently in under 250ms.
     """
     t0 = time.perf_counter()
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=5) as pool:
         f_ipc = pool.submit(check_ipc_socket, socket_path)
         f_bridge = pool.submit(check_companion_bridge)
         f_audio = pool.submit(check_audio_input)
         f_llm = pool.submit(check_local_llm_warmth)
+        f_scout = pool.submit(check_local_scout_health)
 
         ipc_res = f_ipc.result()
         bridge_res = f_bridge.result()
         audio_res = f_audio.result()
         llm_res = f_llm.result()
+        scout_res = f_scout.result()
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    checks = [ipc_res, bridge_res, audio_res, llm_res]
+    checks = [ipc_res, bridge_res, audio_res, llm_res, scout_res]
 
     has_failures = any(c["status"] == "fail" for c in checks)
     has_warnings = any(c["status"] == "warn" for c in checks)
@@ -637,6 +721,7 @@ def run_pipe_health_check(socket_path: Optional[str] = None) -> Dict[str, Any]:
         "companion_bridge": bridge_res,
         "audio_input": audio_res,
         "local_llm_warmth": llm_res,
+        "local_scout_health": scout_res,
     }
 
 
@@ -720,6 +805,12 @@ def check_python_environment() -> Dict[str, Any]:
     }
 
 
+def _pkg_version(name: str) -> str:
+    import importlib.metadata as _metadata
+
+    return _metadata.version(name)
+
+
 def check_package_dependencies() -> List[Dict[str, Any]]:
     """Verify core and neural audio package versions and check for known collisions."""
     results = []
@@ -727,13 +818,13 @@ def check_package_dependencies() -> List[Dict[str, Any]]:
     # 1. tokenizers & mlx-audio compatibility
     mlx_audio_installed = False
     try:
-        mlx_audio_ver = importlib.metadata.version("mlx-audio")
+        mlx_audio_ver = _pkg_version("mlx-audio")
         mlx_audio_installed = True
     except Exception:
         mlx_audio_ver = None
 
     try:
-        tokenizers_ver = importlib.metadata.version("tokenizers")
+        tokenizers_ver = _pkg_version("tokenizers")
     except Exception:
         tokenizers_ver = None
 
@@ -776,7 +867,7 @@ def check_package_dependencies() -> List[Dict[str, Any]]:
 
     # 2. Faster-Whisper
     try:
-        fw_ver = importlib.metadata.version("faster-whisper")
+        fw_ver = _pkg_version("faster-whisper")
         results.append(
             {
                 "category": "Dependencies",
@@ -799,7 +890,7 @@ def check_package_dependencies() -> List[Dict[str, Any]]:
     is_apple_silicon = platform.system() == "Darwin" and platform.machine() == "arm64"
     if is_apple_silicon:
         try:
-            mlx_ver = importlib.metadata.version("mlx")
+            mlx_ver = _pkg_version("mlx")
             results.append(
                 {
                     "category": "Dependencies",
@@ -820,7 +911,7 @@ def check_package_dependencies() -> List[Dict[str, Any]]:
 
     # 4. PostHog Telemetry SDK
     try:
-        ph_ver = importlib.metadata.version("posthog")
+        ph_ver = _pkg_version("posthog")
         results.append(
             {
                 "category": "Dependencies",
@@ -1018,6 +1109,180 @@ def check_hook_latency() -> Dict[str, Any]:
         }
 
 
+_KEYBOARD_EVENT_MASK = (1 << 10) | (1 << 11) | (1 << 12)  # keyDown | keyUp | flagsChanged
+_MOUSE_MOVE_EVENT_MASK = 1 << 5  # mouseMoved
+_INPUT_BLOCKING_MASK = _KEYBOARD_EVENT_MASK | _MOUSE_MOVE_EVENT_MASK
+
+
+def _resolve_pid_commands(pids: List[int]) -> Dict[int, str]:
+    """Resolve PIDs to command paths via a single fast `ps` call."""
+    if not pids:
+        return {}
+    try:
+        pid_arg = ",".join(str(p) for p in sorted(set(pids)))
+        out = subprocess.check_output(
+            ["ps", "-p", pid_arg, "-o", "pid=,comm="],
+            text=True,
+            timeout=2.0,
+            stderr=subprocess.DEVNULL,
+        )
+        mapping: Dict[int, str] = {}
+        for line in out.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and parts[0].isdigit():
+                mapping[int(parts[0])] = parts[1].strip()
+        return mapping
+    except Exception:
+        return {}
+
+
+def check_macos_event_taps() -> Dict[str, Any]:
+    """
+    Inspect macOS WindowServer CGEventTaps for wedged, timed-out, or leaked synchronous
+    (`kCGEventTapOptionDefault` / options=0) keyboard/mouse filters that cause typing lag
+    or break Dock hover responsiveness.
+    """
+    if sys.platform != "darwin":
+        return {
+            "category": "Hardware & OS",
+            "name": "macOS Input Event Taps",
+            "status": "pass",
+            "details": "Not applicable on non-macOS platforms.",
+            "total_taps": 0,
+            "offenders": [],
+        }
+
+    try:
+        import Quartz  # type: ignore[import-not-found]
+    except Exception:
+        return {
+            "category": "Hardware & OS",
+            "name": "macOS Input Event Taps",
+            "status": "pass",
+            "details": "Quartz unavailable; skipped CGEventTap inspection.",
+            "total_taps": 0,
+            "offenders": [],
+        }
+
+    try:
+        err, taps, count = Quartz.CGGetEventTapList(128, None, None)
+        if err != 0 or taps is None:
+            return {
+                "category": "Hardware & OS",
+                "name": "macOS Input Event Taps",
+                "status": "pass",
+                "details": f"CGGetEventTapList returned status {err}; skipped.",
+                "total_taps": 0,
+                "offenders": [],
+            }
+    except Exception as exc:
+        return {
+            "category": "Hardware & OS",
+            "name": "macOS Input Event Taps",
+            "status": "pass",
+            "details": f"CGEventTap inspection unavailable ({exc}).",
+            "total_taps": 0,
+            "offenders": [],
+        }
+
+    tap_list = list(taps[:count])
+    by_pid: Dict[int, List[Any]] = {}
+    for tap in tap_list:
+        pid = int(getattr(tap, "tappingProcess", 0) or 0)
+        by_pid.setdefault(pid, []).append(tap)
+
+    suspect_pids: List[int] = []
+    for pid, pid_taps in by_pid.items():
+        has_timed_out_active = any(
+            (not bool(getattr(t, "enabled", True)))
+            and int(getattr(t, "options", 1)) == 0
+            and (int(getattr(t, "eventsOfInterest", 0)) & _INPUT_BLOCKING_MASK)
+            for t in pid_taps
+        )
+        has_active_blocking = any(
+            bool(getattr(t, "enabled", False))
+            and int(getattr(t, "options", 1)) == 0
+            and (int(getattr(t, "eventsOfInterest", 0)) & _INPUT_BLOCKING_MASK)
+            for t in pid_taps
+        )
+        if has_timed_out_active or has_active_blocking or len(pid_taps) >= 4:
+            suspect_pids.append(pid)
+
+    pid_cmds = _resolve_pid_commands(suspect_pids)
+    offenders: List[Dict[str, Any]] = []
+    issues: List[str] = []
+
+    for pid in sorted(suspect_pids):
+        pid_taps = by_pid[pid]
+        cmd = pid_cmds.get(pid, f"pid {pid}")
+        base = os.path.basename(cmd) if cmd else f"pid {pid}"
+        is_apple_sys = cmd.startswith(("/System/", "/usr/sbin/", "/usr/libexec/"))
+
+        timed_out_active = sum(
+            1
+            for t in pid_taps
+            if (not bool(getattr(t, "enabled", True)))
+            and int(getattr(t, "options", 1)) == 0
+            and (int(getattr(t, "eventsOfInterest", 0)) & _INPUT_BLOCKING_MASK)
+        )
+        active_blocking = sum(
+            1
+            for t in pid_taps
+            if bool(getattr(t, "enabled", False))
+            and int(getattr(t, "options", 1)) == 0
+            and (int(getattr(t, "eventsOfInterest", 0)) & _INPUT_BLOCKING_MASK)
+        )
+        leaked_count = len(pid_taps) if len(pid_taps) >= 4 else 0
+
+        reasons: List[str] = []
+        if timed_out_active:
+            reasons.append(f"{timed_out_active} timed-out active (opt=0) input tap(s)")
+        if leaked_count:
+            reasons.append(f"{leaked_count} total taps (possible leak)")
+        if active_blocking and not is_apple_sys:
+            reasons.append(f"{active_blocking} active blocking (opt=0) keyboard/mouse tap(s)")
+
+        if reasons:
+            offenders.append(
+                {
+                    "pid": pid,
+                    "process": base,
+                    "command": cmd,
+                    "total_taps": len(pid_taps),
+                    "timed_out_active": timed_out_active,
+                    "active_blocking": active_blocking,
+                    "reasons": reasons,
+                }
+            )
+            issues.append(f"{base} (PID {pid}): {', '.join(reasons)}")
+
+    if issues:
+        return {
+            "category": "Hardware & OS",
+            "name": "macOS Input Event Taps",
+            "status": "warn",
+            "details": (
+                f"Detected {len(offenders)} process(es) with wedged or blocking input event taps: "
+                + "; ".join(issues)
+            ),
+            "total_taps": count,
+            "offenders": offenders,
+            "remediation": (
+                "Restart or unload offending LaunchAgents (e.g. `launchctl disable gui/$(id -u)/com.logi.cp-dev-mgr`) "
+                "and run `killall Dock` if Dock hover is stuck."
+            ),
+        }
+
+    return {
+        "category": "Hardware & OS",
+        "name": "macOS Input Event Taps",
+        "status": "pass",
+        "details": f"All {count} active CGEventTap(s) healthy (no wedged or third-party blocking input taps).",
+        "total_taps": count,
+        "offenders": [],
+    }
+
+
 def run_diagnostics(full: bool = False, socket_path: Optional[str] = None) -> Dict[str, Any]:
     """
     Execute diagnostic health checks.
@@ -1029,7 +1294,9 @@ def run_diagnostics(full: bool = False, socket_path: Optional[str] = None) -> Di
 
     if full:
         checks.append(check_memory_and_swap())
+        checks.append(check_storage_smart_health())
         checks.append(check_speech_pipe_locks())
+        checks.append(check_macos_event_taps())
         checks.append(check_python_environment())
         checks.extend(check_package_dependencies())
         checks.append(check_audio_devices())
@@ -1325,13 +1592,159 @@ def check_memory_and_swap() -> Dict[str, Any]:
         }
 
 
+def check_storage_smart_health(timeout: float = 2.0) -> Dict[str, Any]:
+    """
+    Inspect NVMe/SSD temperature, wear %, and media errors via `smartctl` if installed.
+    Optional and non-blocking: returns a clean `pass` with an install tip if `smartctl` is absent.
+    """
+    t0 = time.perf_counter()
+    smartctl_bin = shutil.which("smartctl")
+    if not smartctl_bin:
+        return {
+            "category": "Storage",
+            "name": "Storage SMART",
+            "status": "pass",
+            "details": "smartctl not installed (optional)",
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "smartctl_installed": False,
+            "drives": [],
+            "recommended_action": "Optional: run `brew install smartmontools` for SSD temp & wear monitoring.",
+        }
+
+    try:
+        scan = subprocess.run(
+            [smartctl_bin, "--scan-open", "-j"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        scan_data = json.loads(scan.stdout) if scan.stdout.strip() else {}
+        devices = scan_data.get("devices", [])[:8]
+    except Exception as exc:
+        return {
+            "category": "Storage",
+            "name": "Storage SMART",
+            "status": "pass",
+            "details": f"Unable to scan SMART devices: {exc}",
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "smartctl_installed": True,
+            "drives": [],
+            "recommended_action": None,
+        }
+
+    drives: List[Dict[str, Any]] = []
+    summaries: List[str] = []
+    overall = "pass"
+    warnings_found: List[str] = []
+
+    for dev in devices:
+        dev_name = dev.get("name")
+        if not dev_name:
+            continue
+        try:
+            proc = subprocess.run(
+                [smartctl_bin, "-j", "-i", "-H", "-A", dev_name],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+            info = json.loads(proc.stdout) if proc.stdout.strip() else {}
+        except Exception:
+            continue
+
+        model = (
+            info.get("model_name")
+            or info.get("scsi_model_name")
+            or Path(str(dev_name)).name
+        )
+        smart_passed = info.get("smart_status", {}).get("passed")
+        nvme_log = info.get("nvme_smart_health_information_log") or {}
+        temp_c = info.get("temperature", {}).get("current")
+        if temp_c is None:
+            temp_c = nvme_log.get("temperature")
+        wear_pct = nvme_log.get("percentage_used")
+        media_errors = nvme_log.get("media_errors", 0) or 0
+        critical_warning = nvme_log.get("critical_warning", 0) or 0
+
+        drive_status = "pass"
+        if (
+            smart_passed is False
+            or critical_warning > 0
+            or media_errors > 0
+            or (temp_c is not None and temp_c >= 85)
+            or (wear_pct is not None and wear_pct >= 95)
+        ):
+            drive_status = "fail"
+            overall = "fail"
+            warnings_found.append(f"{model}: check SMART health immediately")
+        elif (temp_c is not None and temp_c >= 70) or (wear_pct is not None and wear_pct >= 80):
+            drive_status = "warn"
+            if overall != "fail":
+                overall = "warn"
+            warnings_found.append(f"{model}: elevated temp/wear")
+
+        metrics: List[str] = []
+        if temp_c is not None:
+            metrics.append(f"{temp_c}°C")
+        if wear_pct is not None:
+            metrics.append(f"{wear_pct}% wear")
+        if media_errors > 0:
+            metrics.append(f"{media_errors} err")
+        elif nvme_log:
+            metrics.append("0 err")
+        if smart_passed is False:
+            metrics.append("FAILED")
+
+        metric_str = ", ".join(metrics) if metrics else "SMART OK"
+        summaries.append(f"{model} ({metric_str})")
+        drives.append(
+            {
+                "device": dev_name,
+                "model": model,
+                "status": drive_status,
+                "smart_passed": smart_passed,
+                "temp_c": temp_c,
+                "wear_pct": wear_pct,
+                "media_errors": media_errors,
+                "critical_warning": critical_warning,
+            }
+        )
+
+    details = " • ".join(summaries) if summaries else "No SMART-capable drives detected"
+    action = "; ".join(warnings_found) if warnings_found else None
+
+    return {
+        "category": "Storage",
+        "name": "Storage SMART",
+        "status": overall,
+        "details": details,
+        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "smartctl_installed": True,
+        "drives": drives,
+        "recommended_action": action,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Holistic 10-Organ Anatomical Audit & Physiological Reflex Engine
 # ---------------------------------------------------------------------------
 
 
+def _heart_ram_threshold_gb(total_ram_gb: float) -> float:
+    """Scale Heart free-RAM threshold by total physical RAM."""
+    if total_ram_gb <= 0:
+        return 4.0
+    if total_ram_gb <= 8.5:
+        return 1.0
+    if total_ram_gb < 32.0:
+        return 2.0
+    return 4.0
+
+
 def check_organ_heart() -> Dict[str, Any]:
-    """Organ 01: The Heart — System Thermals, Vascular Perfusion RAM Hygiene, and swap state."""
+    """Organ 01: The Heart - System Thermals, Vascular Perfusion RAM Hygiene, and swap state."""
     t0 = time.perf_counter()
     try:
         from whole_body_compute.local.supervisor import default_supervisor
@@ -1354,11 +1767,42 @@ def check_organ_heart() -> Dict[str, Any]:
         large_procs = perfusion.get("large_processes", []) or []
         lat = round((time.perf_counter() - t0) * 1000.0, 2)
         state = getattr(telem, "thermal_state", "NORMAL")
+        total_ram = float(getattr(telem, "total_ram_gb", 0.0) or 0.0)
+        free_ram = float(getattr(telem, "free_ram_gb", 0.0) or 0.0)
+        ram_threshold_gb = _heart_ram_threshold_gb(total_ram)
+        is_8gb_class = 0.0 < total_ram <= 8.5
+        is_16gb_class = 8.5 < total_ram < 32.0
+
         status = "pass"
-        if state == "CRITICAL" or not getattr(telem, "is_safe", True) or swap_state == "thrashing":
+        if state == "CRITICAL" or swap_state == "thrashing":
             status = "fail"
+        elif not getattr(telem, "is_safe", True) and not is_8gb_class and not is_16gb_class:
+            status = "fail"
+        elif is_8gb_class:
+            if free_ram < ram_threshold_gb:
+                status = "warn"
+            elif (
+                state in ("SERIOUS", "HEAVY")
+                or tachycardic
+                or cog_tier == "RED"
+                or swap_state == "elevated"
+                or (swap_state == "dormant" and telem.swap_used_gb >= 8.0)
+            ):
+                status = "warn"
+        elif is_16gb_class:
+            if free_ram < ram_threshold_gb:
+                status = "warn"
+            elif (
+                state in ("SERIOUS", "HEAVY")
+                or tachycardic
+                or cog_tier == "RED"
+                or swap_state == "elevated"
+                or (swap_state == "dormant" and telem.swap_used_gb >= 8.0)
+            ):
+                status = "warn"
         elif (
             state in ("SERIOUS", "HEAVY")
+            or free_ram < ram_threshold_gb
             or tachycardic
             or cog_tier == "RED"
             or swap_state == "elevated"
@@ -1400,6 +1844,7 @@ def check_organ_heart() -> Dict[str, Any]:
                 "thermal_state": state,
                 "free_ram_gb": telem.free_ram_gb,
                 "total_ram_gb": telem.total_ram_gb,
+                "ram_threshold_gb": ram_threshold_gb,
                 "swap_used_gb": telem.swap_used_gb,
                 "swap_state": swap_state,
                 "compressed_gb": compressed_gb,
@@ -1588,6 +2033,8 @@ def check_organ_brainstem() -> Dict[str, Any]:
     mlx_online = False
     mlx_model = None
     tok_s = None
+    prefill_tok_s = None
+    ttfb_ms = None
     try:
         req = urllib.request.Request("http://127.0.0.1:9379/health", method="GET")
         with urllib.request.urlopen(req, timeout=0.1) as resp:
@@ -1596,7 +2043,10 @@ def check_organ_brainstem() -> Dict[str, Any]:
                 mlx_online = True
                 models = data.get("mlx_metal_models", [])
                 mlx_model = models[0] if models else "body-coder-mlx"
-                tok_s = data.get("mlx_worker", {}).get("last_metrics", {}).get("tok_per_s")
+                last_m = data.get("mlx_worker", {}).get("last_metrics", {})
+                tok_s = last_m.get("tok_per_s")
+                prefill_tok_s = last_m.get("prefill_tok_per_s")
+                ttfb_ms = last_m.get("ttfb_ms")
     except Exception:
         pass
 
@@ -1624,9 +2074,17 @@ def check_organ_brainstem() -> Dict[str, Any]:
     secondary_labels = [p["endpoint"] for p in secondary_active]
     lat = round((time.perf_counter() - t0) * 1000.0, 2)
 
+    fix_hint = ""
     if mlx_online:
         status = "pass"
-        speed_note = f" ({tok_s} tok/s)" if tok_s else ""
+        speed_parts = []
+        if tok_s:
+            speed_parts.append(f"{tok_s} tok/s")
+        if prefill_tok_s:
+            speed_parts.append(f"prefill {prefill_tok_s} tok/s")
+        if ttfb_ms:
+            speed_parts.append(f"TTFT {ttfb_ms}ms")
+        speed_note = f" ({' • '.join(speed_parts)})" if speed_parts else ""
         details = f"{mlx_model} warm on :9379{speed_note}"
         if warm_models:
             details += f" • Ollama: {', '.join(warm_models[:2])}"
@@ -1642,7 +2100,8 @@ def check_organ_brainstem() -> Dict[str, Any]:
         details = f"Secondary local server warm: {', '.join(secondary_labels)} (:9379 cold)"
     else:
         status = "warn"
-        details = "Local models cold on disk (:9379 & Ollama offline)"
+        fix_hint = "Run `body bootstrap` or `ollama pull qwen2.5-coder:1.5b` (4-bit model, fits 8GB unified memory)"
+        details = f"Local models cold on disk (:9379 & Ollama offline) - {fix_hint}"
 
     hw_accel_info: Dict[str, Any] = {}
     try:
@@ -1672,7 +2131,24 @@ def check_organ_brainstem() -> Dict[str, Any]:
     except Exception:
         pass
 
-    return {
+    scout_health: Dict[str, Any] = {}
+    try:
+        scout_health = check_local_scout_health(timeout=0.15)
+        _sr = int(scout_health.get("scout_runs_24h", 0))
+        _rc = int(scout_health.get("read_calls_24h", 0))
+        _st = int(scout_health.get("scout_tokens_saved_24h", 0))
+        if _sr == 0 and _rc >= 20:
+            if status == "pass":
+                status = "warn"
+            if not fix_hint:
+                fix_hint = "Run `body scout <file> -q \"...\"` (0 local_scout runs in 24h)"
+            details = f"⚠ scout:0/24h ({_rc} reads) • {details}"
+        else:
+            details = f"scout:{_sr}/24h ({_st:,} tok) • {details}"
+    except Exception:
+        pass
+
+    result = {
         "organ_num": "02",
         "name": "The Brainstem",
         "subsystem": "Local Metal, Router & Radix KV",
@@ -1690,8 +2166,12 @@ def check_organ_brainstem() -> Dict[str, Any]:
             "secondary_endpoints": secondary_active,
             "hardware_accel": hw_accel_info,
             "storage_routes": storage_route_info,
+            "local_scout_health": scout_health,
         },
     }
+    if fix_hint:
+        result["fix"] = fix_hint
+    return result
 
 
 def check_organ_prefrontal() -> Dict[str, Any]:
@@ -1884,9 +2364,12 @@ check_organ_voice = check_organ_mouth_and_ears
 def check_organ_the_eyes() -> Dict[str, Any]:
     """Organ 03: The Eyes & Sensory-Motor - PyObjC AXUIElement Foveal DOM, Vagus Brake & Episodic Memory."""
     t0 = time.perf_counter()
+    from whole_body_compute.port_registry import resolve_service_port
+
+    fm_port = resolve_service_port("foveal_memory", default=9382)
     foveal_memory_online = False
     try:
-        req = urllib.request.Request("http://127.0.0.1:9382/health", method="GET")
+        req = urllib.request.Request(f"http://127.0.0.1:{fm_port}/health", method="GET")
         with urllib.request.urlopen(req, timeout=0.1) as resp:
             if resp.status == 200:
                 foveal_memory_online = True
@@ -1952,7 +2435,7 @@ def check_organ_the_eyes() -> Dict[str, Any]:
         status = "warn"
     else:
         status = "pass" if (foveal_memory_online or elem_count > 0 or frame_ok or ax_trusted) else "warn"
-    fm_note = ":9382 online" if foveal_memory_online else ":9382 standby"
+    fm_note = f":{fm_port} online" if foveal_memory_online else f":{fm_port} standby"
     frame_note = " • Visual Frame Active" if frame_ok else ""
     details = (
         f"Foveal AXUIElement DOM ({elem_count} elements in {foveal_lat:.1f}ms) • {ax_tag} "
@@ -2314,8 +2797,10 @@ def check_5_organs(max_workers: int = 5) -> Dict[str, Any]:
         check_organ_immune_system,
     ]
 
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+    with ThreadPoolExecutor(max_workers=max_workers + 1) as pool:
+        smart_fut = pool.submit(check_storage_smart_health)
         organs = list(pool.map(lambda fn: fn(), check_funcs))
+        storage_smart = smart_fut.result()
 
     # Sort in canonical anatomical order
     organs.sort(key=lambda o: int(o.get("organ_num", "99")))
@@ -2332,6 +2817,7 @@ def check_5_organs(max_workers: int = 5) -> Dict[str, Any]:
         "total_organs": len(organs),
         "organs": organs,
         "toolchain": check_developer_toolchain(),
+        "storage_smart": storage_smart,
     }
 
 
@@ -2503,6 +2989,14 @@ def format_organ_doctor_table(organ_report: Dict[str, Any]) -> str:
         )
 
     lines.append(bot)
+    storage_smart = organ_report.get("storage_smart")
+    if isinstance(storage_smart, dict) and storage_smart.get("details"):
+        smart_badge = {"pass": "🟢", "warn": "🟡", "fail": "🔴"}.get(
+            storage_smart.get("status", ""), "⚪"
+        )
+        lines.append(f"💾 Storage SMART: {smart_badge} {storage_smart['details']}")
+        if storage_smart.get("recommended_action"):
+            lines.append(f"   ↳ {storage_smart['recommended_action']}")
     elapsed = organ_report.get("elapsed_ms", 0.0)
     lines.append(f"⚡ 5-organ anatomical audit completed in {elapsed:.1f}ms across all physiological layers\n")
     return "\n".join(lines)
@@ -2620,6 +3114,17 @@ def cmd_doctor(args: Any) -> int:
         print(f"🧠 Memory & Swap: {mem_badge} {mem_check['details']}")
         if mem_check.get("recommended_action"):
             print(f"   ↳ {mem_check['recommended_action']}")
+    except Exception:
+        pass
+    try:
+        ssd_check = next(
+            (c for c in diag.get("checks", []) if c.get("name") == "Storage SMART"),
+            None,
+        ) or check_storage_smart_health()
+        ssd_badge = {"pass": "🟢", "warn": "🟡", "fail": "🔴"}.get(ssd_check["status"], "⚪")
+        print(f"💾 Storage SMART: {ssd_badge} {ssd_check['details']}")
+        if ssd_check.get("recommended_action"):
+            print(f"   ↳ {ssd_check['recommended_action']}")
     except Exception:
         pass
     try:

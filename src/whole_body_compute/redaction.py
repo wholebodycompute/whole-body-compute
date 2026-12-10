@@ -17,6 +17,8 @@ Stripe key ships it to a third party.
 import re
 from typing import List, Pattern, Tuple
 
+from whole_body_compute._lazy_regex import lazy_compile
+
 REDACTION_PLACEHOLDER = "[redacted]"
 
 # Vendor-prefixed credentials. These prefixes are unambiguous — matching one is
@@ -62,22 +64,24 @@ _SECRET_KEYWORD = (
     r"client[_\-\s]?secret|signing[_\-\s]?secret|webhook[_\-\s]?secret|passphrase)"
 )
 
-_NON_CREDENTIAL_KEY_RE = re.compile(
+_NON_CREDENTIAL_KEY_RE = lazy_compile(
     r"(?i)^\"?(?:"
-    r"(?:input|output|max|min|total|raw|compressed|direct|quadratic|cum|cumulative|net|gross|"
+    r"(?:[A-Za-z0-9_\-]*[_\-\s])?tokens(?:[_\-\s][A-Za-z0-9_\-]*)?"
+    r"|(?:[A-Za-z0-9_\-]*[_\-\s])?(?:input|output|max|min|total|raw|compressed|direct|quadratic|cum|cumulative|net|gross|"
     r"saved|billed|cached|uncached|prompt|completion|context|distraction|target|ceiling|limit|"
-    r"count|est|estimated|price|rate|usd|num|n)[_\-\s]*tokens?[A-Za-z0-9_\-]*"
-    r"|tokens?[_\-\s]+(?:saved|est|count|limit|ceiling|blocked|sent|ingested|burn|rate|budget|per|id|name|type)[A-Za-z0-9_\-]*"
-    r"|secrets?[_\-\s]+(?:blocked|scrubbed|detected|redaction|count|in_output|payload|gate|pattern|re|regex)[A-Za-z0-9_\-]*"
+    r"count|est|estimated|price|rate|usd|num|n)[_\-\s]*token[A-Za-z0-9_\-]*"
+    r"|(?:[A-Za-z0-9_\-]*[_\-\s])?token[_\-\s]+(?:saved|est|count|limit|ceiling|blocked|sent|ingested|burn|rate|budget|per|id|name|type|window|cost|price|len|length)[A-Za-z0-9_\-]*"
+    r"|(?:[A-Za-z0-9_\-]*[_\-\s])?secrets?[_\-\s]+(?:blocked|scrubbed|detected|redaction|count|in_output|payload|gate|pattern|re|regex|alert|alerts)[A-Za-z0-9_\-]*"
+    r"|[A-Za-z0-9_\-]+[_\-\s](?:url|uri|endpoint|env|env_var|path|file|dir|header|field|column|label|pattern|regex)"
     r"|contains_secret|redact_secrets|is_secure"
     r")\"?$"
 )
 
-_CODE_EXPRESSION_VALUE_RE = re.compile(
-    r"^(?:\$[A-Za-z_]|[\(\[\{]|(?:bool|int|float|str|list|dict|set|tuple|max|min|len|sum|any|all|getattr|setattr|re|os|sys|self|cls)\b|(?:self|cls|os|sys|env|config|settings|args|kwargs|state|ctx)\.[A-Za-z_][A-Za-z0-9_]*$|[A-Za-z_][A-Za-z0-9_.]*\()"
+_CODE_EXPRESSION_VALUE_RE = lazy_compile(
+    r"^(?:\$[A-Za-z_]|[\(\[\{]|(?:bool|int|float|str|list|dict|set|tuple|max|min|len|sum|any|all|getattr|setattr|re|os|sys|self|cls)\b|(?:self|cls|os|sys|env|config|settings|args|kwargs|state|ctx)\.[A-Za-z_][A-Za-z0-9_]*$|[A-Za-z_][A-Za-z0-9_.]*[\(\[])"
 )
-_LIKELY_FILE_PATH_RE = re.compile(r"^(?:~|\.{1,2})?/[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+$")
-_MIXED_ENTROPY_SEGMENT_RE = re.compile(r"(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])[A-Za-z0-9+/_=\-]{12,}")
+_LIKELY_FILE_PATH_RE = lazy_compile(r"^(?:~|\.{1,2})?/[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)+$")
+_MIXED_ENTROPY_SEGMENT_RE = lazy_compile(r"(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])[A-Za-z0-9+/_=\-]{12,}")
 
 
 def _is_benign_code_or_path_value(val_str: str) -> bool:
@@ -93,35 +97,35 @@ def _is_benign_code_or_path_value(val_str: str) -> bool:
 
 _COMPILED: List[Pattern[str]] = [
     # 1. PEM & PGP private key blocks - mask the whole block, headers included.
-    re.compile(
+    lazy_compile(
         r"-----BEGIN[ A-Z0-9\-]*PRIVATE KEY[ A-Z0-9\-]*-----.*?-----END[ A-Z0-9\-]*PRIVATE KEY[ A-Z0-9\-]*-----",
         re.DOTALL | re.IGNORECASE,
     ),
     # 2. Vendor-prefixed credentials.
-    re.compile("|".join(_PREFIXED_SECRETS)),
+    lazy_compile("|".join(_PREFIXED_SECRETS)),
     # 3. Authorization headers (raw HTTP and JSON/YAML quoted) evaluated before generic KEY: value.
-    re.compile(
+    lazy_compile(
         r"(?i)([\"']?\bauthorization[\"']?\s*:\s*[\"']?)(?:(?:bearer|basic|token)\s+)?[A-Za-z0-9._\-+/=~]{8,}"
     ),
     # 4. KEY=value / KEY: value / "KEY": "value" / KEY is value where the key name is sensitive.
     #    Supports full quoted values (including spaces/punctuation inside matching quotes) and
     #    unquoted tokens while preserving booleans, numbers, placeholders, and already-redacted text.
-    re.compile(
+    lazy_compile(
         rf"(?i)(\"?\b([A-Za-z0-9_\-]*{_SECRET_KEYWORD}[A-Za-z0-9_\-]*)\"?\s*(?:[:=]|\s+is\s+)\s*)"
         r"(?:"
-        r"(\"|')(?!(?:true|false|null|none|yes|no|\d+(?:\.\d+)?)\s*\3|\[redacted\]\3|<[^>]+>\3|\.{2,}\3|\*{3,}\3|•+\3)([^\r\n]{6,}?)(\3)"
+        r"(\"|')(?!(?:true|false|null|none|yes|no|\d+(?:[_,]\d+)*(?:\.\d+)?)\s*\3|\[redacted\]\3|<[^>]+>\3|\.{2,}\3|\*{3,}\3|•+\3)([^\r\n]{6,}?)(\3)"
         r"|"
-        r"(?![\"'])(?!(?:true|false|null|none|yes|no|\d+(?:\.\d+)?)\b|\[redacted\])([^\s\"'\}\],;\[&]{6,})"
+        r"(?![\"'])(?!(?:true|false|null|none|yes|no|\d+(?:[_,]\d+)*(?:\.\d+)?)\b|\[redacted\])([^\s\"'\}\],;\[&]{6,})"
         r")",
     ),
     # 5. Database URI passwords (e.g. postgres://user:secret@host, mysql://user:p@ss!@host)
-    re.compile(
+    lazy_compile(
         r"(?i)\b([a-z][a-z0-9+.\-]*://[^:\s/@]+:)"
         r"(?:[^\s/]+)"
         r"(@(?:\[[0-9a-f:]+\]|[a-z0-9.\-]+)(?::\d+)?(?:/[^\s]*)?)"
     ),
     # 6. Sensitive query or OAuth fragment parameter values in URLs (e.g. ?token=secret, #access_token=...)
-    re.compile(
+    lazy_compile(
         r"(?i)([?&#](?:[a-z0-9_\-]*(?:token|api_?key|secret|password|passwd|pwd)|key|auth|sig|x-amz-signature|x-amz-security-token)=)"
         r"([^&#\s\"'>]{6,})"
     ),
@@ -129,12 +133,12 @@ _COMPILED: List[Pattern[str]] = [
 
 # 5. Long high-entropy strings with no other explanation. Deliberately
 #    conservative: 32+ chars mixing case and digits, or 40+ hex.
-_HIGH_ENTROPY = re.compile(
+_HIGH_ENTROPY = lazy_compile(
     r"\b(?=[A-Za-z0-9+/_\-=]{32,}(?:\b|(?<==)(?![A-Za-z0-9+/_\-=])))"
     r"(?=[A-Za-z0-9+/_\-=]*[a-z])(?=[A-Za-z0-9+/_\-=]*[A-Z])(?=[A-Za-z0-9+/_\-=]*[0-9])"
     r"[A-Za-z0-9+/_\-=]{32,}(?:\b|(?<==)(?![A-Za-z0-9+/_\-=]))"
 )
-_LONG_HEX = re.compile(r"\b[a-fA-F0-9]{40,}\b")
+_LONG_HEX = lazy_compile(r"\b[a-fA-F0-9]{40,}\b")
 
 
 def redact_secrets(text: str, placeholder: str = REDACTION_PLACEHOLDER) -> str:
@@ -208,9 +212,24 @@ def redact_secrets(text: str, placeholder: str = REDACTION_PLACEHOLDER) -> str:
 
     def _replace_long_hex(m: re.Match[str]) -> str:
         start = m.start()
-        prefix = result[max(0, start - 28) : start].lower()
+        prefix = result[max(0, start - 36) : start].lower()
         if prefix.endswith(("commit ", "tree ", "parent ")) or any(
-            k in prefix for k in ("sha256", "sha1", "md5", "digest", "hash", "blob_id", "commit")
+            k in prefix
+            for k in (
+                "sha256",
+                "sha1",
+                "md5",
+                "digest",
+                "hash",
+                "blob_id",
+                "commit",
+                "stash@{",
+                "refs/stash",
+                "refs/heads/",
+                "refs/tags/",
+                "refs/remotes/",
+                "dropped ",
+            )
         ):
             return m.group(0)
         return placeholder

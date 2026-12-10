@@ -100,18 +100,28 @@ def get_git_dir(repo_root: Path) -> Path:
 
 
 def normalize_repo_path(path: str | Path, repo_root: Path) -> str:
-    """Normalize a path to a repo-relative POSIX string."""
+    """Normalize a path to a repo-relative POSIX string.
+
+    Prefers `repo_root / p` whenever `p` already resolves to an existing/tracked
+    path at the repository root, preventing subdirectory hook CWDs (such as
+    `<repo>/.agents`) from turning repo-relative paths like `src/foo.py` into
+    non-existent `.agents/src/foo.py`.
+    """
+    root_resolved = repo_root.resolve()
     p = Path(path)
     if not p.is_absolute():
-        candidate = (Path.cwd() / p).resolve()
-        if candidate.is_relative_to(repo_root):
-            p = candidate
+        root_cand = (root_resolved / p).resolve()
+        cwd_cand = (Path.cwd() / p).resolve()
+        if root_cand.exists() or root_cand.is_symlink() or not cwd_cand.is_relative_to(root_resolved):
+            p = root_cand
+        elif cwd_cand.exists() or cwd_cand.is_symlink():
+            p = cwd_cand
         else:
-            p = (repo_root / p).resolve()
+            p = root_cand
     else:
         p = p.resolve()
     try:
-        return p.relative_to(repo_root.resolve()).as_posix()
+        return p.relative_to(root_resolved).as_posix()
     except ValueError:
         return str(path)
 
@@ -165,19 +175,27 @@ def record_file_touch(
     repo_root: Path | None = None,
     *,
     record_session_edit: bool = True,
+    parent_session_id: str | None = None,
 ) -> None:
     """Atomically record file touches for an agent session under .git lock.
 
     Maintains:
       - `touches` (120.0s TTL) for live multi-agent collision detection.
       - `session_edits` (86,400.0s / 24h TTL) so bare `body commit` inside a
-        conversation scopes automatically to files edited in that conversation.
+        conversation scopes automatically to files edited in that conversation
+        (and rolls subagent edits up to `parent_session_id` when present).
     """
     root = resolve_repo_root(repo_root)
     git_dir = get_git_dir(root)
     git_dir.mkdir(parents=True, exist_ok=True)
 
     sid = resolve_session_id(session_id)
+    parent_sid = (
+        parent_session_id
+        if parent_session_id is not None
+        else (os.environ.get("WBC_PARENT_CONV_ID") or os.environ.get("AGY_PARENT_CONVERSATION_ID"))
+    )
+    parent_sid = str(parent_sid).strip() if parent_sid else ""
     if isinstance(paths, (str, Path)):
         path_list = [str(paths)]
     else:
@@ -238,17 +256,33 @@ def record_file_touch(
             for s_key, s_val in raw_sess_edits.items():
                 if isinstance(s_val, dict) and (now - float(s_val.get("ts", 0))) < 86400.0:
                     files_clean = [str(f) for f in (s_val.get("files") or []) if str(f)]
-                    if files_clean:
-                        session_edits[str(s_key)] = {"ts": float(s_val.get("ts", now)), "files": files_clean}
+                    children_clean = [str(c) for c in (s_val.get("children") or []) if str(c)]
+                    if files_clean or children_clean:
+                        entry_clean: dict[str, Any] = {"ts": float(s_val.get("ts", now)), "files": files_clean[-500:]}
+                        if children_clean:
+                            entry_clean["children"] = children_clean[-100:]
+                        session_edits[str(s_key)] = entry_clean
 
-            if record_session_edit and sid and sid not in ("default", "local", "global"):
-                existing_entry = session_edits.get(sid, {"ts": now, "files": []})
+            def _record_sid_edits(target_sid: str, *, child_sid: str | None = None) -> None:
+                existing_entry = session_edits.get(target_sid, {"ts": now, "files": []})
                 merged_files = list(existing_entry.get("files") or [])
                 for rp in rel_paths:
                     if rp and not rp.startswith("..") and rp not in merged_files:
                         merged_files.append(rp)
-                if merged_files:
-                    session_edits[sid] = {"ts": now, "files": merged_files}
+                children_list = list(existing_entry.get("children") or [])
+                if child_sid and child_sid not in children_list:
+                    children_list.append(child_sid)
+                if merged_files or children_list:
+                    updated: dict[str, Any] = {"ts": now, "files": merged_files[-500:]}
+                    if children_list:
+                        updated["children"] = children_list[-100:]
+                    session_edits[target_sid] = updated
+
+            if record_session_edit:
+                if sid and sid not in ("default", "local", "global"):
+                    _record_sid_edits(sid)
+                if parent_sid and parent_sid not in ("", "default", "local", "global") and parent_sid != sid:
+                    _record_sid_edits(parent_sid, child_sid=sid)
 
             data["touches"] = active_touches
             data["session_edits"] = session_edits
@@ -288,13 +322,165 @@ def remove_touches(repo_root: Path, rel_paths: list[str]) -> None:
                         continue
                     rem = [f for f in (s_val.get("files") or []) if f not in removed_set]
                     if rem:
-                        cleaned_sess[s_key] = {"ts": s_val.get("ts", time.time()), "files": rem}
+                        entry_out: dict[str, Any] = {"ts": s_val.get("ts", time.time()), "files": rem}
+                        if s_val.get("children"):
+                            entry_out["children"] = list(s_val["children"])[-100:]
+                        cleaned_sess[s_key] = entry_out
                 loaded["session_edits"] = cleaned_sess
 
             touches_path.write_text(json.dumps(loaded, indent=2), encoding="utf-8")
         finally:
             if fcntl is not None:
                 fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+
+def _estimate_session_context_tokens(session_id: str) -> int:
+    """Estimate active context tokens for `session_id` from transcript if available, else 45,000 fallback."""
+    sid = str(session_id or "").strip()
+    if sid and sid not in ("default", "local", "global", "default-session", "cli-standalone"):
+        env_brain = (os.environ.get("AGY_BRAIN_DIR") or os.environ.get("ANTIGRAVITY_BRAIN_DIR") or "").strip()
+        brain_dir = Path(os.path.expanduser(env_brain)) if env_brain else (Path.home() / ".gemini" / "antigravity" / "brain")
+        t_file = brain_dir / sid / ".system_generated" / "logs" / "transcript.jsonl"
+        if t_file.is_file():
+            with contextlib.suppress(OSError):
+                sz = t_file.stat().st_size
+                with t_file.open("rb") as fh:
+                    if sz > 65536:
+                        fh.seek(sz - 65536)
+                    tail = fh.read().decode("utf-8", errors="replace")
+                for ln in reversed(tail.splitlines()):
+                    if "PLANNER_RESPONSE" not in ln:
+                        continue
+                    try:
+                        obj = json.loads(ln)
+                    except (json.JSONDecodeError, ValueError):
+                        continue
+                    if isinstance(obj, dict) and obj.get("type") == "PLANNER_RESPONSE":
+                        tot = int(obj.get("input_tokens") or 0) + int(obj.get("cache_read_tokens") or 0)
+                        if tot > 0:
+                            return max(4_500, tot)
+                if sz > 0:
+                    return max(4_500, min(200_000, sz // 4))
+    return 45_000
+
+
+def carry_session_edits(
+    repo_root: Path,
+    old_session_id: str,
+    new_session_id: str,
+    parent_flushed_ctx_tokens: int | None = None,
+) -> int:
+    """Carry 24h `session_edits` files and child/parent lineage from `old_session_id` to `new_session_id`.
+
+    Called on `body flush --auto` handoffs so a continuation thread inherits uncommitted
+    file ownership from the flushed parent thread (including `<120s` live touches via `children`).
+    Also records parent -> child flush lineage in `shield_flush_lineage` for 3-Tier Savings Range.
+    Returns the number of carried file paths.
+    """
+    old_sid = resolve_session_id(old_session_id)
+    new_sid = resolve_session_id(new_session_id)
+    if (
+        not old_sid
+        or not new_sid
+        or old_sid == new_sid
+        or old_sid in ("default", "local", "global")
+        or new_sid in ("default", "local", "global")
+    ):
+        return 0
+
+    root = resolve_repo_root(repo_root)
+    if not (root / ".git").exists():
+        return 0
+
+    # Record parent -> child continuation lineage even if 0 dirty file touches need carrying
+    with contextlib.suppress(Exception):
+        from whole_body_compute.shield import record_flush_lineage
+
+        est_ctx_tok = (
+            max(0, int(parent_flushed_ctx_tokens))
+            if parent_flushed_ctx_tokens is not None and int(parent_flushed_ctx_tokens) > 0
+            else _estimate_session_context_tokens(old_sid)
+        )
+        flush_bot = (
+            (os.environ.get("WBC_BOT") or os.environ.get("WBC_HARNESS") or os.environ.get("WBC_BOT_NAME") or "").strip()
+            or None
+        )
+        if not flush_bot and (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or os.environ.get("AGY_CONVERSATION_ID")):
+            flush_bot = "antigravity"
+        elif not flush_bot and (os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CLAUDECODE")):
+            flush_bot = "claude-code"
+        elif not flush_bot and os.environ.get("CURSOR_TRACE_ID"):
+            flush_bot = "cursor"
+        record_flush_lineage(
+            old_sid,
+            new_sid,
+            est_ctx_tok,
+            bot_name=flush_bot,
+            repo_path=str(root),
+        )
+
+    git_dir = get_git_dir(root)
+    lock_path = git_dir / "wbc_active_touches.lock"
+    touches_path = git_dir / "wbc_active_touches.json"
+    if not touches_path.exists():
+        return 0
+
+    now = time.time()
+    carried_count = 0
+    with (
+        contextlib.suppress(OSError, json.JSONDecodeError, TypeError, ValueError),
+        open(lock_path, "w", encoding="utf-8") as lock_file,
+    ):
+        if fcntl is not None:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            loaded = json.loads(touches_path.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                return 0
+            sess_edits = loaded.get("session_edits")
+            if not isinstance(sess_edits, dict):
+                sess_edits = {}
+            old_entry = sess_edits.get(old_sid)
+            old_files: list[str] = []
+            old_children: list[str] = []
+            if isinstance(old_entry, dict) and (now - float(old_entry.get("ts", 0))) < 86400.0:
+                old_files = [str(f) for f in (old_entry.get("files") or []) if str(f)]
+                old_children = [str(c) for c in (old_entry.get("children") or []) if str(c)]
+
+            # Also check 120s live touches owned by old_sid in case session_edits was empty
+            touches = loaded.get("touches")
+            if isinstance(touches, dict):
+                for p, info in touches.items():
+                    if not isinstance(info, dict) or (now - float(info.get("ts", 0))) >= 120.0:
+                        continue
+                    t_sids = info.get("sessions") if isinstance(info.get("sessions"), list) else []
+                    if (old_sid in t_sids or info.get("session_id") == old_sid) and str(p) not in old_files:
+                        old_files.append(str(p))
+
+            if not old_files and not old_children:
+                return 0
+
+            new_entry = sess_edits.get(new_sid) if isinstance(sess_edits.get(new_sid), dict) else {}
+            merged_files = [str(f) for f in (new_entry.get("files") or []) if str(f)]
+            for f in old_files:
+                if f not in merged_files:
+                    merged_files.append(f)
+            merged_children = [str(c) for c in (new_entry.get("children") or []) if str(c)]
+            for c in [old_sid, *old_children]:
+                if c and c != new_sid and c not in merged_children:
+                    merged_children.append(c)
+
+            updated: dict[str, Any] = {"ts": now, "files": merged_files[-500:]}
+            if merged_children:
+                updated["children"] = merged_children[-100:]
+            sess_edits[new_sid] = updated
+            loaded["session_edits"] = sess_edits
+            touches_path.write_text(json.dumps(loaded, indent=2), encoding="utf-8")
+            carried_count = len(old_files)
+        finally:
+            if fcntl is not None:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
+    return carried_count
 
 
 def resolve_smart_scope(
@@ -416,13 +602,22 @@ def resolve_smart_scope(
                     )
         return zone_scoped, None
 
-    distinct_sessions = set()
+    affiliated_sids: set[str] = {sid} if sid else set()
+    if sid and sid not in ("default", "local", "global"):
+        for child_s in session_edits.get(sid, {}).get("children") or []:
+            if child_s:
+                affiliated_sids.add(str(child_s))
+
+    distinct_sessions: set[str] = set()
     for entry in active_touches.values():
         for s in entry.get("sessions", []):
             if s:
-                distinct_sessions.add(s)
-        if entry.get("session_id"):
-            distinct_sessions.add(entry["session_id"])
+                distinct_sessions.add(sid if s in affiliated_sids else s)
+        entry_sid = entry.get("session_id")
+        if entry_sid:
+            distinct_sessions.add(sid if entry_sid in affiliated_sids else entry_sid)
+    if sid:
+        distinct_sessions.add(sid)
 
     if all_tracked:
         return modified_tracked, None
@@ -438,12 +633,15 @@ def resolve_smart_scope(
                 return sess_scoped, None
         return modified_tracked, None
 
-    # Multi-agent active (>1 distinct active session_id in last 120s):
-    # Check if any file was touched by BOTH session_id and another session
+    # Multi-agent active (>1 distinct unaffiliated session in last 120s / current caller):
+    # Check if any file was touched by BOTH current/affiliated session and an unaffiliated session
     for p, entry in active_touches.items():
-        sessions = entry.get("sessions", [])
-        if sid in sessions and len(sessions) > 1:
-            other = [s for s in sessions if s != sid]
+        sessions = [s for s in entry.get("sessions", []) if s]
+        if entry.get("session_id") and entry["session_id"] not in sessions:
+            sessions.append(entry["session_id"])
+        has_own = any(s in affiliated_sids for s in sessions)
+        other = [s for s in sessions if s not in affiliated_sids]
+        if has_own and other:
             return [], (
                 f"Same-file collision detected on '{p}': "
                 f"touched by both current session '{sid}' and {other}. "
@@ -453,9 +651,24 @@ def resolve_smart_scope(
     session_touched_files = {
         p
         for p, entry in active_touches.items()
-        if sid in entry.get("sessions", []) or entry.get("session_id") == sid
+        if any(s in affiliated_sids for s in entry.get("sessions", []))
+        or entry.get("session_id") in affiliated_sids
     }
-    scoped = [f for f in modified_tracked if f in session_touched_files]
+    if sid and sid not in ("default", "local", "global"):
+        exclusively_other_active = {
+            p
+            for p, entry in active_touches.items()
+            if not any(s in affiliated_sids for s in entry.get("sessions", []))
+            and entry.get("session_id") not in affiliated_sids
+        }
+        sess_hist_files = {
+            str(f)
+            for f in (session_edits.get(sid, {}).get("files") or [])
+            if f and str(f) not in exclusively_other_active
+        }
+        session_touched_files |= sess_hist_files
+
+    scoped = [f for f in (modified_tracked + untracked_non_ignored) if f in session_touched_files]
     if not scoped:
         return [], (
             f"No modified files associated with session '{sid}' in active touches ledger. "
@@ -599,6 +812,68 @@ def check_ruff(
     return True, None
 
 
+def _resolve_author_env(repo_root: Path) -> dict[str, str]:
+    """Return GIT_AUTHOR_*/GIT_COMMITTER_* fallback env vars only when git lacks configured identity."""
+    env_overrides: dict[str, str] = {}
+
+    def _git_cfg(key: str) -> str:
+        res = subprocess.run(
+            ["git", "config", "--get", key],
+            check=False,
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+        )
+        return res.stdout.strip() if res.returncode == 0 else ""
+
+    cfg_name = _git_cfg("user.name")
+    cfg_email = _git_cfg("user.email")
+
+    if not os.environ.get("GIT_AUTHOR_NAME") and not cfg_name:
+        env_overrides["GIT_AUTHOR_NAME"] = "Whole Body Compute"
+    if not os.environ.get("GIT_AUTHOR_EMAIL") and not cfg_email:
+        env_overrides["GIT_AUTHOR_EMAIL"] = "wbc@local.internal"
+    if not os.environ.get("GIT_COMMITTER_NAME") and not cfg_name:
+        env_overrides["GIT_COMMITTER_NAME"] = "Whole Body Compute"
+    if not os.environ.get("GIT_COMMITTER_EMAIL") and not cfg_email:
+        env_overrides["GIT_COMMITTER_EMAIL"] = "wbc@local.internal"
+
+    return env_overrides
+
+
+def _is_test_path(path_str: str) -> bool:
+    """Return True if path_str is a test file (under tests/ or named test_*.py / *_test.py)."""
+    name = Path(path_str).name
+    return path_str.startswith("tests/") or name.startswith("test_") or name.endswith("_test.py")
+
+
+def _build_compact_diff_excerpt(staged_diff: str, max_chars: int = 1600) -> str:
+    """Build a compact multi-file diff excerpt (file headers + first hunks across files)."""
+    if not staged_diff:
+        return ""
+    if "diff --git " not in staged_diff:
+        return staged_diff[:max_chars]
+
+    sections = [s for s in staged_diff.split("diff --git ") if s.strip()]
+    if not sections:
+        return staged_diff[:max_chars]
+
+    per_file_budget = max(240, max_chars // len(sections))
+    chunks: list[str] = []
+    total = 0
+    for sec in sections:
+        block = "diff --git " + sec
+        snippet = block[:per_file_budget]
+        if total + len(snippet) > max_chars:
+            remaining = max_chars - total
+            if remaining > 60:
+                chunks.append(snippet[:remaining])
+            break
+        chunks.append(snippet)
+        total += len(snippet)
+    return "\n".join(chunks)
+
+
 def _is_port_open(port: int, host: str = "127.0.0.1", timeout: float = 0.015) -> bool:
     """Check TCP port with sub-15ms timeout."""
     try:
@@ -616,52 +891,112 @@ def synthesize_commit_message(
 ) -> str:
     """Synthesize Conventional Commit message using Cold AST Delta or Warm Local Metal."""
     # 1. Cold Deterministic AST Delta (<15ms)
-    symbols: list[str] = []
+    test_paths = [p for p in scoped_rel_paths if _is_test_path(p)]
+    prod_paths = [p for p in scoped_rel_paths if not _is_test_path(p)]
+
+    current_diff_file: str | None = None
+    symbols_by_file: dict[str, list[str]] = {}
+    all_symbols: list[str] = []
+    added_defs = 0
+    added_lines = 0
+    removed_lines = 0
+    is_new_file = False
+
     for line in staged_diff.splitlines():
+        if line.startswith("diff --git "):
+            m_diff = re.match(r"^diff --git a/.+ b/(.+)$", line)
+            if m_diff:
+                current_diff_file = m_diff.group(1).strip()
+            continue
+        if line.startswith("new file mode "):
+            is_new_file = True
+            continue
+        if line.startswith("+") and not line.startswith("+++"):
+            added_lines += 1
+        elif line.startswith("-") and not line.startswith("---"):
+            removed_lines += 1
+
         line_s = line.strip()
+        sym_name: str | None = None
         if line_s.startswith(("+def ", "def ")):
             after_def = line_s.split("def ", 1)[1]
-            name = re.split(r"[\(: ]", after_def)[0].strip()
-            if name and name not in symbols:
-                symbols.append(name)
+            sym_name = re.split(r"[\(: ]", after_def)[0].strip()
+            if line_s.startswith("+def "):
+                added_defs += 1
         elif line_s.startswith(("+class ", "class ")):
             after_cls = line_s.split("class ", 1)[1]
-            name = re.split(r"[\(: ]", after_cls)[0].strip()
-            if name and name not in symbols:
-                symbols.append(name)
+            sym_name = re.split(r"[\(: ]", after_cls)[0].strip()
+            if line_s.startswith("+class "):
+                added_defs += 1
         elif line.startswith("@@"):
             m = re.search(r"@@.*@@\s*(?:def|class)\s+([a-zA-Z0-9_]+)", line)
             if m:
-                name = m.group(1)
-                if name and name not in symbols:
-                    symbols.append(name)
+                sym_name = m.group(1)
 
-    if any(p.startswith("tests/") or "test" in Path(p).name for p in scoped_rel_paths):
+        if sym_name:
+            if sym_name not in all_symbols:
+                all_symbols.append(sym_name)
+            if current_diff_file is not None:
+                file_syms = symbols_by_file.setdefault(current_diff_file, [])
+                if sym_name not in file_syms:
+                    file_syms.append(sym_name)
+
+    doc_exts = {".md", ".rst", ".txt"}
+    if scoped_rel_paths and not prod_paths:
         prefix = "test"
-    elif len(scoped_rel_paths) == 1:
+    elif scoped_rel_paths and all(Path(p).suffix.lower() in doc_exts for p in scoped_rel_paths):
+        prefix = "docs"
+    elif is_new_file or added_defs > 0:
         prefix = "feat"
+    elif removed_lines > 0 and added_lines > 0 and abs(added_lines - removed_lines) <= max(3, added_lines // 3):
+        prefix = "refactor"
+    elif prod_paths:
+        prefix = "fix"
     else:
         prefix = "chore"
 
-    if len(scoped_rel_paths) == 1:
-        p0 = Path(scoped_rel_paths[0])
-        scope = p0.parent.name if p0.parent.name not in (".", "") else p0.stem
-    else:
-        parents = {Path(p).parent.name for p in scoped_rel_paths if Path(p).parent.name not in (".", "")}
-        scope = next(iter(parents)) if len(parents) == 1 else "core"
+    # Pick primary file & symbols, preferring production files over tests/docs
+    primary_path: str | None = None
+    for p in prod_paths:
+        if symbols_by_file.get(p):
+            primary_path = p
+            break
+    if primary_path is None:
+        for p, syms in symbols_by_file.items():
+            if not _is_test_path(p) and syms:
+                primary_path = p
+                break
+    if primary_path is None and all_symbols:
+        for p in test_paths:
+            if symbols_by_file.get(p):
+                primary_path = p
+                break
 
-    if symbols:
-        primary_file = Path(scoped_rel_paths[0]).name if scoped_rel_paths else "files"
-        sym_str = ", ".join(symbols[:3])
+    if all_symbols:
+        if primary_path is None:
+            primary_path = prod_paths[0] if prod_paths else (scoped_rel_paths[0] if scoped_rel_paths else None)
+        p_obj = Path(primary_path) if primary_path else Path("files")
+        primary_file = p_obj.name
+        scope = p_obj.parent.name if p_obj.parent.name not in (".", "") else p_obj.stem
+        chosen_syms = symbols_by_file.get(primary_path, all_symbols) if primary_path else all_symbols
+        sym_str = ", ".join(chosen_syms[:3])
         cold_msg = f"{prefix}({scope}): update {sym_str} in {primary_file}"
     else:
-        file_names = ", ".join(Path(p).name for p in scoped_rel_paths[:3])
+        target_paths = prod_paths or scoped_rel_paths
+        if len(target_paths) == 1:
+            p0 = Path(target_paths[0])
+            scope = p0.parent.name if p0.parent.name not in (".", "") else p0.stem
+        else:
+            parents = {Path(p).parent.name for p in target_paths if Path(p).parent.name not in (".", "")}
+            scope = next(iter(parents)) if len(parents) == 1 else "core"
+        file_names = ", ".join(Path(p).name for p in target_paths[:3])
         cold_msg = f"{prefix}({scope}): update {file_names}"
 
     if no_llm or os.environ.get("WBC_DISABLE_LOCAL_LLM"):
         return cold_msg
 
     # 2. Warm Local Metal (:9379 body-coder-mlx or :9380 gemma4-26b / localbench-specialist-router)
+    diff_excerpt = _build_compact_diff_excerpt(staged_diff, max_chars=1600)
     model_9380 = (
         "gemma4-26b"
         if is_external_models_drive_mounted()
@@ -686,7 +1021,7 @@ def synthesize_commit_message(
                         },
                         {
                             "role": "user",
-                            "content": f"Files: {scoped_rel_paths}\nDiff:\n{staged_diff[:1200]}",
+                            "content": f"Files: {scoped_rel_paths}\nDiff:\n{diff_excerpt}",
                         },
                     ],
                     "temperature": 0.1,
@@ -708,7 +1043,7 @@ def synthesize_commit_message(
                         first_line = lines[0].strip('"').strip("'") if lines else ""
                         is_valid_cc = bool(
                             re.match(
-                                r"^(feat|fix|refactor|chore|test|docs|perf)\(?[a-zA-Z0-9_\-]*\)?:\s*.+",
+                                r"^(feat|fix|refactor|chore|test|docs|perf)\(?[a-zA-Z0-9_.\-/]*\)?:\s*.+",
                                 first_line,
                             )
                         )
@@ -818,8 +1153,10 @@ def run_fast_commit(
     zone: str | None = None,
     repo_root: Path | None = None,
     _mid_flight_hook: Callable[[], None] | None = None,
+    _record_shield_ledger: bool = True,
 ) -> dict[str, Any]:
     """Execute race-free atomic git commit using ephemeral shadow index & update-ref CAS."""
+    t0 = time.perf_counter()
     root = resolve_repo_root(repo_root)
     sid = resolve_session_id(session_id)
 
@@ -855,13 +1192,8 @@ def run_fast_commit(
     branch_ref: str = "HEAD"
     success = False
 
-    # Ensure author/committer env vars fallback
-    author_env = {
-        "GIT_AUTHOR_NAME": os.environ.get("GIT_AUTHOR_NAME", "Whole Body Compute"),
-        "GIT_AUTHOR_EMAIL": os.environ.get("GIT_AUTHOR_EMAIL", "wbc@local.internal"),
-        "GIT_COMMITTER_NAME": os.environ.get("GIT_COMMITTER_NAME", "Whole Body Compute"),
-        "GIT_COMMITTER_EMAIL": os.environ.get("GIT_COMMITTER_EMAIL", "wbc@local.internal"),
-    }
+    # Preserve real git config identity; only inject fallback when unconfigured
+    author_env = _resolve_author_env(root)
 
     for attempt in range(max_cas_retries):
         # 1. Read current HEAD commit SHA and symbolic ref
@@ -1052,19 +1384,134 @@ def run_fast_commit(
 
     short_branch = branch_ref.replace("refs/heads/", "")
     head_msg = (cached_commit_msg or "").splitlines()[0] if cached_commit_msg else "commit"
+
+    # Best-effort BBB immune audit telemetry
+    with contextlib.suppress(Exception):
+        from whole_body_compute.organs.immune_slicers import append_immune_audit_event
+
+        ev: dict[str, Any] = {
+            "phase": "commit",
+            "event": "body_commit",
+            "tool": "body_commit",
+            "decision": "allow",
+            "target": f"{commit_sha[:7]} ({short_branch}) [{len(scoped_rel_paths)}f] {head_msg[:48]}",
+            "reason": "Atomic body commit",
+            "commit_sha": commit_sha[:7],
+            "branch": short_branch,
+            "files_count": len(scoped_rel_paths),
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "conversation_id": sid,
+        }
+        bot_env = (os.environ.get("WBC_BOT") or os.environ.get("WBC_HARNESS") or "").strip()
+        if bot_env:
+            ev["bot"] = bot_env
+        elif os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
+            ev["bot"] = "antigravity"
+        elif os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CLAUDECODE"):
+            ev["bot"] = "claude-code"
+        elif os.environ.get("CURSOR_TRACE_ID"):
+            ev["bot"] = "cursor"
+        append_immune_audit_event(ev)
     preview_files = ", ".join(scoped_rel_paths[:5])
     if len(scoped_rel_paths) > 5:
         preview_files += f", +{len(scoped_rel_paths) - 5} more"
     receipt_line = f"✅ {commit_sha[:7]} ({short_branch}) - {head_msg} [{len(scoped_rel_paths)} file(s): {preview_files}]"
 
-    return {
+    # Best-effort shield_savings_ledger attribution for native `body commit` (Blind Spot 1)
+    if _record_shield_ledger:
+        with contextlib.suppress(Exception):
+            from whole_body_compute.shield import detect_bot_name, record_shield_event
+
+            commit_bot = (
+                (os.environ.get("WBC_BOT") or os.environ.get("WBC_HARNESS") or os.environ.get("WBC_BOT_NAME") or "").strip()
+                or None
+            )
+            if not commit_bot and (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or os.environ.get("AGY_CONVERSATION_ID")):
+                commit_bot = "antigravity"
+            elif not commit_bot and (os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CLAUDECODE")):
+                commit_bot = "claude-code"
+            elif not commit_bot and os.environ.get("CURSOR_TRACE_ID"):
+                commit_bot = "cursor"
+            if not commit_bot:
+                commit_bot = detect_bot_name(None)
+            commit_sid = sid if sid not in ("default", "local", "global", "") else None
+            comp_tok = max(60, len(receipt_line) // 4)
+            floor_saved_tok = 3_200
+            commit_target = f"body commit ({root.name})" if root.name else "body commit"
+            record_shield_event(
+                event_type="command_reflex",
+                target=commit_target,
+                raw_tokens_est=floor_saved_tok + comp_tok,
+                compressed_tokens_est=comp_tok,
+                tokens_saved=floor_saved_tok,
+                latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                bot_name=commit_bot,
+                session_id=commit_sid,
+                action_mode="native_body_commit",
+            )
+
+    # Untracked file visibility when explicit_paths is None
+    skipped_untracked: list[str] = []
+    skipped_untracked_count = 0
+    if explicit_paths is None:
+        scoped_set = set(scoped_rel_paths)
+        res_untracked = subprocess.run(
+            ["git", "status", "--porcelain", "-uall"],
+            check=False,
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        if res_untracked.returncode == 0:
+            zone_cfg = _load_repo_zone_config(root)
+            blocked_paths = zone_cfg.get("blocked_paths", []) if isinstance(zone_cfg, dict) else []
+            if not isinstance(blocked_paths, list):
+                blocked_paths = []
+            all_skipped: list[str] = []
+            for raw_ln in res_untracked.stdout.splitlines():
+                if not raw_ln.startswith("?? "):
+                    continue
+                rel = raw_ln[3:].strip().strip('"').replace("\\", "/")
+                if rel and rel not in scoped_set and not _is_blocked_repo_path(rel, blocked_paths):
+                    all_skipped.append(rel)
+            skipped_untracked_count = len(all_skipped)
+            skipped_untracked = all_skipped[:10]
+            if skipped_untracked_count > 0:
+                receipt_line += f" (+{skipped_untracked_count} untracked file(s) not staged)"
+
+    # Best-effort CSI >= 0.75 commit-milestone flush cue
+    flush_recommended = False
+    if (
+        not wip
+        and not os.environ.get("PYTEST_CURRENT_TEST")
+        and sid not in ("default", "local", "global", "")
+    ):
+        with contextlib.suppress(Exception):
+            from whole_body_compute.organs.cognitive_sentry import (
+                CognitiveThermalSentry,
+            )
+
+            metrics = CognitiveThermalSentry().inspect_conversation(sid)
+            if metrics is not None and metrics.csi >= 0.75:
+                flush_recommended = True
+                receipt_line += (
+                    f"\n💡 Clean commit milestone reached (CSI {metrics.csi:.2f})"
+                    " - ideal point to run 'body flush --auto'."
+                )
+
+    result: dict[str, Any] = {
         "status": "ok",
         "commit_sha": commit_sha,
         "branch": branch_ref,
         "message": cached_commit_msg,
         "files": scoped_rel_paths,
+        "skipped_untracked": skipped_untracked,
+        "skipped_untracked_count": skipped_untracked_count,
         "receipt": receipt_line,
     }
+    if flush_recommended:
+        result["flush_recommended"] = True
+    return result
 
 
 def run_checkpoint(
@@ -1145,12 +1592,10 @@ def run_checkpoint(
     old_head = res_head.stdout.strip() if res_head.returncode == 0 else None
 
     shadow_idx = Path(tempfile.gettempdir()) / f"wbc_ckpt_idx_{os.getpid()}_{uuid.uuid4().hex}.idx"
+    author_env = _resolve_author_env(root)
     env = {
         **os.environ,
-        "GIT_AUTHOR_NAME": os.environ.get("GIT_AUTHOR_NAME", "Whole Body Compute"),
-        "GIT_AUTHOR_EMAIL": os.environ.get("GIT_AUTHOR_EMAIL", "wbc@local.internal"),
-        "GIT_COMMITTER_NAME": os.environ.get("GIT_COMMITTER_NAME", "Whole Body Compute"),
-        "GIT_COMMITTER_EMAIL": os.environ.get("GIT_COMMITTER_EMAIL", "wbc@local.internal"),
+        **author_env,
         "GIT_INDEX_FILE": str(shadow_idx),
     }
 

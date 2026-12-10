@@ -7,25 +7,52 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib
 import json
 import os
 import sys
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from whole_body_compute.cli_parser import SINGLE_ORGAN_DISPATCH
 
 from whole_body_compute.cli_handlers import (
     cmd_checkpoint,
     cmd_commit,
     cmd_immune,
+    cmd_implement,
+    cmd_loop,
+    cmd_subagent_stats,
     dispatch_organ_and_cognitive_command,
     render_pro_upgrade_card,
 )
-from whole_body_compute.cli_parser import SINGLE_ORGAN_DISPATCH
-from whole_body_compute.cli_parser import build_parser as _raw_build_parser
-from whole_body_compute.doctor import (
-    check_10_organs,
-    exercise_10_organ_reflex_loop,
-    format_organ_doctor_table,
-    format_reflex_exercise_table,
+
+_LAZY_DOCTOR_ATTRS = frozenset(
+    {
+        "check_10_organs",
+        "exercise_10_organ_reflex_loop",
+        "format_organ_doctor_table",
+        "format_reflex_exercise_table",
+    }
 )
+_LAZY_PARSER_ATTRS = {
+    "SINGLE_ORGAN_DISPATCH": "SINGLE_ORGAN_DISPATCH",
+    "_raw_build_parser": "build_parser",
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _LAZY_DOCTOR_ATTRS:
+        doc_mod = importlib.import_module("whole_body_compute.doctor")
+        val = getattr(doc_mod, name)
+        globals()[name] = val
+        return val
+    if name in _LAZY_PARSER_ATTRS:
+        parser_mod = importlib.import_module("whole_body_compute.cli_parser")
+        val = getattr(parser_mod, _LAZY_PARSER_ATTRS[name])
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = ["SINGLE_ORGAN_DISPATCH", "build_parser", "cmd_immune", "main", "setup_parser"]
 
@@ -44,15 +71,857 @@ def _ensure_savings_gaps_flags(parser: argparse.ArgumentParser) -> argparse.Argu
                 p_sav.add_argument(
                     "--hours",
                     type=float,
-                    default=5.0,
-                    help="Lookback window in hours for `--gaps` (default: 5.0)",
+                    default=None,
+                    help="Lookback window in hours (for `body savings` or `--gaps`, default 5.0 with `--gaps`)",
+                )
+            if p_sav is not None and "--record-workflow" not in p_sav._option_string_actions:
+                p_sav.add_argument(
+                    "--record-workflow",
+                    dest="record_workflow",
+                    default=None,
+                    metavar="NAME",
+                    help="Record a deterministic / compiled workflow run into `body savings` (separate from Shield totals)",
+                )
+                p_sav.add_argument(
+                    "--wf-source",
+                    dest="wf_source",
+                    default="script",
+                    help="Workflow source tag for `--record-workflow` (e.g. script, pal, ci; default: script)",
+                )
+                p_sav.add_argument(
+                    "--steps",
+                    type=int,
+                    default=1,
+                    help="Steps/gates executed for `--record-workflow` (default: 1)",
+                )
+                p_sav.add_argument(
+                    "--ui-ops",
+                    dest="ui_ops",
+                    type=int,
+                    default=0,
+                    help="UI observation/actuation ops for `--record-workflow` (default: 0)",
+                )
+                p_sav.add_argument(
+                    "--elapsed",
+                    type=float,
+                    default=0.0,
+                    help="Actual wall-clock seconds for `--record-workflow` (default: 0.0)",
+                )
+                p_sav.add_argument(
+                    "--baseline-tokens",
+                    dest="baseline_tokens",
+                    type=int,
+                    default=None,
+                    help="Optional recorded exact baseline tokens avoided for `--record-workflow`",
+                )
+                p_sav.add_argument(
+                    "--baseline-sec",
+                    dest="baseline_sec",
+                    type=float,
+                    default=None,
+                    help="Optional recorded exact baseline wall-clock seconds for `--record-workflow`",
+                )
+                p_sav.add_argument(
+                    "--wf-failed",
+                    dest="wf_failed",
+                    action="store_true",
+                    help="Mark the `--record-workflow` run as failed",
+                )
+                p_sav.add_argument(
+                    "--wf-notes",
+                    dest="wf_notes",
+                    default="",
+                    help="Optional short notes for `--record-workflow`",
                 )
             break
     return parser
 
 
+def _ensure_subagent_stats_command(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """Register the `subagent-stats` subparser if not already present."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            if "subagent-stats" not in action.choices:
+                p_sub = action.add_parser(
+                    "subagent-stats",
+                    help="Show subagent context-offload and cumulative snowball token savings",
+                )
+                p_sub.add_argument(
+                    "--days",
+                    type=int,
+                    default=30,
+                    help="Lookback window in days (default: 30)",
+                )
+                p_sub.add_argument(
+                    "--all",
+                    action="store_true",
+                    help="Include all historical subagent runs (ignores --days)",
+                )
+                p_sub.add_argument(
+                    "--json",
+                    action="store_true",
+                    help="Emit machine-readable JSON output",
+                )
+            break
+    return parser
+
+
+def _ensure_begin_hermes_flags(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """Register `--hermes`, `--no-hermes`, and `--hermes-profile` on the `begin` subparser."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            p_beg = action.choices.get("begin")
+            if p_beg is not None and "--hermes" not in p_beg._option_string_actions:
+                p_beg.add_argument(
+                    "--hermes",
+                    action="store_true",
+                    default=None,
+                    dest="hermes",
+                    help="Configure Hermes Agent (~/.hermes) integration standalone (hook, allowlist, wbc-shield plugin, MCP)",
+                )
+                p_beg.add_argument(
+                    "--no-hermes",
+                    action="store_false",
+                    dest="hermes",
+                    help="Skip auto-detecting and wiring ~/.hermes during `body begin`",
+                )
+                p_beg.add_argument(
+                    "--hermes-profile",
+                    type=str,
+                    default=None,
+                    dest="hermes_profile",
+                    help="Target Hermes profile name (e.g. engineering) for config.yaml",
+                )
+            break
+    return parser
+
+
+def _add_pilot_connect_flags(
+    subparser: argparse.ArgumentParser,
+    *,
+    include_hermes_extras: bool = False,
+) -> None:
+    """Register shared flags for `body connect <all|opencode|pi|omp|openclaw|amp|fx>`."""
+    subparser.add_argument(
+        "--local-metal",
+        action="store_true",
+        dest="local_metal",
+        help="Also wire $0.00 local Apple Silicon Metal endpoint (:9379/v1 MLX or :11434/v1 Ollama)",
+    )
+    subparser.add_argument(
+        "--local-model",
+        type=str,
+        default=None,
+        dest="local_model",
+        metavar="MODEL",
+        help="Override local model name (default: body-coder-mlx or probed /models id)",
+    )
+    subparser.add_argument(
+        "--local-base-url",
+        type=str,
+        default=None,
+        dest="local_base_url",
+        metavar="URL",
+        help="Override local OpenAI-compatible base URL (default: http://127.0.0.1:9379/v1)",
+    )
+    subparser.add_argument(
+        "--dry-run",
+        action="store_true",
+        dest="dry_run",
+        help="Preview planned changes without writing files, backups, or LaunchAgents",
+    )
+    subparser.add_argument(
+        "--status",
+        action="store_true",
+        dest="status",
+        help="Read-only status report across targeted pilot harnesses",
+    )
+    subparser.add_argument(
+        "--rollback",
+        action="store_true",
+        dest="rollback",
+        help="Restore the latest timestamped .bak-* backup for each targeted config",
+    )
+    subparser.add_argument(
+        "--create-missing",
+        action="store_true",
+        dest="create_missing",
+        help="Create parent dirs and missing config files even if the harness is not yet detected",
+    )
+    subparser.add_argument(
+        "--home-dir",
+        type=str,
+        default=None,
+        dest="home_dir",
+        metavar="PATH",
+        help="Override home directory root (useful for isolated sandboxes/tests)",
+    )
+    subparser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON output",
+    )
+    if include_hermes_extras:
+        subparser.add_argument(
+            "--local-first-profiles",
+            type=str,
+            default=None,
+            dest="local_first_profiles",
+            metavar="CSV",
+            help="Comma-separated Hermes profiles to flip to local-first with cloud fallback",
+        )
+        subparser.add_argument(
+            "--hermes-home",
+            type=str,
+            default=None,
+            dest="hermes_home",
+            metavar="PATH",
+            help="Path to Hermes home directory (default: $HERMES_HOME or ~/.hermes)",
+        )
+        subparser.add_argument(
+            "--restart",
+            action="store_true",
+            dest="restart",
+            help="Gracefully restart ai.hermes.gateway after updating or rolling back configs",
+        )
+        subparser.add_argument(
+            "--reset-baseline",
+            action="store_true",
+            dest="reset_baseline",
+            help="Overwrite ~/.whole_body_compute/run/hermes_baseline.json with a fresh snapshot",
+        )
+        subparser.add_argument(
+            "--tune",
+            action="store_true",
+            dest="tune",
+            help="Analyze Hermes state.db spend cliff and tune compression.threshold_tokens",
+        )
+        subparser.add_argument(
+            "--threshold-tokens",
+            type=int,
+            default=None,
+            dest="threshold_tokens",
+            metavar="N",
+            help="Override empirical compression.threshold_tokens cap when --tune is set",
+        )
+        subparser.add_argument(
+            "--wire-soul",
+            action="store_true",
+            dest="wire_soul",
+            help="Idempotently append reversible local_scout recon rule to SOUL.md",
+        )
+
+
+def _ensure_connect_command(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """Register `body connect <all|hermes|opencode|pi|omp|openclaw|amp|fx> ...` subcommands."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            p_conn = action.choices.get("connect")
+            if p_conn is None:
+                p_conn = action.add_parser(
+                    "connect",
+                    help="Turn-key integration wiring for external agent harnesses (`all`, `hermes`, `opencode`, `pi`, `omp`, `openclaw`, `amp`, `fx`)",
+                )
+                connect_sub = p_conn.add_subparsers(dest="connect_target")
+            else:
+                connect_sub = next(
+                    (a for a in p_conn._actions if isinstance(a, argparse._SubParsersAction)),
+                    None,
+                )
+                if connect_sub is None:
+                    connect_sub = p_conn.add_subparsers(dest="connect_target")
+
+            if "hermes" not in connect_sub.choices:
+                p_hermes = connect_sub.add_parser(
+                    "hermes",
+                    help="1-Command Fleet Shield for Hermes Agent (~/.hermes): wbc-shield, MCP, local-first routing, observer",
+                )
+                p_hermes.add_argument(
+                    "--local-first-profiles",
+                    type=str,
+                    default=None,
+                    dest="local_first_profiles",
+                    metavar="CSV",
+                    help="Comma-separated Hermes profiles to flip to local-first with cloud fallback (e.g. admin,finance,growth)",
+                )
+                p_hermes.add_argument(
+                    "--local-model",
+                    type=str,
+                    default=None,
+                    dest="local_model",
+                    metavar="MODEL",
+                    help="Override local model name for --local-first-profiles (default: auto-detected or qwen2.5:14b)",
+                )
+                p_hermes.add_argument(
+                    "--local-base-url",
+                    type=str,
+                    default=None,
+                    dest="local_base_url",
+                    metavar="URL",
+                    help="Override local OpenAI-compatible base URL (default: auto-detected :9379/v1 or :11434/v1)",
+                )
+                p_hermes.add_argument(
+                    "--hermes-home",
+                    type=str,
+                    default=None,
+                    dest="hermes_home",
+                    metavar="PATH",
+                    help="Path to Hermes home directory (default: $HERMES_HOME or ~/.hermes)",
+                )
+                p_hermes.add_argument(
+                    "--local-metal",
+                    action="store_true",
+                    dest="local_metal",
+                    help="Flip all discovered Hermes profiles to local-first while preserving cloud fallbacks",
+                )
+                p_hermes.add_argument(
+                    "--create-missing",
+                    action="store_true",
+                    dest="create_missing",
+                    help="Create missing config directories if absent",
+                )
+                p_hermes.add_argument(
+                    "--home-dir",
+                    type=str,
+                    default=None,
+                    dest="home_dir",
+                    metavar="PATH",
+                    help="Override home directory root (useful for isolated sandboxes/tests)",
+                )
+                p_hermes.add_argument(
+                    "--dry-run",
+                    action="store_true",
+                    dest="dry_run",
+                    help="Preview planned changes without writing files, backups, or LaunchAgents",
+                )
+                p_hermes.add_argument(
+                    "--status",
+                    action="store_true",
+                    dest="status",
+                    help="Read-only fleet status report (profiles, wbc-shield, MCP, local-first routing, observer)",
+                )
+                p_hermes.add_argument(
+                    "--restart",
+                    action="store_true",
+                    dest="restart",
+                    help="Gracefully restart ai.hermes.gateway after updating or rolling back configs",
+                )
+                p_hermes.add_argument(
+                    "--rollback",
+                    action="store_true",
+                    dest="rollback",
+                    help="Restore the latest timestamped .bak-* backup for each Hermes config",
+                )
+                p_hermes.add_argument(
+                    "--reset-baseline",
+                    action="store_true",
+                    dest="reset_baseline",
+                    help="Overwrite ~/.whole_body_compute/run/hermes_baseline.json with a fresh pre-rollout snapshot",
+                )
+                p_hermes.add_argument(
+                    "--tune",
+                    action="store_true",
+                    dest="tune",
+                    help="Analyze Hermes state.db spend cliff and tune compression.threshold_tokens on cloud-first profiles",
+                )
+                p_hermes.add_argument(
+                    "--threshold-tokens",
+                    type=int,
+                    default=None,
+                    dest="threshold_tokens",
+                    metavar="N",
+                    help="Override empirical compression.threshold_tokens cap when --tune is set (default: auto knee or 65000)",
+                )
+                p_hermes.add_argument(
+                    "--wire-soul",
+                    action="store_true",
+                    dest="wire_soul",
+                    help="Idempotently append reversible local_scout recon rule to SOUL.md (restored on --rollback)",
+                )
+                p_hermes.add_argument(
+                    "--json",
+                    action="store_true",
+                    help="Emit machine-readable JSON output",
+                )
+
+            if "all" not in connect_sub.choices:
+                p_all = connect_sub.add_parser(
+                    "all",
+                    help="Wire wbc-local-agents MCP (+ optional --local-metal) across all detected pilot harnesses",
+                )
+                _add_pilot_connect_flags(p_all, include_hermes_extras=True)
+
+            for pilot_slug, pilot_desc in (
+                ("opencode", "Wire OpenCode (~/.config/opencode/opencode.json) MCP & optional --local-metal"),
+                ("pi", "Wire Pi (~/.pi/agent/mcp.json & models.json) MCP & optional --local-metal"),
+                ("omp", "Wire omp (~/.omp/agent/mcp.json & models.yml/.json) MCP & optional --local-metal"),
+                ("openclaw", "Wire OpenClaw (~/.openclaw/openclaw.json) MCP & optional --local-metal"),
+                ("amp", "Wire Amp (~/.config/amp/settings.json) wbc-local-agents MCP offload"),
+                ("fx", "Wire Vercel fx (~/.fx/mcp.json) wbc-local-agents MCP offload"),
+            ):
+                if pilot_slug not in connect_sub.choices:
+                    p_pilot = connect_sub.add_parser(pilot_slug, help=pilot_desc)
+                    _add_pilot_connect_flags(p_pilot, include_hermes_extras=False)
+            break
+    return parser
+
+
+def _cmd_connect(args: argparse.Namespace) -> int:
+    """Dispatch `body connect <all|hermes|opencode|pi|omp|openclaw|amp|fx>`."""
+    as_json = bool(getattr(args, "json", False))
+    target = getattr(args, "connect_target", None)
+    valid_targets = ("all", "hermes", "opencode", "pi", "omp", "openclaw", "amp", "fx")
+    if target not in valid_targets:
+        msg = (
+            "Usage: body connect <all|hermes|opencode|pi|omp|openclaw|amp|fx> "
+            "[--local-metal] [--local-model MODEL] [--local-base-url URL] "
+            "[--dry-run] [--status] [--rollback] [--create-missing] [--home-dir PATH] [--json]"
+        )
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, indent=2))
+        else:
+            print(msg, file=sys.stderr)
+        return 2
+
+    use_legacy_hermes = (
+        target == "hermes"
+        and not bool(getattr(args, "local_metal", False))
+        and getattr(args, "home_dir", None) is None
+        and not bool(getattr(args, "create_missing", False))
+    )
+    if use_legacy_hermes:
+        from whole_body_compute.integrations.hermes_connect import (
+            connect_hermes,
+            format_hermes_connect_report,
+            format_hermes_rollback_report,
+            format_hermes_status_report,
+            get_hermes_connect_status,
+            rollback_hermes_connect,
+        )
+
+        hermes_home = getattr(args, "hermes_home", None)
+        if bool(getattr(args, "status", False)):
+            st = get_hermes_connect_status(hermes_home=hermes_home)
+            if as_json:
+                print(json.dumps(st, indent=2))
+            else:
+                print(format_hermes_status_report(st))
+            return 0 if st.get("detected") else 1
+
+        if bool(getattr(args, "rollback", False)):
+            rb = rollback_hermes_connect(
+                hermes_home=hermes_home,
+                dry_run=bool(getattr(args, "dry_run", False)),
+                restart=bool(getattr(args, "restart", False)),
+            )
+            if as_json:
+                print(json.dumps(rb, indent=2))
+            else:
+                print(format_hermes_rollback_report(rb))
+            return 0 if (rb.get("detected") and rb.get("status") != "error") else 1
+
+        res = connect_hermes(
+            hermes_home=hermes_home,
+            local_first_profiles=getattr(args, "local_first_profiles", None),
+            local_model=getattr(args, "local_model", None),
+            local_base_url=getattr(args, "local_base_url", None),
+            dry_run=bool(getattr(args, "dry_run", False)),
+            restart=bool(getattr(args, "restart", False)),
+            reset_baseline=bool(getattr(args, "reset_baseline", False)),
+            tune=bool(getattr(args, "tune", False)),
+            threshold_tokens=getattr(args, "threshold_tokens", None),
+            wire_soul=bool(getattr(args, "wire_soul", False)),
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(format_hermes_connect_report(res))
+            if res.get("spend_cliff"):
+                from whole_body_compute.integrations.hermes_tuner import (
+                    render_spend_cliff_report,
+                )
+
+                print()
+                print(render_spend_cliff_report(res["spend_cliff"]))
+        return 0 if (res.get("detected") and res.get("status") != "error") else 1
+
+    from whole_body_compute.integrations.pilot_agents_connect import (
+        connect_pilot_agents,
+        format_pilot_connect_report,
+        format_pilot_rollback_report,
+        format_pilot_status_report,
+        get_pilot_agents_status,
+        rollback_pilot_agents,
+    )
+
+    home_dir = getattr(args, "home_dir", None)
+    hermes_home = getattr(args, "hermes_home", None)
+
+    if bool(getattr(args, "status", False)):
+        st = get_pilot_agents_status(
+            targets=target,
+            home_dir=home_dir,
+            hermes_home=hermes_home,
+        )
+        if as_json:
+            print(json.dumps(st, indent=2))
+        else:
+            print(format_pilot_status_report(st))
+        return 0 if st.get("detected") else 1
+
+    if bool(getattr(args, "rollback", False)):
+        rb = rollback_pilot_agents(
+            targets=target,
+            home_dir=home_dir,
+            hermes_home=hermes_home,
+            dry_run=bool(getattr(args, "dry_run", False)),
+            restart=bool(getattr(args, "restart", False)),
+        )
+        if as_json:
+            print(json.dumps(rb, indent=2))
+        else:
+            print(format_pilot_rollback_report(rb))
+        return 0 if (rb.get("detected") and rb.get("status") != "error") else 1
+
+    res = connect_pilot_agents(
+        targets=target,
+        home_dir=home_dir,
+        hermes_home=hermes_home,
+        local_metal=bool(getattr(args, "local_metal", False)),
+        local_model=getattr(args, "local_model", None),
+        local_base_url=getattr(args, "local_base_url", None),
+        local_first_profiles=getattr(args, "local_first_profiles", None),
+        dry_run=bool(getattr(args, "dry_run", False)),
+        create_missing=bool(getattr(args, "create_missing", False)),
+        restart=bool(getattr(args, "restart", False)),
+        reset_baseline=bool(getattr(args, "reset_baseline", False)),
+        tune=bool(getattr(args, "tune", False)),
+        threshold_tokens=getattr(args, "threshold_tokens", None),
+        wire_soul=bool(getattr(args, "wire_soul", False)),
+    )
+    if as_json:
+        print(json.dumps(res, indent=2))
+    else:
+        print(format_pilot_connect_report(res))
+    return 0 if (res.get("detected") and res.get("status") not in ("error", "partial_error")) else 1
+
+
+def _ensure_split_context_command(
+    parser: argparse.ArgumentParser,
+) -> argparse.ArgumentParser:
+    """Register `body split-context` subcommand if not already present."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            if "split-context" not in action.choices:
+                p_sc = action.add_parser(
+                    "split-context",
+                    help="Deterministically split an oversized CLAUDE.md / AGENTS.md into a <15 KB index + topic docs ($0.00)",
+                )
+                p_sc.add_argument(
+                    "path",
+                    type=str,
+                    help="Path to oversized Markdown context file (e.g. apps/practice/CLAUDE.md)",
+                )
+                p_sc.add_argument(
+                    "--out-dir",
+                    type=str,
+                    default=None,
+                    dest="out_dir",
+                    metavar="DIR",
+                    help="Output directory for extracted section files (default: <parent>/docs/context)",
+                )
+                p_sc.add_argument(
+                    "--max-kb",
+                    type=float,
+                    default=15.0,
+                    dest="max_kb",
+                    help="Target max size in KB before splitting (default: 15.0)",
+                )
+                p_sc.add_argument(
+                    "--branch",
+                    type=str,
+                    default=None,
+                    dest="branch",
+                    metavar="NAME",
+                    help="Create and switch to a clean git branch before writing files",
+                )
+                p_sc.add_argument(
+                    "--dry-run",
+                    action="store_true",
+                    dest="dry_run",
+                    help="Preview split plan and projected token savings without modifying files",
+                )
+                p_sc.add_argument(
+                    "--json",
+                    action="store_true",
+                    help="Emit machine-readable JSON output",
+                )
+            break
+    return parser
+
+
+def _cmd_split_context(args: argparse.Namespace) -> int:
+    """Execute `body split-context <path> ...`."""
+    from whole_body_compute.context_splitter import (
+        render_split_report,
+        split_context_file,
+    )
+
+    as_json = bool(getattr(args, "json", False))
+    try:
+        receipt = split_context_file(
+            args.path,
+            out_dir=getattr(args, "out_dir", None),
+            max_kb=float(getattr(args, "max_kb", 15.0)),
+            dry_run=bool(getattr(args, "dry_run", False)),
+            branch=getattr(args, "branch", None),
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+        else:
+            print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    if as_json:
+        print(json.dumps(receipt, indent=2))
+    else:
+        print(render_split_report(receipt))
+    return 0
+
+
+def _ensure_support_bundle_command(
+    parser: argparse.ArgumentParser,
+) -> argparse.ArgumentParser:
+    """Register `body support-bundle` subcommand if not already present."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            if "support-bundle" not in action.choices:
+                p_sb = action.add_parser(
+                    "support-bundle",
+                    help="Create an opt-in, scrubbed 0600 Markdown + JSON diagnostic support bundle",
+                )
+                p_sb.add_argument(
+                    "--out",
+                    type=str,
+                    default=None,
+                    dest="out",
+                    metavar="PATH",
+                    help="Output path (.md or .json; companion file written alongside). Defaults to ~/.whole_body_compute/run/support-bundle-YYYYMMDD-HHMM.md",
+                )
+                p_sb.add_argument(
+                    "--anonymize-paths",
+                    action="store_true",
+                    dest="anonymize_paths",
+                    help="Hash private directory/repo segments while preserving file class/extension",
+                )
+                p_sb.add_argument(
+                    "--days",
+                    type=int,
+                    default=1,
+                    help="Lookback window in days for Claude Code digest and savings (default: 1)",
+                )
+                p_sb.add_argument(
+                    "--json",
+                    action="store_true",
+                    help="Emit machine-readable JSON summary to stdout in addition to writing files",
+                )
+                p_sb.add_argument(
+                    "--send",
+                    action="store_true",
+                    help="Send scrubbed diagnostic bundle directly to Whole Body Compute support intake",
+                )
+                p_sb.add_argument(
+                    "--category",
+                    choices=["bug", "feature", "diagnostics"],
+                    default="diagnostics",
+                    help="Feedback category when using --send (default: diagnostics)",
+                )
+                p_sb.add_argument(
+                    "--title",
+                    type=str,
+                    default="",
+                    help="Short title for feedback submission when using --send",
+                )
+                p_sb.add_argument(
+                    "--message",
+                    type=str,
+                    default="",
+                    help="Detailed description/message when using --send",
+                )
+                p_sb.add_argument(
+                    "--email",
+                    type=str,
+                    default="",
+                    help="Optional contact email for support follow-up when using --send",
+                )
+                p_sb.add_argument(
+                    "--no-anonymize-paths",
+                    action="store_true",
+                    dest="no_anonymize_paths",
+                    help="Disable path anonymization when using --send (enabled by default for uploads)",
+                )
+            break
+    return parser
+
+
+def _cmd_support_bundle(args: argparse.Namespace) -> int:
+    """Dispatch `body support-bundle [--out PATH] [--anonymize-paths] [--days N] [--json] [--send ...]`."""
+    from whole_body_compute.support_bundle import (
+        submit_support_feedback,
+        write_support_bundle,
+    )
+
+    days = int(getattr(args, "days", 1) or 1)
+    out_arg = getattr(args, "out", None)
+    as_json = bool(getattr(args, "json", False))
+
+    if bool(getattr(args, "send", False)):
+        anonymize_paths = not bool(getattr(args, "no_anonymize_paths", False))
+        local_res: dict[str, Any] | None = None
+        if out_arg is not None:
+            local_res = write_support_bundle(
+                out_path=out_arg,
+                days=days,
+                anonymize_paths=anonymize_paths,
+            )
+
+        res = submit_support_feedback(
+            category=str(getattr(args, "category", "diagnostics") or "diagnostics"),
+            title=str(getattr(args, "title", "") or ""),
+            description=str(getattr(args, "message", "") or ""),
+            contact_email=str(getattr(args, "email", "") or ""),
+            include_bundle=True,
+            anonymize_paths=anonymize_paths,
+            days=days,
+        )
+        if local_res is not None:
+            res = dict(res)
+            res.setdefault("markdown_path", local_res["markdown_path"])
+            res.setdefault("json_path", local_res["json_path"])
+
+        if as_json:
+            print(json.dumps(res, indent=2))
+        elif res.get("ok"):
+            ticket_id = res.get("ticket_id") or res.get("id") or "submitted"
+            print("\n[Whole Body Compute: Support Bundle Sent]")
+            print(f"  - Ticket ID: {ticket_id}")
+            if local_res is not None:
+                print(f"  - Markdown (0600): {local_res['markdown_path']}")
+                print(f"  - JSON     (0600): {local_res['json_path']}")
+            print()
+        else:
+            print(f"\n[Whole Body Compute: Support Bundle Upload Failed]\n  - {res.get('error', 'Unknown error')}\n")
+        return 0 if res.get("ok") else 1
+
+    res = write_support_bundle(
+        out_path=out_arg,
+        days=days,
+        anonymize_paths=bool(getattr(args, "anonymize_paths", False)),
+    )
+    if as_json:
+        print(json.dumps(res, indent=2))
+    else:
+        anon_tag = "ON (paths hashed)" if res["anonymize_paths"] else "OFF ($HOME masked to ~)"
+        print("\n[Whole Body Compute: Opt-In Diagnostic Support Bundle]")
+        print(f"  - Markdown (0600): {res['markdown_path']}")
+        print(f"  - JSON     (0600): {res['json_path']}")
+        print(f"  - Window:          {res['window_days']} day(s)")
+        print(f"  - Scrubbing:       secrets, emails, phones, $HOME -> ~ | anonymize-paths: {anon_tag}")
+        print("  - Metadata only:   zero prompt or reply text included.\n")
+    return 0
+
+
+def _ensure_hygiene_command(
+    parser: argparse.ArgumentParser,
+) -> argparse.ArgumentParser:
+    """Register `body hygiene` (alias `hygiene-audit`) subcommand if not present."""
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            if "hygiene" not in action.choices:
+                p_hyg = action.add_parser(
+                    "hygiene",
+                    aliases=["hygiene-audit"],
+                    help="Run a fast (<500ms), read-only local hygiene audit and optimization scorecard",
+                )
+                p_hyg.add_argument(
+                    "--days",
+                    type=int,
+                    default=7,
+                    help="Lookback window in days for repeated monster-file reads (default: 7)",
+                )
+                p_hyg.add_argument(
+                    "--repo",
+                    type=str,
+                    default=None,
+                    metavar="PATH",
+                    help="Repository path for CLAUDE.md/AGENTS.md and git worktree checks (default: current directory)",
+                )
+                p_hyg.add_argument(
+                    "--anonymize-paths",
+                    action="store_true",
+                    dest="anonymize_paths",
+                    help="Hash private repo/project/LaunchAgent labels for safe sharing",
+                )
+                p_hyg.add_argument(
+                    "--all",
+                    action="store_true",
+                    dest="show_all",
+                    help="Show clean checks in addition to flagged findings",
+                )
+                p_hyg.add_argument(
+                    "--prompt",
+                    action="store_true",
+                    dest="as_prompt",
+                    help="Emit a copy-pasteable cleanup prompt for your AI agent grounded in measured findings",
+                )
+                p_hyg.add_argument(
+                    "--json",
+                    action="store_true",
+                    help="Emit machine-readable JSON report to stdout",
+                )
+            break
+    return parser
+
+
+def _cmd_hygiene(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from whole_body_compute.hygiene_audit import (
+        collect_hygiene_audit,
+        format_hygiene_prompt,
+        format_hygiene_report,
+    )
+
+    repo_arg = getattr(args, "repo", None)
+    repo_dir = Path(repo_arg).expanduser() if repo_arg else Path.cwd()
+    report = collect_hygiene_audit(
+        days=max(1, int(getattr(args, "days", 7) or 7)),
+        repo_dir=repo_dir,
+        anonymize_paths=bool(getattr(args, "anonymize_paths", False)),
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=2))
+    elif getattr(args, "as_prompt", False):
+        print(format_hygiene_prompt(report))
+    else:
+        print("\n" + format_hygiene_report(report, show_all=bool(getattr(args, "show_all", False))) + "\n")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
-    return _ensure_savings_gaps_flags(_raw_build_parser())
+    raw_fn = sys.modules[__name__]._raw_build_parser
+    return _ensure_hygiene_command(
+        _ensure_split_context_command(
+            _ensure_support_bundle_command(
+                _ensure_connect_command(
+                    _ensure_begin_hermes_flags(
+                        _ensure_subagent_stats_command(_ensure_savings_gaps_flags(raw_fn()))
+                    )
+                )
+            )
+        )
+    )
 
 
 def setup_parser() -> argparse.ArgumentParser:
@@ -90,12 +959,370 @@ def main(argv: list[str] | None = None) -> int:
         )
 
 
+def _cmd_train(args: argparse.Namespace) -> int:
+    """Dispatch `body train` flows (`compile`, `export`, `run`, `list`) and Teach-by-Showing sessions."""
+    as_json = bool(getattr(args, "json", False))
+    subcmd = getattr(args, "workflow_name", None)
+
+    if subcmd in ("list", "compile", "run", "export"):
+        from pathlib import Path
+
+        from whole_body_compute.train_flows import (
+            DEFAULT_FLOWS_DIR,
+            TrainLicenseGateError,
+            compile_trace,
+            export_flow_python,
+            list_flows,
+            run_flow,
+        )
+
+        def _emit_gate_error(exc: TrainLicenseGateError) -> int:
+            if as_json:
+                print(json.dumps(exc.gate_receipt, indent=2))
+            else:
+                nudge = exc.gate_receipt.get("upgrade_nudge") or str(exc)
+                checkout_url = exc.gate_receipt.get("checkout_url")
+                print(f"Error: {nudge}", file=sys.stderr)
+                if checkout_url:
+                    print(f"Upgrade: {checkout_url}", file=sys.stderr)
+            return 1
+
+        flows_dir_arg = getattr(args, "flows_dir", None)
+        flows_dir = Path(flows_dir_arg) if flows_dir_arg else None
+        is_dry_run = bool(getattr(args, "dry_run", False))
+
+        if subcmd == "list":
+            entries = list_flows(flows_dir=flows_dir)
+            if as_json:
+                print(
+                    json.dumps(
+                        {
+                            "ok": True,
+                            "flows_dir": str(flows_dir or DEFAULT_FLOWS_DIR),
+                            "flows": entries,
+                        },
+                        indent=2,
+                    )
+                )
+            elif not entries:
+                target_dir = flows_dir or DEFAULT_FLOWS_DIR
+                print(
+                    f"○ No compiled flows found in {target_dir} "
+                    "(run `body train compile <transcript_or_log> --name <flow>`)"
+                )
+            else:
+                for entry in entries:
+                    if entry["valid"]:
+                        app_tag = f" [{entry['app']}]" if entry["app"] else ""
+                        print(f"● {entry['name']}{app_tag} - {entry['steps_count']} step(s) ({entry['path']})")
+                    else:
+                        print(f"✗ {entry['name']} - invalid ({entry['error']}) ({entry['path']})")
+            return 0
+
+        if subcmd == "compile":
+            target = getattr(args, "target", None)
+            flow_name = getattr(args, "name", None)
+            if not target or not flow_name:
+                err_msg = "Usage: body train compile <transcript_or_log> --name <flow_name> [-o <out.json>] [--dry-run]"
+                if as_json:
+                    print(json.dumps({"ok": False, "error": err_msg}, indent=2))
+                else:
+                    print(f"Error: {err_msg}", file=sys.stderr)
+                return 2
+            out_arg = getattr(args, "out", None)
+            try:
+                receipt = compile_trace(
+                    Path(target),
+                    name=flow_name,
+                    app=getattr(args, "app", None),
+                    out_path=Path(out_arg) if out_arg else None,
+                    flows_dir=flows_dir,
+                    dry_run=is_dry_run,
+                )
+            except TrainLicenseGateError as exc:
+                return _emit_gate_error(exc)
+            except Exception as exc:  # noqa: BLE001
+                if as_json:
+                    print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+                else:
+                    print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            if as_json:
+                print(json.dumps(receipt, indent=2))
+            else:
+                ops_str = ", ".join(f"{k}:{v}" for k, v in receipt["ops_summary"].items())
+                app_tag = f" for {receipt['app']}" if receipt["app"] else ""
+                prefix = "✓ [dry-run] Validated" if receipt.get("dry_run") else "✓ Compiled"
+                print(
+                    f"{prefix} '{receipt['name']}'{app_tag} "
+                    f"({receipt['steps_count']} step(s): {ops_str}) -> {receipt['output_path']}"
+                )
+            return 0
+
+        if subcmd == "export":
+            target = getattr(args, "target", None)
+            if not target:
+                err_msg = "Usage: body train export <flow_name_or_path> [-o <out.py>] [--dry-run] [--json]"
+                if as_json:
+                    print(json.dumps({"ok": False, "error": err_msg}, indent=2))
+                else:
+                    print(f"Error: {err_msg}", file=sys.stderr)
+                return 2
+            out_arg = getattr(args, "out", None)
+            try:
+                receipt = export_flow_python(
+                    target,
+                    out_path=Path(out_arg) if out_arg else None,
+                    flows_dir=flows_dir,
+                    dry_run=is_dry_run,
+                )
+            except TrainLicenseGateError as exc:
+                return _emit_gate_error(exc)
+            except Exception as exc:  # noqa: BLE001
+                if as_json:
+                    print(json.dumps({"ok": False, "error": str(exc)}, indent=2))
+                else:
+                    print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            if as_json:
+                print(json.dumps(receipt, indent=2))
+            elif receipt.get("dry_run"):
+                print(
+                    f"✓ [dry-run] Previewed '{receipt['name']}' "
+                    f"({receipt['steps_count']} step(s)) -> {receipt['output_path']}"
+                )
+            else:
+                print(
+                    f"✓ Exported '{receipt['name']}' "
+                    f"({receipt['steps_count']} step(s)) -> {receipt['output_path']}"
+                )
+            return 0
+
+        # subcmd == "run"
+        target = getattr(args, "target", None)
+        if not target:
+            err_msg = (
+                "Usage: body train run <flow_name_or_path> [--var key=value] "
+                "[--var-env ENV_NAME|key=ENV_NAME] [--host <ssh_host>] [--heal-capsule] [--json]"
+            )
+            if as_json:
+                print(json.dumps({"ok": False, "error": err_msg}, indent=2))
+            else:
+                print(f"Error: {err_msg}", file=sys.stderr)
+            return 2
+
+        variables: dict[str, str] = {}
+        for raw_var in getattr(args, "var", None) or []:
+            if "=" not in raw_var:
+                err_msg = f"Invalid --var {raw_var!r}: expected key=value"
+                if as_json:
+                    print(json.dumps({"ok": False, "error": err_msg}, indent=2))
+                else:
+                    print(f"Error: {err_msg}", file=sys.stderr)
+                return 2
+            key, val = raw_var.split("=", 1)
+            key = key.strip()
+            if not key:
+                err_msg = f"Invalid --var {raw_var!r}: empty key"
+                if as_json:
+                    print(json.dumps({"ok": False, "error": err_msg}, indent=2))
+                else:
+                    print(f"Error: {err_msg}", file=sys.stderr)
+                return 2
+            variables[key] = val
+
+        secret_variables: dict[str, str] = {}
+        for raw_ve in getattr(args, "var_env", None) or []:
+            if "=" in raw_ve:
+                flow_key, env_name = raw_ve.split("=", 1)
+                flow_key = flow_key.strip()
+                env_name = env_name.strip()
+            else:
+                env_name = raw_ve.strip()
+                flow_key = env_name
+            if not flow_key or not env_name:
+                err_msg = f"Invalid --var-env {raw_ve!r}: expected ENV_NAME or key=ENV_NAME"
+                if as_json:
+                    print(json.dumps({"ok": False, "error": err_msg}, indent=2))
+                else:
+                    print(f"Error: {err_msg}", file=sys.stderr)
+                return 2
+            env_val = os.environ.get(env_name, "")
+            if not env_val:
+                err_msg = f"Missing or empty environment variable {env_name!r} for --var-env"
+                if as_json:
+                    print(json.dumps({"ok": False, "error": err_msg}, indent=2))
+                else:
+                    print(f"Error: {err_msg}", file=sys.stderr)
+                return 2
+            secret_variables[flow_key] = env_val
+
+        heal = bool(getattr(args, "heal_capsule", False))
+        try:
+            result = run_flow(
+                target,
+                app_override=getattr(args, "app", None),
+                pid=getattr(args, "pid", None),
+                variables=variables or None,
+                secret_variables=secret_variables or None,
+                flows_dir=flows_dir,
+                heal_capsule=heal,
+                default_timeout_s=float(getattr(args, "timeout", 5.0)),
+                host=getattr(args, "host", None),
+                wake=getattr(args, "wake", None),
+                activate=bool(getattr(args, "activate", False)),
+                body_bin=getattr(args, "body_bin", None),
+            )
+        except TrainLicenseGateError as exc:
+            return _emit_gate_error(exc)
+        except Exception as exc:  # noqa: BLE001
+            from whole_body_compute.train_flows import _redact_secrets
+
+            safe_err = _redact_secrets(str(exc), set(secret_variables.values()))
+            if as_json:
+                print(json.dumps({"ok": False, "error": safe_err}, indent=2))
+            else:
+                print(f"Error: {safe_err}", file=sys.stderr)
+            return 1
+
+        if as_json:
+            print(json.dumps(result, indent=2))
+        elif result["ok"]:
+            print(
+                f"✓ Flow '{result['name']}' passed "
+                f"({result['steps_completed']}/{result['steps_total']} steps in {result['duration_s']}s, "
+                f"0 tokens, $0.00)"
+            )
+        else:
+            failed = result.get("failed_step") or {}
+            print(
+                f"✗ Flow '{result['name']}' failed at step {failed.get('index')} "
+                f"({(failed.get('step') or {}).get('op')}): {failed.get('error')}",
+                file=sys.stderr,
+            )
+            capsule = result.get("heal_capsule")
+            if capsule:
+                print("\n--- HEAL CAPSULE ---", file=sys.stderr)
+                print(json.dumps(capsule, indent=2), file=sys.stderr)
+        return 0 if result["ok"] else 1
+
+    import time
+
+    from whole_body_compute.integrations.pal_harness import PalHarness
+    from whole_body_compute.integrations.pal_trainer import PalTrainer
+    from whole_body_compute.integrations.pal_training_session import (
+        read_running_training_pid,
+        run_standalone_training_app,
+        signal_standalone_training_process,
+    )
+    from whole_body_compute.procedural_telemetry import get_wbc_data_dir
+
+    if getattr(args, "status", False):
+        journal = PalTrainer.load_journal()
+        ui_pid = read_running_training_pid()
+        recording = bool(journal and journal.get("active"))
+        lobby_open = bool(ui_pid is not None and not recording)
+        steps = list(journal.get("steps") or []) if isinstance(journal, dict) else []
+        voice_notes = list(journal.get("voice_notes") or []) if isinstance(journal, dict) else []
+        wf_name = str(journal.get("workflow_name") or "") if isinstance(journal, dict) else ""
+        wf_slug = str(journal.get("workflow_slug") or "") if isinstance(journal, dict) else ""
+        auth_paused = bool(journal.get("auth_paused")) if isinstance(journal, dict) else False
+        payload = {
+            "active": bool(recording or lobby_open),
+            "state": "recording" if recording else ("lobby" if lobby_open else "idle"),
+            "ui_pid": ui_pid,
+            "workflow_name": wf_name or None,
+            "workflow_slug": wf_slug or None,
+            "steps_count": len(steps),
+            "voice_notes_count": len(voice_notes),
+            "auth_paused": auth_paused,
+        }
+        if as_json:
+            print(json.dumps(payload, indent=2))
+        elif recording:
+            pause_tag = " [AUTH PAUSED]" if auth_paused else ""
+            pid_tag = f" (PID {ui_pid})" if ui_pid else ""
+            print(
+                f"● Recording '{wf_name}'{pid_tag}{pause_tag} - "
+                f"{len(steps)} step(s), {len(voice_notes)} voice note(s)"
+            )
+        elif lobby_open:
+            print(f"○ Training Notepad open in Ready lobby (PID {ui_pid})")
+        else:
+            print("○ No active training session (run `body train` to open Training Notepad)")
+        return 0
+
+    if getattr(args, "stop", False):
+        prior_journal = PalTrainer.load_journal()
+        prior_name = str((prior_journal or {}).get("workflow_name") or "")
+        prior_slug = str((prior_journal or {}).get("workflow_slug") or "")
+        prior_steps = len((prior_journal or {}).get("steps") or [])
+
+        res = signal_standalone_training_process("stop", wait_timeout=2.5)
+        if res is not None:
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline and PalTrainer.load_journal() is not None:
+                time.sleep(0.08)
+            if PalTrainer.load_journal() is not None:
+                res = PalHarness.stop_training(_local_only=True)
+        else:
+            res = PalHarness.stop_training()
+
+        saved_path: str | None = None
+        if prior_slug:
+            candidate = get_wbc_data_dir() / "workflows" / f"{prior_slug}.yaml"
+            if candidate.is_file():
+                saved_path = str(candidate)
+
+        out = {
+            "success": bool(res.success),
+            "action_type": res.action_type,
+            "workflow_name": prior_name or None,
+            "steps_count": prior_steps,
+            "saved_path": saved_path,
+            "details": res.details,
+        }
+        if as_json:
+            print(json.dumps(out, indent=2))
+        elif res.success:
+            if saved_path:
+                print(f"✓ Saved workflow '{prior_name or prior_slug}' ({prior_steps} step(s)) -> {saved_path}")
+            else:
+                print(f"✓ {res.details}")
+        else:
+            print(f"○ {res.details}")
+        return 0
+
+    if getattr(args, "cancel", False):
+        res = signal_standalone_training_process("cancel", wait_timeout=2.5)
+        if res is None:
+            res = PalHarness.cancel_training()
+        out = {
+            "success": bool(res.success),
+            "action_type": res.action_type,
+            "details": res.details,
+        }
+        if as_json:
+            print(json.dumps(out, indent=2))
+        else:
+            print(f"○ {res.details}")
+        return 0
+
+    # Default:
+    #   - `body train` -> opens Ready lobby (`default_name="New Workflow"`, `auto_start=False`)
+    #   - `body train "Export CSV"` -> opens Ready lobby pre-filled with "Export CSV" (`auto_start=False`)
+    #   - `body train "Export CSV" --start` (or `body train --start`) -> starts recording immediately (`auto_start=True`)
+    workflow_name = getattr(args, "workflow_name", None)
+    auto_start = bool(getattr(args, "start", False))
+    return run_standalone_training_app(workflow_name=workflow_name, auto_start=auto_start)
+
+
 def _dispatch_main(
     cmd: str,
     args: argparse.Namespace,
     parser: argparse.ArgumentParser,
 ) -> int:
-    if cmd != "immune-hook" and not (cmd in ("immune", "bbb") and getattr(args, "blob", None)):
+    if cmd not in ("immune-hook", "hud") and not (cmd in ("immune", "bbb") and getattr(args, "blob", None)):
         with contextlib.suppress(Exception):
             from whole_body_compute.procedural_telemetry import (
                 maybe_emit_first_run_telemetry_notice,
@@ -147,6 +1374,15 @@ def _dispatch_main(
             print(f"🌐 Opened {DOCS_URL} in your browser.\n")
         return 0 if tips_list else 1
 
+    if cmd == "subagent-stats":
+        return cmd_subagent_stats(args)
+
+    if cmd == "connect":
+        return _cmd_connect(args)
+
+    if cmd in ("train", "training"):
+        return _cmd_train(args)
+
     if cmd in ("stats", "usage", "analytics"):
         from whole_body_compute.procedural_telemetry import (
             format_usage_stats_table,
@@ -159,6 +1395,707 @@ def _dispatch_main(
         else:
             print("\n" + format_usage_stats_table(report) + "\n")
         return 0
+
+    if cmd in ("feature", "features"):
+        try:
+            from whole_body_compute.features import (
+                delete_feature,
+                discover_features_from_git,
+                format_features_table,
+                get_active_feature,
+                get_feature,
+                list_features,
+                log_feature_event,
+                set_feature_status,
+                summarize_features,
+                tag_unattributed_events,
+                track_feature,
+                untrack_feature,
+            )
+        except ImportError:
+            msg = "Feature attribution ledger is not available in this build."
+            if getattr(args, "json", False):
+                print(json.dumps({"status": "unavailable", "error": msg}, indent=2))
+            else:
+                print(msg, file=sys.stderr)
+            return 1
+
+        action = getattr(args, "action", "list") or "list"
+        target = getattr(args, "target", None)
+        extra = getattr(args, "extra", None)
+        is_json = bool(getattr(args, "json", False))
+        tags = [t.strip() for t in (getattr(args, "tags", "") or "").split(",") if t.strip()]
+
+        if action == "track":
+            if not target:
+                print("Usage: body feature track <feature-name> [--tags a,b]", file=sys.stderr)
+                return 2
+            feat = track_feature(target, repo=getattr(args, "repo", None), tags=tags)
+            if is_json:
+                print(json.dumps({"status": "ok", "active": feat}, indent=2))
+            else:
+                print(f"Tracking feature: {feat['feature_name']} (`{feat['feature_key']}`)")
+            return 0
+
+        if action == "untrack":
+            res = untrack_feature()
+            if is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                prev = (res.get("untracked") or {}).get("feature_key")
+                print(f"Untracked feature: {prev}" if prev else "No active feature was tracked.")
+            return 0
+
+        if action == "active":
+            act = get_active_feature()
+            if is_json:
+                print(json.dumps({"active": act}, indent=2))
+            else:
+                print(f"Active feature: {act['feature_name']} (`{act['feature_key']}`)" if act else "No active feature.")
+            return 0
+
+        if action == "show":
+            key = target or (get_active_feature() or {}).get("feature_key")
+            if not key:
+                print("Usage: body feature show <feature-key>", file=sys.stderr)
+                return 2
+            feat = get_feature(key)
+            if not feat:
+                print(f"Feature not found: {key}", file=sys.stderr)
+                return 1
+            if is_json:
+                print(json.dumps(feat, indent=2))
+            else:
+                print(format_features_table([feat], active=get_active_feature()))
+            return 0
+
+        if action == "status":
+            if not target or not extra:
+                print("Usage: body feature status <feature-key> <active|paused|shipped|archived>", file=sys.stderr)
+                return 2
+            try:
+                feat = set_feature_status(target, extra)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            if not feat:
+                print(f"Feature not found: {target}", file=sys.stderr)
+                return 1
+            if is_json:
+                print(json.dumps(feat, indent=2))
+            else:
+                print(f"Updated `{feat['feature_key']}` -> {feat['status']}")
+            return 0
+
+        if action == "log":
+            key = target or (get_active_feature() or {}).get("feature_key")
+            if not key:
+                print("Usage: body feature log <feature-key> --summary '...'", file=sys.stderr)
+                return 2
+            res = log_feature_event(
+                key,
+                source_kind=getattr(args, "source_kind", "manual") or "manual",
+                source_id=getattr(args, "source_id", None) or f"manual-{int(__import__('time').time())}",
+                summary=getattr(args, "summary", "") or "",
+                tokens=getattr(args, "tokens", 0) or 0,
+                tokens_saved=getattr(args, "tokens_saved", 0) or 0,
+                cost_usd=getattr(args, "cost", 0.0) or 0.0,
+                csi=getattr(args, "csi", None),
+                duration_seconds=getattr(args, "duration", 0.0) or 0.0,
+            )
+            if is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(f"Logged event `{res['event_hash']}` to `{res['feature_key']}`")
+            return 0
+
+        if action == "tag":
+            res = tag_unattributed_events(
+                since_hours=getattr(args, "since_hours", 24) or 24,
+                use_local_llm=not bool(getattr(args, "no_llm", False)),
+            )
+            if is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(f"Tagged {res['tagged']} / {res['scanned']} recent events.")
+            return 0
+
+        if action == "discover":
+            since_h = getattr(args, "since_hours", 168)
+            since_days = max(1, (since_h // 24) if since_h and since_h > 24 else 7)
+            res = discover_features_from_git(since_days=since_days)
+            if is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                feats = list_features()
+                print(
+                    f"Discovered {len(res['discovered_features'])} feature(s) from "
+                    f"{res['commits_attributed']} commits, tagged {res['threads_tagged']} thread(s)."
+                )
+                print("\n" + format_features_table(feats, active=get_active_feature()) + "\n")
+            return 0
+
+        if action == "delete":
+            if not target:
+                print("Usage: body feature delete <feature-key>", file=sys.stderr)
+                return 2
+            ok = delete_feature(target)
+            if is_json:
+                print(json.dumps({"status": "ok" if ok else "not_found", "feature_key": target}, indent=2))
+            else:
+                print(f"Deleted feature `{target}`." if ok else f"Feature not found: {target}")
+            return 0 if ok else 1
+
+        feats = list_features(
+            status=getattr(args, "filter_status", None),
+            repo=getattr(args, "repo", None),
+        )
+        active = get_active_feature()
+        if is_json:
+            print(json.dumps({"active": active, "summary": summarize_features(feats), "features": feats}, indent=2))
+        else:
+            print(
+                "\n"
+                + format_features_table(
+                    feats,
+                    active=active,
+                    sort_by=getattr(args, "sort", "status"),
+                    compact=bool(getattr(args, "compact", False)),
+                )
+                + "\n"
+            )
+        return 0
+
+    if cmd in ("release", "releases"):
+        is_json = bool(getattr(args, "json", False))
+        try:
+            from whole_body_compute.releases import (
+                add_release_item,
+                backfill_releases_from_git,
+                clear_active_release,
+                create_release,
+                format_release_detail,
+                format_releases_table,
+                get_active_release,
+                get_release,
+                group_work_into_release,
+                list_releases,
+                remove_release_item,
+                use_release,
+            )
+        except ImportError:
+            msg = "Release attribution ledger is not available in this build."
+            if is_json:
+                print(json.dumps({"status": "unavailable", "error": msg}, indent=2))
+            else:
+                print(msg, file=sys.stderr)
+            return 1
+
+        action = getattr(args, "action", "list") or "list"
+        target_arg = getattr(args, "target_arg", None)
+        feat_csv = [
+            f.strip()
+            for f in (getattr(args, "feature", None) or "").split(",")
+            if f.strip()
+        ]
+
+        def _emit_err(message: str, code: int = 1, payload: dict | None = None) -> int:
+            if is_json:
+                out = dict(payload) if payload else {"status": "error", "error": message}
+                out.setdefault("error", message)
+                print(json.dumps(out, indent=2))
+            else:
+                print(message, file=sys.stderr)
+            return code
+
+        if action in ("status", "where", "readiness"):
+            try:
+                from whole_body_compute.release_status import (
+                    format_release_status_report,
+                    get_release_readiness_status,
+                )
+            except ImportError:
+                return _emit_err(
+                    "Release readiness inspector (`release_status.py`) is not available in this build.",
+                    code=1,
+                    payload={"status": "unavailable"},
+                )
+            res = get_release_readiness_status(
+                network=not bool(getattr(args, "no_network", False)),
+                use_local_llm=not bool(getattr(args, "no_local_llm", False)),
+                model=getattr(args, "model", None),
+            )
+            if is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(format_release_status_report(res))
+            return 0
+
+        if action in ("new", "create"):
+            if not target_arg:
+                return _emit_err(
+                    "Usage: body release new <version-or-name> [--channel site|app|pypi|full]",
+                    code=2,
+                )
+            try:
+                rel = create_release(
+                    target_arg,
+                    title=getattr(args, "title", None),
+                    channel=getattr(args, "channel", None) or "full",
+                    status=getattr(args, "release_status", None) or "planned",
+                    base_ref=getattr(args, "base_ref", None),
+                    activate=not bool(getattr(args, "no_activate", False)),
+                )
+                if feat_csv or getattr(args, "auto", False):
+                    rel = group_work_into_release(
+                        rel["release_key"],
+                        feature_keys=feat_csv or None,
+                        auto=bool(getattr(args, "auto", False)),
+                        base_ref=getattr(args, "base_ref", None),
+                        use_local_llm=bool(getattr(args, "local_llm", False)),
+                    )
+            except ValueError as exc:
+                return _emit_err(str(exc), code=2)
+            if is_json:
+                print(json.dumps(rel, indent=2))
+            else:
+                print(
+                    f"Created release: {rel['title']} (`{rel['release_key']}`, "
+                    f"channel={rel['channel']}, status={rel['status']})"
+                )
+            return 0
+
+        if action == "use":
+            if not target_arg:
+                return _emit_err("Usage: body release use <release-key>", code=2)
+            try:
+                act = use_release(target_arg)
+            except ValueError as exc:
+                return _emit_err(str(exc), code=1)
+            if is_json:
+                print(json.dumps({"status": "ok", "active": act}, indent=2))
+            else:
+                print(f"Active release: `{act['release_key']}`")
+            return 0
+
+        if action == "clear":
+            cleared = bool(clear_active_release())
+            if is_json:
+                print(json.dumps({"status": "ok", "cleared": cleared}, indent=2))
+            else:
+                print("Cleared active release." if cleared else "No active release was set.")
+            return 0
+
+        if action == "backfill":
+            res = backfill_releases_from_git(
+                check_github=not bool(getattr(args, "no_github", False))
+            )
+            if is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(
+                    f"Backfilled {res.get('releases_upserted', 0)} release(s) "
+                    f"(shipped={len(res.get('shipped_releases', []))}, "
+                    f"partial={len(res.get('partial_releases', []))})."
+                )
+            return 0
+
+        if action == "preflight":
+            try:
+                from whole_body_compute.release_runner import (
+                    expand_release_targets,
+                    run_release_preflight,
+                )
+            except ImportError:
+                return _emit_err(
+                    "Release runner is not available in this build.",
+                    code=1,
+                    payload={"status": "unavailable"},
+                )
+            rel_key = target_arg or (get_active_release() or {}).get("release_key")
+            try:
+                t_list = expand_release_targets(getattr(args, "target", "all") or "all")
+                res = run_release_preflight(
+                    rel_key,
+                    targets=t_list,
+                    allow_dirty=bool(getattr(args, "allow_dirty", False)),
+                    allow_unreleased_appcast=bool(getattr(args, "allow_unreleased_appcast", False)),
+                    will_upload_gh_release=("gh_release" in t_list),
+                    require_uat=bool(getattr(args, "require_uat", False)),
+                    skip_uat=bool(getattr(args, "skip_uat", False)),
+                )
+            except ValueError as exc:
+                return _emit_err(str(exc), code=2)
+            if is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                badge = "PASS" if res["ok"] else "FAIL"
+                print(f"Release Preflight [{badge}] targets={','.join(res['targets'])}")
+                for w in res.get("warnings", []):
+                    print(f"  WARN: {w}")
+                for e in res.get("errors", []):
+                    print(f"  ERR : {e}", file=sys.stderr)
+            return 0 if res["ok"] else 1
+
+        if action == "show":
+            rel_key = target_arg or (get_active_release() or {}).get("release_key")
+            if not rel_key:
+                return _emit_err("Usage: body release show <release-key>", code=2)
+            rel = get_release(
+                rel_key,
+                include_items=True,
+                include_events=bool(getattr(args, "events", False)),
+            )
+            if not rel:
+                return _emit_err(f"Release not found: {rel_key}", code=1)
+            if is_json:
+                print(json.dumps(rel, indent=2))
+            else:
+                print(format_release_detail(rel))
+            return 0
+
+        if action in ("add", "remove"):
+            rel_key = target_arg or (get_active_release() or {}).get("release_key")
+            if not rel_key:
+                return _emit_err(f"Usage: body release {action} <release-key> --feature <key>", code=2)
+            commit_sha = getattr(args, "commit", None)
+            item_kind = getattr(args, "kind", None)
+            item_id = getattr(args, "item_id", None)
+            pairs: list[tuple[str, str]] = []
+            for fk in feat_csv:
+                pairs.append(("feature", fk))
+            if commit_sha:
+                pairs.append(("commit", str(commit_sha).strip()))
+            if item_kind and item_id:
+                pairs.append((str(item_kind).strip(), str(item_id).strip()))
+            if not pairs:
+                return _emit_err(
+                    f"Specify --feature <key>, --commit <sha>, or --kind <k> --id <id> for `{action}`.",
+                    code=2,
+                )
+            try:
+                if action == "add":
+                    added = [
+                        add_release_item(
+                            rel_key,
+                            item_kind=k,
+                            item_id=i,
+                            summary=getattr(args, "summary", "") or "",
+                        )
+                        for k, i in pairs
+                    ]
+                    if is_json:
+                        print(json.dumps({"status": "ok", "release_key": rel_key, "items": added}, indent=2))
+                    else:
+                        print(f"Added {len(added)} item(s) to `{rel_key}`.")
+                    return 0
+                removed = [
+                    {"kind": k, "id": i, "removed": bool(remove_release_item(rel_key, item_kind=k, item_id=i))}
+                    for k, i in pairs
+                ]
+                any_removed = any(r["removed"] for r in removed)
+                if is_json:
+                    print(json.dumps({"status": "ok" if any_removed else "not_found", "results": removed}, indent=2))
+                else:
+                    print(f"Removed item(s) from `{rel_key}`." if any_removed else "Item not found on release.")
+                return 0 if any_removed else 1
+            except ValueError as exc:
+                return _emit_err(str(exc), code=2)
+
+        if action == "group":
+            rel_key = target_arg or (get_active_release() or {}).get("release_key")
+            if not rel_key:
+                return _emit_err("Usage: body release group <release-key> [--auto] [--feature a,b]", code=2)
+            try:
+                res = group_work_into_release(
+                    rel_key,
+                    feature_keys=feat_csv or None,
+                    auto=bool(getattr(args, "auto", False) or not feat_csv),
+                    base_ref=getattr(args, "base_ref", None),
+                    use_local_llm=bool(getattr(args, "local_llm", False)),
+                )
+            except ValueError as exc:
+                return _emit_err(str(exc), code=2)
+            if is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(
+                    f"Grouped release `{res.get('release_key', rel_key)}`: "
+                    f"features={res.get('feature_count', 0)}, commits={res.get('commit_count', 0)}."
+                )
+            return 0
+
+        if action == "uat":
+            rel_key = target_arg or (get_active_release() or {}).get("release_key")
+            if not rel_key:
+                return _emit_err(
+                    "Usage: body release uat <release-key> [--host <name>|--local] [--profile release|upgrade]",
+                    code=2,
+                )
+            try:
+                from whole_body_compute.release_runner import run_release_uat
+                from whole_body_compute.uat import format_uat_receipt
+            except ImportError:
+                return _emit_err(
+                    "Release UAT runner is not available in this build.",
+                    code=1,
+                    payload={"status": "unavailable"},
+                )
+            try:
+                res = run_release_uat(
+                    rel_key,
+                    host=getattr(args, "host", None) or getattr(args, "uat_host", None),
+                    local=bool(getattr(args, "local", False) or getattr(args, "uat_local", False)),
+                    profile=getattr(args, "profile", None) or getattr(args, "uat_profile", "release") or "release",
+                    dmg_path=getattr(args, "dmg", None),
+                    allow_unnotarized=bool(getattr(args, "allow_unnotarized", False)),
+                    skip_license_gate=bool(getattr(args, "skip_license_gate", False)),
+                    watch=bool(getattr(args, "watch", False)),
+                )
+            except ValueError as exc:
+                return _emit_err(str(exc), code=2)
+            if is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                print(format_uat_receipt(res["receipt"]))
+            return 0 if res["ok"] else 1
+
+        if action == "ship":
+            rel_key = target_arg or (get_active_release() or {}).get("release_key")
+            if not rel_key:
+                return _emit_err("Usage: body release ship <release-key> [--target all] [--yes]", code=2)
+            try:
+                from whole_body_compute.release_runner import (
+                    ReleaseRunnerError,
+                    ship_release,
+                )
+            except ImportError:
+                return _emit_err(
+                    "Release runner is not available in this build.",
+                    code=1,
+                    payload={"status": "unavailable"},
+                )
+            try:
+                res = ship_release(
+                    rel_key,
+                    target=getattr(args, "target", "all") or "all",
+                    execute=bool(getattr(args, "yes", False)),
+                    resume=bool(getattr(args, "resume", False)),
+                    reuse_dmg=bool(getattr(args, "reuse_dmg", False)),
+                    adhoc=bool(getattr(args, "adhoc", False)),
+                    allow_dirty=bool(getattr(args, "allow_dirty", False)),
+                    allow_unreleased_appcast=bool(getattr(args, "allow_unreleased_appcast", False)),
+                    require_uat=bool(getattr(args, "require_uat", False)),
+                    skip_uat=bool(getattr(args, "skip_uat", False)),
+                    uat_host=getattr(args, "uat_host", None) or getattr(args, "host", None),
+                    uat_local=bool(getattr(args, "uat_local", False) or getattr(args, "local", False)),
+                    uat_profile=getattr(args, "uat_profile", "release") or "release",
+                )
+            except ReleaseRunnerError as exc:
+                return _emit_err(str(exc), code=1, payload=exc.result or {"status": "failed", "ok": False})
+            except ValueError as exc:
+                return _emit_err(str(exc), code=2)
+
+            if is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                mode = "DRY-RUN" if res["status"] == "dry_run" else res["status"].upper()
+                print(f"Release Ship [{mode}] `{res['release_key']}`")
+                for st in res.get("steps", []):
+                    print(f"  - {st.get('stage')}: {', '.join(st.get('commands') or ['check'])}")
+            return 0
+
+        if action in ("draft", "update-site"):
+            rel_key = target_arg or (get_active_release() or {}).get("release_key")
+            if not rel_key:
+                return _emit_err(f"Usage: body release {action} <release-key>", code=2)
+            try:
+                import inspect
+
+                from whole_body_compute import release_ai  # type: ignore[attr-defined]
+            except ImportError:
+                return _emit_err(
+                    "Local AI release assistant (`release_ai.py`) is not available in this build.",
+                    code=1,
+                    payload={"status": "unavailable"},
+                )
+            fn_name = (
+                "draft_release_notes_with_local_llm"
+                if action == "draft"
+                else "update_site_for_release"
+            )
+            fn = getattr(release_ai, fn_name, None)
+            if fn is None:
+                return _emit_err(f"{fn_name} is not available.", code=1, payload={"status": "unavailable"})
+            candidate_kwargs = {
+                "instruction": getattr(args, "instruction", None),
+                "model": getattr(args, "model", None),
+                "apply": bool(getattr(args, "apply", False)),
+            }
+            sig = inspect.signature(fn)
+            has_var_kw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            call_kwargs = {
+                k: v
+                for k, v in candidate_kwargs.items()
+                if v is not None and (has_var_kw or k in sig.parameters)
+            }
+            try:
+                res = fn(rel_key, **call_kwargs)
+            except (ValueError, RuntimeError) as exc:
+                return _emit_err(str(exc), code=1)
+            if is_json:
+                print(json.dumps(res if isinstance(res, dict) else {"result": res}, indent=2))
+            else:
+                print(res.get("notes_md") or res.get("summary") or json.dumps(res, indent=2) if isinstance(res, dict) else str(res))
+            return 0
+
+        rels = list_releases(
+            status=getattr(args, "release_status", None),
+            channel=getattr(args, "channel", None),
+        )
+        act = get_active_release()
+        act_key = act.get("release_key") if isinstance(act, dict) else None
+        if is_json:
+            print(json.dumps({"active": act, "releases": rels}, indent=2))
+        else:
+            print("\n" + format_releases_table(rels, active_key=act_key) + "\n")
+        return 0
+
+    if cmd == "uat":
+        is_json = bool(getattr(args, "json", False))
+        try:
+            from whole_body_compute.uat import (
+                check_uat_host,
+                format_uat_receipt,
+                list_uat_suites,
+                load_uat_hosts,
+                run_uat_profile,
+                save_uat_host,
+            )
+        except ImportError:
+            msg = "UAT runner is not available in this build."
+            if is_json:
+                print(json.dumps({"status": "unavailable", "error": msg}, indent=2))
+            else:
+                print(msg, file=sys.stderr)
+            return 1
+
+        action = getattr(args, "action", "run") or "run"
+        subaction = getattr(args, "subaction", None)
+        target_name = getattr(args, "target_name", None)
+
+        def _emit_uat_err(message: str, code: int = 1) -> int:
+            if is_json:
+                print(json.dumps({"status": "error", "error": message}, indent=2))
+            else:
+                print(message, file=sys.stderr)
+            return code
+
+        if action == "list":
+            suites = list_uat_suites()
+            if is_json:
+                print(json.dumps({"status": "ok", "suites": suites}, indent=2))
+            elif not suites:
+                print("No UAT suites found.")
+            else:
+                for suite in suites:
+                    print(f"  {suite['name']:24s} {suite['script']}")
+            return 0
+
+        if action == "check-host":
+            host_name = getattr(args, "host", None) or subaction
+            res = check_uat_host(host_name, local=bool(getattr(args, "local", False)))
+            if is_json:
+                print(json.dumps(res, indent=2))
+            else:
+                badge = "OK" if res["ok"] else "FAIL"
+                target_lbl = "local" if res.get("local") else f"{res.get('host')} ({res.get('ssh_host')})"
+                os_lbl = f"macOS {res.get('macos_version') or '?'} {res.get('arch') or ''}".strip()
+                lic_lbl = "present" if res.get("license_key_present") else "missing"
+                print(f"UAT Host [{badge}] {target_lbl} | {os_lbl} | license_key={lic_lbl}")
+                for err in res.get("errors") or []:
+                    print(f"  ERR: {err}", file=sys.stderr)
+            return 0 if res["ok"] else 1
+
+        if action == "host":
+            host_action = (subaction or "list").strip().lower()
+            if host_action == "list":
+                cfg = load_uat_hosts()
+                if is_json:
+                    print(json.dumps(cfg, indent=2))
+                else:
+                    hosts = cfg.get("hosts") or {}
+                    default_host = cfg.get("default_host")
+                    if not hosts:
+                        print("No UAT hosts configured.")
+                    else:
+                        for name, entry in sorted(hosts.items()):
+                            star = "*" if name == default_host else " "
+                            kind = "personal" if entry.get("personal", True) else "lab"
+                            print(f"{star} {name:16s} ssh={entry['ssh_host']} ({kind})")
+                return 0
+
+            if host_action == "add":
+                name = target_name
+                ssh_host = getattr(args, "ssh", None)
+                if not name or not ssh_host:
+                    return _emit_uat_err(
+                        "Usage: body uat host add <name> --ssh <ssh-host> [--personal|--no-personal] [--default]",
+                        code=2,
+                    )
+                try:
+                    entry = save_uat_host(
+                        name,
+                        ssh_host=ssh_host,
+                        personal=bool(getattr(args, "personal", True)),
+                        allow_reset_tcc=bool(getattr(args, "allow_reset_tcc", False)),
+                        license_key_file=getattr(args, "license_key_file", None),
+                        notes=getattr(args, "notes", "") or "",
+                        make_default=bool(getattr(args, "default", False)),
+                    )
+                except ValueError as exc:
+                    return _emit_uat_err(str(exc), code=2)
+                if is_json:
+                    print(
+                        json.dumps(
+                            {
+                                "status": "ok",
+                                "host": entry,
+                                "default": bool(getattr(args, "default", False)),
+                            },
+                            indent=2,
+                        )
+                    )
+                else:
+                    print(
+                        f"Saved UAT host `{entry['name']}` "
+                        f"(ssh={entry['ssh_host']}, personal={entry['personal']})"
+                    )
+                return 0
+
+            return _emit_uat_err(f"Unknown `body uat host` sub-action: {host_action!r} (expected `add` or `list`)", code=2)
+
+        try:
+            receipt = run_uat_profile(
+                profile=getattr(args, "profile", "release") or "release",
+                host_name=getattr(args, "host", None),
+                local=bool(getattr(args, "local", False)),
+                dmg_path=getattr(args, "dmg", None),
+                allow_unnotarized=bool(getattr(args, "allow_unnotarized", False)),
+                skip_license_gate=bool(getattr(args, "skip_license_gate", False)),
+                no_restore=bool(getattr(args, "no_restore", False)),
+                reset_tcc=bool(getattr(args, "reset_tcc", False)),
+                watch=bool(getattr(args, "watch", False)),
+            )
+        except ValueError as exc:
+            return _emit_uat_err(str(exc), code=2)
+        if is_json:
+            print(json.dumps(receipt, indent=2))
+        else:
+            print(format_uat_receipt(receipt))
+        return 0 if receipt["ok"] else 1
 
     if cmd in ("people", "contacts", "relationships"):
         from pathlib import Path
@@ -253,7 +2190,26 @@ def _dispatch_main(
         return 0
 
     if cmd in ("begin", "init", "awaken", "start"):
-        from whole_body_compute.begin import format_body_begin_banner, run_body_begin
+        from whole_body_compute.begin import (
+            format_body_begin_banner,
+            format_hermes_begin_banner,
+            run_body_begin,
+            setup_hermes_integration,
+        )
+
+        hermes_flag = getattr(args, "hermes", None)
+        hermes_profile = getattr(args, "hermes_profile", None)
+        if hermes_flag is True:
+            hermes_res = setup_hermes_integration(
+                profile=hermes_profile,
+                dry_run=getattr(args, "dry_run", False),
+                run_observer=not getattr(args, "skip_audit", False),
+            )
+            if getattr(args, "json", False):
+                print(json.dumps(hermes_res, indent=2))
+            else:
+                print(format_hermes_begin_banner(hermes_res))
+            return 1 if hermes_res.get("status") == "error" else 0
 
         target_dir = getattr(args, "workspace_opt", None) or getattr(args, "target", None)
         raw_ci_mode = getattr(args, "ci_mode", None)
@@ -273,7 +2229,11 @@ def _dispatch_main(
             telemetry_tier=getattr(args, "telemetry_tier", None),
             no_daemon=getattr(args, "no_daemon", False),
             ci_mode=ci_mode,
-            claude_desktop=(True if getattr(args, "claude_desktop", False) else None),
+            claude_desktop=getattr(args, "claude_desktop", None),
+            global_only=getattr(args, "global_only", False),
+            hermes=hermes_flag,
+            hermes_profile=hermes_profile,
+            autocompact_pct=getattr(args, "autocompact_pct", None),
         )
         if getattr(args, "json", False):
             print(json.dumps(res, indent=2))
@@ -326,27 +2286,22 @@ def _dispatch_main(
         else:
             scout_argv = ["--help"]
 
-        if getattr(args, "json", False):
-            scout_argv.append("--json")
+        if scout_argv != ["--help"]:
+            budget = getattr(args, "budget", None)
+            if budget:
+                scout_argv.extend(["--budget", str(budget)])
+            max_tokens = getattr(args, "max_tokens", None)
+            if max_tokens is not None:
+                scout_argv.extend(["--max-tokens", str(max_tokens)])
+            if getattr(args, "json", False):
+                scout_argv.append("--json")
         return scout_main(scout_argv)
 
     if cmd == "implement":
-        from whole_body_compute.local.implementer import main as implement_main
-
-        impl_argv = [args.target, "-i", args.instruction, "-m", args.model_coder]
-        if getattr(args, "no_apply", False):
-            impl_argv.append("--no-apply")
-        if getattr(args, "json", False):
-            impl_argv.append("--json")
-        return implement_main(impl_argv)
+        return cmd_implement(args)
 
     if cmd == "loop":
-        from whole_body_compute.local.agent_loop import main as loop_main
-
-        loop_argv = [args.goal, "-m", args.model, "-t", str(args.max_turns)]
-        if getattr(args, "json", False):
-            loop_argv.append("--json")
-        return loop_main(loop_argv)
+        return cmd_loop(args)
 
     if cmd == "arena":
         from whole_body_compute.local.arena import main as arena_main
@@ -465,7 +2420,7 @@ def _dispatch_main(
                 print(res.text)
             return 0
 
-        return ears.run_push_to_talk_loop()
+        return ears.run_push_to_talk_loop(daemon=bool(getattr(args, "daemon", False)))
 
     if cmd in ("import-screenpipe", "import_screenpipe"):
         from pathlib import Path
@@ -752,7 +2707,30 @@ def _dispatch_main(
             format_savings_receipt,
             get_coverage_gaps,
             get_savings_summary,
+            record_workflow_run,
         )
+
+        if getattr(args, "record_workflow", None):
+            wf_name = str(getattr(args, "record_workflow", "") or "").strip()
+            ok = record_workflow_run(
+                wf_name,
+                source=str(getattr(args, "wf_source", "script") or "script"),
+                steps_executed=int(getattr(args, "steps", 1) or 1),
+                ui_ops=int(getattr(args, "ui_ops", 0) or 0),
+                elapsed_sec=float(getattr(args, "elapsed", 0.0) or 0.0),
+                passed=not bool(getattr(args, "wf_failed", False)),
+                baseline_tokens=getattr(args, "baseline_tokens", None),
+                baseline_sec=getattr(args, "baseline_sec", None),
+                price_per_m=float(getattr(args, "price_per_m", None) or 3.0),
+                notes=str(getattr(args, "wf_notes", "") or ""),
+            )
+            if getattr(args, "json", False):
+                print(json.dumps({"recorded": bool(ok), "workflow_name": wf_name}, indent=2))
+            elif ok:
+                print(f"⚡ Recorded deterministic workflow run: {wf_name}")
+            else:
+                print(f"Failed to record workflow run: {wf_name}", file=sys.stderr)
+            return 0 if ok else 1
 
         if getattr(args, "gaps", False):
             gaps_report = get_coverage_gaps(hours=float(getattr(args, "hours", 5.0) or 5.0))
@@ -779,10 +2757,14 @@ def _dispatch_main(
                 eff_win = "24h"
             elif getattr(args, "last_7d", False):
                 eff_win = "7d"
+            elif getattr(args, "hours", None) is not None and float(args.hours) > 0:
+                _h = float(args.hours)
+                eff_win = f"{int(_h)}h" if _h.is_integer() else f"{_h:g}h"
 
         top_n = int(getattr(args, "top", 15) or 15)
         summary = get_savings_summary(
             bot_filter=getattr(args, "bot", None),
+            project_filter=getattr(args, "project", None),
             price_per_m=getattr(args, "price_per_m", None),
             window=eff_win,
             top_limit=top_n,
@@ -825,7 +2807,16 @@ def _dispatch_main(
             )
             return 0
         if res.get("status") == "updated":
-            print(f"Updated whole-body-compute to {res.get('latest_version')}. Run `body begin` to refresh hooks.")
+            if res.get("hooks_refreshed"):
+                print(
+                    f"Updated whole-body-compute to {res.get('latest_version')} "
+                    "and refreshed global IDE hooks."
+                )
+            else:
+                print(
+                    f"Updated whole-body-compute to {res.get('latest_version')}. "
+                    "Run `body begin --global-only` to refresh hooks."
+                )
             return 0
         if res.get("status") == "editable_checkout":
             print(res.get("message"))
@@ -834,14 +2825,11 @@ def _dispatch_main(
         return 1
 
     if cmd in ("doctor", "status", "organs"):
-        with contextlib.suppress(Exception):
-            from whole_body_compute.local.scout import prewarm_scout
-
-            prewarm_scout(background=True)
-        report = check_10_organs()
+        _self = sys.modules[__name__]
+        report = _self.check_10_organs()
         is_json = bool(getattr(args, "json", False))
         if not is_json:
-            print(format_organ_doctor_table(report))
+            print(_self.format_organ_doctor_table(report))
             with contextlib.suppress(Exception):
                 from whole_body_compute.updater import format_update_notice
 
@@ -850,12 +2838,12 @@ def _dispatch_main(
                     print(f"\n{notice}")
 
         if getattr(args, "exercise", False):
-            reflex = exercise_10_organ_reflex_loop()
+            reflex = _self.exercise_10_organ_reflex_loop()
             if is_json:
                 report["exercise"] = reflex
             else:
                 print()
-                print(format_reflex_exercise_table(reflex))
+                print(_self.format_reflex_exercise_table(reflex))
 
         if getattr(args, "chaos", False):
             from whole_body_compute.chaos import ChaosOrganFuzzer
@@ -882,11 +2870,12 @@ def _dispatch_main(
             else:
                 print(format_reflex_stats_table(stats_report))
             return 0
-        reflex = exercise_10_organ_reflex_loop()
+        _self = sys.modules[__name__]
+        reflex = _self.exercise_10_organ_reflex_loop()
         if getattr(args, "json", False):
             print(json.dumps(reflex, indent=2))
         else:
-            print(format_reflex_exercise_table(reflex))
+            print(_self.format_reflex_exercise_table(reflex))
         return 0 if reflex.get("all_passed") else 1
 
     if cmd in ("chaos", "gauntlet"):
@@ -1346,6 +3335,15 @@ def _dispatch_main(
         else:
             print("\n" + format_coach_report(rep) + "\n")
         return 0
+
+    if cmd == "support-bundle":
+        return _cmd_support_bundle(args)
+
+    if cmd in ("hygiene", "hygiene-audit"):
+        return _cmd_hygiene(args)
+
+    if cmd == "split-context":
+        return _cmd_split_context(args)
 
     if cmd == "immune-hook":
         from whole_body_compute.organs.immune import (

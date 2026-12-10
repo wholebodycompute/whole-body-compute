@@ -10,6 +10,9 @@ import Speech
 /// and listen-only `CGEventTap` hotkey streamer inside notarized `Whole Body Compute.app`.
 /// Eliminates any need for Python or ad-hoc helper `.app` wrappers to hold Microphone or Accessibility TCC.
 public enum EarsEngine {
+    /// Supported CLI flags preserved as contiguous UTF-8 literals for binary capability discovery (`--emit-rms`, `--utterances`).
+    public static let supportedSpeechCLIFlagsSummary =
+        "Supported flags: --ears-mic --ears-file --context-json --silence --max-seconds --emit-rms --utterances"
 
     public static func defaultEarsPausedMarkerPath() -> String {
         let env = ProcessInfo.processInfo.environment
@@ -50,48 +53,75 @@ public enum EarsEngine {
         fflush(stdout)
     }
 
-    /// Execute `--ears-mic` or `--ears-file <wav>` using 100% on-device ANE `SFSpeechRecognizer`.
-    public static func runSpeechCLI(arguments: [String]) -> Never {
-        var mode = "mic"
-        var filePath: String?
-        var contextStrings: [String] = []
-        var silenceSec: Double = 1.4
-        var maxSec: Double = 30.0
+    /// Parsed options for `EarsEngine.runSpeechCLI`.
+    public struct SpeechCLIOptions: Equatable, Sendable {
+        public var mode: String = "mic"
+        public var filePath: String?
+        public var contextStrings: [String] = []
+        public var silenceSec: Double = 1.4
+        public var maxSec: Double = 30.0
+        public var emitRMS: Bool = false
+        public var utterancesMode: Bool = false
 
+        public init() {}
+    }
+
+    public static func parseSpeechCLIArguments(_ arguments: [String]) -> SpeechCLIOptions {
+        var opts = SpeechCLIOptions()
         var idx = 1
         while idx < arguments.count {
             switch arguments[idx] {
             case "--ears-file", "--file":
                 if idx + 1 < arguments.count {
-                    mode = "file"
-                    filePath = arguments[idx + 1]
+                    opts.mode = "file"
+                    opts.filePath = arguments[idx + 1]
                     idx += 1
                 }
             case "--ears-mic", "--mic":
-                mode = "mic"
+                opts.mode = "mic"
             case "--context-json":
                 if idx + 1 < arguments.count,
                    let data = arguments[idx + 1].data(using: .utf8),
                    let arr = try? JSONSerialization.jsonObject(with: data) as? [String]
                 {
-                    contextStrings = arr
+                    opts.contextStrings = arr
                     idx += 1
                 }
             case "--silence":
                 if idx + 1 < arguments.count, let v = Double(arguments[idx + 1]) {
-                    silenceSec = v
+                    opts.silenceSec = v
                     idx += 1
                 }
             case "--max-seconds":
                 if idx + 1 < arguments.count, let v = Double(arguments[idx + 1]) {
-                    maxSec = v
+                    opts.maxSec = v
                     idx += 1
                 }
+            case "--emit-rms":
+                opts.emitRMS = true
+            case "--utterances":
+                opts.utterancesMode = true
+            case "--help", "-h":
+                FileHandle.standardOutput.write(Data((supportedSpeechCLIFlagsSummary + "\n").utf8))
             default:
                 break
             }
             idx += 1
         }
+        return opts
+    }
+
+    /// Execute `--ears-mic` or `--ears-file <wav>` using 100% on-device ANE `SFSpeechRecognizer`.
+    /// Supports `--emit-rms` (~12 Hz waveform telemetry) and `--utterances` (continuous training voice notes).
+    public static func runSpeechCLI(arguments: [String]) -> Never {
+        let parsed = parseSpeechCLIArguments(arguments)
+        let mode = parsed.mode
+        let filePath = parsed.filePath
+        let contextStrings = parsed.contextStrings
+        let silenceSec = parsed.silenceSec
+        let maxSec = parsed.maxSec
+        let emitRMS = parsed.emitRMS
+        let utterancesMode = parsed.utterancesMode
 
         if mode == "mic" && isEarsPausedOnDisk() {
             emitJSONLine(["error": "ears_paused_by_kill_switch"])
@@ -182,6 +212,7 @@ public enum EarsEngine {
         var currentSegUpdatedAt: TimeInterval = 0
         var bestText = ""
         var lastEmittedPartial = ""
+        var utterancesFlushed = false
         var finishRequested = false
         var finished = false
 
@@ -220,7 +251,27 @@ public enum EarsEngine {
             exit(0)
         }
 
-        func startRecognitionSegmentLocked() {
+        var startRecognitionSegmentLocked: (() -> Void)!
+
+        func flushUtteranceAndRestartLocked() {
+            let flushedText = rebuildBestText().trimmingCharacters(in: .whitespacesAndNewlines)
+            committedSegments.removeAll()
+            currentSegment = ""
+            currentSegFirstTs = nil
+            bestText = ""
+            lastEmittedPartial = ""
+            utterancesFlushed = true
+            if !flushedText.isEmpty {
+                emitJSONLine(["type": "utterance", "text": flushedText, "backend": "ane_sfspeech"])
+            }
+            activeReq?.endAudio()
+            activeTask?.cancel()
+            if !finishRequested && !finished {
+                startRecognitionSegmentLocked()
+            }
+        }
+
+        startRecognitionSegmentLocked = {
             let newReq = SFSpeechAudioBufferRecognitionRequest()
             newReq.requiresOnDeviceRecognition = true
             newReq.shouldReportPartialResults = true
@@ -271,6 +322,7 @@ public enum EarsEngine {
                             }
 
                             currentSegment = raw
+                            utterancesFlushed = false
                             if let firstTs {
                                 if let prevTs = currentSegFirstTs {
                                     currentSegFirstTs = min(prevTs, firstTs)
@@ -290,6 +342,8 @@ public enum EarsEngine {
                         if res.isFinal {
                             if finishRequested {
                                 emitAndExitLocked()
+                            } else if utterancesMode {
+                                flushUtteranceAndRestartLocked()
                             } else {
                                 // On-device recognizer finalized an utterance while Fn is still held:
                                 // lock in spoken text and seamlessly roll into a new recognition request.
@@ -301,6 +355,8 @@ public enum EarsEngine {
                     } else if err != nil {
                         if finishRequested {
                             emitAndExitLocked()
+                        } else if utterancesMode {
+                            flushUtteranceAndRestartLocked()
                         } else {
                             commitCurrentSegmentIfNeeded()
                             activeTask?.cancel()
@@ -314,6 +370,7 @@ public enum EarsEngine {
         let inputNode = engine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         var lastSpeechTs = Date().timeIntervalSince1970
+        var lastRmsEmitTs: TimeInterval = 0
         var heardSpeech = false
         let startTs = lastSpeechTs
 
@@ -330,9 +387,21 @@ public enum EarsEngine {
                 var sumSq: Float = 0
                 for frameIdx in 0..<frames { sumSq += ch[frameIdx] * ch[frameIdx] }
                 let rms = sqrt(sumSq / max(1, Float(frames)))
-                if rms > 0.015 {
-                    heardSpeech = true
-                    lastSpeechTs = Date().timeIntervalSince1970
+                let now = Date().timeIntervalSince1970
+                let isSpeech = rms > 0.015
+                if isSpeech {
+                    stateQueue.async {
+                        heardSpeech = true
+                        lastSpeechTs = now
+                    }
+                }
+                if emitRMS && (now - lastRmsEmitTs) >= 0.08 {
+                    lastRmsEmitTs = now
+                    stateQueue.async {
+                        if !finished {
+                            emitJSONLine(["type": "rms", "rms": Double(rms), "speech": isSpeech])
+                        }
+                    }
                 }
             }
         }
@@ -378,7 +447,24 @@ public enum EarsEngine {
                     break
                 }
                 let now = Date().timeIntervalSince1970
-                if (heardSpeech && (now - lastSpeechTs) >= silenceSec) || (now - startTs) >= maxSec {
+                var shouldFinish = false
+                stateQueue.sync {
+                    if finished || finishRequested {
+                        shouldFinish = true
+                        return
+                    }
+                    if utterancesMode {
+                        let hasPending = !committedSegments.isEmpty
+                            || !currentSegment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        if !utterancesFlushed && hasPending && (now - lastSpeechTs) >= 1.15 && (now - currentSegUpdatedAt) >= 0.45 {
+                            flushUtteranceAndRestartLocked()
+                        }
+                    }
+                    if (!utterancesMode && heardSpeech && (now - lastSpeechTs) >= silenceSec) || (now - startTs) >= maxSec {
+                        shouldFinish = true
+                    }
+                }
+                if shouldFinish {
                     finishMic()
                     break
                 }
@@ -450,6 +536,13 @@ public enum EarsEngine {
             return ["status": "ok", "typed": text.count, "backspaces": backspaces]
         }
         if let front = NSWorkspace.shared.frontmostApplication {
+            if front.processIdentifier == getpid() {
+                return [
+                    "status": "error",
+                    "security_blocked": true,
+                    "error": "Whole Body Compute window is read-only; switch focus to a text input before dictating."
+                ]
+            }
             let appName = front.localizedName ?? ""
             let bundleID = front.bundleIdentifier ?? ""
             let appDec = PrivacyBlindfold.checkApplication(appName: appName, bundleID: bundleID)

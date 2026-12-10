@@ -102,7 +102,11 @@ class PalTeachRecorder:
     into clean discrete steps for Pal and VoiceFi ReAct loops.
     """
 
-    def __init__(self, on_step: Optional[Callable[[PalTeachRawStep], None]] = None):
+    def __init__(
+        self,
+        on_step: Optional[Callable[[PalTeachRawStep], None]] = None,
+        train_tap_binary: Optional[Path] = None,
+    ):
         self.on_step = on_step
         self.steps: List[PalTeachRawStep] = []
         self._running = False
@@ -111,6 +115,9 @@ class PalTeachRecorder:
         self._loop_source = None
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.RLock()
+        self._train_tap_binary: Optional[Path] = Path(train_tap_binary) if train_tap_binary is not None else None
+        self._native_proc: Optional[Any] = None
+        self._tap_backend: str = "none"
 
         # Denoising & State Machine
         self._current_app = ""
@@ -183,11 +190,22 @@ class PalTeachRecorder:
             return list(self.steps)
 
     def start(self) -> None:
-        """Start passive background event tap."""
+        """Start passive background event tap (preferring signed `WholeBodyCompute --train-tap`)."""
         if self._running:
             return
         self._running = True
-        self._thread = threading.Thread(target=self._run_tap, daemon=True, name="PalTeachRecorder")
+        native_bin = self._train_tap_binary
+        if native_bin is None:
+            native_bin = resolve_train_tap_binary()
+        if native_bin is not None:
+            self._thread = threading.Thread(
+                target=self._run_native_tap,
+                args=(native_bin,),
+                daemon=True,
+                name="PalTeachRecorderNativeTap",
+            )
+        else:
+            self._thread = threading.Thread(target=self._run_tap, daemon=True, name="PalTeachRecorder")
         self._thread.start()
 
     def stop(self) -> List[PalTeachRawStep]:
@@ -195,6 +213,17 @@ class PalTeachRecorder:
         self._running = False
         with self._lock:
             self._flush_text_buffer()
+        proc = self._native_proc
+        self._native_proc = None
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
         if self._tap is not None:
             try:
                 Quartz.CGEventTapEnable(self._tap, False)
@@ -783,7 +812,289 @@ class PalTeachRecorder:
 
         return event
 
+    def _apply_native_context(self, evt: Dict[str, Any]) -> None:
+        """Update active app/window/origin state from a `--train-tap` NDJSON event."""
+        app_name = str(evt.get("app_name") or "").strip()
+        bundle_id = str(evt.get("bundle_id") or "").strip()
+        window_title = evt.get("window_title")
+        if window_title is not None:
+            window_title = str(window_title)
+        win_origin = evt.get("window_origin")
+        if isinstance(win_origin, (list, tuple)) and len(win_origin) == 2:
+            try:
+                self._current_window_origin = (float(win_origin[0]), float(win_origin[1]))
+            except (TypeError, ValueError):
+                pass
+        if not app_name:
+            return
+        if app_name != self._current_app:
+            self._flush_text_buffer()
+            self._current_app = app_name
+            self._current_window = window_title
+            if not self._is_privacy_blocked_surface():
+                self._emit_step(
+                    action="switch_app",
+                    params={"app_name": app_name, "bundle_id": bundle_id},
+                    spoken=f"Switched to {app_name}",
+                )
+        elif window_title is not None:
+            self._current_window = window_title
+
+    def _handle_native_event(self, evt: Dict[str, Any]) -> None:
+        """Process one NDJSON event emitted by `WholeBodyCompute --train-tap`."""
+        etype = str(evt.get("type") or "")
+        if not etype:
+            return
+        with self._lock:
+            if self._auth_paused:
+                return
+
+            if etype == "secure_field":
+                self._pending_text.clear()
+                return
+
+            self._apply_native_context(evt)
+            if self._is_privacy_blocked_surface():
+                self._pending_text.clear()
+                return
+
+            if etype == "app_switch":
+                return
+
+            if etype == "key_down":
+                flags = int(evt.get("flags") or 0)
+                keycode = int(evt.get("keycode") or 0)
+                is_cmd = bool(flags & (1 << 20))
+                is_ctrl = bool(flags & (1 << 18))
+                is_alt = bool(flags & (1 << 19))
+                is_shift = bool(flags & (1 << 17))
+
+                nav_or_del_keys = (36, 48, 51, 53, 115, 117, 119, 123, 124, 125, 126)
+                if (
+                    is_cmd
+                    or is_ctrl
+                    or (is_alt and keycode in nav_or_del_keys)
+                    or (is_shift and keycode in (48, 115, 119, 123, 124, 125, 126))
+                ):
+                    self._flush_text_buffer()
+                    key_name = VK_MAP.get(keycode, f"Key_{keycode}")
+                    mods = []
+                    if is_cmd:
+                        mods.append("Cmd")
+                    if is_ctrl:
+                        mods.append("Ctrl")
+                    if is_alt:
+                        mods.append("Option")
+                    if is_shift:
+                        mods.append("Shift")
+                    combo = "+".join(mods + [key_name])
+                    hotkey_params: Dict[str, Any] = {
+                        "combo": combo,
+                        "keycode": keycode,
+                        "key": key_name,
+                        "modifiers": mods,
+                    }
+                    if combo in ("Cmd+C", "Cmd+V"):
+                        try:
+                            from AppKit import NSPasteboard, NSPasteboardTypeString
+                            from whole_body_compute.integrations.ambient_discovery import AmbientPrivacyGuard
+
+                            pb = NSPasteboard.generalPasteboard()
+                            if not AmbientPrivacyGuard.is_pasteboard_concealed(pb):
+                                clip_str = pb.stringForType_(NSPasteboardTypeString)
+                                if clip_str:
+                                    sanitized_clip, _ = AmbientPrivacyGuard.sanitize_text(str(clip_str))
+                                    hotkey_params["clipboard_text"] = sanitized_clip[:500]
+                        except Exception:
+                            pass
+                    self._emit_step(
+                        action="hotkey",
+                        params=hotkey_params,
+                        spoken=f"Pressed {combo}",
+                    )
+                    return
+
+                if keycode in (36, 48, 53, 115, 117, 119, 123, 124, 125, 126):
+                    self._flush_text_buffer()
+                    key_name = VK_MAP.get(keycode, "Key")
+                    self._emit_step(
+                        action="press_key",
+                        params={"key": key_name, "keycode": keycode},
+                        spoken=f"Pressed {key_name}",
+                    )
+                    return
+
+                if keycode == 51:
+                    if self._pending_text:
+                        self._pending_text.pop()
+                        self._schedule_flush()
+                    else:
+                        self._emit_step(
+                            action="press_key",
+                            params={"key": "Backspace", "keycode": 51},
+                            spoken="Pressed Backspace",
+                        )
+                    return
+
+                chars = str(evt.get("chars") or "")
+                if chars:
+                    self._pending_text.append(chars)
+                    self._schedule_flush()
+                return
+
+            if etype == "right_mouse_down":
+                x = float(evt.get("x") or 0.0)
+                y = float(evt.get("y") or 0.0)
+                if self._is_point_ignored(x, y):
+                    return
+                self._flush_text_buffer()
+                elem_info = dict(evt.get("element") or {})
+                if self._current_window_origin is not None:
+                    elem_info.setdefault("window_anchor_dx", round(x - self._current_window_origin[0], 1))
+                    elem_info.setdefault("window_anchor_dy", round(y - self._current_window_origin[1], 1))
+                label = elem_info.get("title") or elem_info.get("role") or "screen"
+                self._emit_step(
+                    action="right_click",
+                    params={
+                        "x": round(x),
+                        "y": round(y),
+                        "click_count": 1,
+                        "element": elem_info,
+                    },
+                    spoken=f"Right-clicked {label}",
+                )
+                return
+
+            if etype == "left_mouse_down":
+                x = float(evt.get("x") or 0.0)
+                y = float(evt.get("y") or 0.0)
+                if self._is_point_ignored(x, y):
+                    self._mouse_down_pos = None
+                    return
+                self._flush_text_buffer()
+                self._mouse_down_pos = (x, y)
+                return
+
+            if etype == "left_mouse_up":
+                x = float(evt.get("x") or 0.0)
+                y = float(evt.get("y") or 0.0)
+                if self._is_point_ignored(x, y):
+                    self._mouse_down_pos = None
+                    return
+                click_state = int(evt.get("click_count") or 1)
+                if self._mouse_down_pos:
+                    dx = x - self._mouse_down_pos[0]
+                    dy = y - self._mouse_down_pos[1]
+                    dist = math.hypot(dx, dy)
+                    if dist < 5:
+                        elem_info = dict(evt.get("element") or {})
+                        if self._current_window_origin is not None:
+                            elem_info.setdefault("window_anchor_dx", round(x - self._current_window_origin[0], 1))
+                            elem_info.setdefault("window_anchor_dy", round(y - self._current_window_origin[1], 1))
+                        action_type = "double_click" if click_state == 2 else "click"
+                        label = elem_info.get("title") or elem_info.get("role") or "screen"
+                        self._emit_step(
+                            action=action_type,
+                            params={
+                                "x": round(x),
+                                "y": round(y),
+                                "click_count": click_state,
+                                "element": elem_info,
+                            },
+                            spoken=f"{action_type.replace('_', ' ').capitalize()}ed {label}",
+                        )
+                    else:
+                        selected_text = evt.get("selected_text")
+                        if selected_text:
+                            from whole_body_compute.integrations.ambient_discovery import AmbientPrivacyGuard
+
+                            safe_sel, _ = AmbientPrivacyGuard.sanitize_text(str(selected_text))
+                            self._emit_step(
+                                action="select_text",
+                                params={
+                                    "selected_text": safe_sel,
+                                    "start_x": round(self._mouse_down_pos[0]),
+                                    "start_y": round(self._mouse_down_pos[1]),
+                                    "end_x": round(x),
+                                    "end_y": round(y),
+                                },
+                                spoken=(
+                                    f"Selected '{safe_sel[:30]}...'"
+                                    if len(safe_sel) > 30
+                                    else f"Selected '{safe_sel}'"
+                                ),
+                            )
+                        else:
+                            self._emit_step(
+                                action="drag",
+                                params={
+                                    "start_x": round(self._mouse_down_pos[0]),
+                                    "start_y": round(self._mouse_down_pos[1]),
+                                    "end_x": round(x),
+                                    "end_y": round(y),
+                                },
+                                spoken="Dragged and dropped",
+                            )
+                self._mouse_down_pos = None
+
+    def _run_native_tap(self, binary: Path) -> None:
+        """Stream events from signed `WholeBodyCompute --train-tap`, falling back to in-process tap if unavailable."""
+        import subprocess
+
+        cmd = [str(binary), "--train-tap", "--exclude-pid", str(os.getpid())]
+        ready = False
+        fallback = False
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                bufsize=1,
+            )
+            self._native_proc = proc
+            if proc.stdout is not None:
+                for raw_line in proc.stdout:
+                    if not self._running:
+                        break
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        evt = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(evt, dict):
+                        continue
+                    etype = evt.get("type")
+                    if etype == "ready":
+                        ready = True
+                        self._tap_backend = "native_train_tap"
+                        continue
+                    if etype == "error":
+                        fallback = True
+                        break
+                    self._handle_native_event(evt)
+        except OSError:
+            fallback = True
+        finally:
+            proc = self._native_proc
+            self._native_proc = None
+            if proc is not None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+        if self._running and (fallback or not ready):
+            self._run_tap()
+
     def _run_tap(self) -> None:
+        self._tap_backend = "in_process_quartz"
         mask = (
             Quartz.CGEventMaskBit(Quartz.kCGEventKeyDown)
             | Quartz.CGEventMaskBit(Quartz.kCGEventLeftMouseDown)
@@ -826,6 +1137,32 @@ def _resolve_active_training_journal() -> Path:
     return get_wbc_data_dir() / "active_training.json"
 
 
+def resolve_train_tap_binary() -> Optional[Path]:
+    """
+    Resolve the signed `Whole Body Compute.app` executable when it supports `--train-tap`.
+    Returns `None` on non-macOS, in headless/testing mode, or if the binary lacks `--train-tap`.
+    """
+    import sys
+
+    if sys.platform != "darwin":
+        return None
+    if os.environ.get("WBC_HEADLESS") == "1" or os.environ.get("WBC_TESTING") == "1":
+        return None
+    try:
+        from whole_body_compute.daemon import resolve_wbc_eyes_app_executable
+        from whole_body_compute.stt.local_ears import _binary_supports_flag
+
+        bin_path = resolve_wbc_eyes_app_executable(auto_build=False)
+        if bin_path is not None and (
+            _binary_supports_flag(bin_path, "TrainTapEngine")
+            or _binary_supports_flag(bin_path, "--train-tap")
+        ):
+            return bin_path
+    except Exception:
+        pass
+    return None
+
+
 class PalTrainer:
     """
     Session orchestrator for Demonstration-Based Learning ('Hey Pal, watch me do this').
@@ -833,7 +1170,10 @@ class PalTrainer:
     """
 
     def __init__(
-        self, workflow_name: str, on_step: Optional[Callable[[PalTeachRawStep], None]] = None
+        self,
+        workflow_name: str,
+        on_step: Optional[Callable[[PalTeachRawStep], None]] = None,
+        train_tap_binary: Optional[Path] = None,
     ):
         clean_name = (workflow_name or "").replace("\x00", "").strip()
         self.workflow_name = clean_name or "Workflow"
@@ -841,7 +1181,10 @@ class PalTrainer:
             re.sub(r"[^a-zA-Z0-9_-]+", "_", self.workflow_name.lower()).strip("_-") or "workflow"
         )
         self._user_on_step = on_step
-        self.recorder = PalTeachRecorder(on_step=self._handle_step)
+        self.recorder = PalTeachRecorder(
+            on_step=self._handle_step,
+            train_tap_binary=train_tap_binary,
+        )
         self.start_time: float = 0.0
 
     def _handle_step(self, step: PalTeachRawStep) -> None:

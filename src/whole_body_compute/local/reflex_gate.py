@@ -41,11 +41,11 @@ import sqlite3
 import sys
 import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 
 
 def _ensure_numpy_site_packages() -> None:
@@ -65,11 +65,25 @@ def _ensure_numpy_site_packages() -> None:
             sys.path.append(str(cand))
 
 
-_ensure_numpy_site_packages()
+_NUMPY_LOAD_LOCK = threading.Lock()
 
-import numpy as np
 
-from whole_body_compute.procedural_telemetry import get_wbc_data_dir
+class _LazyNumpy:
+    """Defer heavy `import numpy` (~28ms) until first numeric attribute access."""
+
+    def __getattr__(self, name: str) -> Any:
+        with _NUMPY_LOAD_LOCK:
+            existing = globals().get("np")
+            if existing is not None and not isinstance(existing, _LazyNumpy):
+                return getattr(existing, name)
+            _ensure_numpy_site_packages()
+            import numpy as _real_np
+
+            globals()["np"] = _real_np
+            return getattr(_real_np, name)
+
+
+np: Any = _LazyNumpy()
 
 logger = logging.getLogger("whole_body_compute.local.reflex_gate")
 
@@ -104,7 +118,83 @@ REGISTERED_REFLEX_GATES = (
     ("foveal_hands_chain", "awaiting foveal hands chain turns"),
     ("single_file_edit_offload", "awaiting single-file edit offload turns"),
     ("context_snowball_guard", "awaiting >100K ctx / >=30-turn root sessions"),
+    ("monolith_read_recon_gate", "awaiting >=10 read_file sessions or >300L monolith reads"),
+    ("local_edit_test_promotion", "awaiting <=40L single-file edit & local-qa loop promotion turns"),
 )
+
+# Authoritative mapping from each registered SpinalReflexGate base `gate_id` to its
+# `shield_savings_ledger` `event_type`s and organ label. Multiple gates may share an organ
+# (e.g. `monolith_read_recon_gate` and `read_autoslice_window` both attribute to `ast_slice_gate`),
+# so consumers MUST NOT double-count shared organ totals into headline savings.
+REFLEX_GATE_LEDGER_ATTRIBUTION: dict[str, dict[str, Any]] = {
+    "recon_scout_sufficiency": {
+        "event_types": ("local_metal_scout",),
+        "organ": "local_metal_scout",
+    },
+    "read_autoslice_window": {
+        "event_types": ("ast_slice_gate",),
+        "organ": "ast_slice_gate",
+    },
+    "monolith_read_recon_gate": {
+        "event_types": ("ast_slice_gate",),
+        "organ": "ast_slice_gate",
+    },
+    "stdout_compaction": {
+        "event_types": ("command_reflex", "stdout_compaction"),
+        "organ": "command_reflex",
+    },
+    "foveal_hands_chain": {
+        "event_types": ("eyes_foveal_dom", "hands_ax_act", "hands_tactile"),
+        "organ": "eyes+hands",
+    },
+    "single_file_edit_offload": {
+        "event_types": ("local_edit_offload", "local_metal_implement", "local_dev_offload"),
+        "organ": "local_edit_offload",
+    },
+    "context_snowball_guard": {
+        "event_types": ("context_snowball_guard", "subagent_context_offload"),
+        "organ": "context_snowball_guard",
+    },
+    "local_edit_test_promotion": {
+        "event_types": ("local_edit_test_promotion", "local_qa_loop"),
+        "organ": "local_edit_test_promotion",
+    },
+}
+
+
+def get_reflex_gate_ledger_attribution(gate_id: str) -> dict[str, Any]:
+    """Return `shield_savings_ledger` attribution metadata for a SpinalReflexGate `gate_id`.
+
+    Backend suffixes (e.g. `@apple_ane`) are stripped before lookup. If two or more registered
+    gates map to any overlapping `event_type`, `shared_organ` is True and `shared_with` lists
+    the sibling base gate IDs so ROI tables can mark shared organs without double-counting.
+    """
+    base_id = str(gate_id or "").strip().split("@", 1)[0]
+    spec = REFLEX_GATE_LEDGER_ATTRIBUTION.get(base_id)
+    if spec is None:
+        return {
+            "base_gate_id": base_id,
+            "event_types": (base_id,) if base_id else (),
+            "organ": base_id or "unknown",
+            "shared_organ": False,
+            "shared_with": (),
+        }
+    ev_types = tuple(spec.get("event_types") or ())
+    ev_set = set(ev_types)
+    siblings = tuple(
+        sorted(
+            other_id
+            for other_id, other_spec in REFLEX_GATE_LEDGER_ATTRIBUTION.items()
+            if other_id != base_id and (ev_set & set(other_spec.get("event_types") or ()))
+        )
+    )
+    return {
+        "base_gate_id": base_id,
+        "event_types": ev_types,
+        "organ": str(spec.get("organ") or (ev_types[0] if ev_types else base_id)),
+        "shared_organ": bool(siblings),
+        "shared_with": siblings,
+    }
 
 # Soft, recoverable gates can graduate at 0.89 CV accuracy (with <= 0.05 false_local_rate);
 # hard/destructive gates retain the strict self.cv_threshold (default 0.95).
@@ -112,16 +202,19 @@ SOFT_GATE_CV_THRESHOLDS: dict[str, float] = {
     "read_autoslice_window": 0.89,
     "recon_scout_sufficiency": 0.89,
     "context_snowball_guard": 0.89,
+    "monolith_read_recon_gate": 0.89,
+    "local_edit_test_promotion": 0.89,
 }
 
 _REFLEX_SHADOW_TASK_MAP: dict[str, str] = {
-    "read_autoslice_window": "tool_read_pinpoint",
-    "stdout_compaction": "tool_qa_log_triage",
-    "recon_scout_sufficiency": "tool_shell_recon",
+    "read_autoslice_window": "reflex_read_pinpoint",
+    "monolith_read_recon_gate": "reflex_read_pinpoint",
+    "stdout_compaction": "reflex_stdout_compaction",
+    "recon_scout_sufficiency": "reflex_shell_recon",
 }
 
 _REFLEX_SHADOW_DEFAULTS: dict[str, dict[str, float | int]] = {
-    "tool_read_pinpoint": {
+    "reflex_read_pinpoint": {
         "default_raw_tokens": 1800,
         "digest_tokens": 550,
         "cloud_counterfactual_s": 1.2,
@@ -129,7 +222,7 @@ _REFLEX_SHADOW_DEFAULTS: dict[str, dict[str, float | int]] = {
         "latency_ms": 1.5,
         "sla_ms": 500.0,
     },
-    "tool_qa_log_triage": {
+    "reflex_stdout_compaction": {
         "default_raw_tokens": 2000,
         "digest_tokens": 550,
         "cloud_counterfactual_s": 1.4,
@@ -137,7 +230,7 @@ _REFLEX_SHADOW_DEFAULTS: dict[str, dict[str, float | int]] = {
         "latency_ms": 3.0,
         "sla_ms": 500.0,
     },
-    "tool_shell_recon": {
+    "reflex_shell_recon": {
         "default_raw_tokens": 2400,
         "digest_tokens": 450,
         "cloud_counterfactual_s": 1.5,
@@ -562,6 +655,9 @@ class SpinalReflexGate:
         strike_limit: int = 3,
         rolling_audit_min_acc: float = 0.90,
         l2_reg: float = 1.0,
+        high_sample_min_samples: int = 200,
+        high_sample_cv_threshold: float = 0.90,
+        high_sample_max_false_local_rate: float = 0.03,
         read_only: bool = False,
     ):
         if db_path is None:
@@ -584,6 +680,9 @@ class SpinalReflexGate:
         self.strike_limit = strike_limit
         self.rolling_audit_min_acc = rolling_audit_min_acc
         self.l2_reg = l2_reg
+        self.high_sample_min_samples = high_sample_min_samples
+        self.high_sample_cv_threshold = high_sample_cv_threshold
+        self.high_sample_max_false_local_rate = high_sample_max_false_local_rate
         self.read_only = read_only
 
         self._lock = threading.RLock()
@@ -928,7 +1027,7 @@ class SpinalReflexGate:
                         actual_local_ok=actual_ok,
                         is_audit=False,
                         retrain=True,
-                        async_retrain=False,
+                        async_retrain=bool(self.db_path != ":memory:"),
                         return_metrics=False,
                     )
                 try:
@@ -1418,20 +1517,36 @@ class SpinalReflexGate:
         if existing_state == STATE_TRIPPED:
             return None
 
-        w_global: np.ndarray | None = None
-        b_global = 0.0
-        if repo_key != "__global__" and len(all_rows) >= self.min_per_class * 2:
-            X_all, y_all = _unpack_sample_rows(all_rows, self.feature_dim)
-            if int(np.sum(y_all == 1)) >= 2 and int(np.sum(y_all == 0)) >= 2:
-                w_global, b_global = _fit_prior_anchored_logistic(X_all, y_all, l2_reg=self.l2_reg)
+        eff_l2 = float(self.l2_reg) * max(1.0, min(3.0, float(n_samples) / 100.0))
 
-        prior_w, prior_b = (None, 0.0) if repo_key == "__global__" else (w_global, b_global)
         X, y = _unpack_sample_rows(rows, self.feature_dim)
         n_pos = int(np.sum(y == 1))
         n_neg = int(np.sum(y == 0))
 
+        # Use the multi-repo `__global__` prior for cold-start repos, but release
+        # cross-repo anchoring once a repo has abundant balanced samples of its own
+        # (>= high_sample_min_samples) so L2 shrinkage doesn't bias it toward other repos.
+        use_global_prior = (
+            repo_key != "__global__"
+            and len(all_rows) >= self.min_per_class * 2
+            and not (
+                n_samples >= self.high_sample_min_samples
+                and n_pos >= self.min_per_class
+                and n_neg >= self.min_per_class
+            )
+        )
+        w_global: np.ndarray | None = None
+        b_global = 0.0
+        if use_global_prior:
+            X_all, y_all = _unpack_sample_rows(all_rows, self.feature_dim)
+            if int(np.sum(y_all == 1)) >= 2 and int(np.sum(y_all == 0)) >= 2:
+                eff_l2_global = float(self.l2_reg) * max(1.0, min(3.0, float(len(all_rows)) / 100.0))
+                w_global, b_global = _fit_prior_anchored_logistic(X_all, y_all, l2_reg=eff_l2_global)
+
+        prior_w, prior_b = (w_global, b_global) if use_global_prior else (None, 0.0)
+
         w, b = _fit_prior_anchored_logistic(
-            X, y, l2_reg=self.l2_reg, w_prior=prior_w, b_prior=prior_b
+            X, y, l2_reg=eff_l2, w_prior=prior_w, b_prior=prior_b
         )
 
         cv_acc = 0.0
@@ -1446,7 +1561,7 @@ class SpinalReflexGate:
                 X,
                 y,
                 k=5,
-                l2_reg=self.l2_reg,
+                l2_reg=eff_l2,
                 w_prior=prior_w,
                 b_prior=prior_b,
                 low_margin=self.low_margin,
@@ -1455,11 +1570,22 @@ class SpinalReflexGate:
                 balanced=True,
             )
             eff_cv_threshold = self._effective_cv_threshold(gate_id)
-            if (
+            high_sample_floor = max(self.high_sample_min_samples, self.min_samples * 4)
+            high_sample_rolling_floor = max(0.90, self.rolling_audit_min_acc - 0.05)
+            std_tier_ok = (
                 cv_acc >= eff_cv_threshold
                 and false_local_rate <= self.max_false_local_rate
                 and rolling_acc >= self.rolling_audit_min_acc
-            ):
+            )
+            high_sample_tier_ok = (
+                n_samples >= high_sample_floor
+                and self.cv_threshold <= 0.95
+                and cv_acc >= self.high_sample_cv_threshold
+                and false_local_rate <= min(self.high_sample_max_false_local_rate, self.max_false_local_rate)
+                and consecutive_misses == 0
+                and rolling_acc >= high_sample_rolling_floor
+            )
+            if std_tier_ok or high_sample_tier_ok:
                 new_state = STATE_GRADUATED
         elif n_samples >= self.min_samples and n_pos == n_samples and n_neg == 0:
             # Unanimous positive history (e.g. stdout_compaction with 0 escalations):
@@ -1467,6 +1593,24 @@ class SpinalReflexGate:
             cv_acc = 1.0
             false_local_rate = 0.0
             if rolling_acc >= self.rolling_audit_min_acc:
+                new_state = STATE_GRADUATED
+        elif n_samples >= self.min_samples and 0 < n_neg < self.min_per_class and n_pos > n_neg:
+            # Near-unanimous positive history where stratified k-fold CV cannot populate
+            # `min_per_class` negatives (e.g. `__global__` with 462 positive vs 1 negative).
+            # Score empirically so CV/FLR reflect reality instead of stalling at 0.0 / 1.0,
+            # and graduate only when empirical accuracy meets threshold and minority error
+            # rate stays within `max_false_local_rate`.
+            emp_acc = n_pos / float(n_samples)
+            emp_flr = n_neg / float(n_samples)
+            cv_acc = emp_acc
+            false_local_rate = emp_flr
+            eff_cv_threshold = self._effective_cv_threshold(gate_id)
+            if (
+                emp_acc >= eff_cv_threshold
+                and emp_flr <= self.max_false_local_rate
+                and consecutive_misses == 0
+                and rolling_acc >= self.rolling_audit_min_acc
+            ):
                 new_state = STATE_GRADUATED
 
         if new_state == STATE_SHADOW and cv_acc == 0.0 and false_local_rate == 1.0:
@@ -1479,7 +1623,7 @@ class SpinalReflexGate:
                     X,
                     y,
                     k=k_shadow,
-                    l2_reg=self.l2_reg,
+                    l2_reg=eff_l2,
                     w_prior=prior_w,
                     b_prior=prior_b,
                     low_margin=self.low_margin,
@@ -1492,7 +1636,7 @@ class SpinalReflexGate:
                         X,
                         y,
                         k=k_shadow,
-                        l2_reg=self.l2_reg,
+                        l2_reg=eff_l2,
                         w_prior=prior_w,
                         b_prior=prior_b,
                         balanced=True,
@@ -1502,10 +1646,11 @@ class SpinalReflexGate:
             elif n_samples >= 5 and (n_pos == n_samples or n_neg == n_samples):
                 cv_acc = 1.0
                 false_local_rate = 0.0
-            elif n_samples >= 5 and min(n_pos, n_neg) == 1 and prior_w is not None:
-                prior_preds = ((X @ prior_w + float(prior_b)) >= 0.0).astype(np.int32)
-                cv_acc = float(np.mean(prior_preds == y))
-                false_local_rate = int(np.sum((prior_preds == 1) & (y == 0))) / float(max(1, n_neg))
+            elif n_samples >= 5 and min(n_pos, n_neg) == 1:
+                eval_w, eval_b = (prior_w, float(prior_b)) if prior_w is not None else (w, float(b))
+                eval_preds = ((X @ eval_w + eval_b) >= 0.0).astype(np.int32)
+                cv_acc = float(np.mean(eval_preds == y))
+                false_local_rate = int(np.sum((eval_preds == 1) & (y == 0))) / float(max(1, n_neg))
 
         return w, float(b), n_samples, float(cv_acc), float(false_local_rate), new_state, consecutive_misses
 
@@ -1539,7 +1684,13 @@ class SpinalReflexGate:
                 # Re-verify live rolling audit accuracy inside BEGIN IMMEDIATE so a stale
                 # background retrain can never resurrect GRADUATED over a concurrent demotion.
                 live_rolling = self._rolling_audit_accuracy_locked(gate_id, repo_key)
-                if live_rolling < self.rolling_audit_min_acc:
+                high_sample_floor = max(self.high_sample_min_samples, self.min_samples * 4)
+                min_live_rolling = (
+                    max(0.90, self.rolling_audit_min_acc - 0.05)
+                    if n_samples >= high_sample_floor
+                    else self.rolling_audit_min_acc
+                )
+                if live_rolling < min_live_rolling:
                     final_state = STATE_SHADOW
             cur.execute(
                 """
@@ -1612,6 +1763,74 @@ class SpinalReflexGate:
                 self._persist_computed_model_locked(
                     gate_id, "__global__", gw, gb, gn, gcv, gflr, gstate, gmiss
                 )
+
+    def retrain_eligible_shadow_gates(self) -> list[tuple[str, str]]:
+        """Retrain existing SHADOW models and untrained reflex_samples pairs eligible for graduation."""
+        if self.read_only:
+            return []
+        promoted: list[tuple[str, str]] = []
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.execute(
+                "SELECT gate_id, repo_key FROM reflex_models WHERE state = ? AND sample_count >= ?",
+                (STATE_SHADOW, self.min_samples),
+            )
+            seen: set[tuple[str, str]] = set()
+            candidates: list[tuple[str, str]] = []
+            for r in cur.fetchall():
+                pair = (str(r["gate_id"]), str(r["repo_key"]))
+                if pair not in seen:
+                    seen.add(pair)
+                    candidates.append(pair)
+            # Also discover untrained (gate_id, repo_key) pairs recorded with retrain=False
+            cur.execute(
+                """
+                SELECT s.gate_id, s.repo_key
+                FROM reflex_samples s
+                LEFT JOIN reflex_models m
+                  ON m.gate_id = s.gate_id AND m.repo_key = s.repo_key
+                WHERE m.gate_id IS NULL
+                GROUP BY s.gate_id, s.repo_key
+                HAVING COUNT(*) >= ?
+                """,
+                (self.min_samples,),
+            )
+            for r in cur.fetchall():
+                rk = str(r["repo_key"])
+                if rk.startswith("subagent-") or _TEST_REPO_KEY_RE.match(rk):
+                    continue
+                pair = (str(r["gate_id"]), rk)
+                if pair not in seen:
+                    seen.add(pair)
+                    candidates.append(pair)
+            # Also discover gates with >= min_samples across all repos lacking a `__global__` model
+            cur.execute(
+                """
+                SELECT s.gate_id
+                FROM reflex_samples s
+                LEFT JOIN reflex_models m
+                  ON m.gate_id = s.gate_id AND m.repo_key = '__global__'
+                WHERE m.gate_id IS NULL
+                GROUP BY s.gate_id
+                HAVING COUNT(*) >= ?
+                """,
+                (self.min_samples,),
+            )
+            for r in cur.fetchall():
+                pair = (str(r["gate_id"]), "__global__")
+                if pair not in seen:
+                    seen.add(pair)
+                    candidates.append(pair)
+            for gate_id, repo_key in candidates:
+                self._retrain_locked(gate_id, repo_key)
+                cur.execute(
+                    "SELECT state FROM reflex_models WHERE gate_id = ? AND repo_key = ?",
+                    (gate_id, repo_key),
+                )
+                row = cur.fetchone()
+                if row is not None and str(row["state"]) == STATE_GRADUATED:
+                    promoted.append((gate_id, repo_key))
+        return promoted
 
     def _retrain_locked(self, gate_id: str, repo_key: str) -> None:
         """Retrain global prior (if needed) and repo-scoped gate with 5-fold CV check."""
@@ -2339,6 +2558,72 @@ def record_shadow_evaluation_async(
         return False
 
 
+FOVEAL_HANDS_CHAIN_EVENT_TYPES = ("eyes_foveal_dom", "hands_ax_act", "hands_tactile")
+
+
+def record_foveal_hands_chain_observation(
+    *,
+    event_type: str,
+    target: str = "",
+    raw_tokens_est: int = 0,
+    compressed_tokens_est: int = 0,
+    latency_ms: float = 0.0,
+    success: bool = True,
+    repo_key: str = "__global__",
+    session_id: str = "",
+    dot_db_path: Path | str | None = None,
+) -> bool:
+    """Record a best-effort online shadow observation for `foveal_hands_chain`."""
+    ev_type = str(event_type or "").strip()
+    if ev_type not in FOVEAL_HANDS_CHAIN_EVENT_TYPES:
+        return False
+
+    in_test = bool(
+        os.environ.get("WBC_TESTING") == "1"
+        or os.environ.get("PYTEST_CURRENT_TEST")
+    )
+    if (
+        in_test
+        and os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") != "1"
+        and "WBC_DATA_DIR" not in os.environ
+    ):
+        return False
+
+    try:
+        raw_tok = max(0, int(raw_tokens_est or 0))
+        comp_tok = max(0, int(compressed_tokens_est or 0))
+        lat_ms = max(0.0, float(latency_ms or 0.0))
+        clean_target = str(target or "unknown").strip()[:120]
+        actual_ok = bool(success and (raw_tok >= comp_tok or raw_tok == 0))
+        return record_shadow_evaluation_async(
+            gate_id="foveal_hands_chain",
+            text=f"{ev_type} | {clean_target}",
+            actual_ok=actual_ok,
+            signals=StructuralSignals(
+                file_lines=max(1, raw_tok // 10) if raw_tok else 1,
+                symbol_count=max(1, comp_tok // 10) if comp_tok else 1,
+                exact_symbol_mention=(ev_type == "hands_ax_act"),
+                recently_edited=(ev_type == "hands_tactile"),
+                is_test_or_log=False,
+            ),
+            repo_key=str(repo_key or "__global__"),
+            model_name="eyes+hands",
+            latency_ms=lat_ms,
+            sample_key=f"{ev_type}:{clean_target[:80]}",
+            dot_db_path=dot_db_path,
+            metadata={
+                "event_type": ev_type,
+                "target": clean_target,
+                "raw_tokens_est": raw_tok,
+                "compressed_tokens_est": comp_tok,
+                "tokens_saved": max(0, raw_tok - comp_tok),
+                "session_id": str(session_id or "")[:64],
+            },
+        )
+    except Exception:
+        return False
+
+
 def _mirror_bounce_outcomes_to_shadow_ledger(
     events: list[tuple[str, bool, np.ndarray, str]],
 ) -> None:
@@ -2407,17 +2692,95 @@ _IDLE_EDIT_SYSTEM_PROMPT = (
 )
 
 
-def _is_port_9379_available(port: int = 9379, timeout: float = 0.025) -> bool:
-    """Fast non-blocking availability probe for local `:9379` (`body-coder-mlx`)."""
+_PORT_9379_HEALTH_LOCK = threading.Lock()
+_PORT_9379_HEALTH_CACHE: dict[tuple[int, str], tuple[bool, float]] = {}
+_PORT_9379_HEALTH_TTL_SECONDS = 10.0
+_PORT_9379_MAX_SOCKET_TIMEOUT = 0.015
+
+
+def _port_health_cache_path(port: int = 9379) -> Path:
+    return get_wbc_data_dir() / f".port_{int(port)}_health.json"
+
+
+def clear_port_9379_health_cache(*, remove_disk: bool = False, port: int = 9379) -> None:
+    """Clear in-process (and optionally disk) `:9379` health TTL cache."""
+    with _PORT_9379_HEALTH_LOCK:
+        _PORT_9379_HEALTH_CACHE.clear()
+    if remove_disk:
+        try:
+            _port_health_cache_path(port).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _is_port_9379_available(
+    port: int = 9379,
+    timeout: float = _PORT_9379_MAX_SOCKET_TIMEOUT,
+    *,
+    ttl_seconds: float = _PORT_9379_HEALTH_TTL_SECONDS,
+) -> bool:
+    """
+    Fast availability probe for local `:9379` (`body-coder-mlx`) backed by
+    in-process memoization + atomic disk TTL cache (`<wbc_data_dir>/.port_9379_health.json`)
+    so short-lived hook subprocesses avoid redundant TCP connects.
+    """
     if os.environ.get("VOICEFI_MOCK_MLX_OFFLINE") == "1":
         return False
     if os.environ.get("VOICEFI_MOCK_MLX_ONLINE") == "1":
         return True
+
+    port_int = int(port)
+    ttl = max(0.0, float(ttl_seconds))
+    now = time.time()
+    cache_path = _port_health_cache_path(port_int)
+    cache_key = (port_int, str(cache_path))
+
+    if ttl > 0.0:
+        with _PORT_9379_HEALTH_LOCK:
+            mem_entry = _PORT_9379_HEALTH_CACHE.get(cache_key)
+            if mem_entry is not None and (now - mem_entry[1]) < ttl:
+                return mem_entry[0]
+
+        try:
+            if cache_path.is_file():
+                raw = json.loads(cache_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    cached_ts = float(raw.get("ts", 0.0))
+                    cached_port = int(raw.get("port", port_int))
+                    if cached_port == port_int and (now - cached_ts) < ttl and "online" in raw:
+                        online_cached = bool(raw["online"])
+                        with _PORT_9379_HEALTH_LOCK:
+                            _PORT_9379_HEALTH_CACHE[cache_key] = (online_cached, cached_ts)
+                        return online_cached
+        except (OSError, ValueError, TypeError):
+            pass
+
+    eff_timeout = min(max(0.001, float(timeout)), _PORT_9379_MAX_SOCKET_TIMEOUT)
     try:
-        with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout):
-            return True
+        with socket.create_connection(("127.0.0.1", port_int), timeout=eff_timeout):
+            online = True
     except OSError:
-        return False
+        online = False
+
+    probe_ts = time.time()
+    with _PORT_9379_HEALTH_LOCK:
+        _PORT_9379_HEALTH_CACHE[cache_key] = (online, probe_ts)
+
+    if ttl > 0.0:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = cache_path.with_name(
+                f".port_{port_int}_health.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
+            tmp_path.write_text(
+                json.dumps({"port": port_int, "online": online, "ts": probe_ts}),
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, cache_path)
+        except OSError:
+            pass
+
+    return online
 
 
 def _check_thermal_normal_for_shadow(supervisor: object | None = None) -> bool:
@@ -2675,6 +3038,9 @@ def run_idle_edit_shadow_eval(
                 "stream": False,
             }
         ).encode("utf-8")
+        import urllib.error
+        import urllib.request
+
         req = urllib.request.Request(
             f"http://127.0.0.1:{int(port)}/v1/chat/completions",
             data=req_payload,
@@ -2857,16 +3223,23 @@ def dispatch_idle_edit_shadow_eval(
     Non-blocking low-priority background dispatcher for idle `PostToolUse` `edit_file` shadow evals.
     Performs `<0.1ms` pre-checks before spawning a daemon thread.
     """
-    if os.environ.get("WBC_ROUTER_SHADOW") != "1":
+    if os.environ.get("WBC_ROUTER_SHADOW") == "0":
         return False
     if not file_path or not pre_code:
         return False
+    is_mechanical_edit = bool(
+        (old_snippet or new_snippet)
+        and old_snippet != new_snippet
+        and max(len(old_snippet), len(new_snippet)) < 1000
+    )
     changed = (
         int(changed_lines)
         if changed_lines is not None
         else _estimate_changed_lines(pre_code, post_code, old_snippet, new_snippet)
     )
-    if changed <= 0 or changed > _IDLE_EDIT_MAX_CHANGED_LINES:
+    if changed <= 0 and is_mechanical_edit:
+        changed = 1
+    if changed <= 0 or (changed > _IDLE_EDIT_MAX_CHANGED_LINES and not is_mechanical_edit):
         return False
     if _IDLE_EDIT_SHADOW_LOCK.locked():
         return False
@@ -3064,6 +3437,89 @@ def format_reflex_gate_status_lines(
     return lines
 
 
+def build_context_snowball_features(
+    *,
+    latest_ctx: int = 0,
+    active_turns: int = 0,
+    subagent_calls: int = 0,
+) -> np.ndarray:
+    """Build the 136-dim feature vector for `context_snowball_guard`."""
+    latest_ctx_int = max(0, int(latest_ctx))
+    active_turns_int = max(0, int(active_turns))
+    subagent_calls_int = max(0, int(subagent_calls))
+    ctx_bucket = (
+        "ctx_ge_150k"
+        if latest_ctx_int >= 150_000
+        else (
+            "ctx_ge_100k"
+            if latest_ctx_int >= 100_000
+            else ("ctx_ge_60k" if latest_ctx_int >= 60_000 else "ctx_lt_60k")
+        )
+    )
+    turns_bucket = (
+        "turns_ge_45"
+        if active_turns_int >= 45
+        else (
+            "turns_ge_30"
+            if active_turns_int >= 30
+            else ("turns_ge_15" if active_turns_int >= 15 else "turns_lt_15")
+        )
+    )
+    subagent_bucket = "subagents_0" if subagent_calls_int == 0 else "subagents_ge_1"
+    sig = StructuralSignals(
+        file_lines=max(1, latest_ctx_int // 20),
+        turn_depth=active_turns_int,
+        thermal_pressure=(
+            1.0 if latest_ctx_int >= 150_000 else (0.5 if latest_ctx_int >= 100_000 else 0.0)
+        ),
+    )
+    return embed_for_reflex_gate(
+        f"context_snowball | {ctx_bucket} | {turns_bucket} | {subagent_bucket} "
+        f"| ctx={latest_ctx_int // 1000}k | turns={active_turns_int} | subagents={subagent_calls_int}",
+        signals=sig,
+    )
+
+
+def record_context_snowball_outcome(
+    *,
+    latest_ctx: int = 0,
+    active_turns: int = 0,
+    subagent_calls: int = 0,
+    mitigated: bool,
+    repo_key: str = "__global__",
+    retrain: bool = False,
+) -> bool:
+    """
+    Record a causal outcome observation for `context_snowball_guard` into `reflex_gates.sqlite`.
+    `mitigated=True` means compaction or subagent delegation occurred after the guard fired;
+    `mitigated=False` means root context bloat continued without mitigation.
+    """
+    can_observe = bool(
+        (not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("WBC_TESTING") != "1")
+        or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
+        or "WBC_DATA_DIR" in os.environ
+    )
+    if not can_observe:
+        return False
+    try:
+        feat = build_context_snowball_features(
+            latest_ctx=latest_ctx,
+            active_turns=active_turns,
+            subagent_calls=subagent_calls,
+        )
+        get_default_reflex_gate().record_outcome(
+            gate_id="context_snowball_guard",
+            features=feat,
+            actual_local_ok=bool(mitigated),
+            repo_key=(repo_key or "__global__").strip() or "__global__",
+            retrain=retrain,
+        )
+        return True
+    except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+        logger.debug("context_snowball_guard outcome skipped: %s", exc)
+        return False
+
+
 def evaluate_context_snowball_guard(
     *,
     latest_ctx: int = 0,
@@ -3076,12 +3532,14 @@ def evaluate_context_snowball_guard(
 ) -> dict[str, Any]:
     """
     Evaluate whether a root non-/btw session has crossed context snowball thresholds
-    (latest_ctx >= 100_000 OR (active_turns >= 30 and subagent_calls == 0))
+    (latest_ctx >= 100_000 OR active_turns >= 50 OR (active_turns >= 30 and subagent_calls == 0))
     and optionally record an online teacher outcome observation for `context_snowball_guard`.
     """
     eligible = not is_subagent and not is_btw
     over_ctx = int(latest_ctx) >= 100_000
-    over_turns = int(active_turns) >= 30 and int(subagent_calls) == 0
+    over_turns = int(active_turns) >= 50 or (
+        int(active_turns) >= 30 and int(subagent_calls) == 0
+    )
     should_fire = bool(eligible and (over_ctx or over_turns))
     reason = ""
     if should_fire:
@@ -3089,25 +3547,37 @@ def evaluate_context_snowball_guard(
         if over_ctx:
             reasons.append(f"latest_ctx={int(latest_ctx):,} >= 100,000")
         if over_turns:
-            reasons.append(f"active_turns={int(active_turns)} >= 30 with subagent_calls=0")
+            if int(active_turns) >= 50:
+                reasons.append(f"active_turns={int(active_turns)} >= 50")
+            else:
+                reasons.append(f"active_turns={int(active_turns)} >= 30 with subagent_calls=0")
         reason = "; ".join(reasons)
 
-    if observe_teacher and eligible:
+    can_observe = bool(
+        observe_teacher
+        and eligible
+        and (
+            (not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("WBC_TESTING") != "1")
+            or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
+            or "WBC_DATA_DIR" in os.environ
+        )
+    )
+    if can_observe:
         try:
-            gate = get_default_reflex_gate()
-            gate.record_outcome(
-                gate_id="context_snowball_guard",
-                repo_key=repo_key,
-                features={
-                    "latest_ctx": float(latest_ctx),
-                    "active_turns": float(active_turns),
-                    "subagent_calls": float(subagent_calls),
-                },
-                local_action="nudge_delegate_or_compact" if should_fire else "allow_continue",
-                teacher_agreed=True,
+            feat = build_context_snowball_features(
+                latest_ctx=latest_ctx,
+                active_turns=active_turns,
+                subagent_calls=subagent_calls,
             )
-        except Exception:
-            pass
+            get_default_reflex_gate().record_outcome(
+                gate_id="context_snowball_guard",
+                features=feat,
+                actual_local_ok=not should_fire,
+                repo_key=(repo_key or "__global__").strip() or "__global__",
+                retrain=False,
+            )
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+            logger.debug("context_snowball_guard observation skipped: %s", exc)
 
     return {
         "gate_id": "context_snowball_guard",
@@ -3116,6 +3586,268 @@ def evaluate_context_snowball_guard(
         "over_ctx": over_ctx,
         "over_turns": over_turns,
         "reason": reason,
+    }
+
+
+def evaluate_monolith_read_recon_gate(
+    *,
+    session_read_count: int = 0,
+    file_lines: int = 0,
+    requested_span_lines: int = 0,
+    has_bounds: bool = False,
+    is_subagent: bool = False,
+    is_btw: bool = False,
+    is_exempt_meta: bool = False,
+    is_heavy_root_model: bool = False,
+    step_idx: int = 0,
+    homeostatic_regime: str = "GREEN_ELASTIC",
+    target_path: str = "",
+    repo_key: str = "",
+    observe_teacher: bool = True,
+) -> dict[str, Any]:
+    """
+    Evaluate Phase 3 BBB/reflex gating for repeated `read_file` sessions (`>=10` reads)
+    or monolith reads (`>300` lines), recommending `body scout` (local Metal, $0.00)
+    or `wbc-scout` (`flash_lite`).
+    """
+    eligible = not is_subagent and not is_btw and not is_exempt_meta
+    reads_n = max(0, int(session_read_count))
+    repeated_reads = reads_n >= 10
+    total_file_lines = max(0, int(file_lines))
+    req_span = int(requested_span_lines)
+    if total_file_lines <= 0:
+        effective_lines = 0
+    elif has_bounds and 0 < req_span < 999999:
+        effective_lines = min(req_span, total_file_lines)
+    else:
+        effective_lines = total_file_lines
+    monolith_raw = effective_lines > 300
+    monolith_pressure = bool(
+        is_heavy_root_model
+        or homeostatic_regime != "GREEN_ELASTIC"
+        or int(step_idx or 0) >= 6
+        or repeated_reads
+    )
+    monolith_read = bool(monolith_raw and monolith_pressure)
+    should_fire = bool(eligible and (repeated_reads or monolith_read))
+    tier = 2 if (reads_n >= 25 or effective_lines > 800) else (1 if should_fire else 0)
+
+    reasons: list[str] = []
+    if repeated_reads:
+        reasons.append(f"session_read_count={reads_n} >= 10")
+    if monolith_read:
+        reasons.append(f"effective_lines={effective_lines:,} > 300")
+    reason = "; ".join(reasons)
+
+    can_observe = bool(
+        observe_teacher
+        and eligible
+        and (
+            (not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("WBC_TESTING") != "1")
+            or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
+            or "WBC_DATA_DIR" in os.environ
+        )
+    )
+    if can_observe:
+        try:
+            p = Path(target_path) if target_path else None
+            suffix = p.suffix if p is not None else ".py"
+            name = p.name if p is not None else "file"
+            sig = StructuralSignals(
+                file_lines=max(1, effective_lines),
+                is_test_or_log=bool(
+                    name.lower().startswith("test_")
+                    or suffix.lower() in (".log", ".jsonl", ".err")
+                ),
+                thermal_pressure=1.0 if homeostatic_regime != "GREEN_ELASTIC" else 0.0,
+                turn_depth=max(0, int(step_idx or 0)),
+            )
+            reads_bucket = "reads_ge_10" if repeated_reads else "reads_lt_10"
+            lines_bucket = "lines_gt_300" if monolith_raw else "lines_le_300"
+            pressure_bucket = "pressure_active" if monolith_pressure else "pressure_green"
+            feat = embed_for_reflex_gate(
+                f"{suffix} | {name} | {reads_bucket} | {lines_bucket} | {pressure_bucket} | reads={reads_n}",
+                signals=sig,
+            )
+            get_default_reflex_gate().record_outcome(
+                gate_id="monolith_read_recon_gate",
+                features=feat,
+                actual_local_ok=not should_fire,
+                repo_key=repo_key or resolve_repo_key(target_path) or "__global__",
+                retrain=False,
+            )
+        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
+            logger.debug("monolith_read_recon_gate observation skipped: %s", exc)
+
+    return {
+        "gate_id": "monolith_read_recon_gate",
+        "fire": should_fire,
+        "eligible": eligible,
+        "repeated_reads": repeated_reads,
+        "monolith_read": monolith_read,
+        "effective_lines": effective_lines,
+        "session_read_count": reads_n,
+        "tier": tier,
+        "reason": reason,
+    }
+
+
+_QA_LOOP_CMD_RE = re.compile(r"(?:^|[;&|\s/])(?:pytest|ruff)\b")
+
+
+def evaluate_local_edit_test_promotion_gate(
+    *,
+    kind: str = "single_file_edit",
+    target_path: str = "",
+    changed_lines: int | None = None,
+    old_snippet: str = "",
+    new_snippet: str = "",
+    command: str = "",
+    session_qa_count: int = 0,
+    is_subagent: bool = False,
+    is_btw: bool = False,
+    is_exempt_meta: bool = False,
+    direct_edit_override: bool = False,
+    post_test_fix_loop: bool = False,
+    record_shadow: bool = True,
+    step_idx: int = 0,
+    mlx_online: bool | None = None,
+    ledger_path: Path | None = None,
+    shadow_log_path: Path | None = None,
+) -> dict[str, Any]:
+    """
+    Evaluate Phase 4 Promotion Gate v2 routing for <=40L single-file edits (`local-dev`)
+    and `pytest`/`ruff` verification runs (`local-qa`).
+    """
+    from whole_body_compute.local.shadow_ledger import is_task_promotion_eligible
+
+    mlx_avail = _is_port_9379_available() if mlx_online is None else bool(mlx_online)
+    _can_record_shadow = bool(
+        record_shadow
+        and (
+            (not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("WBC_TESTING") != "1")
+            or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
+            or "WBC_DATA_DIR" in os.environ
+        )
+    )
+
+    if kind == "local_qa_loop":
+        eligible = not is_subagent and not is_btw and not is_exempt_meta
+        cmd = str(command or "").strip()
+        already_local_qa = bool(
+            re.search(r"\bbody\s+loop\b", cmd) or "local_qa.py" in cmd
+        )
+        qualifying = bool(
+            eligible and cmd and _QA_LOOP_CMD_RE.search(cmd) and not already_local_qa
+        )
+        task_type = "tool_qa_log_triage"
+        promotion_eligible = bool(
+            is_task_promotion_eligible(
+                task_type,
+                ledger_path=ledger_path,
+                shadow_log_path=shadow_log_path,
+            )
+        )
+        if qualifying and promotion_eligible and mlx_avail:
+            route_mode = "promoted_offload"
+        elif qualifying:
+            route_mode = "shadow_advisory"
+        else:
+            route_mode = "cloud_passthrough"
+        return {
+            "gate_id": "local_edit_test_promotion",
+            "kind": "local_qa_loop",
+            "qualifying": qualifying,
+            "eligible": eligible,
+            "changed_lines": 0,
+            "max_lines": _IDLE_EDIT_MAX_CHANGED_LINES,
+            "session_qa_count": max(0, int(session_qa_count)),
+            "promotion_eligible": promotion_eligible,
+            "mlx_online": mlx_avail,
+            "route_mode": route_mode,
+            "task_type": task_type,
+            "recommended_command": "body loop" if qualifying else "",
+        }
+
+    eligible = (
+        not is_subagent
+        and not is_btw
+        and not is_exempt_meta
+        and not direct_edit_override
+    )
+    eff_changed_lines = (
+        max(0, int(changed_lines))
+        if changed_lines is not None
+        else _estimate_changed_lines("", "", old_snippet, new_snippet)
+    )
+    is_mechanical_edit = bool(
+        eligible
+        and (old_snippet or new_snippet)
+        and old_snippet != new_snippet
+        and max(len(old_snippet), len(new_snippet)) < 1000
+    )
+    if eff_changed_lines == 0 and is_mechanical_edit:
+        eff_changed_lines = 1
+    qualifying = bool(
+        eligible
+        and (
+            1 <= eff_changed_lines <= _IDLE_EDIT_MAX_CHANGED_LINES
+            or (post_test_fix_loop and 1 <= eff_changed_lines <= _IDLE_EDIT_MAX_CHANGED_LINES * 2)
+        )
+    )
+
+    diff_eligible = bool(
+        is_task_promotion_eligible(
+            "tool_single_file_diff",
+            ledger_path=ledger_path,
+            shadow_log_path=shadow_log_path,
+            endpoint_tier="mlx_9379",
+        )
+    )
+    offload_eligible = bool(
+        is_task_promotion_eligible(
+            "single_file_edit_offload",
+            ledger_path=ledger_path,
+            shadow_log_path=shadow_log_path,
+            endpoint_tier="mlx_9379",
+        )
+    )
+    # Demote cold single-file :9379 authoring out of promoted_offload: require an active
+    # oracle-gated fix-loop plus post-epoch verified promotion on :9379.
+    promotion_eligible = bool(post_test_fix_loop and (diff_eligible or offload_eligible))
+    task_type = (
+        "tool_single_file_diff"
+        if (diff_eligible or not offload_eligible)
+        else "single_file_edit_offload"
+    )
+    if qualifying and promotion_eligible and mlx_avail:
+        route_mode = "promoted_offload"
+    elif qualifying and post_test_fix_loop and mlx_avail:
+        route_mode = "shadow_advisory"
+    else:
+        route_mode = "cloud_passthrough"
+
+    # Never record fake port-open `actual_ok=bool(mlx_avail)` shadow evaluations on unverified
+    # edit_file hooks; real single-file diff quality is measured via T3 polyglot oracles.
+    _ = _can_record_shadow
+
+    rec_cmd = (
+        f'body loop "{target_path or "<file>"}"'
+        if (qualifying and post_test_fix_loop)
+        else ""
+    )
+    return {
+        "gate_id": "local_edit_test_promotion",
+        "kind": "single_file_edit",
+        "qualifying": qualifying,
+        "eligible": eligible,
+        "changed_lines": eff_changed_lines,
+        "max_lines": _IDLE_EDIT_MAX_CHANGED_LINES,
+        "promotion_eligible": promotion_eligible,
+        "mlx_online": mlx_avail,
+        "route_mode": route_mode,
+        "task_type": task_type,
+        "recommended_command": rec_cmd,
     }
 
 
@@ -3248,7 +3980,7 @@ def fast_extract_symbol_names(raw_content: str, suffix: str = "") -> set[str]:
     if ext in (".py", ".pyi"):
         kws: tuple[str, ...] = ("def ", "class ")
         valid_prefixes: frozenset[str] | None = frozenset({"", "async"})
-    elif ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"):
+    elif ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".astro"):
         kws = ("function ", "class ", "interface ", "type ", "const ")
         valid_prefixes = frozenset(
             {"", "export", "export default", "async", "export async", "declare", "export declare"}

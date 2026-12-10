@@ -138,6 +138,7 @@ class LocalSymbolIndex:
         ".jsx",
         ".mjs",
         ".cjs",
+        ".astro",
         ".rs",
         ".go",
         ".java",

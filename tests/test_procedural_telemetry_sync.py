@@ -843,7 +843,7 @@ def test_fetch_posthog_cloud_funnel_summary_excludes_pypi_scanners() -> None:
     def _fake_urlopen(req: MagicMock, timeout: float = 10.0) -> MagicMock:
         body = json.loads(req.data.decode("utf-8"))
         captured_sql.append(body["query"]["query"])
-        row = [1396, 939, 11, 37, 1, 1, 1, 39, 4, 0, 0, 9, 19, 1, 4, 1, 3, 3, 1, 0, 0, 56]
+        row = [1396, 939, 11, 37, 1, 1, 1, 39, 4, 0, 0, 9, 19, 1, 4, 1, 3, 3, 1, 0, 0, 56, 14, 9, 8, 7, 1, 6, 2]
         resp = MagicMock()
         resp.__enter__.return_value = io.BytesIO(json.dumps({"results": [row]}).encode("utf-8"))
         return resp
@@ -855,12 +855,23 @@ def test_fetch_posthog_cloud_funnel_summary_excludes_pypi_scanners() -> None:
     assert summary["ext_product_cohorts"] == 1
     assert summary["ext_cohorts_hitting_limits"] == 1
     assert summary["ext_scanner_cohorts_filtered"] == 56
+    assert summary["ext_dmg_download_clicks"] == 14
+    assert summary["ext_app_first_runs"] == 9
+    assert summary["ext_app_installs_started"] == 8
+    assert summary["ext_app_installs_completed"] == 7
+    assert summary["ext_app_installs_failed"] == 1
+    assert summary["ext_app_onboarding_completed"] == 6
+    assert summary["ext_account_sign_ins"] == 2
     assert len(captured_sql) == 1
     sql = captured_sql[0]
     assert "event LIKE '/tmp/%'" in sql
     assert "IntelR CoreTM i7-10700 CPU @ 2.90GHz" in sql
     assert "ram_gb_bucket" in sql
     assert "actual_cumulative_input_tokens" in sql
+    assert "wbc_dmg_download_clicked" in sql
+    assert "wbc_edge_dmg_download" in sql
+    assert "wbc_app_first_run_opened" in sql
+    assert "wbc_app_onboarding_completed" in sql
 
     table_str = format_usage_stats_table(
         {
@@ -875,6 +886,7 @@ def test_fetch_posthog_cloud_funnel_summary_excludes_pypi_scanners() -> None:
         }
     )
     assert "(+56 PyPI/sandbox scanners filtered)" in table_str
+    assert "14 .dmg downloads -> 9 app opened -> 8 install started -> 7 wired (1 failed) -> 6 done (2 email sign-ins)" in table_str
 
 
 def test_pro_conversion_friction_fixes_doctor_paywall_and_free_csi(

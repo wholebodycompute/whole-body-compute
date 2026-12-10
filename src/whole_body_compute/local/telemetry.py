@@ -63,10 +63,17 @@ def _record_local_event_sqlite(record: "HybridStepRecord", db_path: Path) -> Non
                     tool_name TEXT,
                     char_count INTEGER,
                     provider TEXT,
-                    properties TEXT,
-                    timestamp REAL
+                    metadata_json TEXT,
+                    timestamp TEXT
                 )
                 """
+            )
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(events)").fetchall()}
+            meta_col = "metadata_json" if "metadata_json" in cols else "properties"
+            ts_val: Any = (
+                datetime.fromtimestamp(record.timestamp).strftime("%Y-%m-%d %H:%M:%S")
+                if meta_col == "metadata_json"
+                else record.timestamp
             )
             conn.execute(
                 """
@@ -84,14 +91,18 @@ def _record_local_event_sqlite(record: "HybridStepRecord", db_path: Path) -> Non
                     compaction_count INTEGER DEFAULT 0,
                     snowball_nudges INTEGER DEFAULT 0,
                     bench_poll_nudges INTEGER DEFAULT 0,
+                    read_file_calls INTEGER DEFAULT 0,
+                    recon_nudges INTEGER DEFAULT 0,
+                    local_edit_nudges INTEGER DEFAULT 0,
+                    local_qa_nudges INTEGER DEFAULT 0,
                     first_seen_ts REAL,
                     updated_at REAL
                 )
                 """
             )
             conn.execute(
-                """
-                INSERT INTO events (event_name, duration_ms, success, caller_agent, tool_name, char_count, provider, properties, timestamp)
+                f"""
+                INSERT INTO events (event_name, duration_ms, success, caller_agent, tool_name, char_count, provider, {meta_col}, timestamp)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
@@ -103,7 +114,7 @@ def _record_local_event_sqlite(record: "HybridStepRecord", db_path: Path) -> Non
                     record.input_tokens * 4,
                     record.model_name,
                     json.dumps(record.to_dict()),
-                    record.timestamp,
+                    ts_val,
                 ),
             )
         conn.close()
@@ -125,6 +136,16 @@ def upsert_session_context_telemetry(
     compaction_count: int = 0,
     snowball_nudges: int = 0,
     bench_poll_nudges: int = 0,
+    snowball_nudges_delta: int = 0,
+    bench_poll_nudges_delta: int = 0,
+    read_file_calls: int = 0,
+    read_file_calls_delta: int = 0,
+    recon_nudges: int = 0,
+    recon_nudges_delta: int = 0,
+    local_edit_nudges: int = 0,
+    local_edit_nudges_delta: int = 0,
+    local_qa_nudges: int = 0,
+    local_qa_nudges_delta: int = 0,
     first_seen_ts: Optional[float] = None,
     updated_at: Optional[float] = None,
 ) -> None:
@@ -159,20 +180,39 @@ def upsert_session_context_telemetry(
                     compaction_count INTEGER DEFAULT 0,
                     snowball_nudges INTEGER DEFAULT 0,
                     bench_poll_nudges INTEGER DEFAULT 0,
+                    read_file_calls INTEGER DEFAULT 0,
+                    recon_nudges INTEGER DEFAULT 0,
+                    local_edit_nudges INTEGER DEFAULT 0,
+                    local_qa_nudges INTEGER DEFAULT 0,
                     first_seen_ts REAL,
                     updated_at REAL
                 )
                 """
             )
+            existing_cols = {
+                str(r[1]) for r in conn.execute("PRAGMA table_info(session_context_telemetry)").fetchall()
+            }
+            for col_name in (
+                "read_file_calls",
+                "recon_nudges",
+                "local_edit_nudges",
+                "local_qa_nudges",
+            ):
+                if col_name not in existing_cols:
+                    conn.execute(
+                        f"ALTER TABLE session_context_telemetry ADD COLUMN {col_name} INTEGER DEFAULT 0"
+                    )
             conn.execute(
                 """
                 INSERT INTO session_context_telemetry (
                     conversation_id, harness, active_model, is_subagent,
                     planner_turns, active_steps, max_ctx, latest_ctx,
                     turns_over_100k, subagent_calls, compaction_count,
-                    snowball_nudges, bench_poll_nudges, first_seen_ts, updated_at
+                    snowball_nudges, bench_poll_nudges, read_file_calls, recon_nudges,
+                    local_edit_nudges, local_qa_nudges,
+                    first_seen_ts, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(conversation_id) DO UPDATE SET
                     harness = CASE WHEN excluded.harness != '' THEN excluded.harness ELSE session_context_telemetry.harness END,
                     active_model = CASE WHEN excluded.active_model != '' THEN excluded.active_model ELSE session_context_telemetry.active_model END,
@@ -180,12 +220,16 @@ def upsert_session_context_telemetry(
                     planner_turns = MAX(session_context_telemetry.planner_turns, excluded.planner_turns),
                     active_steps = MAX(session_context_telemetry.active_steps, excluded.active_steps),
                     max_ctx = MAX(session_context_telemetry.max_ctx, excluded.max_ctx),
-                    latest_ctx = excluded.latest_ctx,
+                    latest_ctx = CASE WHEN excluded.latest_ctx > 0 THEN excluded.latest_ctx ELSE session_context_telemetry.latest_ctx END,
                     turns_over_100k = MAX(session_context_telemetry.turns_over_100k, excluded.turns_over_100k),
                     subagent_calls = MAX(session_context_telemetry.subagent_calls, excluded.subagent_calls),
                     compaction_count = MAX(session_context_telemetry.compaction_count, excluded.compaction_count),
-                    snowball_nudges = MAX(session_context_telemetry.snowball_nudges, excluded.snowball_nudges),
-                    bench_poll_nudges = MAX(session_context_telemetry.bench_poll_nudges, excluded.bench_poll_nudges),
+                    snowball_nudges = MAX(session_context_telemetry.snowball_nudges, ?) + ?,
+                    bench_poll_nudges = MAX(session_context_telemetry.bench_poll_nudges, ?) + ?,
+                    read_file_calls = MAX(session_context_telemetry.read_file_calls, ?) + ?,
+                    recon_nudges = MAX(session_context_telemetry.recon_nudges, ?) + ?,
+                    local_edit_nudges = MAX(session_context_telemetry.local_edit_nudges, ?) + ?,
+                    local_qa_nudges = MAX(session_context_telemetry.local_qa_nudges, ?) + ?,
                     first_seen_ts = COALESCE(MIN(session_context_telemetry.first_seen_ts, excluded.first_seen_ts), excluded.first_seen_ts),
                     updated_at = excluded.updated_at
                 """,
@@ -201,10 +245,26 @@ def upsert_session_context_telemetry(
                     int(turns_over_100k),
                     int(subagent_calls),
                     int(compaction_count),
-                    int(snowball_nudges),
-                    int(bench_poll_nudges),
+                    int(snowball_nudges) + max(0, int(snowball_nudges_delta)),
+                    int(bench_poll_nudges) + max(0, int(bench_poll_nudges_delta)),
+                    int(read_file_calls) + max(0, int(read_file_calls_delta)),
+                    int(recon_nudges) + max(0, int(recon_nudges_delta)),
+                    int(local_edit_nudges) + max(0, int(local_edit_nudges_delta)),
+                    int(local_qa_nudges) + max(0, int(local_qa_nudges_delta)),
                     f_ts,
                     u_ts,
+                    int(snowball_nudges),
+                    max(0, int(snowball_nudges_delta)),
+                    int(bench_poll_nudges),
+                    max(0, int(bench_poll_nudges_delta)),
+                    int(read_file_calls),
+                    max(0, int(read_file_calls_delta)),
+                    int(recon_nudges),
+                    max(0, int(recon_nudges_delta)),
+                    int(local_edit_nudges),
+                    max(0, int(local_edit_nudges_delta)),
+                    int(local_qa_nudges),
+                    max(0, int(local_qa_nudges_delta)),
                 ),
             )
         conn.close()
@@ -592,7 +652,10 @@ def record_hybrid_step(
 
     # 1. Persist to analytics.db (SQLite WAL store)
     try:
+        target_db_path = get_analytics_db_path()
         db = store or get_analytics_store()
+        store_db_path = getattr(db, "db_path", None) if db is not None else None
+        wrote_target = False
         if db is not None and hasattr(db, "record_local_event"):
             db.record_local_event(
                 event_name="hybrid_step",
@@ -604,8 +667,12 @@ def record_hybrid_step(
                 char_count=in_tok * 4,
                 properties=record.to_dict(),
             )
-        else:
-            _record_local_event_sqlite(record, get_analytics_db_path())
+            if store is not None or (
+                store_db_path is not None and Path(store_db_path).resolve() == target_db_path.resolve()
+            ):
+                wrote_target = True
+        if not wrote_target:
+            _record_local_event_sqlite(record, target_db_path)
     except Exception as e:
         logger.debug(f"Failed to persist hybrid_step to SQLite store: {e}")
 

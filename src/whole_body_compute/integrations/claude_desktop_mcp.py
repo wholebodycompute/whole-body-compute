@@ -546,6 +546,28 @@ class ClaudeDesktopBouncerServer:
             action_mode="mcp_scout_digest",
             db_path=self.db_path,
         )
+        try:
+            from whole_body_compute.organs.immune_slicers import append_immune_audit_event
+
+            append_immune_audit_event(
+                {
+                    "phase": "pre",
+                    "harness_name": "claude-desktop",
+                    "tool": "mcp_scout_digest",
+                    "target": str(target),
+                    "decision": "allow",
+                    "auto_healed": secrets_blocked > 0,
+                    "bounded_slice_read": tokens_saved > 0,
+                    "direct_tokens_saved": tokens_saved,
+                    "quadratic_tokens_saved": 0,
+                    "latency_ms": latency_ms,
+                    "reason": (
+                        f"Claude Desktop MCP scout digest (-{tokens_saved:,} tok, {secrets_blocked} secrets scrubbed)"
+                    ),
+                }
+            )
+        except Exception:
+            pass
 
         safe_q = redact_secrets(question) if question else ""
         header = (
