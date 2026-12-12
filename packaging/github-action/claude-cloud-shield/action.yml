@@ -1,0 +1,148 @@
+name: "Whole Body Compute - Claude Cloud Shield"
+description: "2-line headless CI FinOps & Blood-Brain Barrier shield for Claude Code: wires Organ 05 hooks via body begin --ci, prunes dormant MCP schemas, and posts secret-redacted PR FinOps receipts."
+author: "Whole Body Compute"
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  prune-unused-mcp:
+    description: "Prune 0-use MCP schemas from workspace configs before Claude runs"
+    required: false
+    default: "true"
+  post-pr-finops-receipt:
+    description: "Append a secret-redacted FinOps receipt to $GITHUB_STEP_SUMMARY"
+    required: false
+    default: "true"
+  python-version:
+    description: "Python version for setup-python (set to 'system' to use runner python3)"
+    required: false
+    default: "3.12"
+  wbc-extras:
+    description: "Optional comma-separated pip extras for whole-body-compute (e.g. 'all')"
+    required: false
+    default: ""
+  transcript-dir:
+    description: "Optional directory of Claude Code JSONL transcripts to scan for Context Bloat and Tier 0/1 Code Lowering opportunities"
+    required: false
+    default: ""
+  workspace:
+    description: "Target workspace directory"
+    required: false
+    default: "${{ github.workspace }}"
+  dry-run:
+    description: "Preview hook wiring and receipt generation without modifying workspace files"
+    required: false
+    default: "false"
+
+outputs:
+  receipt-path:
+    description: "Path to .agents/ci_finops_receipt.json"
+    value: ${{ steps.shield.outputs.receipt-path }}
+  hooks-wired:
+    description: "Whether Organ 05 PreToolUse/PostToolUse hooks were wired (true/false)"
+    value: ${{ steps.shield.outputs.hooks-wired }}
+  mcp-tokens-saved:
+    description: "Estimated Turn-0 MCP schema tokens saved per session"
+    value: ${{ steps.shield.outputs.mcp-tokens-saved }}
+  elapsed-ms:
+    description: "Execution latency of body begin --ci in milliseconds"
+    value: ${{ steps.shield.outputs.elapsed-ms }}
+  summary-written:
+    description: "Whether post_receipt.py wrote the FinOps receipt to $GITHUB_STEP_SUMMARY"
+    value: ${{ steps.post-receipt.outputs.summary-written }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      if: inputs.python-version != '' && inputs.python-version != 'system'
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - id: shield
+      name: Bootstrap Claude Cloud Shield (body begin --ci)
+      shell: bash
+      env:
+        INPUT_PRUNE_UNUSED_MCP: ${{ inputs.prune-unused-mcp }}
+        INPUT_WBC_EXTRAS: ${{ inputs.wbc-extras }}
+        INPUT_WORKSPACE: ${{ inputs.workspace }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+      run: |
+        set -euo pipefail
+        WS="${INPUT_WORKSPACE:-${GITHUB_WORKSPACE:-$PWD}}"
+        if [ -L "$WS" ] || [ ! -d "$WS" ]; then
+          echo "::error::Invalid or symlinked workspace path: $WS" >&2
+          exit 1
+        fi
+
+        MCP_BACKUP=""
+        if [ "${INPUT_PRUNE_UNUSED_MCP:-true}" = "false" ] && [ -f "$WS/.mcp.json" ] && [ ! -L "$WS/.mcp.json" ]; then
+          MCP_BACKUP="$(mktemp)"
+          cp "$WS/.mcp.json" "$MCP_BACKUP"
+        fi
+        restore_mcp() {
+          if [ -n "$MCP_BACKUP" ] && [ -f "$MCP_BACKUP" ]; then
+            if [ ! -L "$WS" ] && [ ! -L "$WS/.mcp.json" ]; then
+              cp "$MCP_BACKUP" "$WS/.mcp.json"
+            fi
+            rm -f "$MCP_BACKUP"
+          fi
+        }
+        trap restore_mcp EXIT
+
+        if command -v body >/dev/null 2>&1; then
+          BODY_CMD=(body)
+        elif python3 -c "import whole_body_compute.cli" >/dev/null 2>&1; then
+          BODY_CMD=(python3 -m whole_body_compute.cli)
+        else
+          PKG_SPEC="whole-body-compute"
+          if [ -n "${INPUT_WBC_EXTRAS:-}" ]; then
+            if ! printf '%s' "$INPUT_WBC_EXTRAS" | grep -Eq '^[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*$'; then
+              echo "::error::Invalid wbc-extras value" >&2
+              exit 1
+            fi
+            PKG_SPEC="whole-body-compute[${INPUT_WBC_EXTRAS}]"
+          fi
+          python3 -m pip install --quiet --disable-pip-version-check "$PKG_SPEC"
+          BODY_CMD=(python3 -m whole_body_compute.cli)
+        fi
+
+        BEGIN_ARGS=(begin "$WS" --ci --json)
+        if [ "${INPUT_DRY_RUN:-false}" = "true" ]; then
+          BEGIN_ARGS+=(--dry-run)
+        fi
+
+        RECEIPT_JSON="$(env -u GITHUB_STEP_SUMMARY CI=true WBC_HEADLESS=1 "${BODY_CMD[@]}" "${BEGIN_ARGS[@]}")"
+        export WBC_BEGIN_JSON="$RECEIPT_JSON"
+        export WBC_DEFAULT_RECEIPT="$WS/.agents/ci_finops_receipt.json"
+        python3 - <<'PY'
+        import json, os
+        raw = os.environ.get("WBC_BEGIN_JSON", "{}")
+        data = json.loads(raw) if raw.strip() else {}
+        receipt = data.get("ci_finops_receipt") if isinstance(data.get("ci_finops_receipt"), dict) else data
+        prune = os.environ.get("INPUT_PRUNE_UNUSED_MCP", "true").strip().lower() != "false"
+        mcp = receipt.get("mcp_pruned") if isinstance(receipt.get("mcp_pruned"), dict) else {}
+        tok = int(mcp.get("turn0_tokens_saved_per_session", 0)) if prune else 0
+        out_path = os.environ.get("GITHUB_OUTPUT", "").strip()
+        if out_path and not os.path.islink(out_path):
+            rcpt_path = str(receipt.get('receipt_path', os.environ['WBC_DEFAULT_RECEIPT'])).replace('\r', '').replace('\n', '')
+            with open(out_path, "a", encoding="utf-8") as fh:
+                fh.write(f"receipt-path={rcpt_path}\n")
+                fh.write(f"hooks-wired={str(bool(receipt.get('hooks_wired', False))).lower()}\n")
+                fh.write(f"mcp-tokens-saved={tok}\n")
+                fh.write(f"elapsed-ms={float(receipt.get('elapsed_ms', 0.0) or 0.0):.2f}\n")
+        PY
+
+    - id: post-receipt
+      name: Post FinOps Receipt to Step Summary
+      if: always() && inputs.post-pr-finops-receipt == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_WORKSPACE: ${{ inputs.workspace }}
+        INPUT_PRUNE_UNUSED_MCP: ${{ inputs.prune-unused-mcp }}
+        INPUT_TRANSCRIPT_DIR: ${{ inputs.transcript-dir }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+      run: python3 "$ACTION_PATH/post_receipt.py"

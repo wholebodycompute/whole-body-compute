@@ -2181,7 +2181,29 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
             return 0
 
         if where_query is not None:
-            from whole_body_compute.local.hot_map import where_is
+            try:
+                from whole_body_compute.local.hot_map import where_is
+            except ImportError:
+                msg = (
+                    "Hot-Map symbol index (`body memory --where`) is unavailable in this Open-Core build. "
+                    "Use `body scout --slice <file>:<Symbol>` or upgrade at https://wholebodycompute.com/pricing."
+                )
+                if is_json:
+                    print(
+                        json.dumps(
+                            {
+                                "status": "unavailable",
+                                "query": where_query,
+                                "count": 0,
+                                "matches": [],
+                                "message": msg,
+                            },
+                            indent=2,
+                        )
+                    )
+                else:
+                    print(msg)
+                return 0
 
             t0_where = time.perf_counter()
             where_limit = max(1, int(getattr(args, "where_limit", 10) or 10))
@@ -2249,10 +2271,30 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
             return 0
 
         if refresh_hot_map:
-            from whole_body_compute.local.hot_map import (
-                render_hot_map_block,
-                sync_hot_map_cards,
-            )
+            try:
+                from whole_body_compute.local.hot_map import (
+                    render_hot_map_block,
+                    sync_hot_map_cards,
+                )
+            except ImportError:
+                msg = (
+                    "Hot-Map card sync (`body memory --refresh-hot-map`) is unavailable in this Open-Core build. "
+                    "Upgrade at https://wholebodycompute.com/pricing."
+                )
+                if is_json:
+                    print(
+                        json.dumps(
+                            {
+                                "status": "unavailable",
+                                "updated": False,
+                                "message": msg,
+                            },
+                            indent=2,
+                        )
+                    )
+                else:
+                    print(msg)
+                return 0
 
             sync_res = sync_hot_map_cards(force=True)
             if is_json:
@@ -2772,12 +2814,28 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
     if cmd == "memo":
         return cmd_memo(args)
 
+    if cmd in ("doctor", "status", "organs"):
+        from whole_body_compute.doctor import cmd_doctor
+
+        return cmd_doctor(args)
+
     return None
 
 
 def cmd_memo(args: argparse.Namespace) -> int:
     """Delegate `body memo <action>` to the MeMo v1 recall CLI (`run_memo_cli`)."""
-    from whole_body_compute.memory.memo_recall import run_memo_cli
+    try:
+        from whole_body_compute.memory.memo_recall import run_memo_cli
+    except ImportError:
+        msg = (
+            "MeMo v1 weight-native recall (`body memo`) is not bundled in the Open-Core Community build. "
+            "Upgrade to Whole Body Compute Pro at https://wholebodycompute.com/pricing."
+        )
+        if getattr(args, "json", False):
+            print(json.dumps({"status": "unavailable", "command": "memo", "message": msg}, indent=2))
+        else:
+            print(msg)
+        return 0
 
     memo_argv: list[str] = []
     if getattr(args, "socket_path", None) is not None:
@@ -2823,10 +2881,30 @@ def cmd_memo(args: argparse.Namespace) -> int:
 
 def cmd_subagent_stats(args: argparse.Namespace) -> int:
     """Display subagent context-offload & snowball token savings statistics."""
-    from whole_body_compute.subagent_stats import (
-        format_subagent_stats_table,
-        get_subagent_stats,
-    )
+    try:
+        from whole_body_compute.subagent_stats import (
+            format_subagent_stats_table,
+            get_subagent_stats,
+        )
+    except ImportError:
+        msg = (
+            "Subagent snowball telemetry (`body subagent-stats`) is not bundled in the Open-Core Community build. "
+            "Use `body savings` or `body audit-spend` for Community token metrics."
+        )
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "status": "unavailable",
+                        "command": "subagent-stats",
+                        "message": msg,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(msg)
+        return 0
 
     days: int | None = None if getattr(args, "all", False) else int(getattr(args, "days", 30))
     stats = get_subagent_stats(days=days)

@@ -876,10 +876,38 @@ def _ensure_hygiene_command(
                     help="Emit a copy-pasteable cleanup prompt for your AI agent grounded in measured findings",
                 )
                 p_hyg.add_argument(
+                    "--fix",
+                    action="store_true",
+                    dest="fix",
+                    help="Safely auto-fix missing wbc-local-agents-mcp wiring, autocompact override, and stale git worktree metadata",
+                )
+                p_hyg.add_argument(
+                    "--dry-run",
+                    action="store_true",
+                    dest="dry_run",
+                    help="Preview --fix actions without mutating any files or running prune",
+                )
+                p_hyg.add_argument(
                     "--json",
                     action="store_true",
                     help="Emit machine-readable JSON report to stdout",
                 )
+            else:
+                p_hyg = action.choices["hygiene"]
+                if "--fix" not in p_hyg._option_string_actions:
+                    p_hyg.add_argument(
+                        "--fix",
+                        action="store_true",
+                        dest="fix",
+                        help="Safely auto-fix missing wbc-local-agents-mcp wiring, autocompact override, and stale git worktree metadata",
+                    )
+                if "--dry-run" not in p_hyg._option_string_actions:
+                    p_hyg.add_argument(
+                        "--dry-run",
+                        action="store_true",
+                        dest="dry_run",
+                        help="Preview --fix actions without mutating any files or running prune",
+                    )
             break
     return parser
 
@@ -888,13 +916,26 @@ def _cmd_hygiene(args: argparse.Namespace) -> int:
     from pathlib import Path
 
     from whole_body_compute.hygiene_audit import (
+        apply_hygiene_fixes,
         collect_hygiene_audit,
+        format_hygiene_fix_report,
         format_hygiene_prompt,
         format_hygiene_report,
     )
 
     repo_arg = getattr(args, "repo", None)
     repo_dir = Path(repo_arg).expanduser() if repo_arg else Path.cwd()
+    if getattr(args, "fix", False):
+        fix_res = apply_hygiene_fixes(
+            repo_dir=repo_dir,
+            dry_run=bool(getattr(args, "dry_run", False)),
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(fix_res, indent=2))
+        else:
+            print("\n" + format_hygiene_fix_report(fix_res) + "\n")
+        return 0
+
     report = collect_hygiene_audit(
         days=max(1, int(getattr(args, "days", 7) or 7)),
         repo_dir=repo_dir,
@@ -2621,6 +2662,355 @@ def _dispatch_main(
                 print()
             return 0
 
+        if action == "vault":
+            from whole_body_compute.skills_vault import (
+                ROUTER_SKILL_NAME,
+                SkillsVault,
+                SkillVaultError,
+            )
+
+            vault_dir_arg = getattr(args, "vault_dir", None)
+            skills_dirs_arg = getattr(args, "skills_dirs", None)
+            vault = SkillsVault(vault_dir=vault_dir_arg, skills_dirs=skills_dirs_arg)
+            sub = targets[0] if targets else ""
+            sub_args = targets[1:] if len(targets) > 1 else []
+            dry_run = bool(getattr(args, "dry_run", False))
+            show_all = bool(getattr(args, "show_all", False))
+
+            if sub == "init":
+                res = vault.init()
+                if is_json:
+                    print(json.dumps(res, indent=2))
+                else:
+                    print(
+                        f"✅ SkillsVault initialized at `{res['vault_dir']}` "
+                        f"(router ~{res['router_tokens']} tok, updated={res['router_updated']})"
+                    )
+                return 0
+
+            if sub == "status":
+                res = vault.status()
+                if is_json:
+                    print(json.dumps(res, indent=2))
+                else:
+                    print(
+                        f"\n🗄️  [SkillsVault] `{res['vault_dir']}` | "
+                        f"shelved={res['shelved_count']}, active={res['active_count']}, "
+                        f"Turn-0 saved ~{res['turn0_tokens_saved_per_turn']:,} tok/turn\n"
+                    )
+                    for s in res.get("shelved_skills", []):
+                        print(
+                            f"  • {s['skill_name']:<26} [{s['execution']}] "
+                            f"({s['section_count']} sections, ~{s['prompt_tokens']} prompt tok)"
+                        )
+                    print()
+                return 0
+
+            if sub == "shelve":
+                names = list(sub_args)
+                if show_all and not names:
+                    names = [
+                        s["skill_name"]
+                        for s in vault._scan_active_skills()
+                        if s.get("skill_name") != ROUTER_SKILL_NAME
+                    ]
+                if not names:
+                    if show_all:
+                        empty_res = {
+                            "dry_run": dry_run,
+                            "vault_dir": str(vault.vault_dir),
+                            "shelved_count": 0,
+                            "planned_count": 0,
+                            "items": [],
+                        }
+                        if is_json:
+                            print(json.dumps(empty_res, indent=2))
+                        else:
+                            print("No active skills found to shelve.")
+                        return 0
+                    if is_json:
+                        print(json.dumps({"error": "Specify skill name(s) or --all to shelve"}, indent=2))
+                    else:
+                        print("Usage: body skills vault shelve [<name>... | --all] [--dry-run]")
+                    return 1
+
+                if dry_run:
+                    planned_items: list[dict[str, Any]] = []
+                    for name in names:
+                        try:
+                            canon_name, src_dir = vault._resolve_skill_source_dir(name)
+                            planned_items.append(
+                                {
+                                    "skill_name": canon_name,
+                                    "source_path": str(src_dir),
+                                    "dry_run": True,
+                                    "would_shelve": True,
+                                }
+                            )
+                        except SkillVaultError as exc:
+                            if is_json:
+                                print(json.dumps({"dry_run": True, "error": str(exc)}, indent=2))
+                            else:
+                                print(f"❌ {exc}")
+                            return 1
+                    res = {
+                        "dry_run": True,
+                        "vault_dir": str(vault.vault_dir),
+                        "planned_count": len(planned_items),
+                        "shelved_count": 0,
+                        "items": planned_items,
+                    }
+                    if is_json:
+                        print(json.dumps(res, indent=2))
+                    else:
+                        print(f"[DRY-RUN] Would shelve {len(planned_items)} skill(s) into `{vault.vault_dir}`:")
+                        for it in planned_items:
+                            print(f"  • {it['skill_name']} <- `{it['source_path']}`")
+                    return 0
+
+                shelved_items: list[dict[str, Any]] = []
+                for name in names:
+                    try:
+                        shelved_items.append(vault.shelve(name))
+                    except SkillVaultError as exc:
+                        if is_json:
+                            print(json.dumps({"shelved": False, "error": str(exc)}, indent=2))
+                        else:
+                            print(f"❌ {exc}")
+                        return 1
+                if is_json:
+                    payload: Any = (
+                        shelved_items[0]
+                        if len(shelved_items) == 1 and not show_all
+                        else {
+                            "dry_run": False,
+                            "vault_dir": str(vault.vault_dir),
+                            "shelved_count": len(shelved_items),
+                            "items": shelved_items,
+                        }
+                    )
+                    print(json.dumps(payload, indent=2))
+                else:
+                    for it in shelved_items:
+                        print(
+                            f"📦 Shelved `{it['skill_name']}` ({it['section_count']} sections, "
+                            f"saves ~{it['prompt_tokens']} prompt tok/turn) -> `{it['vault_path']}`"
+                        )
+                return 0
+
+            if sub == "restore":
+                restore_all = show_all or ("all" in sub_args)
+                if restore_all:
+                    names = [s["skill_name"] for s in vault.status().get("shelved_skills", [])]
+                else:
+                    names = list(sub_args)
+                if not names:
+                    if restore_all:
+                        empty_restore = {"restored": True, "restored_count": 0, "items": []}
+                        if is_json:
+                            print(json.dumps(empty_restore, indent=2))
+                        else:
+                            print("No shelved skills in vault to restore.")
+                        return 0
+                    if is_json:
+                        print(json.dumps({"error": "Specify skill name or 'all' / --all to restore"}, indent=2))
+                    else:
+                        print("Usage: body skills vault restore <name|--all|all>")
+                    return 1
+                restored_items: list[dict[str, Any]] = []
+                for name in names:
+                    try:
+                        restored_items.append(vault.restore(name))
+                    except SkillVaultError as exc:
+                        if is_json:
+                            print(json.dumps({"restored": False, "error": str(exc)}, indent=2))
+                        else:
+                            print(f"❌ {exc}")
+                        return 1
+                if is_json:
+                    payload = (
+                        restored_items[0]
+                        if len(restored_items) == 1 and not restore_all
+                        else {
+                            "restored": True,
+                            "restored_count": len(restored_items),
+                            "items": restored_items,
+                        }
+                    )
+                    print(json.dumps(payload, indent=2))
+                else:
+                    for it in restored_items:
+                        print(f"✅ Restored `{it['skill_name']}` -> `{it['restored_to']}`")
+                return 0
+
+            if sub == "query":
+                query_text = " ".join(sub_args).strip()
+                if not query_text:
+                    if is_json:
+                        print(json.dumps({"error": "Specify query text for `body skills vault query`"}, indent=2))
+                    else:
+                        print('Usage: body skills vault query "<query>" [--top-k N] [--skill <name>]')
+                    return 1
+                top_k = max(1, int(getattr(args, "top_k", 5) or 5))
+                skill_filter = getattr(args, "skill_filter", None)
+                try:
+                    matches = vault.query(query_text, skill_name=skill_filter, limit=top_k)
+                except SkillVaultError as exc:
+                    if is_json:
+                        print(json.dumps({"error": str(exc)}, indent=2))
+                    else:
+                        print(f"❌ {exc}")
+                    return 1
+                if is_json:
+                    print(json.dumps({"query": query_text, "count": len(matches), "matches": matches}, indent=2))
+                else:
+                    print(f"\n🔍 SkillsVault FTS5 query ({len(matches)} match(es)):\n")
+                    for m in matches:
+                        print(
+                            f"  • [{m['skill_name']}] {m['heading']} "
+                            f"(L{m['line_start']}-{m['line_end']}, ~{m['token_estimate']} tok)"
+                        )
+                        if m.get("snippet"):
+                            print(f"    {m['snippet']}")
+                    print()
+                return 0
+
+            msg = "Usage: body skills vault <init|shelve|restore|query|status> [options]"
+            if is_json:
+                print(json.dumps({"error": msg}, indent=2))
+            else:
+                print(msg)
+            return 1
+
+        if action == "run":
+            from whole_body_compute.skills_vault import (
+                DEFAULT_MAX_RECEIPT_TOKENS,
+                SkillRunReceipt,
+                SkillsVault,
+                SkillVaultError,
+                _clamp_receipt_to_budget,
+                _validate_skill_name,
+                estimate_tokens,
+                parse_skill_frontmatter_text,
+                split_markdown_sections,
+            )
+
+            if not targets:
+                msg = 'Usage: body skills run <name> --goal "..." [--mode auto|local|slice|frontier]'
+                if is_json:
+                    print(json.dumps({"error": msg}, indent=2))
+                else:
+                    print(msg)
+                return 1
+
+            skill_name = targets[0]
+            goal = (getattr(args, "goal", None) or "").strip()
+            if not goal:
+                msg = 'Specify --goal "..." for `body skills run`'
+                if is_json:
+                    print(json.dumps({"error": msg}, indent=2))
+                else:
+                    print(msg)
+                return 1
+
+            requested_mode = str(getattr(args, "mode", "auto") or "auto").lower()
+            dry_run = bool(getattr(args, "dry_run", False))
+            vault = SkillsVault(
+                vault_dir=getattr(args, "vault_dir", None),
+                skills_dirs=getattr(args, "skills_dirs", None),
+            )
+            try:
+                if requested_mode == "auto":
+                    receipt = vault.run_skill(skill_name, goal=goal, dry_run=dry_run)
+                else:
+                    skill_dir, is_shelved = vault._locate_skill_for_run(skill_name)
+                    skill_md = skill_dir / "SKILL.md"
+                    skill_text = skill_md.read_text(encoding="utf-8", errors="replace")
+                    fm = parse_skill_frontmatter_text(skill_text, fallback_name=skill_name)
+                    canon_name = _validate_skill_name(fm.name or skill_name)
+                    if fm.execution == requested_mode:
+                        receipt = vault.run_skill(skill_name, goal=goal, dry_run=dry_run)
+                    else:
+                        full_tokens = estimate_tokens(skill_text)
+                        matched_sections = (
+                            vault.query(goal, skill_name=canon_name, limit=2) if is_shelved else []
+                        )
+                        if not matched_sections:
+                            all_secs = split_markdown_sections(
+                                skill_text, skill_name=canon_name, execution=requested_mode
+                            )
+                            matched_sections = vault._rank_unindexed_sections(all_secs, goal, limit=2)
+                        sections_used = [
+                            f"{sec['heading']} (L{sec['line_start']}-{sec['line_end']})"
+                            for sec in matched_sections
+                        ]
+                        section_text = "\n\n".join(
+                            str(sec.get("content") or "") for sec in matched_sections
+                        ).strip()
+                        status = "ok"
+                        executor_used = "fts5_slicer"
+                        if requested_mode == "slice":
+                            summary = section_text or fm.description or f"Sliced {canon_name} for {goal}"
+                        elif requested_mode == "frontier":
+                            top_span = sections_used[0] if sections_used else "L1"
+                            summary = (
+                                f"Frontier skill `{canon_name}`: read {skill_md} [{top_span}] "
+                                f"only for goal '{goal[:60]}'."
+                            )
+                            executor_used = "frontier_pointer"
+                        else:
+                            if dry_run:
+                                status = "dry_run"
+                                executor_used = "dry_run"
+                                summary = f"[dry-run] Would execute local skill `{canon_name}`."
+                            else:
+                                prompt = (
+                                    f"Skill: {canon_name}\nGoal: {goal}\n"
+                                    f"Instructions:\n{section_text[:1800]}\n\n"
+                                    "Return a concise 1-2 sentence execution summary."
+                                )
+                                metal_res = vault._invoke_local_metal(prompt)
+                                if metal_res is not None:
+                                    summary, executor_used = metal_res
+                                else:
+                                    status = "ok_fallback"
+                                    executor_used = "deterministic_offline"
+                                    summary = section_text or fm.description or f"Local skill {canon_name} ready."
+                        raw_receipt = SkillRunReceipt(
+                            status=status,
+                            skill_name=canon_name,
+                            execution_mode=requested_mode,
+                            goal=goal,
+                            summary=summary,
+                            sections_used=sections_used,
+                            tokens_returned=0,
+                            tokens_saved=0,
+                            executor_used=executor_used,
+                            skill_path=str(skill_md),
+                        ).to_dict()
+                        receipt = _clamp_receipt_to_budget(
+                            raw_receipt,
+                            full_tokens=full_tokens,
+                            max_receipt_tokens=DEFAULT_MAX_RECEIPT_TOKENS,
+                        )
+            except SkillVaultError as exc:
+                if is_json:
+                    print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+                else:
+                    print(f"❌ {exc}")
+                return 1
+
+            if is_json:
+                print(json.dumps(receipt, indent=2))
+            else:
+                print(
+                    f"\n⚡ [{receipt['skill_name']}] mode={receipt['execution_mode']} "
+                    f"executor={receipt['executor_used']} "
+                    f"(~{receipt['tokens_returned']} tok returned, ~{receipt['tokens_saved']} saved)\n"
+                    f"  {receipt['summary']}\n"
+                )
+            return 0
+
         report = audit_skills()
         if is_json:
             print(json.dumps(report, indent=2))
@@ -2825,6 +3215,14 @@ def _dispatch_main(
         return 1
 
     if cmd in ("doctor", "status", "organs"):
+        if (
+            getattr(args, "export", None) is not None
+            or bool(getattr(args, "send", False))
+            or bool(getattr(args, "fetch", None))
+        ):
+            from whole_body_compute.doctor import cmd_doctor
+
+            return cmd_doctor(args)
         _self = sys.modules[__name__]
         report = _self.check_10_organs()
         is_json = bool(getattr(args, "json", False))

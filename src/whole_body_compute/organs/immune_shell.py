@@ -85,12 +85,137 @@ def parse_window_to_seconds(window: str) -> float | None:
     return None
 
 
+def _analyze_shell_structure(cmd_str: str) -> dict[str, bool]:
+    """
+    Scan shell quotes, backslash escapes, subshells `(...)`, command substitutions `$(...)`,
+    and backticks `` `...` `` in a single pass.
+
+    Returns:
+      - `balanced`: True iff all quotes, escapes, parens, `$()`, and backticks close cleanly.
+      - `has_subshell_or_cmd_subst`: True iff any unquoted `(`, `)`, `$(`, or `` ` `` (including
+        `$()` / `` ` `` inside double quotes) occurs.
+      - `is_outer_subshell`: True iff `cmd_str.strip()` is balanced, starts with `(` (not `((`),
+        ends with `)`, and that opening `(` closes at the very last character.
+    """
+    s = (cmd_str or "").strip()
+    if not s:
+        return {
+            "balanced": True,
+            "has_subshell_or_cmd_subst": False,
+            "is_outer_subshell": False,
+        }
+
+    stack: list[str] = []
+    saw_subst_or_paren = False
+    unmatched_close = False
+    trailing_escape = False
+    starts_single_paren = s.startswith("(") and not s.startswith("((")
+    first_zero_idx: int | None = None
+    i = 0
+    n = len(s)
+
+    while i < n:
+        top = stack[-1] if stack else ""
+        char = s[i]
+
+        if top == "single":
+            if char == "'":
+                stack.pop()
+            i += 1
+            continue
+
+        if char == "\\":
+            if i + 1 >= n:
+                trailing_escape = True
+                break
+            i += 2
+            continue
+
+        if top == "double":
+            if char == '"':
+                stack.pop()
+                i += 1
+                continue
+            if char == "$" and i + 1 < n and s[i + 1] == "(":
+                stack.append("cmd_subst")
+                saw_subst_or_paren = True
+                i += 2
+                continue
+            if char == "`":
+                stack.append("backtick")
+                saw_subst_or_paren = True
+                i += 1
+                continue
+            i += 1
+            continue
+
+        if top == "backtick":
+            if char == "`":
+                stack.pop()
+                if not stack and first_zero_idx is None:
+                    first_zero_idx = i
+            elif char == "'":
+                stack.append("single")
+            elif char == '"':
+                stack.append("double")
+            i += 1
+            continue
+
+        # Top-level (`not stack`) or inside `paren` / `cmd_subst`
+        if char == "'":
+            stack.append("single")
+            i += 1
+            continue
+        if char == '"':
+            stack.append("double")
+            i += 1
+            continue
+        if char == "`":
+            stack.append("backtick")
+            saw_subst_or_paren = True
+            i += 1
+            continue
+        if char == "$" and i + 1 < n and s[i + 1] == "(":
+            stack.append("cmd_subst")
+            saw_subst_or_paren = True
+            i += 2
+            continue
+        if char == "(":
+            stack.append("paren")
+            saw_subst_or_paren = True
+            i += 1
+            continue
+        if char == ")":
+            saw_subst_or_paren = True
+            if top in ("paren", "cmd_subst"):
+                stack.pop()
+                if not stack and first_zero_idx is None:
+                    first_zero_idx = i
+            else:
+                unmatched_close = True
+            i += 1
+            continue
+
+        i += 1
+
+    balanced = (not stack) and (not unmatched_close) and (not trailing_escape)
+    is_outer_subshell = bool(
+        balanced and starts_single_paren and first_zero_idx == n - 1
+    )
+    return {
+        "balanced": balanced,
+        "has_subshell_or_cmd_subst": saw_subst_or_paren,
+        "is_outer_subshell": is_outer_subshell,
+    }
+
+
 def _split_shell_pipes_respecting_quotes(cmd_str: str) -> list[str]:
     """
-    Split a shell command string by unquoted pipe characters ('|'), respecting:
+    Split a shell command string by top-level unquoted pipe characters ('|'), respecting:
     - single quotes ('...') where escapes are literal
-    - double quotes ("...") where backslashes escape quotes
-    - backslash escapes outside quotes
+    - double quotes ("...") where backslashes escape quotes and `$()` / backticks nest
+    - backslash escapes outside single quotes
+    - subshells `(...)`, command substitutions `$(...)`, and backticks `` `...` ``
     - double pipes ('||' as logical OR - NOT pipeline split)
     """
     if not cmd_str:
@@ -98,51 +223,84 @@ def _split_shell_pipes_respecting_quotes(cmd_str: str) -> list[str]:
 
     stages: list[str] = []
     current: list[str] = []
-    in_single = False
-    in_double = False
-    escaped = False
+    stack: list[str] = []
     i = 0
     n = len(cmd_str)
 
     while i < n:
+        top = stack[-1] if stack else ""
         char = cmd_str[i]
 
-        if escaped:
+        if top == "single":
             current.append(char)
-            escaped = False
+            if char == "'":
+                stack.pop()
             i += 1
             continue
 
-        if char == "\\" and not in_single:
-            escaped = True
-            current.append(char)
-            i += 1
+        if char == "\\":
+            current.append(cmd_str[i : min(n, i + 2)])
+            i += 2 if i + 1 < n else 1
             continue
 
-        if char == "'" and not in_double:
-            in_single = not in_single
-            current.append(char)
-            i += 1
-            continue
-
-        if char == '"' and not in_single:
-            in_double = not in_double
-            current.append(char)
-            i += 1
-            continue
-
-        if not in_single and not in_double:
-            if char == "|":
-                if i + 1 < n and cmd_str[i + 1] == "|":
-                    current.append("||")
-                    i += 2
-                    continue
-                stage = "".join(current).strip()
-                if stage:
-                    stages.append(stage)
-                current = []
+        if top == "double":
+            if char == '"':
+                stack.pop()
+                current.append(char)
                 i += 1
                 continue
+            if char == "$" and i + 1 < n and cmd_str[i + 1] == "(":
+                stack.append("cmd_subst")
+                current.append("$(")
+                i += 2
+                continue
+            if char == "`":
+                stack.append("backtick")
+                current.append(char)
+                i += 1
+                continue
+            current.append(char)
+            i += 1
+            continue
+
+        if top == "backtick":
+            if char == "`":
+                stack.pop()
+            elif char == "'":
+                stack.append("single")
+            elif char == '"':
+                stack.append("double")
+            current.append(char)
+            i += 1
+            continue
+
+        if not stack and char == "|":
+            if i + 1 < n and cmd_str[i + 1] == "|":
+                current.append("||")
+                i += 2
+                continue
+            stage = "".join(current).strip()
+            if stage:
+                stages.append(stage)
+            current = []
+            i += 1
+            continue
+
+        if char == "'":
+            stack.append("single")
+        elif char == '"':
+            stack.append("double")
+        elif char == "`":
+            stack.append("backtick")
+        elif char == "$" and i + 1 < n and cmd_str[i + 1] == "(":
+            stack.append("cmd_subst")
+            current.append("$(")
+            i += 2
+            continue
+        elif char == "(":
+            stack.append("paren")
+        elif char == ")" and top in ("paren", "cmd_subst"):
+            stack.pop()
 
         current.append(char)
         i += 1
@@ -154,12 +312,364 @@ def _split_shell_pipes_respecting_quotes(cmd_str: str) -> list[str]:
     return stages
 
 
+def _split_shell_chains_respecting_quotes(cmd_str: str) -> list[str]:
+    """
+    Split a shell command string by top-level unquoted chain operators ('&&', '||', ';'),
+    respecting single/double quotes, backslash escapes, `(...)` subshells, `$(...)`
+    command substitutions, and `` `...` `` backticks.
+    """
+    if not cmd_str:
+        return []
+
+    chains: list[str] = []
+    current: list[str] = []
+    stack: list[str] = []
+    i = 0
+    n = len(cmd_str)
+
+    while i < n:
+        top = stack[-1] if stack else ""
+        char = cmd_str[i]
+
+        if top == "single":
+            current.append(char)
+            if char == "'":
+                stack.pop()
+            i += 1
+            continue
+
+        if char == "\\":
+            current.append(cmd_str[i : min(n, i + 2)])
+            i += 2 if i + 1 < n else 1
+            continue
+
+        if top == "double":
+            if char == '"':
+                stack.pop()
+                current.append(char)
+                i += 1
+                continue
+            if char == "$" and i + 1 < n and cmd_str[i + 1] == "(":
+                stack.append("cmd_subst")
+                current.append("$(")
+                i += 2
+                continue
+            if char == "`":
+                stack.append("backtick")
+                current.append(char)
+                i += 1
+                continue
+            current.append(char)
+            i += 1
+            continue
+
+        if top == "backtick":
+            if char == "`":
+                stack.pop()
+            elif char == "'":
+                stack.append("single")
+            elif char == '"':
+                stack.append("double")
+            current.append(char)
+            i += 1
+            continue
+
+        if not stack:
+            if char == ";":
+                stage = "".join(current).strip()
+                if stage:
+                    chains.append(stage)
+                current = []
+                i += 1
+                continue
+            if char in ("&", "|") and i + 1 < n and cmd_str[i + 1] == char:
+                stage = "".join(current).strip()
+                if stage:
+                    chains.append(stage)
+                current = []
+                i += 2
+                continue
+
+        if char == "'":
+            stack.append("single")
+        elif char == '"':
+            stack.append("double")
+        elif char == "`":
+            stack.append("backtick")
+        elif char == "$" and i + 1 < n and cmd_str[i + 1] == "(":
+            stack.append("cmd_subst")
+            current.append("$(")
+            i += 2
+            continue
+        elif char == "(":
+            stack.append("paren")
+        elif char == ")" and top in ("paren", "cmd_subst"):
+            stack.pop()
+
+        current.append(char)
+        i += 1
+
+    last_stage = "".join(current).strip()
+    if last_stage:
+        chains.append(last_stage)
+
+    return chains
+
+
+def _has_unquoted_unsafe_chain(cmd_str: str) -> bool:
+    """Return True if cmd_str contains top-level unquoted '||', ';', '>', or background '&'."""
+    if not cmd_str:
+        return False
+
+    stack: list[str] = []
+    i = 0
+    n = len(cmd_str)
+
+    while i < n:
+        top = stack[-1] if stack else ""
+        char = cmd_str[i]
+
+        if top == "single":
+            if char == "'":
+                stack.pop()
+            i += 1
+            continue
+
+        if char == "\\":
+            i += 2 if i + 1 < n else 1
+            continue
+
+        if top == "double":
+            if char == '"':
+                stack.pop()
+            elif char == "$" and i + 1 < n and cmd_str[i + 1] == "(":
+                stack.append("cmd_subst")
+                i += 2
+                continue
+            elif char == "`":
+                stack.append("backtick")
+            i += 1
+            continue
+
+        if top == "backtick":
+            if char == "`":
+                stack.pop()
+            elif char == "'":
+                stack.append("single")
+            elif char == '"':
+                stack.append("double")
+            i += 1
+            continue
+
+        if not stack:
+            if char in (";", ">"):
+                return True
+            if char == "|" and i + 1 < n and cmd_str[i + 1] == "|":
+                return True
+            if char == "&":
+                if i + 1 < n and cmd_str[i + 1] == "&":
+                    i += 2
+                    continue
+                if i > 0 and cmd_str[i - 1] in (">", "<"):
+                    i += 1
+                    continue
+                return True
+
+        if char == "'":
+            stack.append("single")
+        elif char == '"':
+            stack.append("double")
+        elif char == "`":
+            stack.append("backtick")
+        elif char == "$" and i + 1 < n and cmd_str[i + 1] == "(":
+            stack.append("cmd_subst")
+            i += 2
+            continue
+        elif char == "(":
+            stack.append("paren")
+        elif char == ")" and top in ("paren", "cmd_subst"):
+            stack.pop()
+
+        i += 1
+
+    return False
+
+
+_UV_RUN_VALUE_FLAGS = frozenset(
+    {
+        "--directory",
+        "-C",
+        "--python",
+        "-p",
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "--project",
+        "--package",
+        "--index",
+        "--default-index",
+        "--find-links",
+        "--prerelease",
+        "--resolution",
+        "--python-preference",
+    }
+)
+
+
+def _extract_runner_subcommand(
+    base_cmd: str, rest_tokens: list[str]
+) -> tuple[str | None, list[str]]:
+    """Unwrap `python -m <tool>` or `uv/poetry run [flags] <tool>` into `(tool_name, tool_args)`."""
+    if base_cmd.startswith("python") and len(rest_tokens) >= 2 and rest_tokens[0] == "-m":
+        return Path(rest_tokens[1]).name.lower(), rest_tokens[2:]
+    if base_cmd in ("uv", "poetry") and len(rest_tokens) >= 2 and rest_tokens[0] == "run":
+        idx = 1
+        while idx < len(rest_tokens):
+            tok = rest_tokens[idx]
+            if tok == "--":
+                idx += 1
+                break
+            if tok in _UV_RUN_VALUE_FLAGS:
+                idx += 2 if idx + 1 < len(rest_tokens) else 1
+                continue
+            if tok.startswith("-"):
+                idx += 1
+                continue
+            break
+        if idx < len(rest_tokens):
+            return Path(rest_tokens[idx]).name.lower(), rest_tokens[idx + 1 :]
+    return None, []
+
+
+def _iter_shell_token_spans(stage_str: str) -> list[tuple[int, int, str, bool]]:
+    """
+    Tokenize `stage_str` on top-level unquoted whitespace, preserving exact character spans.
+
+    Returns `(start, end, raw_slice, has_quote_or_escape)` for each shell word.
+    """
+    spans: list[tuple[int, int, str, bool]] = []
+    i = 0
+    n = len(stage_str)
+    while i < n:
+        while i < n and stage_str[i].isspace():
+            i += 1
+        if i >= n:
+            break
+        tok_start = i
+        has_quote_or_escape = False
+        stack: list[str] = []
+        while i < n:
+            top = stack[-1] if stack else ""
+            char = stage_str[i]
+            if not stack and char.isspace():
+                break
+            if top == "single":
+                if char == "'":
+                    stack.pop()
+                i += 1
+                continue
+            if char == "\\":
+                has_quote_or_escape = True
+                i += 2 if i + 1 < n else 1
+                continue
+            if top == "double":
+                if char == '"':
+                    stack.pop()
+                elif char == "$" and i + 1 < n and stage_str[i + 1] == "(":
+                    stack.append("cmd_subst")
+                    has_quote_or_escape = True
+                    i += 2
+                    continue
+                elif char == "`":
+                    stack.append("backtick")
+                    has_quote_or_escape = True
+                i += 1
+                continue
+            if top == "backtick":
+                if char == "`":
+                    stack.pop()
+                elif char == "'":
+                    stack.append("single")
+                elif char == '"':
+                    stack.append("double")
+                i += 1
+                continue
+            if char == "'":
+                has_quote_or_escape = True
+                stack.append("single")
+            elif char == '"':
+                has_quote_or_escape = True
+                stack.append("double")
+            elif char == "`":
+                has_quote_or_escape = True
+                stack.append("backtick")
+            elif char == "$" and i + 1 < n and stage_str[i + 1] == "(":
+                has_quote_or_escape = True
+                stack.append("cmd_subst")
+                i += 2
+                continue
+            elif char == "(":
+                has_quote_or_escape = True
+                stack.append("paren")
+            elif char == ")" and top in ("paren", "cmd_subst"):
+                stack.pop()
+            i += 1
+        spans.append((tok_start, i, stage_str[tok_start:i], has_quote_or_escape))
+    return spans
+
+
+def _find_unquoted_double_dash_rel_index(
+    stage_str: str,
+    tokens: list[str],
+    args_start_idx: int,
+) -> int | None:
+    """Return 0-based index of the first unquoted standalone `--` token within `tokens[args_start_idx:]`."""
+    spans = _iter_shell_token_spans(stage_str)
+    if len(spans) == len(tokens):
+        for abs_idx in range(args_start_idx, len(spans)):
+            _s, _e, raw_tok, has_q = spans[abs_idx]
+            if raw_tok == "--" and not has_q:
+                return abs_idx - args_start_idx
+        return None
+    sub_args = tokens[args_start_idx:]
+    return sub_args.index("--") if "--" in sub_args else None
+
+
+def _strip_unquoted_pytest_verbose_flags(stage_str: str) -> str:
+    """Strip unquoted `-v`/`-vv`/`--verbose` flags before unquoted `--` without mutating quoted strings."""
+    spans = _iter_shell_token_spans(stage_str)
+    if not spans:
+        return stage_str.strip()
+    rebuilt: list[str] = []
+    seen_dd = False
+    for _s, _e, raw_tok, has_q in spans:
+        if not has_q and raw_tok == "--":
+            seen_dd = True
+            rebuilt.append(raw_tok)
+            continue
+        if not seen_dd and not has_q:
+            if raw_tok == "--verbose" or re.match(r"^-[vV]+$", raw_tok):
+                continue
+            m_combo = re.match(r"^-([A-Za-uw-z]*)[vV]+([A-Za-uw-z]*)$", raw_tok)
+            if m_combo and (m_combo.group(1) or m_combo.group(2)):
+                cleaned_combo = re.sub(r"[vV]+", "", raw_tok[1:])
+                if cleaned_combo:
+                    rebuilt.append(f"-{cleaned_combo}")
+                continue
+        rebuilt.append(raw_tok)
+    return " ".join(rebuilt).strip()
+
+
 def _inject_git_flags_before_double_dash(stage_str: str, flags_str: str) -> str:
-    """Insert git flags immediately before ` -- ` pathspecs when present."""
-    if " -- " in stage_str:
-        head, tail = stage_str.split(" -- ", 1)
-        return f"{head} {flags_str} -- {tail}"
-    return f"{stage_str} {flags_str}"
+    """Insert CLI flags immediately before the first unquoted standalone `--` separator when present."""
+    for tok_start, tok_end, raw_tok, has_q in _iter_shell_token_spans(stage_str):
+        if raw_tok == "--" and not has_q:
+            head = stage_str[:tok_start].rstrip()
+            tail = stage_str[tok_end:].lstrip()
+            prefix = f"{head} {flags_str}" if head else flags_str
+            return f"{prefix} -- {tail}" if tail else f"{prefix} --"
+    stripped = stage_str.rstrip()
+    return f"{stripped} {flags_str}" if stripped else flags_str
 
 
 def _split_git_global_flags(tokens: list[str]) -> tuple[list[str], list[str]]:
@@ -206,8 +716,11 @@ def _unwrap_container_exec(raw_cmd: str) -> dict[str, str] | None:
     stripped = raw_cmd.strip()
     if not stripped.startswith("docker "):
         return None
-    # Do not unwrap heredocs (e.g. `docker exec -i c python3 - << 'EOF'`) or host-piped bounds
+    # Do not unwrap heredocs (e.g. `docker exec -i c python3 - << 'EOF'`), host subshells, or host-piped bounds
     if "<<" in stripped:
+        return None
+    host_struct = _analyze_shell_structure(stripped)
+    if not host_struct["balanced"] or host_struct["has_subshell_or_cmd_subst"]:
         return None
     try:
         tokens = shlex.split(stripped)
@@ -217,12 +730,10 @@ def _unwrap_container_exec(raw_cmd: str) -> dict[str, str] | None:
         return None
 
     # Check if there is a host-side pipe/chain outside quotes after `docker exec`
+    if len(_split_shell_chains_respecting_quotes(stripped)) > 1:
+        return None
     # Split on top-level `|` (outside quotes) to see if host already caps stdout
-    host_pipes = [
-        p.strip()
-        for p in re.split(r'\|(?=(?:[^"\']*["\'][^"\']*["\'])*[^"\']*$)', stripped)
-        if p.strip()
-    ]
+    host_pipes = _split_shell_pipes_respecting_quotes(stripped)
     if len(host_pipes) > 1 and _HOST_BOUNDING_PIPE_RE.search("| " + " | ".join(host_pipes[1:])):
         return None
     if len(host_pipes) > 1:
@@ -355,37 +866,75 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                 "remedy": "Use WaitMsBeforeAsync: 10000 or background task reactive wakeup",
             }
         else:
-            stripped_cmd = re.sub(r"(?:\s*(?:&&|;)\s*sleep\s+\d+\s*)+$", "", raw_cmd).strip()
-            if stripped_cmd != raw_cmd and stripped_cmd:
-                return {
-                    "blocked": True,
-                    "category": "anti_polling_tail",
-                    "target": raw_cmd[:120],
-                    "direct_tokens_saved": 2000,
-                    "reason": "auto_healed_strip_sleep",
-                    "remedy": stripped_cmd,
-                    "auto_heal_cmd": stripped_cmd,
-                    "auto_healed_cmd": stripped_cmd,
-                    "healed_command": stripped_cmd,
-                }
+            raw_struct = _analyze_shell_structure(raw_cmd)
+            if raw_struct["balanced"] and not raw_struct["has_subshell_or_cmd_subst"]:
+                stripped_cmd = re.sub(r"(?:\s*(?:&&|;)\s*sleep\s+\d+\s*)+$", "", raw_cmd).strip()
+                if (
+                    stripped_cmd != raw_cmd
+                    and stripped_cmd
+                    and _analyze_shell_structure(stripped_cmd)["balanced"]
+                ):
+                    return {
+                        "blocked": True,
+                        "category": "anti_polling_tail",
+                        "target": raw_cmd[:120],
+                        "direct_tokens_saved": 2000,
+                        "reason": "auto_healed_strip_sleep",
+                        "remedy": stripped_cmd,
+                        "auto_heal_cmd": stripped_cmd,
+                        "auto_healed_cmd": stripped_cmd,
+                        "healed_command": stripped_cmd,
+                    }
 
-    sub_commands = re.split(
-        r'(?:\s*&&\s*|\s*\|\|\s*|\s*;\s*)(?=(?:[^"\']*["\'][^"\']*["\'])*[^"\']*$)',
-        raw_cmd,
-    )
+    sub_commands = _split_shell_chains_respecting_quotes(raw_cmd)
     clean_subs = [s.strip() for s in sub_commands if s.strip()]
     single_sub = len(clean_subs) <= 1
-    has_unsafe_chain = bool(
-        re.search(
-            r'(?:\|\||;|(?<![>&])&(?!&)|>)(?=(?:[^"\']*["\'][^"\']*["\'])*[^"\']*$)',
-            raw_cmd,
-        )
-    )
+    has_unsafe_chain = _has_unquoted_unsafe_chain(raw_cmd)
     cd_dir: Path | None = None  # [direct-edit] track `cd <dir> && cat <file>` so relative paths resolve
     leading_prep_stages: list[str] = []
     all_prior_are_prep = True
 
     for clean_idx, sub in enumerate(clean_subs):
+        sub_struct = _analyze_shell_structure(sub)
+        if not sub_struct["balanced"]:
+            all_prior_are_prep = False
+            continue
+        if sub_struct["is_outer_subshell"]:
+            all_prior_are_prep = False
+            if _depth < 3:
+                inner_sub = sub[1:-1].strip()
+                if inner_sub:
+                    inner_res = inspect_shell_command_bloat(inner_sub, _depth=_depth + 1)
+                    if inner_res.get("blocked"):
+                        inner_healed = (
+                            inner_res.get("auto_heal_cmd")
+                            or inner_res.get("auto_healed_cmd")
+                            or ""
+                        )
+                        can_heal_outer = single_sub or (not has_unsafe_chain)
+                        if inner_healed and can_heal_outer:
+                            wrapped_sub = f"({inner_healed})"
+                            full_sub_cmd = (
+                                wrapped_sub
+                                if single_sub
+                                else " && ".join(
+                                    clean_subs[:clean_idx]
+                                    + [wrapped_sub]
+                                    + clean_subs[clean_idx + 1 :]
+                                )
+                            )
+                            if _analyze_shell_structure(full_sub_cmd)["balanced"]:
+                                inner_res["auto_heal_cmd"] = full_sub_cmd
+                                inner_res["auto_healed_cmd"] = full_sub_cmd
+                                inner_res["healed_command"] = full_sub_cmd
+                                inner_res["remedy"] = wrapped_sub
+                                return inner_res
+                        elif is_strict_test:
+                            return inner_res
+            continue
+        if sub_struct["has_subshell_or_cmd_subst"]:
+            all_prior_are_prep = False
+            continue
 
         _cd_m = re.match(r"^cd\s+(?:\"([^\"]+)\"|'([^']+)'|(\S+))\s*$", sub)
         if _cd_m:
@@ -409,11 +958,7 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
         all_prior_are_prep = False
 
         # [direct-edit] Quote-aware pipe splitting so regex alternation "foo|bar" is not truncated
-        pipe_stages = [
-            p.strip()
-            for p in re.split(r'\|(?=(?:[^"\']*["\'][^"\']*["\'])*[^"\']*$)', sub)
-            if p.strip()
-        ]
+        pipe_stages = _split_shell_pipes_respecting_quotes(sub)
         if not pipe_stages:
             continue
 
@@ -492,7 +1037,7 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
 
         try:
             tokens = shlex.split(first_stage)
-        except Exception:
+        except ValueError:
             tokens = first_stage.split()
 
         if not tokens:
@@ -520,19 +1065,18 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
         rest_tokens = tokens[cmd_idx + 1 :]
 
         # 1. Pytest Test Floods without quiet flags (plus unbounded verbose `pytest -v/-vv` without file target in all sessions)
-        is_pytest_cmd = (
-            base_cmd == "pytest"
-            or (base_cmd.startswith("python") and len(rest_tokens) >= 2 and rest_tokens[0] == "-m" and rest_tokens[1] == "pytest")
-            or (base_cmd in ("uv", "poetry") and len(rest_tokens) >= 2 and rest_tokens[0] == "run" and Path(rest_tokens[1]).name == "pytest")
-        )
+        _runner_tool, _runner_args = _extract_runner_subcommand(base_cmd, rest_tokens)
+        is_pytest_cmd = base_cmd == "pytest" or _runner_tool == "pytest"
         if is_pytest_cmd and not has_bounding_filter:
+            raw_pytest_args = _runner_args if _runner_tool == "pytest" else rest_tokens
+            pytest_args_offset = len(tokens) - len(raw_pytest_args)
+            pytest_dd_idx = _find_unquoted_double_dash_rel_index(
+                first_stage, tokens, pytest_args_offset
+            )
             pytest_args = (
-                rest_tokens[2:]
-                if (
-                    (base_cmd.startswith("python") and len(rest_tokens) >= 2 and rest_tokens[0] == "-m")
-                    or (base_cmd in ("uv", "poetry") and len(rest_tokens) >= 2 and rest_tokens[0] == "run")
-                )
-                else rest_tokens
+                raw_pytest_args[:pytest_dd_idx]
+                if pytest_dd_idx is not None
+                else raw_pytest_args
             )
             has_quiet = any(t in ("-q", "--quiet") or (t.startswith("-") and not t.startswith("--") and "q" in t) for t in pytest_args)
             has_help = any(t in ("-h", "--help", "-V", "--version", "--collect-only", "--co") for t in pytest_args)
@@ -556,16 +1100,15 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                 if pt.startswith(("-k=", "--maxfail=")) or pt in ("-x", "--exitfirst"):
                     has_pytest_file_or_filter = True
                     continue
-                if not pt.startswith("-"):
-                    if (
-                        "::" in pt
-                        or pt.endswith(".py")
-                        or "/" in pt
-                        or "\\" in pt
-                        or Path(pt).exists()
-                    ):
-                        has_pytest_file_or_filter = True
-                        break
+                if not pt.startswith("-") and (
+                    "::" in pt
+                    or pt.endswith(".py")
+                    or "/" in pt
+                    or "\\" in pt
+                    or Path(pt).exists()
+                ):
+                    has_pytest_file_or_filter = True
+                    break
 
             is_unbounded_verbose_pytest = has_verbose and not has_pytest_file_or_filter
             has_tb_flag = any(t.startswith("--tb=") or t == "--tb" for t in pytest_args)
@@ -577,22 +1120,16 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
             needs_live_tb_heal = not is_strict_test and not has_tb_flag and not has_help
             if needs_strict_or_verbose_heal or needs_live_tb_heal:
                 if needs_strict_or_verbose_heal:
-                    cleaned_stage = re.sub(r"(?<=\s)(?:--verbose|-[vV]+)(?=\s|$)", "", first_stage)
-                    cleaned_stage = re.sub(
-                        r"(?<=\s)-([A-Za-uw-z]+)[vV]+([A-Za-uw-z]*)(?=\s|$)",
-                        r"-\1\2",
-                        cleaned_stage,
-                    )
-                    cleaned_stage = re.sub(r"\s{2,}", " ", cleaned_stage).strip()
+                    cleaned_stage = _strip_unquoted_pytest_verbose_flags(first_stage)
                     suffix = "-q" if has_tb_flag else "-q --tb=short"
-                    healed_pytest = f"{cleaned_stage} {suffix}"
+                    healed_pytest = _inject_git_flags_before_double_dash(cleaned_stage, suffix)
                 else:
                     suffix = (
                         "--tb=short"
                         if (has_quiet or (has_verbose and has_single_node_target))
                         else "-q --tb=short"
                     )
-                    healed_pytest = f"{first_stage} {suffix}"
+                    healed_pytest = _inject_git_flags_before_double_dash(first_stage, suffix)
                 return _build_healed_response(
                     category="test_flood",
                     target=first_stage,
@@ -694,9 +1231,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                 clean_path = tok.strip("'\"")
                 is_raw_log_path = (
                     "/receipts/" in clean_path
-                    or clean_path.startswith("receipts/")
+                    or clean_path.startswith(("receipts/", "logs/"))
                     or "/logs/" in clean_path
-                    or clean_path.startswith("logs/")
                     or clean_path.endswith((".log", ".err", ".jsonl"))
                     or ".log." in clean_path
                     or ".log" in clean_path
@@ -813,8 +1349,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                                     ),
                                     "remedy": f'body scout "{clean_path}" -q "<query>"',
                                 }
-                        except Exception:
-                            pass
+                        except OSError:
+                            continue
 
         # 4. Unbounded Git Patch/Diff Floods
         if base_cmd == "git" and len(rest_tokens) >= 1 and not has_bounding_filter:
@@ -823,6 +1359,12 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                 continue
             git_sub = git_rem[0]
             git_args = git_rem[1:]
+            git_args_offset = len(tokens) - len(git_args)
+            git_dd_idx = _find_unquoted_double_dash_rel_index(
+                first_stage, tokens, git_args_offset
+            )
+            git_pre_dd = git_args[:git_dd_idx] if git_dd_idx is not None else git_args
+            git_post_dd = git_args[git_dd_idx + 1 :] if git_dd_idx is not None else []
             has_compact_git_flag = any(
                 t
                 in (
@@ -833,29 +1375,34 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     "--name-status",
                     "--oneline",
                     "-s",
+                    "-q",
+                    "--quiet",
+                    "--check",
                     "--no-patch",
                     "-h",
                     "--help",
                 )
-                or t.startswith("--pretty=")
-                or t.startswith("--format=")
-                or t.startswith("-U")
-                or t.startswith("--unified=")
-                for t in git_args
+                or t.startswith(("--pretty=", "--format=", "-U", "--unified="))
+                for t in git_pre_dd
             )
-            has_patch_flag = any(t in ("-p", "--patch", "-u", "--full-index", "--binary") for t in git_args)
+            is_git_blob_lookup = git_sub == "show" and any(
+                ":" in t for t in git_pre_dd if not t.startswith("-")
+            )
+            has_patch_flag = any(
+                t in ("-p", "--patch", "-u", "--full-index", "--binary") for t in git_pre_dd
+            )
             has_log_count_bound = any(
                 t in ("-n", "--max-count")
                 or t.startswith("--max-count=")
                 or (t.startswith("-n") and len(t) > 2 and t[2:].lstrip("=").isdigit())
                 or bool(re.match(r"^-\d+$", t))
-                for t in git_args
+                for t in git_pre_dd
             )
             is_unbounded_git_diff = False
             is_bare_git_diff = False
             if git_sub == "diff" and not has_compact_git_flag:
-                non_flag_args = [t for t in git_args if not t.startswith("-") and t != "--"]
-                has_file_target = any(
+                non_flag_args = [t for t in git_pre_dd if not t.startswith("-")] + list(git_post_dd)
+                has_file_target = bool(git_post_dd) or any(
                     Path(t).exists()
                     or Path(t).suffix in (".py", ".md", ".json", ".toml", ".yaml", ".yml", ".html", ".js", ".ts", ".sh", ".txt")
                     or t.startswith(("src/", "tests/", "docs/", "scripts/", "bin/", "benchmarks/", "./", "/"))
@@ -866,7 +1413,7 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     is_unbounded_git_diff = True
                 elif git_args:
                     has_cached_or_ref = has_patch_flag or any(
-                        t in ("--cached", "--staged") for t in git_args
+                        t in ("--cached", "--staged") for t in git_pre_dd
                     ) or (bool(non_flag_args) and not has_file_target)
                     if has_cached_or_ref and not has_file_target:
                         is_unbounded_git_diff = True
@@ -930,7 +1477,7 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
 
             if (
                 (git_sub == "log" and has_patch_flag and not has_compact_git_flag)
-                or (git_sub == "show" and not has_compact_git_flag)
+                or (git_sub == "show" and not has_compact_git_flag and not is_git_blob_lookup)
                 or is_unbounded_git_diff
             ):
                 remedy_cmd = (
@@ -1104,8 +1651,7 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
         if is_container_logs and not has_bounding_filter:
             has_log_bound = any(
                 t in ("--tail", "--since", "-n", "-h", "--help")
-                or t.startswith("--tail=")
-                or t.startswith("--since=")
+                or t.startswith(("--tail=", "--since="))
                 for t in rest_tokens
             )
             if not has_log_bound:
@@ -1170,8 +1716,7 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
             has_vitest_run = "run" in rest_tokens
             has_vitest_quiet = any(
                 t in ("--silent", "--bail", "-h", "--help", "--version")
-                or t.startswith("--bail=")
-                or t.startswith("--reporter=")
+                or t.startswith(("--bail=", "--reporter="))
                 for t in rest_tokens
             )
             if not (has_vitest_run and has_vitest_quiet):
@@ -1211,30 +1756,10 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
         # 7b. Verbose Ruff Lint Floods (`ruff check` -> `--output-format=concise` in live mode)
         is_ruff_check = (
             (base_cmd == "ruff" and len(rest_tokens) >= 1 and rest_tokens[0] == "check")
-            or (
-                base_cmd.startswith("python")
-                and len(rest_tokens) >= 3
-                and rest_tokens[0] == "-m"
-                and rest_tokens[1] == "ruff"
-                and rest_tokens[2] == "check"
-            )
-            or (
-                base_cmd in ("uv", "poetry")
-                and len(rest_tokens) >= 3
-                and rest_tokens[0] == "run"
-                and Path(rest_tokens[1]).name == "ruff"
-                and rest_tokens[2] == "check"
-            )
+            or (_runner_tool == "ruff" and len(_runner_args) >= 1 and _runner_args[0] == "check")
         )
         if not is_strict_test and is_ruff_check and not has_bounding_filter:
-            ruff_args = (
-                rest_tokens[3:]
-                if (
-                    (base_cmd.startswith("python") and len(rest_tokens) >= 3 and rest_tokens[0] == "-m")
-                    or (base_cmd in ("uv", "poetry") and len(rest_tokens) >= 3 and rest_tokens[0] == "run")
-                )
-                else rest_tokens[1:]
-            )
+            ruff_args = _runner_args[1:] if _runner_tool == "ruff" else rest_tokens[1:]
             has_ruff_format_or_special = any(
                 t in ("--output-format", "-o", "--diff", "--statistics", "--show-fixes", "-h", "--help", "-V", "--version")
                 or t.startswith("--output-format=")
@@ -1273,9 +1798,7 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
         if (is_log_show or is_journalctl) and not has_bounding_filter:
             has_syslog_bound = any(
                 t in ("--last", "-n", "--lines", "-S", "--since", "-U", "--until", "-h", "--help", "--version")
-                or t.startswith("--last=")
-                or t.startswith("--lines=")
-                or t.startswith("--since=")
+                or t.startswith(("--last=", "--lines=", "--since="))
                 or (t.startswith("-n") and len(t) > 2 and t[2:].isdigit())
                 for t in rest_tokens
             )
@@ -1329,17 +1852,18 @@ def detect_ci_polling_command(cmd_line: str) -> dict[str, Any] | None:
     """Detect repeated GitHub CLI CI/deploy polling commands (`gh pr checks`, `gh run view|list|watch`)."""
     if not cmd_line or not cmd_line.strip():
         return None
-    for sub in re.split(r"(?:\s*&&\s*|\s*\|\|\s*|\s*;\s*|\s*\|\s*)", cmd_line.strip()):
-        m = _CI_POLL_GH_RE.search(sub.strip())
-        if not m:
-            continue
-        subcmd = " ".join(m.group(1).lower().split())
-        tail = m.group(2) or ""
-        if re.search(r"(?:^|\s)(?:-h|--help)\b", tail):
-            continue
-        # Exclude `gh pr checks --watch` (already using external wait)
-        if subcmd == "pr checks" and re.search(r"(?:^|\s)(?:--watch|-w)\b", tail):
-            continue
-        return {"is_ci_poll": True, "subcommand": f"gh {subcmd}"}
+    for chain_sub in _split_shell_chains_respecting_quotes(cmd_line.strip()):
+        for sub in _split_shell_pipes_respecting_quotes(chain_sub):
+            m = _CI_POLL_GH_RE.search(sub.strip())
+            if not m:
+                continue
+            subcmd = " ".join(m.group(1).lower().split())
+            tail = m.group(2) or ""
+            if re.search(r"(?:^|\s)(?:-h|--help)\b", tail):
+                continue
+            # Exclude `gh pr checks --watch` (already using external wait)
+            if subcmd == "pr checks" and re.search(r"(?:^|\s)(?:--watch|-w)\b", tail):
+                continue
+            return {"is_ci_poll": True, "subcommand": f"gh {subcmd}"}
     return None
 

@@ -31,6 +31,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import tempfile
 import textwrap
 import threading
 import time
@@ -1471,6 +1472,7 @@ def _write_fast_bbb_daily_count(today_str: str, count: int, audit_log_path: Opti
 
 
 _STREAK_JSON_MEM_CACHE_LOCK = threading.Lock()
+_POST_STREAK_RMW_LOCK = threading.Lock()
 _STREAK_JSON_MEM_CACHE: Dict[str, Tuple[int, int, Dict[str, Any]]] = {}
 _STREAK_KNOWN_DIRS: set[str] = set()
 _MAX_TRACKED_CONVS_IN_STREAK = 8
@@ -5884,6 +5886,7 @@ def run_ide_pre_tool_hook(
                         _bloat_cat = str(bloat_res.get("category") or "")
                         _live_allow_if_unhealed_categories = (
                             "test_flood",
+                            "pytest_verbose_flood",
                             "unbounded_search",
                             "git_diff_flood",
                             "container_log_flood",
@@ -9375,6 +9378,257 @@ def _maybe_dispatch_idle_edit_shadow(
         return False
 
 
+_DOCKER_EXEC_CMD_RE = re.compile(r"(?:^|[;&|\s])docker\s+exec\b")
+_DOCKER_PYTHON_C_RE = re.compile(
+    r"\bpython(?:3(?:\.\d+)?)?\s+(?:-[A-Za-z]*c\b|--command\b)"
+)
+_SCI_NUM_TOKEN_RE = re.compile(
+    r"^(?:[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|nan|inf|-inf|\+inf)$",
+    re.IGNORECASE,
+)
+
+
+def _extract_shell_text_for_compactor(effective_resp: Any) -> str:
+    """Extract raw stdout text from str, bytes, or shell response dict envelopes."""
+    if effective_resp is None:
+        return ""
+    if isinstance(effective_resp, str):
+        return effective_resp
+    if isinstance(effective_resp, (bytes, bytearray)):
+        return bytes(effective_resp).decode("utf-8", errors="replace")
+    if isinstance(effective_resp, dict):
+        parts: List[str] = []
+        for k in ("stdout", "output", "content", "result", "text"):
+            v = effective_resp.get(k)
+            if isinstance(v, str) and v:
+                parts.append(v)
+        if parts:
+            return "\n".join(parts)
+    return ""
+
+
+def _resolve_private_spill_tmp_dir() -> Path | None:
+    """Resolve and validate a private 0o700 spill directory, refusing symlinks."""
+    env_state = (
+        os.environ.get("WBC_STATE_DIR", "").strip()
+        or os.environ.get("WBC_DATA_DIR", "").strip()
+    )
+    base_dir = (
+        Path(env_state).expanduser()
+        if env_state
+        else (Path.home() / ".whole_body_compute")
+    )
+    private_tmp_dir = base_dir / "tmp"
+    try:
+        if base_dir.is_symlink() or private_tmp_dir.is_symlink():
+            return None
+        if base_dir.exists() and not base_dir.is_dir():
+            return None
+        if private_tmp_dir.exists() and not private_tmp_dir.is_dir():
+            return None
+        base_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        st_base = os.lstat(base_dir)
+        if stat.S_ISLNK(st_base.st_mode) or not stat.S_ISDIR(st_base.st_mode):
+            return None
+        private_tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        st_tmp = os.lstat(private_tmp_dir)
+        if stat.S_ISLNK(st_tmp.st_mode) or not stat.S_ISDIR(st_tmp.st_mode):
+            return None
+        os.chmod(private_tmp_dir, 0o700)
+        st_tmp = os.lstat(private_tmp_dir)
+        if (
+            stat.S_ISLNK(st_tmp.st_mode)
+            or not stat.S_ISDIR(st_tmp.st_mode)
+            or stat.S_IMODE(st_tmp.st_mode) != 0o700
+        ):
+            return None
+        return private_tmp_dir
+    except OSError:
+        return None
+
+
+def _write_private_spill_file(safe_text: str, digest: str) -> str:
+    """Create an exclusive 0o600 spill file via mkstemp in private 0o700 dir; return '' on error."""
+    private_tmp_dir = _resolve_private_spill_tmp_dir()
+    if private_tmp_dir is None:
+        return ""
+    fd: int | None = None
+    spill_str = ""
+    wrote_ok = False
+    try:
+        fd, spill_str = tempfile.mkstemp(
+            prefix=f"wbc_stdout_{digest[:12]}_",
+            suffix=".txt",
+            dir=str(private_tmp_dir),
+        )
+        st_fd = os.fstat(fd)
+        if not stat.S_ISREG(st_fd.st_mode):
+            return ""
+        os.fchmod(fd, 0o600)
+        payload_bytes = safe_text.encode("utf-8", errors="replace")
+        view = memoryview(payload_bytes)
+        total_written = 0
+        while total_written < len(payload_bytes):
+            written = os.write(fd, view[total_written:])
+            if written <= 0:
+                raise OSError("short write to spill file")
+            total_written += written
+        wrote_ok = True
+        return spill_str
+    except OSError:
+        return ""
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if not wrote_ok and spill_str:
+            try:
+                os.unlink(spill_str)
+            except OSError:
+                pass
+
+
+def _compact_docker_scientific_table(
+    command: str,
+    effective_resp: Any,
+    *,
+    tool_name: str = "run_command",
+    step_idx: int = 0,
+) -> Optional[Dict[str, Any]]:
+    """Compact >12,000-char dense numeric/scientific table dumps from `docker exec`.
+
+    Redacts secrets first, spills the redacted output exclusively (0o600 via mkstemp)
+    into a private 0o700 `~/.whole_body_compute/tmp` directory, and returns a
+    `post_slice_info`-compatible dict with head (~20L), tail (~10L), shape summary,
+    and `body scout` pointer (omitting spill_path if redaction or spill I/O fails).
+    """
+    if not command or not _DOCKER_EXEC_CMD_RE.search(command):
+        return None
+    raw_text = _extract_shell_text_for_compactor(effective_resp)
+    if len(raw_text) <= 12_000:
+        return None
+
+    lines = raw_text.splitlines()
+    non_empty = [ln for ln in lines if ln.strip()]
+    if len(non_empty) < 20:
+        return None
+
+    # Exclude tracebacks and git diffs so crash frames and patches keep their specialized slicers
+    sample_lines = non_empty[:200] + (non_empty[-50:] if len(non_empty) > 200 else [])
+    if any("Traceback (most recent call last):" in ln for ln in sample_lines):
+        return None
+    if sum(1 for ln in sample_lines if ln.startswith("diff --git ")) >= 2:
+        return None
+
+    numeric_row_cols: List[int] = []
+    for ln in sample_lines:
+        cleaned_ln = ln.strip().strip("[]()")
+        toks = [t for t in re.split(r"[\s,;\t|]+", cleaned_ln) if t]
+        if len(toks) < 2:
+            continue
+        num_cnt = sum(1 for t in toks if _SCI_NUM_TOKEN_RE.match(t.strip("[]()")))
+        if num_cnt >= 3 or (num_cnt >= 2 and num_cnt * 2 >= len(toks)):
+            numeric_row_cols.append(len(toks))
+
+    if len(numeric_row_cols) / len(sample_lines) < 0.60:
+        return None
+
+    redaction_ok = False
+    safe_raw_text = ""
+    try:
+        from whole_body_compute.redaction import redact_secrets
+
+        redacted_candidate = redact_secrets(raw_text)
+        if isinstance(redacted_candidate, str):
+            safe_raw_text = redacted_candidate
+            redaction_ok = True
+    except Exception:
+        redaction_ok = False
+
+    sorted_cols = sorted(numeric_row_cols)
+    est_cols = sorted_cols[len(sorted_cols) // 2] if sorted_cols else 0
+    total_chars = len(raw_text)
+    byte_len = len(raw_text.encode("utf-8", errors="replace"))
+
+    spill_str = ""
+    if redaction_ok:
+        digest = hashlib.sha256(safe_raw_text.encode("utf-8", errors="replace")).hexdigest()
+        spill_str = _write_private_spill_file(safe_raw_text, digest)
+        safe_lines = safe_raw_text.splitlines()
+        total_rows = len(safe_lines)
+        head_n = min(20, total_rows)
+        tail_n = min(10, max(0, total_rows - head_n))
+        omitted = max(0, total_rows - head_n - tail_n)
+        shape_summary = (
+            f"rows={total_rows:,}, est_cols={est_cols}, chars={total_chars:,}, bytes={byte_len:,}"
+        )
+        if spill_str:
+            quoted_spill = shlex.quote(spill_str)
+            summary_parts = [
+                f"🛡️ Blood-Brain Barrier Scientific Table Compactor (docker exec, {shape_summary}):",
+                f"Full redacted output saved atomically (0o600) to `{spill_str}`.",
+                f"👉 Inspect deeper with: `body scout {quoted_spill} -q \"Summarize anomalies, schema, and key statistics\"`",
+                "",
+                f"--- Head ({head_n} lines) ---",
+                *[ln[:240] for ln in safe_lines[:head_n]],
+            ]
+            if omitted > 0:
+                summary_parts.append(
+                    f"... [{omitted:,} middle rows omitted — full output at {spill_str}] ..."
+                )
+        else:
+            summary_parts = [
+                f"🛡️ Blood-Brain Barrier Scientific Table Compactor (docker exec, {shape_summary}):",
+                "Private spill file unavailable; showing redacted head/tail preview only.",
+                "",
+                f"--- Head ({head_n} lines) ---",
+                *[ln[:240] for ln in safe_lines[:head_n]],
+            ]
+            if omitted > 0:
+                summary_parts.append(f"... [{omitted:,} middle rows omitted] ...")
+        if tail_n > 0:
+            summary_parts.extend(
+                [
+                    f"--- Tail ({tail_n} lines) ---",
+                    *[ln[:240] for ln in safe_lines[-tail_n:]],
+                ]
+            )
+    else:
+        total_rows = len(lines)
+        shape_summary = (
+            f"rows={total_rows:,}, est_cols={est_cols}, chars={total_chars:,}, bytes={byte_len:,}"
+        )
+        summary_parts = [
+            f"🛡️ Blood-Brain Barrier Scientific Table Compactor (docker exec, {shape_summary}):",
+            "[REDACTED FALLBACK]: Secret redaction failed; raw unredacted table output and disk spill omitted for safety.",
+        ]
+
+    compact_text = "\n".join(summary_parts)
+    raw_tok = max(1, byte_len // 4)
+    comp_tok = max(1, len(compact_text) // 4)
+    direct_saved = max(0, raw_tok - comp_tok)
+    remaining_turns = max(1, 25 - int(step_idx or 0))
+    res_dict: dict[str, Any] = {
+        "sliced": True,
+        "tool_name": tool_name,
+        "target_path": spill_str,
+        "format_detected": "docker_scientific_table",
+        "original_lines": total_rows,
+        "original_bytes": byte_len,
+        "structural_map": shape_summary,
+        "content": compact_text,
+        "direct_tokens_saved": direct_saved,
+        "quadratic_tokens_saved": direct_saved * remaining_turns,
+        "airlock_blob_id": "",
+        "airlock_receipt": "",
+    }
+    if spill_str:
+        res_dict["spill_path"] = spill_str
+    return res_dict
+
+
 def run_ide_post_tool_hook(
     payload: Dict[str, Any],
     audit_log_path: Optional[Path | str] = None,
@@ -9860,8 +10114,16 @@ def run_ide_post_tool_hook(
                         preserve_fuller_tail = True
                 except Exception:
                     stdout_reflex_decision = None
+        if is_shell_post_tool and shell_cmd_str and post_slice_info is None:
+            post_slice_info = _compact_docker_scientific_table(
+                shell_cmd_str,
+                effective_resp,
+                tool_name=tool_name or "run_command",
+                step_idx=int(step_idx or 0),
+            )
         if (
-            is_shell_post_tool
+            post_slice_info is None
+            and is_shell_post_tool
             and shell_cmd_str
             and not preserve_fuller_tail
             and os.environ.get("WBC_QA_DISTILL_LIVE", "1") == "1"
@@ -10113,6 +10375,10 @@ def run_ide_post_tool_hook(
         out_dict["formatDetected"] = post_slice_info["format_detected"]
         out_dict["directTokensSaved"] = post_slice_info["direct_tokens_saved"]
         out_dict["quadraticTokensSaved"] = post_slice_info["quadratic_tokens_saved"]
+        if post_slice_info.get("spill_path"):
+            out_dict["spillPath"] = post_slice_info["spill_path"]
+            out_dict["spill_path"] = post_slice_info["spill_path"]
+            out_dict["additionalContext"] = post_slice_info["content"]
         if post_slice_info.get("airlock_blob_id"):
             out_dict["airlockBlobId"] = post_slice_info["airlock_blob_id"]
             out_dict["airlock_blob_id"] = post_slice_info["airlock_blob_id"]
@@ -10439,34 +10705,34 @@ def run_ide_post_tool_hook(
 
     # 2. Headless `claude -p` Marathon Checkpoint & CI-Polling Loop Guardrail
     _post_streak_file = _get_bbb_streak_file(audit_log_path)
-    _post_streak_state = _load_streak_state_dict(_post_streak_file)
     _post_conv_key = conv_id or "local"
-    _post_c_raw = _post_streak_state.get(_post_conv_key, {})
-    _post_c_state: Dict[str, Any] = _post_c_raw if isinstance(_post_c_raw, dict) else {}
-    _explicit_post_streak = payload.get("streak") or payload.get("exploratory_streak")
-    if _explicit_post_streak is not None:
-        _post_streak_val = int(_explicit_post_streak or 0)
-    else:
-        _post_streak_val = max(
-            int(_post_c_state.get("streak") or 0),
-            int(_post_c_state.get("total_tool_turns") or 0),
-        )
-
     _fire_marathon_cp = False
-    if _post_streak_val >= 45:
-        _cp_bucket = ((_post_streak_val - 45) // 25) + 1
-        _raw_emitted_buckets = _post_c_state.get("emitted_marathon_buckets")
-        _emitted_buckets: List[int] = (
-            [int(x) for x in _raw_emitted_buckets if isinstance(x, (int, float))]
-            if isinstance(_raw_emitted_buckets, list)
-            else []
-        )
-        if _cp_bucket not in _emitted_buckets:
-            _fire_marathon_cp = True
-            _emitted_buckets.append(_cp_bucket)
-            _post_c_state["emitted_marathon_buckets"] = _emitted_buckets[-16:]
-            _post_streak_state[_post_conv_key] = _post_c_state
-            _save_streak_state_dict(_post_streak_file, _post_streak_state)
+    with _POST_STREAK_RMW_LOCK:
+        _post_streak_state = _load_streak_state_dict(_post_streak_file)
+        _post_c_raw = _post_streak_state.get(_post_conv_key, {})
+        _post_c_state: dict[str, Any] = _post_c_raw if isinstance(_post_c_raw, dict) else {}
+        _explicit_post_streak = payload.get("streak") or payload.get("exploratory_streak")
+        if _explicit_post_streak is not None:
+            _post_streak_val = int(_explicit_post_streak or 0)
+        else:
+            _post_streak_val = max(
+                int(_post_c_state.get("streak") or 0),
+                int(_post_c_state.get("total_tool_turns") or 0),
+            )
+        if _post_streak_val >= 45:
+            _cp_bucket = ((_post_streak_val - 45) // 25) + 1
+            _raw_emitted_buckets = _post_c_state.get("emitted_marathon_buckets")
+            _emitted_buckets: list[int] = (
+                [int(x) for x in _raw_emitted_buckets if isinstance(x, (int, float))]
+                if isinstance(_raw_emitted_buckets, list)
+                else []
+            )
+            if _cp_bucket not in _emitted_buckets:
+                _fire_marathon_cp = True
+                _emitted_buckets.append(_cp_bucket)
+                _post_c_state["emitted_marathon_buckets"] = _emitted_buckets[-16:]
+                _post_streak_state[_post_conv_key] = _post_c_state
+                _save_streak_state_dict(_post_streak_file, _post_streak_state)
 
     if _fire_marathon_cp:
         _marathon_cue = (
@@ -10482,6 +10748,54 @@ def run_ide_post_tool_hook(
         out_dict["injectSteps"].append({"ephemeralMessage": _marathon_cue})
 
     if is_shell_post_tool and _qa_shell_cmd:
+        if _DOCKER_EXEC_CMD_RE.search(_qa_shell_cmd) and _DOCKER_PYTHON_C_RE.search(_qa_shell_cmd):
+            with _POST_STREAK_RMW_LOCK:
+                _post_streak_state = _load_streak_state_dict(_post_streak_file)
+                _eda_c_raw = _post_streak_state.get(_post_conv_key, {})
+                _post_c_state = _eda_c_raw if isinstance(_eda_c_raw, dict) else {}
+                _eda_cnt = int(_post_c_state.get("docker_eda_python_c_count", 0)) + 1
+                _post_c_state["docker_eda_python_c_count"] = _eda_cnt
+                _eda_emitted = bool(_post_c_state.get("eda_batch_hint_emitted", False))
+                _should_emit_eda = _eda_cnt >= 8 and not _eda_emitted
+                if _should_emit_eda:
+                    _post_c_state["eda_batch_hint_emitted"] = True
+                _post_streak_state[_post_conv_key] = _post_c_state
+                _save_streak_state_dict(_post_streak_file, _post_streak_state)
+            if _should_emit_eda:
+                _ctr_name = "<ctr>"
+                try:
+                    from whole_body_compute.organs.immune_shell import _unwrap_container_exec
+
+                    _unw = _unwrap_container_exec(_qa_shell_cmd)
+                    if _unw and _unw.get("container"):
+                        _ctr_name = str(_unw["container"])
+                except Exception:
+                    pass
+                if _ctr_name == "<ctr>":
+                    _m_ctr = re.search(
+                        r"\bdocker\s+exec\b(?:\s+-[A-Za-z]+(?:\s+\S+)?)*\s+([A-Za-z0-9][A-Za-z0-9_.-]{0,127})\b",
+                        _qa_shell_cmd,
+                    )
+                    if _m_ctr:
+                        _ctr_name = _m_ctr.group(1)
+                _eda_hint = (
+                    f"[🐳 Container EDA Batching Hint ({_eda_cnt} sequential `docker exec ... python3 -c` probes)]: "
+                    f"Batch multiple container EDA checks into one script (`docker exec -i {_ctr_name} python3 - <<'PY'\n...\nPY`) "
+                    f"or inspect container files directly via `body scout docker://{_ctr_name}/<path>`."
+                )
+                out_dict["edaBatchHint"] = _eda_hint
+                out_dict["eda_batch_hint"] = _eda_hint
+                out_dict["eda_batch_hint_emitted"] = True
+                _prev_eda_eph = out_dict.get("ephemeralMessage")
+                out_dict["ephemeralMessage"] = (
+                    f"{_prev_eda_eph}\n{_eda_hint}" if _prev_eda_eph else _eda_hint
+                )
+                _prev_eda_ctx = out_dict.get("additionalContext")
+                out_dict["additionalContext"] = (
+                    f"{_prev_eda_ctx}\n\n{_eda_hint}" if _prev_eda_ctx else _eda_hint
+                )
+                out_dict["injectSteps"].append({"ephemeralMessage": _eda_hint})
+
         try:
             from whole_body_compute.organs.immune_shell import detect_ci_polling_command
 
@@ -10489,10 +10803,14 @@ def run_ide_post_tool_hook(
         except Exception:
             _ci_poll_info = None
         if _ci_poll_info:
-            _ci_poll_cnt = int(_post_c_state.get("ci_poll_count", 0)) + 1
-            _post_c_state["ci_poll_count"] = _ci_poll_cnt
-            _post_streak_state[_post_conv_key] = _post_c_state
-            _save_streak_state_dict(_post_streak_file, _post_streak_state)
+            with _POST_STREAK_RMW_LOCK:
+                _post_streak_state = _load_streak_state_dict(_post_streak_file)
+                _ci_c_raw = _post_streak_state.get(_post_conv_key, {})
+                _post_c_state = _ci_c_raw if isinstance(_ci_c_raw, dict) else {}
+                _ci_poll_cnt = int(_post_c_state.get("ci_poll_count", 0)) + 1
+                _post_c_state["ci_poll_count"] = _ci_poll_cnt
+                _post_streak_state[_post_conv_key] = _post_c_state
+                _save_streak_state_dict(_post_streak_file, _post_streak_state)
             if _ci_poll_cnt >= 2 and _post_streak_val >= 25:
                 _ci_nudge = (
                     f"[🔁 BBB CI-Polling Guardrail (poll #{_ci_poll_cnt}, streak={_post_streak_val})]: "
@@ -11172,6 +11490,7 @@ def cli_hook_main(argv: Optional[List[str]] = None) -> int:
                         or res_obj.get("csiBucketAlert") is True
                         or bool(res_obj.get("marathonCheckpoint"))
                         or bool(res_obj.get("ciPollingGuardrail"))
+                        or bool(res_obj.get("edaBatchHint"))
                     )
                     if (
                         (is_post_tactile_fault or bool(os.environ.get("PYTEST_CURRENT_TEST")))
@@ -11199,7 +11518,15 @@ def cli_hook_main(argv: Optional[List[str]] = None) -> int:
                         if isinstance(csi_stash, str) and csi_stash.strip():
                             _stash_preinv_context(post_conv_id, csi_stash.strip())
                     filtered_post: Dict[str, Any] = {"injectSteps": res_obj.get("injectSteps", [])}
-                    for keep_k in ("toolResponse", "scrubbed", "postOutputSliced", "formatDetected", "airlockBlobId"):
+                    for keep_k in (
+                        "toolResponse",
+                        "scrubbed",
+                        "postOutputSliced",
+                        "formatDetected",
+                        "airlockBlobId",
+                        "spillPath",
+                        "edaBatchHint",
+                    ):
                         if keep_k in res_obj:
                             filtered_post[keep_k] = res_obj[keep_k]
                     res_obj = filtered_post

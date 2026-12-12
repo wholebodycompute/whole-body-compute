@@ -14,7 +14,10 @@ import json
 import logging
 import os
 import re
+import shutil
 import sqlite3
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.request
@@ -359,8 +362,9 @@ def _build_scout_cache_key(
     """Build the canonical SHA-256 cache key for `scout_digest_cache`."""
     import hashlib
 
+    norm_query = re.sub(r"\s+", " ", str(query or "").strip().lower()).rstrip("?!.,;:")
     return hashlib.sha256(
-        f"{raw_content}\0{query.strip().lower()}\0{resolved_budget}\0{resolved_max_chars}".encode(
+        f"{raw_content}\0{norm_query}\0{resolved_budget}\0{resolved_max_chars}".encode(
             "utf-8", errors="replace"
         )
     ).hexdigest()
@@ -1281,37 +1285,93 @@ class ReconScout:
         was_truncated = len(content) > max_chars or len(out_text) < len(content)
         return out_text[:max_chars], was_truncated, markers
 
-    def _is_thermally_throttled(self) -> bool:
-        """Check if ThermalSupervisor reports active throttling via check_health().should_throttle."""
+    @staticmethod
+    def _swap_bypass_threshold_gb() -> float:
         try:
-            chk = default_supervisor.check_health
+            return max(1.0, float(os.environ.get("WBC_SCOUT_SWAP_BYPASS_GB", "8.0")))
+        except ValueError:
+            return 8.0
+
+    def _is_swap_pressured(self, health: Any) -> bool:
+        """Return True when swap pressure would cause local LLM weights to thrash (>10s latency)."""
+        try:
+            if isinstance(health, dict):
+                swap_gb = float(health.get("swap_used_gb", 0.0) or 0.0)
+                free_gb = float(health.get("free_ram_gb", 0.0) or 0.0)
+                total_gb = float(health.get("total_ram_gb", 0.0) or 0.0)
+                swap_state = str(health.get("swap_state", "") or "").strip().lower()
+            else:
+                swap_gb = float(getattr(health, "swap_used_gb", 0.0) or 0.0)
+                free_gb = float(getattr(health, "free_ram_gb", 0.0) or 0.0)
+                total_gb = float(getattr(health, "total_ram_gb", 0.0) or 0.0)
+                swap_state = str(getattr(health, "swap_state", "") or "").strip().lower()
+        except (TypeError, ValueError):
+            return False
+
+        if swap_state in ("elevated", "thrashing"):
+            return True
+        threshold_gb = self._swap_bypass_threshold_gb()
+        if swap_gb < threshold_gb:
+            return False
+        # Only bypass when free RAM is below the comfortable headroom ceiling (e.g. <10 GB on 24 GB Mac)
+        headroom_gb = max(10.0, total_gb * 0.25) if total_gb > 0 else 10.0
+        return free_gb <= 0.0 or free_gb < headroom_gb
+
+    def _read_supervisor_health(self) -> Any:
+        """Read health from check_health() (if present/mocked) or ThermalSupervisor.get_telemetry()."""
+        chk = getattr(default_supervisor, "check_health", None)
+        if callable(chk):
             if os.environ.get("WBC_TESTING") == "1" and getattr(chk, "__qualname__", "") == "ThermalSupervisor.check_health":
+                return None
+            return chk()
+        get_telem = getattr(default_supervisor, "get_telemetry", None)
+        if callable(get_telem):
+            if os.environ.get("WBC_TESTING") == "1" and getattr(get_telem, "__qualname__", "") == "ThermalSupervisor.get_telemetry":
+                return None
+            return get_telem()
+        return None
+
+    def _is_thermally_throttled(self) -> bool:
+        """Check if ThermalSupervisor reports active thermal throttling or high swap pressure."""
+        try:
+            health = self._read_supervisor_health()
+            if health is None:
                 return False
-            health = chk()
             if isinstance(health, dict):
                 if "should_throttle" in health:
-                    return bool(health["should_throttle"])
-                return not bool(health.get("healthy", health.get("is_safe", True)))
-            return bool(getattr(health, "should_throttle", not getattr(health, "is_safe", True)))
+                    if bool(health["should_throttle"]):
+                        return True
+                elif not bool(health.get("healthy", health.get("is_safe", True))):
+                    return True
+                return self._is_swap_pressured(health)
+            if bool(getattr(health, "should_throttle", not getattr(health, "is_safe", True))):
+                return True
+            return self._is_swap_pressured(health)
         except Exception:
             return False
 
     def _classify_airlock_bypass_tag(self) -> str:
-        """Distinguish genuine thermal throttling from local LLM offline when bypassing LLM prose."""
+        """Distinguish thermal throttling, swap pressure, and local LLM offline when bypassing LLM prose."""
+        health: Any = None
+        thermal_state = ""
         try:
-            health = default_supervisor.check_health()
+            health = self._read_supervisor_health()
             if isinstance(health, dict):
                 thermal_state = str(health.get("thermal_state", "") or "").strip().lower()
-            else:
+            elif health is not None:
                 thermal_state = str(getattr(health, "thermal_state", "") or "").strip().lower()
         except Exception:
             thermal_state = ""
+
+        is_nominal_thermal = thermal_state in ("nominal", "normal", "ok", "clean")
+        if is_nominal_thermal and health is not None and self._is_swap_pressured(health):
+            return "deterministic-airlock [swap-pressure-bypass]"
 
         local_llm_online = (
             self._is_port_open("127.0.0.1", 9379, timeout=0.025)
             or self._is_port_open("127.0.0.1", 11434, timeout=0.025)
         )
-        if thermal_state in ("nominal", "ok", "clean") and not local_llm_online:
+        if is_nominal_thermal and not local_llm_online:
             return "deterministic-airlock [local-llm-offline]"
         return "deterministic-airlock [thermal-throttle-bypass]"
 
@@ -1539,11 +1599,10 @@ class ReconScout:
 
         docker_tmp_root: Path | None = None
         effective_target: Union[str, Path] = target_path
-        if isinstance(target_path, str) and target_path.strip().startswith("docker://"):
-            from whole_body_compute.local.docker_scout import stage_docker_target
-
-            staged_path, docker_tmp_root, docker_err_code, docker_err_msg = stage_docker_target(
-                target_path
+        is_docker_target = isinstance(target_path, str) and target_path.strip().startswith("docker://")
+        if is_docker_target:
+            staged_path, docker_tmp_root, docker_err_code, docker_err_msg, is_docker_dir = (
+                _fetch_docker_target_via_exec(str(target_path))
             )
             if docker_err_code or staged_path is None:
                 err_text = docker_err_msg or f"Docker scout failed ({docker_err_code})"
@@ -1574,10 +1633,51 @@ class ReconScout:
                     error=err_text,
                     budget=budget,
                 )
+            if is_docker_dir:
+                try:
+                    listing_text = staged_path.read_text(encoding="utf-8", errors="replace")
+                    in_tok = max(1, estimate_tokens(listing_text))
+                    dir_findings = (
+                        f"### Container Directory Listing (`{target_path}`)\n"
+                        f"{listing_text}"
+                    )
+                    out_tok = max(1, estimate_tokens(dir_findings))
+                    saved_tok = max(0, in_tok - out_tok)
+                    dur_s = round(time.perf_counter() - start_time, 4)
+                    _end_run_once(
+                        status="pass",
+                        latency_ms=round(dur_s * 1000.0, 2),
+                        valid_guardrail=True,
+                        tokens_saved_est=saved_tok,
+                        model="deterministic-docker-dir [sub-15ms]",
+                        detail_ref={
+                            "target": str(target_path),
+                            "model": "deterministic-docker-dir [sub-15ms]",
+                            "ingress_mode": "docker_exec_find",
+                            "findings_preview": dir_findings[:240],
+                        },
+                    )
+                    return ScoutResult(
+                        target=str(target_path),
+                        query=query,
+                        findings=dir_findings,
+                        input_tokens_est=in_tok,
+                        output_tokens=out_tok,
+                        tokens_saved=saved_tok,
+                        savings_pct=round((saved_tok / max(1, in_tok)) * 100.0, 1),
+                        duration_seconds=dur_s,
+                        model_name="deterministic-docker-dir [sub-15ms]",
+                        is_local=True,
+                        ingress_mode="docker_exec_find",
+                        budget=budget,
+                    )
+                finally:
+                    if docker_tmp_root is not None:
+                        shutil.rmtree(docker_tmp_root, ignore_errors=True)
             effective_target = staged_path
 
         try:
-            return await self._scout_impl(
+            res = await self._scout_impl(
                 target_path=effective_target,
                 query=query,
                 max_bytes=max_bytes,
@@ -1586,6 +1686,16 @@ class ReconScout:
                 max_tokens=max_tokens,
                 _end_run_cb=_end_run_once,
             )
+            if is_docker_target:
+                res.target = str(target_path)
+                try:
+                    from whole_body_compute.redaction import redact_secrets
+
+                    if res.findings:
+                        res.findings = redact_secrets(res.findings)
+                except Exception:
+                    pass
+            return res
         except Exception as exc:
             _end_run_once(
                 status="error",
@@ -1606,9 +1716,7 @@ class ReconScout:
             raise
         finally:
             if docker_tmp_root is not None:
-                import shutil as _shutil
-
-                _shutil.rmtree(docker_tmp_root, ignore_errors=True)
+                shutil.rmtree(docker_tmp_root, ignore_errors=True)
 
     async def _scout_impl(
         self,
@@ -2807,6 +2915,15 @@ class ReconScout:
         with _PREWARM_LOCK:
             return _do_prewarm()
 
+    def slice(
+        self,
+        slices: List[str],
+        *,
+        root_dir: Optional[Union[str, Path]] = None,
+    ) -> Dict[str, Any]:
+        """Extract batch AST symbol/line slices, supporting both local paths and `docker://` URIs."""
+        return scout_slices(slices, root_dir=root_dir)
+
     async def scout_many(
         self,
         target_paths: List[Union[str, Path]],
@@ -2979,6 +3096,246 @@ def _truncate_sample(item: Any, max_chars: int = 240) -> Any:
         return s if len(s) <= max_chars else s[:max_chars] + "..."
 
 
+def _fetch_docker_target_via_exec(
+    raw_uri: str,
+    *,
+    timeout_seconds: float = 15.0,
+    max_bytes: int = 5_000_000,
+) -> tuple[Optional[Path], Optional[Path], Optional[str], Optional[str], bool]:
+    """Read-only `docker exec` fetcher for `docker://<container>/<abs_path>` and `docker://<container>:/<abs_path>`.
+
+    Validates `<container>` against `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$` and `<abs_path>` starting
+    with `/` (rejecting NUL bytes, `..` traversal, and sensitive credential paths).
+    Returns `(staged_path, temp_root_to_cleanup, err_code, err_msg, is_dir_listing)`.
+    """
+    from whole_body_compute.local.docker_scout import parse_docker_uri
+
+    container, container_path, err_code, err_msg = parse_docker_uri(raw_uri)
+    if err_code or not container or not container_path:
+        return None, None, err_code, err_msg, False
+    if not container_path.startswith("/") or "\x00" in container_path:
+        return None, None, "invalid_path", f"Invalid container path: {container_path!r}", False
+
+    try:
+        proc = subprocess.run(
+            ["docker", "exec", container, "cat", "--", container_path],
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            None,
+            None,
+            "docker_timeout",
+            f"Timed out ({timeout_seconds:.0f}s) reading {container}:{container_path}.",
+            False,
+        )
+    except FileNotFoundError:
+        return None, None, "docker_not_found", "Docker CLI is not installed or not in PATH.", False
+    except OSError as exc:
+        return None, None, "docker_os_error", f"Docker exec error: {exc}", False
+
+    is_dir_listing = False
+    raw_text = proc.stdout or ""
+    if proc.returncode != 0:
+        err_text = (proc.stderr or proc.stdout or "").strip()
+        looks_like_dir = (
+            "is a directory" in err_text.lower()
+            or container_path == "/"
+            or raw_uri.strip().endswith("/")
+        )
+        if looks_like_dir:
+            try:
+                find_proc = subprocess.run(
+                    [
+                        "docker",
+                        "exec",
+                        container,
+                        "find",
+                        container_path,
+                        "-maxdepth",
+                        "3",
+                        "-not",
+                        "-path",
+                        "*/.*",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_seconds,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                return (
+                    None,
+                    None,
+                    "docker_timeout",
+                    f"Timed out ({timeout_seconds:.0f}s) listing {container}:{container_path}.",
+                    False,
+                )
+            except OSError as exc:
+                return None, None, "docker_os_error", f"Docker find error: {exc}", False
+            if find_proc.returncode == 0:
+                dir_lines = (find_proc.stdout or "").splitlines()
+                capped = dir_lines[:200]
+                if len(dir_lines) > 200:
+                    capped.append(f"... [{len(dir_lines) - 200} more entries truncated]")
+                raw_text = "\n".join(capped) + ("\n" if capped else "")
+                is_dir_listing = True
+            else:
+                find_err = (find_proc.stderr or find_proc.stdout or err_text)[:240]
+                return (
+                    None,
+                    None,
+                    "docker_exec_failed",
+                    f"Failed to read {container}:{container_path} via docker exec: {find_err}",
+                    False,
+                )
+        else:
+            return (
+                None,
+                None,
+                "docker_exec_failed",
+                f"Failed to read {container}:{container_path} via docker exec: {err_text[:240]}",
+                False,
+            )
+
+    if len(raw_text.encode("utf-8", errors="replace")) > max_bytes:
+        raw_text = raw_text[:max_bytes] + "\n... [truncated at 5 MB container scout limit]\n"
+
+    try:
+        from whole_body_compute.redaction import redact_secrets
+
+        raw_text = redact_secrets(raw_text)
+    except Exception:
+        pass
+
+    tmp_root = Path(tempfile.mkdtemp(prefix="wbc_docker_scout_"))
+    basename = Path(container_path).name or "docker_target"
+    if is_dir_listing and not basename.endswith(".txt"):
+        basename = f"{basename}_dir_listing.txt"
+    dest = tmp_root / basename
+    try:
+        fd = os.open(str(dest), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(raw_text)
+    except OSError as exc:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+        return None, None, "docker_stage_error", f"Failed staging docker content: {exc}", False
+
+    return dest, tmp_root, None, None, is_dir_listing
+
+
+def scout_slices(
+    slices: List[str],
+    *,
+    root_dir: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
+    """Extract batch AST/line slices, supporting local files and `docker://` container URIs."""
+    from whole_body_compute.local.symbols import extract_batch_symbol_slices
+
+    if not any(isinstance(s, str) and s.strip().startswith("docker://") for s in slices):
+        return extract_batch_symbol_slices(slices, root_dir=root_dir)
+
+    docker_tmp_roots: List[Path] = []
+    docker_cache: Dict[str, tuple[Optional[Path], Optional[str]]] = {}
+    rewritten_specs: List[str] = []
+    spec_to_orig: Dict[str, str] = {}
+    staged_to_uri: Dict[str, str] = {}
+    failed_slices: Dict[str, Dict[str, Any]] = {}
+
+    try:
+        for raw_spec in slices:
+            spec = str(raw_spec or "").strip()
+            if not spec.startswith("docker://"):
+                rewritten_specs.append(spec)
+                continue
+            if ":" not in spec:
+                failed_slices[spec] = {
+                    "status": "error",
+                    "reason": f"Invalid slice spec '{spec}'. Expected 'docker://container/path:Symbol'.",
+                }
+                continue
+            file_part, target_part = spec.rsplit(":", 1)
+            if not target_part or target_part.startswith("/"):
+                failed_slices[spec] = {
+                    "status": "error",
+                    "reason": f"Missing symbol or line range in slice spec '{spec}'.",
+                }
+                continue
+            if file_part not in docker_cache:
+                staged_p, tmp_rt, _err_c, err_m, is_dir = _fetch_docker_target_via_exec(file_part)
+                if tmp_rt is not None:
+                    docker_tmp_roots.append(tmp_rt)
+                if err_m or staged_p is None or is_dir:
+                    docker_cache[file_part] = (None, err_m or "Target is a directory, expected a file")
+                else:
+                    docker_cache[file_part] = (staged_p, None)
+            cached_p, cached_err = docker_cache[file_part]
+            if cached_p is None:
+                failed_slices[spec] = {
+                    "status": "error",
+                    "file": file_part,
+                    "symbol": target_part,
+                    "reason": cached_err or "Failed to fetch container file",
+                }
+                continue
+            staged_spec = f"{cached_p}:{target_part}"
+            rewritten_specs.append(staged_spec)
+            spec_to_orig[staged_spec] = spec
+            staged_to_uri[str(cached_p)] = file_part
+            try:
+                staged_to_uri[str(cached_p.resolve())] = file_part
+            except OSError:
+                pass
+
+        res = (
+            extract_batch_symbol_slices(rewritten_specs, root_dir=root_dir)
+            if rewritten_specs
+            else {"count": 0, "total_lines": 0, "slices": {}, "formatted": ""}
+        )
+
+        # Remap temp staging paths back to original `docker://...` URIs
+        raw_slices_map = res.get("slices") if isinstance(res.get("slices"), dict) else {}
+        remapped_slices: Dict[str, Any] = {}
+        for k, info in raw_slices_map.items():
+            orig_k = spec_to_orig.get(k, k)
+            if isinstance(info, dict):
+                info_copy = dict(info)
+                f_val = str(info_copy.get("file") or "")
+                if f_val in staged_to_uri:
+                    info_copy["file"] = staged_to_uri[f_val]
+                remapped_slices[orig_k] = info_copy
+            else:
+                remapped_slices[orig_k] = info
+        for fk, finfo in failed_slices.items():
+            remapped_slices[fk] = finfo
+
+        formatted = str(res.get("formatted") or "")
+        for staged_str, orig_uri in sorted(staged_to_uri.items(), key=lambda kv: len(kv[0]), reverse=True):
+            formatted = formatted.replace(staged_str, orig_uri)
+        if failed_slices:
+            err_lines = [f"[Error] {fk}: {fv.get('reason', 'error')}" for fk, fv in failed_slices.items()]
+            formatted = (formatted + "\n" + "\n".join(err_lines)).strip()
+        try:
+            from whole_body_compute.redaction import redact_secrets
+
+            formatted = redact_secrets(formatted)
+        except Exception:
+            pass
+
+        out = dict(res)
+        out["slices"] = remapped_slices
+        out["formatted"] = formatted
+        if failed_slices and not rewritten_specs:
+            out["error"] = next(iter(failed_slices.values())).get("reason", "slice_failed")
+        return out
+    finally:
+        for tmp_rt in docker_tmp_roots:
+            shutil.rmtree(tmp_rt, ignore_errors=True)
+
+
 def scout_json_log(
     target_path: Union[str, Path],
     *,
@@ -2993,6 +3350,41 @@ def scout_json_log(
     top errors/anomalies, and head/tail samples so agents avoid ad-hoc `python3 -c` turns.
     """
     from collections import Counter
+
+    if isinstance(target_path, str) and target_path.strip().startswith("docker://"):
+        staged_p, tmp_rt, _err_c, err_m, _is_dir = _fetch_docker_target_via_exec(
+            target_path, max_bytes=max_bytes
+        )
+        try:
+            if staged_p is None:
+                return {
+                    "target": str(target_path),
+                    "format": "error",
+                    "size_bytes": 0,
+                    "truncated": False,
+                    "record_count": 0,
+                    "keys": [],
+                    "key_counts": {},
+                    "level_counts": {},
+                    "error_count": 0,
+                    "top_errors": [],
+                    "head_sample": [],
+                    "tail_sample": [],
+                    "summary": f"Error: {err_m}",
+                    "error": err_m or "docker_exec_failed",
+                }
+            res = scout_json_log(
+                staged_p,
+                head_n=head_n,
+                tail_n=tail_n,
+                max_errors=max_errors,
+                max_bytes=max_bytes,
+            )
+            res["target"] = str(target_path)
+            return res
+        finally:
+            if tmp_rt is not None:
+                shutil.rmtree(tmp_rt, ignore_errors=True)
 
     path = Path(target_path).expanduser()
     if not path.is_file():
@@ -3191,7 +3583,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     """CLI entrypoint for VoiceFi On-Device Recon Scout."""
     import argparse
     import asyncio
-    import sys
 
     parser = argparse.ArgumentParser(description="VoiceFi On-Device Recon Scout")
     parser.add_argument("target", nargs="*", default=[], help="Target file(s) or directory(ies) to pre-digest")
@@ -3238,9 +3629,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     if args.slices:
-        from whole_body_compute.local.symbols import extract_batch_symbol_slices
         t0_slice = time.perf_counter()
-        res = extract_batch_symbol_slices(args.slices)
+        res = scout_slices(args.slices)
         slice_dur_ms = max(1, int((time.perf_counter() - t0_slice) * 1000))
         raw_tok = int(res.get("raw_tokens_est") or 0)
         out_tok = int(res.get("output_tokens_est") or max(1, len(res.get("formatted", "")) // 4))

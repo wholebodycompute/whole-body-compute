@@ -15,7 +15,6 @@ Stripe key ships it to a third party.
 """
 
 import re
-from typing import List, Pattern, Tuple
 
 from whole_body_compute._lazy_regex import lazy_compile
 
@@ -23,7 +22,7 @@ REDACTION_PLACEHOLDER = "[redacted]"
 
 # Vendor-prefixed credentials. These prefixes are unambiguous — matching one is
 # effectively proof the string is a secret, so they are matched greedily.
-_PREFIXED_SECRETS: Tuple[str, ...] = (
+_PREFIXED_SECRETS: tuple[str, ...] = (
     r"\bsk-[A-Za-z0-9_\-]{16,}",  # OpenAI / Anthropic style
     r"\bsk_(?:live|test)_[A-Za-z0-9]{8,}",  # Stripe secret
     r"\bpk_(?:live|test)_[A-Za-z0-9]{8,}",  # Stripe publishable
@@ -46,7 +45,9 @@ _PREFIXED_SECRETS: Tuple[str, ...] = (
     r"\bnpm_[A-Za-z0-9]{30,}",  # npm
     r"\bpypi-[A-Za-z0-9_\-]{32,}",  # PyPI
     r"\bhf_[A-Za-z0-9]{20,}",  # Hugging Face
-    r"\bph[cx]_[A-Za-z0-9]{20,}",  # PostHog
+    r"\bph[cx]_[A-Za-z0-9_]{20,}\b",  # PostHog
+    r"(?:https?://)?hooks\.slack\.com/services/[A-Za-z0-9]+/[A-Za-z0-9]+/[A-Za-z0-9_\-]+",  # Slack incoming webhook
+    r"(?:https?://)?(?:(?:ptb|canary)\.)?discord(?:app)?\.com/api/webhooks/[0-9]+/[A-Za-z0-9_\-]+",  # Discord incoming webhook
     r"\blin_api_[A-Za-z0-9]{20,}",  # Linear API
     r"\bSG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}",  # SendGrid
     r"\bxapp-[0-9]-[A-Za-z0-9\-]{16,}",  # Slack App-Level Token
@@ -61,7 +62,8 @@ _PREFIXED_SECRETS: Tuple[str, ...] = (
 _SECRET_KEYWORD = (
     r"(?:api[_\-\s]?key|secret|token|password|passwd|pwd|credential|"
     r"auth(?!(?:enticat|or|orit|oriz)[a-z]*)|bearer|private[_\-\s]?key|access[_\-\s]?key|"
-    r"client[_\-\s]?secret|signing[_\-\s]?secret|webhook[_\-\s]?secret|passphrase)"
+    r"client[_\-\s]?secret|signing[_\-\s]?secret|webhook[_\-\s]?secret|"
+    r"(?:slack|discord)[_\-\s]?webhook(?:[_\-\s]?(?:url|uri))?|passphrase)"
 )
 
 _NON_CREDENTIAL_KEY_RE = lazy_compile(
@@ -72,7 +74,8 @@ _NON_CREDENTIAL_KEY_RE = lazy_compile(
     r"count|est|estimated|price|rate|usd|num|n)[_\-\s]*token[A-Za-z0-9_\-]*"
     r"|(?:[A-Za-z0-9_\-]*[_\-\s])?token[_\-\s]+(?:saved|est|count|limit|ceiling|blocked|sent|ingested|burn|rate|budget|per|id|name|type|window|cost|price|len|length)[A-Za-z0-9_\-]*"
     r"|(?:[A-Za-z0-9_\-]*[_\-\s])?secrets?[_\-\s]+(?:blocked|scrubbed|detected|redaction|count|in_output|payload|gate|pattern|re|regex|alert|alerts)[A-Za-z0-9_\-]*"
-    r"|[A-Za-z0-9_\-]+[_\-\s](?:url|uri|endpoint|env|env_var|path|file|dir|header|field|column|label|pattern|regex)"
+    r"|(?![A-Za-z0-9_\-]*webhook)[A-Za-z0-9_\-]+[_\-\s](?:url|uri|endpoint)"
+    r"|[A-Za-z0-9_\-]+[_\-\s](?:env|env_var|path|file|dir|header|field|column|label|pattern|regex)"
     r"|contains_secret|redact_secrets|is_secure"
     r")\"?$"
 )
@@ -95,7 +98,7 @@ def _is_benign_code_or_path_value(val_str: str) -> bool:
     return False
 
 
-_COMPILED: List[Pattern[str]] = [
+_COMPILED: list[re.Pattern[str]] = [
     # 1. PEM & PGP private key blocks - mask the whole block, headers included.
     lazy_compile(
         r"-----BEGIN[ A-Z0-9\-]*PRIVATE KEY[ A-Z0-9\-]*-----.*?-----END[ A-Z0-9\-]*PRIVATE KEY[ A-Z0-9\-]*-----",

@@ -1,0 +1,1588 @@
+<!DOCTYPE html>
+<html lang="en" data-archetype="01">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Whole Body Compute /roi - Interactive FinOps &amp; Quota Multiplier Workstation</title>
+  <meta name="description" content="Interactive CFO & Prosumer ROI Workstation for Whole Body Compute. Model 90%-Cached Conservative, Realistic Blended, and Uncached Ceiling API savings alongside 13.2x flat-quota stretch." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root,
+    html[data-archetype="01"] {
+      --bg-canvas: #F6F4EE;
+      --bg-surface: #F6F4EE;
+      --bg-elevated: #EDE9DF;
+      --bg-terminal: #161514;
+      --text-terminal: #F6F4EE;
+      --ink-primary: #141413;
+      --ink-secondary: #4A4843;
+      --ink-muted: #78756D;
+      --hairline: #DCD8CD;
+      --hairline-strong: #141413;
+      --accent: #C84B31;
+      --accent-ink: #FFFFFF;
+      --callout-bg: #EDE9DF;
+      --callout-ink: #C84B31;
+      --callout-rotate: 0deg;
+      --callout-shadow: none;
+      --font-display: 'Instrument Serif', Georgia, serif;
+      --font-sans: 'Plus Jakarta Sans', -apple-system, sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+      --display-tracking: -0.03em;
+      --display-lh: 1.0;
+      --display-weight: 400;
+      --grain-opacity: 0.02;
+      --slider-thumb-w: 14px;
+      --slider-thumb-h: 14px;
+      --slider-thumb-radius: 50%;
+    }
+
+    html[data-archetype="02"] {
+      --bg-canvas: #E2E2DC;
+      --bg-surface: #EAEAE4;
+      --bg-elevated: #D8D8D0;
+      --bg-terminal: #0E0E0E;
+      --text-terminal: #EAEAE4;
+      --ink-primary: #0E0E0E;
+      --ink-secondary: #333330;
+      --ink-muted: #5F5F5A;
+      --hairline: #B8B8B0;
+      --hairline-strong: #0E0E0E;
+      --accent: #FF4500;
+      --accent-ink: #FFFFFF;
+      --callout-bg: #FF4500;
+      --callout-ink: #FFFFFF;
+      --callout-rotate: 0deg;
+      --callout-shadow: none;
+      --font-display: 'Inter', -apple-system, sans-serif;
+      --font-sans: 'Inter', -apple-system, sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+      --display-tracking: -0.04em;
+      --display-lh: 0.96;
+      --display-weight: 700;
+      --grain-opacity: 0;
+      --slider-thumb-w: 12px;
+      --slider-thumb-h: 24px;
+      --slider-thumb-radius: 0px;
+    }
+
+    html[data-archetype="03"] {
+      --bg-canvas: #08080A;
+      --bg-surface: #0B0B0E;
+      --bg-elevated: #111116;
+      --bg-terminal: #050507;
+      --text-terminal: #FAFAFA;
+      --ink-primary: #FAFAFA;
+      --ink-secondary: #A1A1AA;
+      --ink-muted: #6E6E77;
+      --hairline: rgba(255, 255, 255, 0.08);
+      --hairline-strong: rgba(255, 255, 255, 0.24);
+      --accent: #10B981;
+      --accent-ink: #08080A;
+      --callout-bg: rgba(16, 185, 129, 0.12);
+      --callout-ink: #10B981;
+      --callout-rotate: 0deg;
+      --callout-shadow: none;
+      --font-display: 'Plus Jakarta Sans', 'Inter', sans-serif;
+      --font-sans: 'Inter', -apple-system, sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+      --display-tracking: -0.04em;
+      --display-lh: 1.01;
+      --display-weight: 600;
+      --grain-opacity: 0;
+      --slider-thumb-w: 10px;
+      --slider-thumb-h: 18px;
+      --slider-thumb-radius: 1px;
+    }
+
+    html[data-archetype="04"] {
+      --bg-canvas: #F2ECE1;
+      --bg-surface: #F2ECE1;
+      --bg-elevated: #E6DEC8;
+      --bg-terminal: #111110;
+      --text-terminal: #F2ECE1;
+      --ink-primary: #111110;
+      --ink-secondary: #2D2C29;
+      --ink-muted: #646057;
+      --hairline: #B8B09E;
+      --hairline-strong: #111110;
+      --accent: #111110;
+      --accent-ink: #F2ECE1;
+      --callout-bg: #89CFF0;
+      --callout-ink: #111110;
+      --callout-rotate: -1.8deg;
+      --callout-shadow: 3px 3px 0px #111110;
+      --font-display: 'Newsreader', Georgia, serif;
+      --font-sans: 'Plus Jakarta Sans', sans-serif;
+      --font-mono: 'JetBrains Mono', monospace;
+      --display-tracking: -0.04em;
+      --display-lh: 0.91;
+      --display-weight: 600;
+      --grain-opacity: 0.06;
+      --slider-thumb-w: 16px;
+      --slider-thumb-h: 16px;
+      --slider-thumb-radius: 0px;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background-color: var(--bg-canvas);
+      color: var(--ink-primary);
+      font-family: var(--font-sans);
+      font-size: 15px;
+      line-height: 1.55;
+      min-height: 100vh;
+      padding-bottom: 36px;
+    }
+
+    .paper-grain {
+      pointer-events: none;
+      position: fixed;
+      inset: 0;
+      z-index: 9990;
+      opacity: var(--grain-opacity);
+      background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 220 220' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    }
+
+    .tabular, .mono, code, pre, input, select, button { font-variant-numeric: tabular-nums; }
+    .mono { font-family: var(--font-mono); }
+    a { color: inherit; text-decoration: none; }
+
+    .studio-switcher {
+      position: fixed;
+      top: 10px;
+      right: 14px;
+      z-index: 9999;
+      display: flex;
+      align-items: center;
+      background: var(--bg-canvas);
+      border: 1px solid var(--hairline-strong);
+      padding: 2px;
+      gap: 2px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16);
+    }
+
+    .arch-btn {
+      appearance: none;
+      background: transparent;
+      border: none;
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 6px 9px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .arch-btn.active {
+      background: var(--ink-primary);
+      color: var(--bg-canvas);
+      font-weight: 700;
+    }
+    html[data-archetype="02"] .arch-btn.active { background: #FF4500; color: #FFFFFF; }
+    html[data-archetype="03"] .arch-btn.active { background: #10B981; color: #08080A; }
+    html[data-archetype="04"] .arch-btn.active { background: #89CFF0; color: #111110; }
+
+    .blueprint-shell {
+      max-width: 1400px;
+      margin: 0 auto;
+      border-left: 1px solid var(--hairline);
+      border-right: 1px solid var(--hairline);
+      background: var(--bg-surface);
+    }
+
+    .masthead {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      border-bottom: 1px solid var(--hairline);
+      min-height: 54px;
+      align-items: stretch;
+    }
+
+    .masthead-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 22px;
+      border-right: 1px solid var(--hairline);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .masthead-nav {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      padding-right: 575px;
+    }
+
+    @media (max-width: 1220px) {
+      .masthead { margin-top: 42px; }
+      .masthead-nav { padding-right: 12px; }
+      .studio-switcher { top: 0; left: 0; right: 0; overflow-x: auto; }
+    }
+
+    .nav-cell {
+      display: inline-flex;
+      align-items: center;
+      height: 100%;
+      padding: 10px 16px;
+      border-left: 1px solid var(--hairline);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--ink-secondary);
+    }
+
+    .section-index-bar {
+      display: grid;
+      grid-template-columns: 92px 1fr auto;
+      border-bottom: 1px solid var(--hairline);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--ink-muted);
+      background: var(--bg-elevated);
+    }
+    .section-index-bar > div { padding: 8px 18px; }
+    .section-index-num { border-right: 1px solid var(--hairline); color: var(--ink-primary); font-weight: 700; }
+    .section-index-meta { border-left: 1px solid var(--hairline); }
+
+    .roi-header-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 0.75fr;
+      border-bottom: 1px solid var(--hairline);
+    }
+    @media (max-width: 960px) { .roi-header-grid { grid-template-columns: 1fr; } }
+
+    .equation-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-bottom: 1px solid var(--hairline);
+    }
+    @media (max-width: 900px) { .equation-strip { grid-template-columns: 1fr; } }
+
+    .equation-cell {
+      padding: 22px 24px;
+      border-right: 1px solid var(--hairline);
+    }
+    .equation-cell:last-child { border-right: none; }
+
+    .eq-tag {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .eq-title {
+      font-family: var(--font-display);
+      font-size: 23px;
+      font-weight: var(--display-weight);
+      letter-spacing: var(--display-tracking);
+      margin: 6px 0;
+    }
+
+    .calc-workstation {
+      display: grid;
+      grid-template-columns: 1.02fr 0.98fr;
+      border-bottom: 1px solid var(--hairline);
+    }
+    @media (max-width: 980px) { .calc-workstation { grid-template-columns: 1fr; } }
+
+    .calc-controls-pane {
+      border-right: 1px solid var(--hairline);
+      display: flex;
+      flex-direction: column;
+    }
+
+    .control-row {
+      padding: 20px 26px;
+      border-bottom: 1px solid var(--hairline);
+    }
+    .control-row:last-child { border-bottom: none; }
+
+    .control-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      margin-bottom: 8px;
+    }
+
+    .control-label {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .control-readout {
+      font-family: var(--font-mono);
+      font-size: 17px;
+      font-weight: 700;
+      color: var(--accent);
+      font-variant-numeric: tabular-nums;
+    }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 26px;
+      background: transparent;
+      cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-runnable-track {
+      height: 2px;
+      background: var(--hairline-strong);
+    }
+    html[data-archetype="02"] input[type="range"]::-webkit-slider-runnable-track {
+      height: 8px;
+      background: repeating-linear-gradient(90deg, #0E0E0E 0, #0E0E0E 1px, transparent 1px, transparent 8px);
+      border-bottom: 2px solid #0E0E0E;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: var(--slider-thumb-w);
+      height: var(--slider-thumb-h);
+      border-radius: var(--slider-thumb-radius);
+      background: var(--accent);
+      border: 1.5px solid var(--ink-primary);
+      margin-top: calc((2px - var(--slider-thumb-h)) / 2);
+    }
+
+    .preset-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .preset-btn {
+      appearance: none;
+      background: var(--bg-elevated);
+      border: 1px solid var(--hairline);
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 5px 10px;
+      cursor: pointer;
+    }
+    .preset-btn:hover, .preset-btn.active {
+      background: var(--ink-primary);
+      color: var(--bg-canvas);
+      border-color: var(--ink-primary);
+    }
+    html[data-archetype="02"] .preset-btn.active { background: #FF4500; color: #FFFFFF; border-color: #FF4500; }
+
+    .calc-outputs-pane { display: flex; flex-direction: column; justify-content: space-between; }
+    .cfo-range-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-bottom: 1px solid var(--hairline);
+    }
+    @media (max-width: 640px) { .cfo-range-grid { grid-template-columns: 1fr; } }
+
+    .cfo-tier-cell { padding: 20px 18px; border-right: 1px solid var(--hairline); }
+    .cfo-tier-cell:last-child { border-right: none; }
+    .cfo-tier-cell.featured { background: var(--bg-elevated); }
+    .cfo-tier-label { font-family: var(--font-mono); font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-muted); }
+    .cfo-tier-val { font-family: var(--font-display); font-size: clamp(1.65rem, 2.3vw, 2.25rem); font-weight: var(--display-weight); letter-spacing: var(--display-tracking); line-height: 1.05; margin: 8px 0 4px; font-variant-numeric: tabular-nums; }
+    .cfo-tier-sub { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-secondary); font-variant-numeric: tabular-nums; }
+
+    .ratchet-grid { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--hairline); }
+    .ratchet-cell { padding: 18px 20px; border-right: 1px solid var(--hairline); }
+    .ratchet-cell:last-child { border-right: none; }
+    .ratchet-bar-track { width: 100%; height: 6px; background: var(--hairline); margin-top: 8px; overflow: hidden; }
+    .ratchet-bar-fill { height: 100%; background: var(--accent); width: 91.5%; transition: width 220ms ease; }
+
+    .cloud-ci-panel {
+      border-bottom: 1px solid var(--hairline);
+      background: var(--bg-surface);
+    }
+    .cloud-ci-header {
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--hairline);
+      background: var(--bg-elevated);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .cloud-ci-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+    }
+    @media (max-width: 720px) { .cloud-ci-grid { grid-template-columns: repeat(2, 1fr); } }
+    .cloud-ci-cell {
+      padding: 14px 16px;
+      border-right: 1px solid var(--hairline);
+    }
+    .cloud-ci-cell:last-child { border-right: none; }
+    .cloud-ci-cell.featured-ci { background: var(--bg-elevated); }
+    .cloud-ci-val {
+      font-family: var(--font-display);
+      font-size: clamp(1.25rem, 1.8vw, 1.65rem);
+      font-weight: var(--display-weight);
+      letter-spacing: var(--display-tracking);
+      line-height: 1.1;
+      margin: 6px 0 3px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .receipt-container {
+      padding: 20px 22px;
+      background: var(--bg-elevated);
+      position: relative;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    html[data-archetype="04"] .receipt-container {
+      background: #FFFDF8;
+      border: 1.5px solid #111110;
+      margin: 16px;
+      box-shadow: 5px 5px 0px #111110;
+    }
+
+    .receipt-pre {
+      font-family: var(--font-mono);
+      font-size: 10.8px;
+      line-height: 1.5;
+      color: var(--ink-secondary);
+      white-space: pre-wrap;
+      border: 1px solid var(--hairline);
+      background: var(--bg-canvas);
+      padding: 11px 13px;
+      margin: 10px 0;
+    }
+
+    .csv-dropzone {
+      border: 1.5px dashed var(--hairline-strong);
+      background: var(--bg-elevated);
+      padding: 14px 16px;
+      cursor: pointer;
+      transition: border-color 140ms ease, background-color 140ms ease;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .csv-dropzone:hover,
+    .csv-dropzone:focus-visible,
+    .csv-dropzone.drag-active {
+      border-color: var(--accent);
+      background: var(--callout-bg);
+      outline: none;
+    }
+    .csv-summary-box {
+      margin-top: 10px;
+      border: 1px solid var(--hairline-strong);
+      background: var(--bg-canvas);
+      padding: 11px 13px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      line-height: 1.55;
+      display: none;
+    }
+    .csv-summary-box.visible { display: block; }
+    .csv-summary-highlight {
+      color: var(--accent);
+      font-weight: 700;
+    }
+  </style>
+</head>
+<body>
+  <div class="paper-grain" aria-hidden="true"></div>
+
+  <div class="studio-switcher" role="toolbar" aria-label="Design Archetype Switcher">
+    <button type="button" class="arch-btn active" data-set-arch="01" onclick="setArchetype('01')">[01 Editorial Monograph]</button>
+    <button type="button" class="arch-btn" data-set-arch="02" onclick="setArchetype('02')">[02 Teenage Eng Industrial]</button>
+    <button type="button" class="arch-btn" data-set-arch="03" onclick="setArchetype('03')">[03 Zed/Geist Obsidian]</button>
+    <button type="button" class="arch-btn" data-set-arch="04" onclick="setArchetype('04')">[04 90s Print Spread]</button>
+  </div>
+
+  <div class="blueprint-shell">
+    <header class="masthead">
+      <div class="masthead-brand">
+        <a href="index.html" style="display: flex; align-items: center; gap: 10px;">
+          <span>&lt;- WHOLE BODY COMPUTE</span>
+          <span style="color: var(--ink-muted); font-weight: 400;">// /ROI WORKSTATION</span>
+        </a>
+      </div>
+      <nav class="masthead-nav" aria-label="ROI Navigation">
+        <a href="index.html" class="nav-cell">01 / Main Monograph</a>
+        <a href="index.html#patent-quartet" class="nav-cell">02 / 4-Patent Quartet</a>
+        <a href="index.html#pricing-matrix" class="nav-cell">03 / Pricing &amp; Pilot</a>
+      </nav>
+    </header>
+
+    <div class="section-index-bar">
+      <div class="section-index-num">ROI // 01</div>
+      <div>INTERACTIVE CFO &amp; PROSUMER FINOPS WORKSTATION - EMPIRICAL 109,272-TURN CALIBRATION</div>
+      <div class="section-index-meta tabular">3-POINT BOARD LEDGER</div>
+    </div>
+
+    <section class="roi-header-grid">
+      <div style="padding: 36px 34px; border-right: 1px solid var(--hairline);">
+        <div class="mono" style="font-size: 11px; color: var(--accent); font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;">
+          BOARD-READY FINOPS &amp; QUOTA MULTIPLIER CALCULATOR
+        </div>
+        <h1 style="font-family: var(--font-display); font-size: clamp(2.2rem, 4vw, 3.5rem); font-weight: var(--display-weight); letter-spacing: var(--display-tracking); line-height: var(--display-lh); margin: 10px 0 14px;">
+          Model your team's O(N^2) photocopier tax &amp; Bicameral Metal savings.
+        </h1>
+        <p style="font-size: 15px; color: var(--ink-secondary); max-width: 62ch;">
+          Calibrated against <strong>109,272 measured PLANNER_RESPONSE calls</strong>. Adjust seats, turn velocity, prompt cache hit rate, and model tier to compute your <strong>90%-Cached Conservative</strong>, <strong>Realistic Blended</strong>, and <strong>Uncached Ceiling</strong> savings.
+        </p>
+      </div>
+      <div style="padding: 28px 28px; background: var(--bg-elevated); display: flex; flex-direction: column; justify-content: space-between;">
+        <div class="mono" style="font-size: 10.5px; font-weight: 700; text-transform: uppercase;">
+          ZERO-INSTALL LIVE TRANSCRIPT VERIFICATION
+        </div>
+        <div style="background: var(--bg-terminal); color: var(--text-terminal); padding: 12px 14px; font-family: var(--font-mono); font-size: 12px; border: 1px solid var(--hairline-strong); margin: 10px 0;">
+          <code>curl -sSL https://wholebodycompute.com/audit.py | python3</code>
+        </div>
+        <div class="mono" style="font-size: 10.5px; color: var(--ink-muted);">
+          Scans Antigravity, Claude Code, Cursor &amp; Goose locally in &lt;1s with zero dependencies.
+        </div>
+      </div>
+    </section>
+
+    <div class="equation-strip">
+      <div class="equation-cell">
+        <div class="eq-tag"><span>M1 // SPATIAL SHIELD</span><span>4.7X PAYLOAD CUT</span></div>
+        <div class="eq-title">126,200 -> 26,900 tok/turn</div>
+        <p style="font-size: 12.5px; color: var(--ink-secondary);">Organ 05 &lt;3ms AST Symbol Slicing + 25-step Glymphatic StateCapsule flush.</p>
+      </div>
+      <div class="equation-cell">
+        <div class="eq-tag"><span>M2 // BICAMERAL ROUTING</span><span>85.0% -> 91.5% LOCAL</span></div>
+        <div class="eq-title">$0.00 Apple Silicon Metal</div>
+        <p style="font-size: 12.5px; color: var(--ink-secondary);">On-device :9379 MLX + :9380 Gemma-4 absorbs routine recon, edits, and tests.</p>
+      </div>
+      <div class="equation-cell">
+        <div class="eq-tag"><span>M3 // CIRCADIAN RATCHET</span><span>21D -> 3D HIVE-MIND</span></div>
+        <div class="eq-title">58.0% -> 91.5% Autonomy</div>
+        <p style="font-size: 12.5px; color: var(--ink-secondary);">3:30 AM REM Sleep LoRA distillation + shared team exemplar synchronization.</p>
+      </div>
+    </div>
+
+    <section class="calc-workstation" aria-label="Interactive FinOps ROI Calculator">
+      <div class="calc-controls-pane">
+        <div class="control-row" id="csv-drop-row">
+          <div class="control-header">
+            <span class="control-label">00 / Instant CSV Auto-Calibration (100% Browser-Local)</span>
+            <button type="button" id="csv-clear-btn" class="preset-btn" onclick="clearImportedCsv()" style="display: none;">[Clear CSV]</button>
+          </div>
+          <div
+            id="csv-dropzone"
+            class="csv-dropzone"
+            role="button"
+            tabindex="0"
+            aria-label="Drop Anthropic / OpenAI Billing CSV - parsed locally in your browser, zero upload"
+          >
+            <div class="mono" style="font-size: 11.5px; font-weight: 700; color: var(--ink-primary);">
+              Drop Anthropic / OpenAI Billing CSV - parsed locally in your browser, zero upload
+            </div>
+            <div class="mono" style="font-size: 10px; color: var(--ink-muted);">
+              Click or drop 1+ files (e.g. Console <code>cost_YYYY_MM.csv</code> + <code>usage_YYYY_MM.csv</code>) to auto-fill spend, cache hit % &amp; model tier.
+            </div>
+          </div>
+          <input id="csv-file-input" type="file" accept=".csv,text/csv" multiple style="display: none;" />
+          <div id="csv-import-summary" class="csv-summary-box tabular" aria-live="polite"></div>
+        </div>
+
+        <div class="control-row">
+          <div class="control-header">
+            <label for="slider-seats" class="control-label">01 / Team Seats (Apple Silicon Fleet)</label>
+            <span id="label-seats" class="control-readout">25 seats</span>
+          </div>
+          <input id="slider-seats" type="range" min="1" max="500" value="25" oninput="recalcROI()" />
+          <div class="preset-strip">
+            <button type="button" class="preset-btn" id="preset-seats-1" onclick="setSeatsPreset(1)">Solo (1)</button>
+            <button type="button" class="preset-btn" id="preset-seats-10" onclick="setSeatsPreset(10)">Squad (10)</button>
+            <button type="button" class="preset-btn active" id="preset-seats-25" onclick="setSeatsPreset(25)">Growth (25)</button>
+            <button type="button" class="preset-btn" id="preset-seats-100" onclick="setSeatsPreset(100)">Org (100)</button>
+            <button type="button" class="preset-btn" id="preset-seats-250" onclick="setSeatsPreset(250)">Enterprise (250)</button>
+          </div>
+        </div>
+
+        <div class="control-row">
+          <div class="control-header">
+            <label for="slider-turns" class="control-label">02 / Monthly Turns / Seat</label>
+            <span id="label-turns" class="control-readout">15,000 / mo</span>
+          </div>
+          <input id="slider-turns" type="range" min="500" max="109272" step="500" value="15000" oninput="recalcROI()" />
+          <div class="preset-strip">
+            <button type="button" class="preset-btn" id="preset-turns-5000" onclick="setTurnsPreset(5000)">Senior Eng 5k</button>
+            <button type="button" class="preset-btn active" id="preset-turns-15000" onclick="setTurnsPreset(15000)">Heavy Builder 15k</button>
+            <button type="button" class="preset-btn" id="preset-turns-109272" onclick="setTurnsPreset(109272)">Swarm 109k</button>
+          </div>
+        </div>
+
+        <div class="control-row">
+          <div class="control-header">
+            <label for="slider-cache" class="control-label">03 / Provider Prompt Cache Hit Rate</label>
+            <span id="label-cache" class="control-readout">85% hit</span>
+          </div>
+          <input id="slider-cache" type="range" min="0" max="95" step="1" value="85" oninput="recalcROI()" />
+          <div style="display: flex; justify-content: space-between; font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted); margin-top: 4px;">
+            <span>0% Uncached API</span>
+            <span>50% Churn</span>
+            <span>85% Blended</span>
+            <span>95% Ideal</span>
+          </div>
+        </div>
+
+        <div class="control-row" style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: center;">
+          <div>
+            <label for="select-tier" class="control-label" style="display: block; margin-bottom: 6px;">04 / Model Tier ($/1M Input)</label>
+            <select id="select-tier" onchange="recalcROI()" style="width: 100%; padding: 7px 9px; font-family: var(--font-mono); font-size: 11.5px; background: var(--bg-elevated); color: var(--ink-primary); border: 1px solid var(--hairline-strong);">
+              <option value="3.0">$3.00 / 1M - Sonnet / Gemini Pro</option>
+              <option value="5.0" selected>$5.00 / 1M - Opus 4.6 / Argon Standard</option>
+              <option value="15.0">$15.00 / 1M - Frontier Deep Reasoning</option>
+            </select>
+          </div>
+          <div>
+            <div class="control-label" style="margin-bottom: 6px;">Shared Team Hive-Mind</div>
+            <label style="display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 11px; cursor: pointer; padding: 6px 9px; border: 1px solid var(--hairline); background: var(--bg-elevated);">
+              <input id="toggle-hivemind" type="checkbox" checked onchange="recalcROI()" style="accent-color: var(--accent); width: 14px; height: 14px;" />
+              <span><code>body team-sync</code> (+6.5% local)</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="control-row">
+          <div class="control-header">
+            <label for="slider-ci-runs" class="control-label">05 / Headless CI &amp; Cloud Claude Code Runs / Day</label>
+            <span id="label-ci-runs" class="control-readout">100 runs / day</span>
+          </div>
+          <input id="slider-ci-runs" type="range" min="0" max="2000" step="10" value="100" oninput="recalcROI()" />
+          <div class="preset-strip">
+            <button type="button" class="preset-btn" id="preset-ci-0" onclick="setCiRunsPreset(0)">Off 0</button>
+            <button type="button" class="preset-btn" id="preset-ci-50" onclick="setCiRunsPreset(50)">Starter 50/d</button>
+            <button type="button" class="preset-btn active" id="preset-ci-100" onclick="setCiRunsPreset(100)">Growth 100/d</button>
+            <button type="button" class="preset-btn" id="preset-ci-500" onclick="setCiRunsPreset(500)">Fleet 500/d</button>
+          </div>
+          <div style="margin-top: 12px;">
+            <label style="display: flex; align-items: center; gap: 8px; font-family: var(--font-mono); font-size: 11px; cursor: pointer; padding: 7px 10px; border: 1px solid var(--hairline); background: var(--bg-elevated);">
+              <input id="toggle-ci-lowering" type="checkbox" checked onchange="recalcROI()" style="accent-color: var(--accent); width: 14px; height: 14px;" />
+              <span>Move-to-Code Lowering (-51.0%) + WBC Linux Shield</span>
+            </label>
+            <div class="mono" style="font-size: 10px; color: var(--ink-muted); margin-top: 6px; line-height: 1.45;">
+              Track 1 3-Arm Sonnet Baseline: $0.2957/run &rarr; Code Lowering $0.1449 (-51.0%) &rarr; +Shield $0.0994/run (-66.4% | 61.45s &rarr; 21.59s | 100% pass)
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="calc-outputs-pane">
+        <div class="cfo-range-grid">
+          <div class="cfo-tier-cell">
+            <div class="cfo-tier-label">01 / 90%-CACHED CONSERVATIVE</div>
+            <div id="out-cons-annual" class="cfo-tier-val">$565,595</div>
+            <div class="cfo-tier-sub">
+              <span id="out-cons-monthly">$47,133</span>/mo &bull; <span id="out-cons-seat">$1,885</span>/seat
+            </div>
+          </div>
+          <div class="cfo-tier-cell featured">
+            <div class="cfo-tier-label" style="color: var(--accent); font-weight: 700;">02 / REALISTIC BLENDED</div>
+            <div id="out-real-annual" class="cfo-tier-val">$935,179</div>
+            <div class="cfo-tier-sub">
+              <span id="out-real-monthly">$77,932</span>/mo &bull; <span id="out-real-seat">$3,117</span>/seat
+            </div>
+          </div>
+          <div class="cfo-tier-cell">
+            <div class="cfo-tier-label">03 / UNCACHED CEILING</div>
+            <div id="out-ceil-annual" class="cfo-tier-val">$3,522,068</div>
+            <div class="cfo-tier-sub">
+              <span id="out-ceil-monthly">$293,506</span>/mo &bull; <span id="out-ceil-seat">$11,740</span>/seat
+            </div>
+          </div>
+        </div>
+
+        <div class="ratchet-grid">
+          <div class="ratchet-cell">
+            <div class="eq-tag">
+              <span>PROSUMER QUOTA STRETCH ($200/MO)</span>
+              <span id="out-payback-multiple" class="tabular" style="color: var(--ink-primary); font-weight: 700;">39x ROI vs Team</span>
+            </div>
+            <div style="display: flex; align-items: baseline; justify-content: space-between; margin-top: 6px;">
+              <span id="out-quota-stretch" style="font-family: var(--font-display); font-size: 30px; line-height: 1;" class="tabular">13.2x</span>
+              <span id="out-hours-saved" class="mono tabular" style="font-size: 11px; color: var(--ink-secondary);">44.2 hrs/seat/mo reclaimed</span>
+            </div>
+          </div>
+
+          <div class="ratchet-cell">
+            <div class="eq-tag">
+              <span>CLOUD -> LOCAL AUTONOMY RATCHET</span>
+              <span id="out-convergence-days" class="tabular">3 DAYS TO PEAK</span>
+            </div>
+            <div style="display: flex; align-items: baseline; justify-content: space-between; margin-top: 6px;">
+              <span id="out-autonomy-ratchet" style="font-family: var(--font-display); font-size: 26px; line-height: 1;" class="tabular">58.0% -> 91.5%</span>
+              <span id="out-effective-tok" class="mono tabular" style="font-size: 10.5px; color: var(--ink-muted);">2,287 cloud tok/turn</span>
+            </div>
+            <div class="ratchet-bar-track">
+              <div id="bar-autonomy" class="ratchet-bar-fill"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="cloud-ci-panel" id="cloud-ci-panel" aria-label="Cloud CI Savings Breakdown">
+          <div class="cloud-ci-header">
+            <span class="mono" style="font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent);">
+              CLOUD CI // TRACK 1 3-ARM BENCHMARK SAVINGS
+            </span>
+            <span id="out-ci-unit-economics" class="mono tabular" style="font-size: 10px; color: var(--ink-secondary);">
+              $0.2957 -&gt; $0.0994/run (-66.4% | 100% pass)
+            </span>
+          </div>
+          <div class="cloud-ci-grid">
+            <div class="cloud-ci-cell">
+              <div class="cfo-tier-label">MONTHLY CLOUD CI SAVED</div>
+              <div id="out-ci-monthly" class="cloud-ci-val">$589</div>
+              <div id="out-ci-runs-mo" class="cfo-tier-sub">3,000 runs/mo</div>
+            </div>
+            <div class="cloud-ci-cell">
+              <div class="cfo-tier-label">ANNUAL CLOUD CI SAVED</div>
+              <div id="out-ci-annual" class="cloud-ci-val">$7,064</div>
+              <div id="out-ci-per-run-delta" class="cfo-tier-sub">-$0.1962/run</div>
+            </div>
+            <div class="cloud-ci-cell featured-ci">
+              <div class="cfo-tier-label" style="color: var(--accent); font-weight: 700;">COMBINED SEAT + CLOUD CI</div>
+              <div id="out-combined-annual" class="cloud-ci-val">$942,243</div>
+              <div class="cfo-tier-sub"><span id="out-combined-monthly">$78,520</span>/mo total</div>
+            </div>
+            <div class="cloud-ci-cell">
+              <div class="cfo-tier-label">CI TIME RECLAIMED / MO</div>
+              <div id="out-ci-hours" class="cloud-ci-val">33.2 hrs</div>
+              <div id="out-ci-wall-delta" class="cfo-tier-sub">61.45s -&gt; 21.59s (-64.9%)</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="receipt-container">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <span class="mono" style="font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;">
+              TEAR-OFF CFO BOARD MEMO // FINOPS AUDIT RECEIPT
+            </span>
+            <button type="button" onclick="copyBoardMemo()" class="preset-btn" style="font-weight: 700;">
+              [Copy CFO Memo]
+            </button>
+          </div>
+          <pre id="board-memo-preview" class="receipt-pre tabular"></pre>
+          <div style="display: flex; justify-content: space-between; align-items: center; font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted);">
+            <span>PATENTS: Covered by four (4) pending U.S. &amp; international patent applications (wholebodycompute.com/patents)</span>
+            <span id="copy-toast" style="color: var(--accent); font-weight: 700; opacity: 0; transition: opacity 150ms ease;">COPIED</span>
+          </div>
+        </div>
+
+        <div style="margin-top: 28px; border-top: 1px solid var(--hairline); padding-top: 24px;">
+          <div style="font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase; margin-bottom: 14px; color: var(--ink-secondary);">
+            PRODUCT-LED GROWTH (PLG) PACKAGING &amp; TIER MATRIX
+          </div>
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px;">
+            <div style="border: 1px solid var(--hairline); padding: 18px; background: var(--bg-surface);">
+              <div style="font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted); text-transform: uppercase; margin-bottom: 4px;">01 // Community (Free Forever)</div>
+              <div style="font-family: var(--font-display); font-size: 26px; font-weight: 700; margin-bottom: 8px;">$0 <span style="font-size: 12px; font-weight: 400; color: var(--ink-muted);">/ mo</span></div>
+              <p style="font-size: 12px; color: var(--ink-secondary); margin-bottom: 12px;">Open-Core Lead Magnet: unlimited FinOps audit, free typography auto-healing, and daily Apple Silicon offloads.</p>
+              <ul style="list-style: none; padding: 0; margin: 0 0 14px 0; font-family: var(--font-mono); font-size: 11px; line-height: 1.8;">
+                <li>&bull; Spend Audit &amp; Doctor: <strong>Unlimited</strong></li>
+                <li>&bull; Em-Dash Auto-Healing: <strong>Free Forever (&lt;1ms)</strong></li>
+                <li>&bull; Blood-Brain Barrier AST: <strong>100 / day (&lt;3ms)</strong></li>
+                <li>&bull; Silicon Offloads: <strong>Unlimited (Free Forever)</strong></li>
+                <li>&bull; Anti-Cheat Guard: <strong>Unlimited (Free Forever)</strong></li>
+                <li>&bull; Limit Reached: <strong>Non-destructive receipt</strong></li>
+              </ul>
+              <div style="font-family: var(--font-mono); font-size: 11px; color: var(--accent);">body license --set-tier community</div>
+            </div>
+
+            <div style="border: 1px solid var(--hairline); padding: 18px; background: var(--bg-surface);">
+              <div style="font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted); text-transform: uppercase; margin-bottom: 4px;">02 // Pro (Sovereign Builder)</div>
+              <div style="font-family: var(--font-display); font-size: 26px; font-weight: 700; margin-bottom: 8px;">$29 <span style="font-size: 12px; font-weight: 400; color: var(--ink-muted);">/ mo</span></div>
+              <p style="font-size: 12px; color: var(--ink-secondary); margin-bottom: 12px;">Full 13.2x flat-rate quota stretch and nocturnal 3:30 AM local model apprenticeship on Apple Silicon.</p>
+              <ul style="list-style: none; padding: 0; margin: 0 0 14px 0; font-family: var(--font-mono); font-size: 11px; line-height: 1.8;">
+                <li>&bull; 82.8% Metal Offload: <strong>Unlimited (:9379/:9380)</strong></li>
+                <li>&bull; Anti-Reward-Hacking: <strong>Unlimited AST Lock</strong></li>
+                <li>&bull; Context Flush: <strong>25-Step StateCapsules</strong></li>
+                <li>&bull; REM LoRA Distillation: <strong>3:30 AM Nocturnal</strong></li>
+                <li>&bull; Speed Studio: <strong>VoiceFi 2.5x + Pre-Warm</strong></li>
+                <li>&bull; Payback: <strong>473x&ndash;782x ROI (&lt;2h)</strong></li>
+              </ul>
+              <div style="font-family: var(--font-mono); font-size: 11px; color: var(--accent);">body license --set-tier pro</div>
+            </div>
+
+            <div style="border: 1px solid var(--hairline); padding: 18px; background: var(--bg-elevated);">
+              <div style="font-family: var(--font-mono); font-size: 10px; color: var(--accent); font-weight: 700; text-transform: uppercase; margin-bottom: 4px;">03 // Team (Hive-Mind)</div>
+              <div style="font-family: var(--font-display); font-size: 26px; font-weight: 700; margin-bottom: 8px;">$79 <span style="font-size: 12px; font-weight: 400; color: var(--ink-muted);">/ seat / mo</span></div>
+              <p style="font-size: 12px; color: var(--ink-secondary); margin-bottom: 12px;">Shared team exemplar synchronization across seats and board-grade CFO FinOps ledger exports.</p>
+              <ul style="list-style: none; padding: 0; margin: 0 0 14px 0; font-family: var(--font-mono); font-size: 11px; line-height: 1.8;">
+                <li>&bull; Hive-Mind Exemplars: <strong>Shared .agents sync</strong></li>
+                <li>&bull; CFO Multi-Seat Rollup: <strong>Automated Ledger</strong></li>
+                <li>&bull; Fleet Hook Policy: <strong>Enforced in git</strong></li>
+                <li>&bull; Payback: <strong>174x&ndash;287x Team ROI</strong></li>
+              </ul>
+              <div style="font-family: var(--font-mono); font-size: 11px; color: var(--accent);">body license --set-tier team</div>
+            </div>
+
+            <div style="border: 1px solid var(--hairline); padding: 18px; background: var(--bg-surface);">
+              <div style="font-family: var(--font-mono); font-size: 10px; color: var(--ink-muted); text-transform: uppercase; margin-bottom: 4px;">04 // 30-Day FinOps Pilot</div>
+              <div style="font-family: var(--font-display); font-size: 26px; font-weight: 700; margin-bottom: 8px;">$2,500 <span style="font-size: 12px; font-weight: 400; color: var(--ink-muted);">/ mo</span></div>
+              <p style="font-size: 12px; color: var(--ink-secondary); margin-bottom: 12px;">Zero-Risk Pilot for up to 30 seats: guaranteed 3x API savings ($7,500+/mo) or 10x quota stretch- or you pay $0.</p>
+              <ul style="list-style: none; padding: 0; margin: 0 0 14px 0; font-family: var(--font-mono); font-size: 11px; line-height: 1.8;">
+                <li>&bull; 30-Day Transcript Audit: <strong>Included</strong></li>
+                <li>&bull; Fleet Hook Deployment: <strong>Up to 30 seats</strong></li>
+                <li>&bull; 3x Savings Guarantee: <strong>Contractual</strong></li>
+                <li>&bull; Conversion: <strong>100% credited to annual</strong></li>
+              </ul>
+              <a href="FINOPS_PILOT_OUTBOUND_KIT.md" style="font-family: var(--font-mono); font-size: 11px; color: var(--accent); text-decoration: none;">Book 15-Min Pilot Audit &rarr;</a>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    function setArchetype(id) {
+      document.documentElement.setAttribute('data-archetype', id);
+      try { localStorage.setItem('wbc_archetype', id); } catch (e) {}
+      document.querySelectorAll('.arch-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.getAttribute('data-set-arch') === id);
+      });
+    }
+
+    (function initArchetype() {
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = params.get('theme') || params.get('archetype');
+      let saved = null;
+      try { saved = localStorage.getItem('wbc_archetype'); } catch (e) {}
+      const initial = (fromUrl && ['01', '02', '03', '04'].includes(fromUrl))
+        ? fromUrl
+        : (saved && ['01', '02', '03', '04'].includes(saved) ? saved : '01');
+      setArchetype(initial);
+    })();
+
+    (function initControlsFromUrl() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const seatsParam = params.get('seats');
+        if (seatsParam !== null && seatsParam !== '' && Number.isFinite(Number(seatsParam))) {
+          document.getElementById('slider-seats').value = String(Math.max(1, Math.min(500, Math.round(Number(seatsParam)))));
+        }
+        const turnsParam = params.get('turns');
+        if (turnsParam !== null && turnsParam !== '' && Number.isFinite(Number(turnsParam))) {
+          document.getElementById('slider-turns').value = String(Math.max(500, Math.min(109272, Math.round(Number(turnsParam)))));
+        }
+        const cacheParam = params.get('cache');
+        if (cacheParam !== null && cacheParam !== '' && Number.isFinite(Number(cacheParam))) {
+          document.getElementById('slider-cache').value = String(Math.max(0, Math.min(95, Math.round(Number(cacheParam)))));
+        }
+        const tierParam = params.get('tier');
+        if (tierParam && ['3.0', '5.0', '15.0'].includes(tierParam)) {
+          document.getElementById('select-tier').value = tierParam;
+        }
+        const hiveParam = params.get('hivemind');
+        if (hiveParam === '0' || hiveParam === 'false') {
+          document.getElementById('toggle-hivemind').checked = false;
+        } else if (hiveParam === '1' || hiveParam === 'true') {
+          document.getElementById('toggle-hivemind').checked = true;
+        }
+        const ciRunsParam = params.get('ci_runs');
+        if (ciRunsParam !== null && ciRunsParam !== '' && Number.isFinite(Number(ciRunsParam))) {
+          document.getElementById('slider-ci-runs').value = String(Math.max(0, Math.min(2000, Math.round(Number(ciRunsParam)))));
+        }
+        const ciLowerParam = params.get('ci_lowering');
+        if (ciLowerParam === '0' || ciLowerParam === 'false') {
+          document.getElementById('toggle-ci-lowering').checked = false;
+        } else if (ciLowerParam === '1' || ciLowerParam === 'true') {
+          document.getElementById('toggle-ci-lowering').checked = true;
+        }
+      } catch (e) {}
+    })();
+
+    function syncUrlParams(state) {
+      try {
+        if (!window.history || typeof window.history.replaceState !== 'function') return;
+        const params = new URLSearchParams(window.location.search);
+        params.set('seats', String(state.seats));
+        params.set('turns', String(state.turns));
+        params.set('cache', String(state.cacheHitPct));
+        params.set('tier', state.tierVal);
+        params.set('hivemind', state.hiveMind ? '1' : '0');
+        params.set('ci_runs', String(state.ciRuns));
+        params.set('ci_lowering', state.ciLowering ? '1' : '0');
+        const nextUrl = window.location.pathname + '?' + params.toString() + window.location.hash;
+        window.history.replaceState(null, '', nextUrl);
+      } catch (e) {}
+    }
+
+    function setSeatsPreset(val) {
+      document.getElementById('slider-seats').value = val;
+      recalcROI();
+    }
+
+    function setTurnsPreset(val) {
+      document.getElementById('slider-turns').value = val;
+      recalcROI();
+    }
+
+    function setCiRunsPreset(val) {
+      document.getElementById('slider-ci-runs').value = val;
+      recalcROI();
+    }
+
+    function calcCloudCiSavings(ciRunsPerDay, useLowering) {
+      const runs = Math.max(0, Number(ciRunsPerDay) || 0);
+      const runsPerMonth = runs * 30;
+      const arm1CostPerRun = 0.29566;
+      const loweringCutFrac = useLowering ? 0.510 : 0.0;
+      const shieldMarginalCostCut = 0.3138;
+      // Multiplicative savings: CI Runs/Day x (1 - Code Lowering %) x (1 - WBC Linux Shield %)
+      const combinedKeepFrac = (1.0 - loweringCutFrac) * (1.0 - shieldMarginalCostCut);
+      const arm2CostPerRun = arm1CostPerRun * (1.0 - 0.510);
+      const targetCostPerRun = arm1CostPerRun * combinedKeepFrac;
+      const savedPerRun = Math.max(0, arm1CostPerRun - targetCostPerRun);
+      const cutPct = (1.0 - combinedKeepFrac) * 100.0;
+
+      const arm1WallSec = 61.45;
+      const loweringWallCutFrac = useLowering ? 0.5446 : 0.0;
+      const shieldMarginalWallCut = 0.2289;
+      const combinedWallKeepFrac = (1.0 - loweringWallCutFrac) * (1.0 - shieldMarginalWallCut);
+      const targetWallSec = arm1WallSec * combinedWallKeepFrac;
+      const wallSavedSecPerRun = Math.max(0, arm1WallSec - targetWallSec);
+      const wallCutPct = (1.0 - combinedWallKeepFrac) * 100.0;
+
+      const monthlySaved = runsPerMonth * savedPerRun;
+      const annualSaved = monthlySaved * 12;
+      const hoursReclaimedMo = (runsPerMonth * wallSavedSecPerRun) / 3600.0;
+
+      return {
+        runsPerDay: runs,
+        runsPerMonth,
+        arm1CostPerRun,
+        arm2CostPerRun,
+        targetCostPerRun,
+        savedPerRun,
+        cutPct,
+        loweringCutPct: loweringCutFrac * 100.0,
+        shieldCutPct: shieldMarginalCostCut * 100.0,
+        arm1WallSec,
+        targetWallSec,
+        wallSavedSecPerRun,
+        wallCutPct,
+        monthlySaved,
+        annualSaved,
+        hoursReclaimedMo,
+      };
+    }
+
+    function fmtUsd(n) {
+      return '$' + Math.round(n).toLocaleString('en-US');
+    }
+
+    function recalcROI() {
+      const seats = Number(document.getElementById('slider-seats').value || 25);
+      const turns = Number(document.getElementById('slider-turns').value || 15000);
+      const cacheHitPct = Number(document.getElementById('slider-cache').value || 85);
+      const listInputPrice = Number(document.getElementById('select-tier').value || 5.0);
+      const hiveMind = document.getElementById('toggle-hivemind').checked;
+      const ciRaw = document.getElementById('slider-ci-runs').value;
+      const ciRuns = ciRaw === '' ? 100 : Number(ciRaw);
+      const ciLowering = document.getElementById('toggle-ci-lowering').checked;
+
+      document.getElementById('label-seats').textContent = seats.toLocaleString('en-US') + (seats === 1 ? ' seat' : ' seats');
+      document.getElementById('label-turns').textContent = turns.toLocaleString('en-US') + ' / mo';
+      document.getElementById('label-cache').textContent = cacheHitPct + '% hit';
+      document.getElementById('label-ci-runs').textContent = ciRuns.toLocaleString('en-US') + (ciRuns === 1 ? ' run / day' : ' runs / day');
+      ['1', '10', '25', '100', '250'].forEach((id) => {
+        const el = document.getElementById('preset-seats-' + id);
+        if (el) el.classList.toggle('active', Number(id) === seats);
+      });
+      ['5000', '15000', '109272'].forEach((id) => {
+        const el = document.getElementById('preset-turns-' + id);
+        if (el) el.classList.toggle('active', Number(id) === turns);
+      });
+      ['0', '50', '100', '500'].forEach((id) => {
+        const el = document.getElementById('preset-ci-' + id);
+        if (el) el.classList.toggle('active', Number(id) === ciRuns);
+      });
+      syncUrlParams({
+        seats,
+        turns,
+        cacheHitPct,
+        tierVal: document.getElementById('select-tier').value,
+        hiveMind,
+        ciRuns,
+        ciLowering,
+      });
+
+      const localAutonomyPct = hiveMind
+        ? Math.min(91.5, 85.0 + Math.min(6.5, Math.log2(seats + 1) * 1.4))
+        : 85.0;
+      const cloudShare = (100.0 - localAutonomyPct) / 100.0;
+      const daysToPeak = hiveMind ? Math.max(2, Math.round(21 / Math.sqrt(seats))) : 21;
+
+      const unshieldedTokPerTurn = 126200;
+      const wbcCloudTokPerTurn = 26900;
+      const effectiveWbcTokPerTurn = Math.round(wbcCloudTokPerTurn * cloudShare);
+
+      const multCons = 0.19;
+      const hitFrac = cacheHitPct / 100.0;
+      const multReal = (hitFrac * 0.10) + ((1.0 - hitFrac) * 1.15);
+      const multCeil = 1.00;
+
+      const calcSeatMonthlySaved = (inMult) => {
+        const unshieldedInUsd = ((turns * unshieldedTokPerTurn) / 1e6) * (listInputPrice * inMult);
+        const wbcInUsd = ((turns * effectiveWbcTokPerTurn) / 1e6) * (listInputPrice * multCons);
+        const outDeltaUsd = (turns / 109220.0) * 185.0 * (listInputPrice / 5.0);
+        return Math.max(0, (unshieldedInUsd - wbcInUsd) + outDeltaUsd);
+      };
+
+      const consSeatMo = calcSeatMonthlySaved(multCons);
+      const realSeatMo = calcSeatMonthlySaved(multReal);
+      const ceilSeatMo = calcSeatMonthlySaved(multCeil);
+
+      const consTeamMo = consSeatMo * seats;
+      const realTeamMo = realSeatMo * seats;
+      const ceilTeamMo = ceilSeatMo * seats;
+
+      const consTeamYr = consTeamMo * 12;
+      const realTeamYr = realTeamMo * 12;
+      const ceilTeamYr = ceilTeamMo * 12;
+
+      document.getElementById('out-cons-annual').textContent = fmtUsd(consTeamYr);
+      document.getElementById('out-cons-monthly').textContent = fmtUsd(consTeamMo);
+      document.getElementById('out-cons-seat').textContent = fmtUsd(consSeatMo);
+
+      document.getElementById('out-real-annual').textContent = fmtUsd(realTeamYr);
+      document.getElementById('out-real-monthly').textContent = fmtUsd(realTeamMo);
+      document.getElementById('out-real-seat').textContent = fmtUsd(realSeatMo);
+
+      document.getElementById('out-ceil-annual').textContent = fmtUsd(ceilTeamYr);
+      document.getElementById('out-ceil-monthly').textContent = fmtUsd(ceilTeamMo);
+      document.getElementById('out-ceil-seat').textContent = fmtUsd(ceilSeatMo);
+
+      const teamSubCostMo = seats * 79;
+      const roiTeamHi = Math.max(1, Math.round(realTeamMo / teamSubCostMo));
+      const quotaStretch = (10.8 + (localAutonomyPct - 85.0) * 0.37).toFixed(1);
+      const hoursReclaimedPerSeat = ((turns * 10.6) / 3600.0).toFixed(1);
+
+      document.getElementById('out-payback-multiple').textContent = roiTeamHi + 'x Payback vs Team ($79)';
+      document.getElementById('out-quota-stretch').textContent = quotaStretch + 'x';
+      document.getElementById('out-hours-saved').textContent = hoursReclaimedPerSeat + ' hrs/seat/mo reclaimed';
+      document.getElementById('out-convergence-days').textContent = daysToPeak + ' DAYS TO PEAK';
+      document.getElementById('out-autonomy-ratchet').textContent = '58.0% -> ' + localAutonomyPct.toFixed(1) + '%';
+      document.getElementById('out-effective-tok').textContent = effectiveWbcTokPerTurn.toLocaleString('en-US') + ' cloud tok/turn';
+      document.getElementById('bar-autonomy').style.width = localAutonomyPct.toFixed(1) + '%';
+
+      const ci = calcCloudCiSavings(ciRuns, ciLowering);
+      const combinedMonthlySaved = realTeamMo + ci.monthlySaved;
+      const combinedAnnualSaved = realTeamYr + ci.annualSaved;
+      document.getElementById('out-ci-monthly').textContent = fmtUsd(ci.monthlySaved);
+      document.getElementById('out-ci-annual').textContent = fmtUsd(ci.annualSaved);
+      document.getElementById('out-ci-runs-mo').textContent = ci.runsPerMonth.toLocaleString('en-US') + ' runs/mo';
+      document.getElementById('out-ci-per-run-delta').textContent = '-$' + ci.savedPerRun.toFixed(4) + '/run';
+      document.getElementById('out-ci-unit-economics').textContent =
+        '$' + ci.arm1CostPerRun.toFixed(4) + ' -> $' + ci.targetCostPerRun.toFixed(4) + '/run (-' + ci.cutPct.toFixed(1) + '% | 100% pass)';
+      document.getElementById('out-combined-monthly').textContent = fmtUsd(combinedMonthlySaved);
+      document.getElementById('out-combined-annual').textContent = fmtUsd(combinedAnnualSaved);
+      document.getElementById('out-ci-hours').textContent = ci.hoursReclaimedMo.toFixed(1) + ' hrs';
+      document.getElementById('out-ci-wall-delta').textContent =
+        ci.arm1WallSec.toFixed(2) + 's -> ' + ci.targetWallSec.toFixed(2) + 's (-' + ci.wallCutPct.toFixed(1) + '%)';
+
+      const memoLines = [
+        'WHOLE BODY COMPUTE // CFO & VP ENG FINOPS AUDIT RECEIPT',
+        '----------------------------------------------------------------------',
+        'Fleet Scope        : ' + seats + ' Apple Silicon Seats @ ' + turns.toLocaleString('en-US') + ' turns/seat/mo',
+        'Token Compression  : 126,200 unshielded -> ' + effectiveWbcTokPerTurn.toLocaleString('en-US') + ' cloud tok/turn (-98.7%)',
+        'Autonomy Ratchet   : 58.0% -> ' + localAutonomyPct.toFixed(1) + '% Local Metal (' + daysToPeak + 'd Hive-Mind convergence)',
+        'Quota Stretch      : ' + quotaStretch + 'x on $200/mo plans | ' + hoursReclaimedPerSeat + ' eng hrs/seat/mo reclaimed',
+        '90%-Cached Savings : ' + fmtUsd(consTeamMo) + '/mo (' + fmtUsd(consTeamYr) + '/yr)',
+        'Realistic Blended  : ' + fmtUsd(realTeamMo) + '/mo (' + fmtUsd(realTeamYr) + '/yr) [' + roiTeamHi + 'x ROI vs $79/seat]'
+      ];
+      if (ciRuns > 0) {
+        memoLines.push(
+          'Cloud CI Savings   : ' + fmtUsd(ci.monthlySaved) + '/mo (' + fmtUsd(ci.annualSaved) + '/yr) @ ' +
+          ciRuns.toLocaleString('en-US') + ' runs/day (-' + ci.cutPct.toFixed(1) + '% | ' + ci.hoursReclaimedMo.toFixed(1) + ' hrs/mo)'
+        );
+        memoLines.push(
+          'Combined Total     : ' + fmtUsd(combinedMonthlySaved) + '/mo (' + fmtUsd(combinedAnnualSaved) + '/yr) [Seats + Cloud CI]'
+        );
+      }
+      if (window.__wbcImportedCsvSummary) {
+        const csvInfo = window.__wbcImportedCsvSummary;
+        memoLines.push(
+          'CSV Billing Audit  : ' + csvInfo.spendLabel + ' | ' + csvInfo.cacheHitPct.toFixed(1) +
+          '% cache hit | Reroutable uncached input: $' + csvInfo.reroutableUsd.toFixed(2)
+        );
+        if (csvInfo.topModelsLabel) {
+          memoLines.push('Top CSV Models     : ' + csvInfo.topModelsLabel);
+        }
+      }
+      const memo = memoLines.join('\n');
+      document.getElementById('board-memo-preview').textContent = memo;
+    }
+
+    function sanitizeCsvCellText(raw, isKey) {
+      let s = String(raw == null ? '' : raw).replace(/[\x00-\x1F\x7F-\x9F]+/g, ' ').trim();
+      if (!s) return '';
+      if (isKey && /^apikey_/i.test(s) && s.length > 16) {
+        return s.slice(0, 13) + '...';
+      }
+      s = s.replace(/\b(?:sk-[A-Za-z0-9_.\-]*|rk-[A-Za-z0-9_.\-]*|pk_(?:live|test)_[A-Za-z0-9_.\-]*|sk_(?:live|test)_[A-Za-z0-9_.\-]*|gh[pousr]_[A-Za-z0-9_.\-]*|AIza[A-Za-z0-9_.\-]{12,}|AKIA[0-9A-Z]{12,})/gi, '[redacted]');
+      if (isKey && /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9+/=_.\-]{24,}$/.test(s)) {
+        return '[redacted]';
+      }
+      return s.length > 38 ? (s.slice(0, 35) + '...') : s;
+    }
+
+    function parseRfc4180Csv(text) {
+      const cleaned = String(text || '').replace(/^\uFEFF/, '');
+      const rows = [];
+      let row = [];
+      let field = '';
+      let inQuotes = false;
+      for (let i = 0; i < cleaned.length; i++) {
+        const ch = cleaned[i];
+        if (inQuotes) {
+          if (ch === '"') {
+            if (cleaned[i + 1] === '"') {
+              field += '"';
+              i++;
+            } else {
+              inQuotes = false;
+            }
+          } else {
+            field += ch;
+          }
+        } else if (ch === '"') {
+          inQuotes = true;
+        } else if (ch === ',') {
+          row.push(field);
+          field = '';
+        } else if (ch === '\r' || ch === '\n') {
+          if (ch === '\r' && cleaned[i + 1] === '\n') i++;
+          row.push(field);
+          if (row.some((c) => c.trim() !== '')) rows.push(row);
+          row = [];
+          field = '';
+        } else {
+          field += ch;
+        }
+      }
+      if (field.length > 0 || row.length > 0) {
+        row.push(field);
+        if (row.some((c) => c.trim() !== '')) rows.push(row);
+      }
+      if (rows.length < 2) return [];
+      const headers = rows[0].map((h) => h.trim().toLowerCase());
+      const records = [];
+      for (let r = 1; r < rows.length; r++) {
+        const obj = {};
+        for (let c = 0; c < headers.length; c++) {
+          if (headers[c]) obj[headers[c]] = rows[r][c] != null ? rows[r][c] : '';
+        }
+        records.push(obj);
+      }
+      return records;
+    }
+
+    function inferModelInputPrice(modelName) {
+      const m = String(modelName || '').toLowerCase();
+      if (!m) return 5.0;
+      if (m.includes('claude-3-opus') || m.includes('opus-4-2025') || m.includes('opus-4-1') || m.includes('o1') || m.includes('o3-pro') || m.includes('gpt-4.5')) {
+        return 15.0;
+      }
+      if (m.includes('opus') || m.includes('gpt-4o')) {
+        return 5.0;
+      }
+      if (m.includes('sonnet') || m.includes('haiku') || m.includes('gpt-4.1') || m.includes('mini') || m.includes('gemini')) {
+        return 3.0;
+      }
+      return 5.0;
+    }
+
+    function analyzeBillingCsvContents(fileEntries) {
+      let totalRows = 0;
+      let uncachedIn = 0;
+      let cacheRead = 0;
+      let cacheCreate = 0;
+      let outTokens = 0;
+      let explicitUsd = 0.0;
+      let hasExplicitCost = false;
+      let modeledFromUsageOnlyUsd = 0.0;
+      const modelMap = Object.create(null);
+      const keyMap = Object.create(null);
+      const daySet = new Set();
+
+      const pickNum = (row, keys) => {
+        for (let i = 0; i < keys.length; i++) {
+          const raw = row[keys[i]];
+          if (raw != null && String(raw).trim() !== '') {
+            const norm = String(raw).replace(/\b(?:usd|cents?)\b/gi, '').replace(/[$,\s]/g, '');
+            const v = Number(norm);
+            if (!Number.isNaN(v)) return v;
+          }
+        }
+        return 0;
+      };
+
+      const pickStr = (row, keys) => {
+        for (let i = 0; i < keys.length; i++) {
+          const raw = row[keys[i]];
+          if (raw != null && String(raw).trim() !== '') return String(raw).trim();
+        }
+        return '';
+      };
+
+      for (let f = 0; f < fileEntries.length; f++) {
+        const records = parseRfc4180Csv(fileEntries[f].text);
+        let fileHasExplicit = false;
+        let fileExplicitUsd = 0;
+        let fileModeledUsd = 0;
+        const fileModelModeled = {};
+        const fileKeyModeled = {};
+
+        for (let r = 0; r < records.length; r++) {
+          const row = records[r];
+          totalRows++;
+          const dtRaw = pickStr(row, ['usage_date_utc', 'date', 'usage_date', 'start_time', 'time_bucket', 'timestamp', 'created_at', 'bucket_start', 'day']);
+          if (dtRaw) daySet.add(dtRaw.slice(0, 10));
+
+          const inNoCache = Math.round(pickNum(row, ['input_tokens_no_cache', 'uncached_input_tokens', 'input_tokens', 'prompt_tokens', 'n_context_tokens_total']));
+          const cr = Math.round(pickNum(row, ['input_tokens_cache_read', 'cache_read_input_tokens', 'cached_input_tokens', 'cache_read_tokens']));
+          const ccTot = pickNum(row, ['input_tokens_cache_create', 'cache_creation_input_tokens', 'cache_write_input_tokens', 'cache_create_tokens']);
+          const cc5m = Math.round(pickNum(row, ['input_tokens_cache_create_5m', 'cache_creation_5m_input_tokens', 'ephemeral_5m_input_tokens']));
+          const cc1h = Math.round(pickNum(row, ['input_tokens_cache_create_1h', 'cache_creation_1h_input_tokens', 'ephemeral_1h_input_tokens']));
+          const cc = Math.round(Math.max(ccTot, cc5m + cc1h));
+          const outT = Math.round(pickNum(row, ['output_tokens', 'completion_tokens', 'n_generated_tokens_total']));
+
+          let rowCost = 0;
+          let rowHasCost = false;
+          const centsVal = pickNum(row, ['cost_cents', 'amount_cents']);
+          const unitHint = pickStr(row, ['unit', 'currency_unit', 'amount_unit']).toLowerCase();
+          if (centsVal > 0) {
+            rowCost = centsVal / 100.0;
+            rowHasCost = true;
+          } else {
+            const usdVal = pickNum(row, ['cost_usd', 'total_cost_usd', 'amount_usd', 'spend_usd']);
+            if (usdVal > 0) {
+              rowCost = usdVal;
+              rowHasCost = true;
+            } else {
+              const genVal = pickNum(row, ['cost', 'amount', 'usd', 'line_item_amount']);
+              if (genVal > 0) {
+                rowCost = (unitHint === 'cents' || unitHint === 'cent' || unitHint === 'usd_cents') ? (genVal / 100.0) : genVal;
+                rowHasCost = true;
+              }
+            }
+          }
+
+          const rawModel = pickStr(row, ['model_version', 'model', 'model_id', 'model_name', 'snapshot_id']);
+          const modelLbl = sanitizeCsvCellText(rawModel, false);
+          const inRate = inferModelInputPrice(modelLbl);
+          const rowModeled = ((inNoCache / 1e6) * inRate) + ((cc / 1e6) * inRate * 1.25) + ((cr / 1e6) * inRate * 0.1) + ((outT / 1e6) * inRate * 5.0);
+
+          uncachedIn += inNoCache;
+          cacheRead += cr;
+          cacheCreate += cc;
+          outTokens += outT;
+
+          if (rowHasCost && rowCost > 0) {
+            fileExplicitUsd += rowCost;
+            fileHasExplicit = true;
+          } else {
+            fileModeledUsd += rowModeled;
+          }
+
+          if (modelLbl) {
+            if (!modelMap[modelLbl]) {
+              modelMap[modelLbl] = { usd: 0, explicitUsd: 0, modeledUsd: 0, tok: 0, uncachedIn: 0, inRate };
+            }
+            if (rowHasCost && rowCost > 0) {
+              modelMap[modelLbl].explicitUsd += rowCost;
+            } else {
+              fileModelModeled[modelLbl] = (fileModelModeled[modelLbl] || 0) + rowModeled;
+            }
+            modelMap[modelLbl].tok += (inNoCache + cr + cc + outT);
+            modelMap[modelLbl].uncachedIn += inNoCache;
+          }
+          const rawKey = pickStr(row, ['api_key_name', 'api_key', 'key_name', 'api_key_id', 'workspace', 'workspace_id']);
+          const keyLbl = sanitizeCsvCellText(rawKey, true);
+          if (keyLbl) {
+            if (!keyMap[keyLbl]) keyMap[keyLbl] = { usd: 0, explicitUsd: 0, modeledUsd: 0, tok: 0 };
+            if (rowHasCost && rowCost > 0) {
+              keyMap[keyLbl].explicitUsd += rowCost;
+            } else {
+              fileKeyModeled[keyLbl] = (fileKeyModeled[keyLbl] || 0) + rowModeled;
+            }
+            keyMap[keyLbl].tok += (inNoCache + cr + cc + outT);
+          }
+        }
+
+        if (fileHasExplicit) {
+          explicitUsd += fileExplicitUsd;
+          hasExplicitCost = true;
+        } else {
+          modeledFromUsageOnlyUsd += fileModeledUsd;
+          Object.keys(fileModelModeled).forEach((mKey) => {
+            modelMap[mKey].modeledUsd += fileModelModeled[mKey];
+          });
+          Object.keys(fileKeyModeled).forEach((kKey) => {
+            keyMap[kKey].modeledUsd += fileKeyModeled[kKey];
+          });
+        }
+      }
+
+      const spendUsd = hasExplicitCost ? explicitUsd : modeledFromUsageOnlyUsd;
+      const reconcileBucketUsd = (mapObj) => {
+        const buckets = Object.values(mapObj);
+        if (!hasExplicitCost) {
+          for (let i = 0; i < buckets.length; i++) buckets[i].usd = buckets[i].modeledUsd;
+          return;
+        }
+        let sumExplicit = 0;
+        let sumModeled = 0;
+        for (let i = 0; i < buckets.length; i++) {
+          sumExplicit += buckets[i].explicitUsd;
+          sumModeled += buckets[i].modeledUsd;
+        }
+        if (sumExplicit > 0) {
+          for (let i = 0; i < buckets.length; i++) buckets[i].usd = buckets[i].explicitUsd;
+        } else if (sumModeled > 0 && spendUsd > 0) {
+          const scale = spendUsd / sumModeled;
+          for (let i = 0; i < buckets.length; i++) buckets[i].usd = buckets[i].modeledUsd * scale;
+        } else {
+          for (let i = 0; i < buckets.length; i++) buckets[i].usd = 0;
+        }
+      };
+      reconcileBucketUsd(modelMap);
+      reconcileBucketUsd(keyMap);
+      const totalModelUsd = Object.values(modelMap).reduce((acc, m) => acc + m.usd, 0);
+      const totInPool = uncachedIn + cacheRead + cacheCreate;
+      const cacheHitPct = totInPool > 0 ? ((cacheRead / totInPool) * 100.0) : 0.0;
+      const uncachedInPct = totInPool > 0 ? ((uncachedIn / totInPool) * 100.0) : 0.0;
+
+      const modelsRanked = Object.entries(modelMap)
+        .sort((a, b) => (b[1].usd - a[1].usd) || (b[1].tok - a[1].tok))
+        .slice(0, 4);
+      const keysRanked = Object.entries(keyMap)
+        .sort((a, b) => (b[1].usd - a[1].usd) || (b[1].tok - a[1].tok))
+        .slice(0, 3);
+
+      let weightedRateNum = 0;
+      let weightedRateDen = 0;
+      Object.values(modelMap).forEach((m) => {
+        const w = m.usd > 0 ? m.usd : m.tok;
+        weightedRateNum += m.inRate * w;
+        weightedRateDen += w;
+      });
+      const avgRate = weightedRateDen > 0 ? (weightedRateNum / weightedRateDen) : 5.0;
+      const tierVal = avgRate >= 10.0 ? '15.0' : (avgRate < 4.0 ? '3.0' : '5.0');
+
+      const numTier = Number(tierVal);
+      const modUncachedUsd = (uncachedIn / 1e6) * numTier;
+      const modAllTokUsd = modUncachedUsd + ((cacheCreate / 1e6) * numTier * 1.25) + ((cacheRead / 1e6) * numTier * 0.1) + ((outTokens / 1e6) * numTier * 5.0);
+      const reroutableUsd = totInPool > 0
+        ? spendUsd * (modUncachedUsd / Math.max(0.0001, modAllTokUsd))
+        : (spendUsd * 0.55);
+
+      return {
+        filesCount: fileEntries.length,
+        rows: totalRows,
+        daysObserved: daySet.size,
+        spendUsd,
+        totalModelUsd,
+        hasExplicitCost,
+        uncachedIn,
+        cacheRead,
+        cacheCreate,
+        outTokens,
+        totInPool,
+        cacheHitPct,
+        uncachedInPct,
+        reroutableUsd,
+        tierVal,
+        modelsRanked,
+        keysRanked
+      };
+    }
+
+    function renderCsvImportSummary(parsed) {
+      const box = document.getElementById('csv-import-summary');
+      while (box.firstChild) box.removeChild(box.firstChild);
+
+      if (!parsed || parsed.rows === 0) {
+        const errDiv = document.createElement('div');
+        errDiv.className = 'csv-summary-highlight';
+        errDiv.textContent = 'No recognized billing/usage rows found in CSV. Expected Anthropic Console or OpenAI export columns.';
+        box.appendChild(errDiv);
+        box.classList.add('visible');
+        return;
+      }
+
+      const spendTag = parsed.hasExplicitCost ? 'exact' : 'modeled';
+      const spendStr = '$' + parsed.spendUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' (' + spendTag + ')';
+
+      const line1 = document.createElement('div');
+      const strong1 = document.createElement('span');
+      strong1.className = 'csv-summary-highlight';
+      strong1.textContent = 'Reroutable Uncached Input Spend: $' + parsed.reroutableUsd.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      line1.appendChild(strong1);
+      const rest1 = document.createElement('span');
+      rest1.textContent = ' of ' + spendStr + ' across ' + parsed.rows.toLocaleString('en-US') + ' rows (' +
+        (parsed.totInPool > 0 ? (parsed.uncachedInPct.toFixed(1) + '% uncached input, ' + parsed.cacheHitPct.toFixed(1) + '% cache hit') : 'cost-only export') + ')';
+      line1.appendChild(rest1);
+      box.appendChild(line1);
+
+      if (parsed.modelsRanked.length > 0) {
+        const denomModelUsd = (typeof parsed.totalModelUsd === 'number' && parsed.totalModelUsd > 0)
+          ? parsed.totalModelUsd
+          : (parsed.modelsRanked.reduce((acc, item) => acc + item[1].usd, 0) || 1);
+        const topModelsStr = parsed.modelsRanked.map((item) => {
+          const pct = Math.round((item[1].usd / denomModelUsd) * 100);
+          return item[0] + ' ($' + item[1].usd.toFixed(2) + ', ' + pct + '%)';
+        }).join(' • ');
+        const line2 = document.createElement('div');
+        line2.style.color = 'var(--ink-secondary)';
+        line2.textContent = 'Top Models: ' + topModelsStr;
+        box.appendChild(line2);
+      }
+
+      if (parsed.keysRanked.length > 0) {
+        const topKeysStr = parsed.keysRanked.map((item) => item[0] + ' ($' + item[1].usd.toFixed(2) + ')').join(' • ');
+        const line3 = document.createElement('div');
+        line3.style.color = 'var(--ink-muted)';
+        line3.textContent = 'Attribution: ' + topKeysStr + ' - parsed 100% locally in browser.';
+        box.appendChild(line3);
+      }
+
+      box.classList.add('visible');
+      document.getElementById('csv-clear-btn').style.display = 'inline-block';
+    }
+
+    function applyImportedCsvToControls(parsed) {
+      if (!parsed || parsed.rows === 0) {
+        renderCsvImportSummary(parsed);
+        return;
+      }
+      document.getElementById('select-tier').value = parsed.tierVal;
+      const clampedCache = parsed.totInPool > 0
+        ? Math.max(0, Math.min(95, Math.round(parsed.cacheHitPct)))
+        : 15;
+      document.getElementById('slider-cache').value = String(clampedCache);
+
+      const listPrice = Number(parsed.tierVal);
+      const hitFrac = clampedCache / 100.0;
+      const multReal = (hitFrac * 0.10) + ((1.0 - hitFrac) * 1.15);
+      const costPerTurn = Math.max(0.0001, (126200 / 1e6) * listPrice * multReal);
+      const monthlyRunRateUsd = (parsed.daysObserved >= 1 && parsed.daysObserved < 25 && parsed.spendUsd > 0)
+        ? (parsed.spendUsd * (30.0 / Math.max(7, parsed.daysObserved)))
+        : parsed.spendUsd;
+      const eqTotalTurns = Math.max(500, monthlyRunRateUsd / costPerTurn);
+
+      let targetSeats = 1;
+      let targetTurns = 5000;
+      if (eqTotalTurns <= 109272) {
+        targetSeats = 1;
+        targetTurns = Math.max(500, Math.min(109272, Math.round(eqTotalTurns / 500) * 500));
+      } else {
+        targetSeats = Math.max(1, Math.min(500, Math.ceil(eqTotalTurns / 15000)));
+        targetTurns = Math.max(500, Math.min(109272, Math.round((eqTotalTurns / targetSeats) / 500) * 500));
+      }
+
+      document.getElementById('slider-seats').value = String(targetSeats);
+      document.getElementById('slider-turns').value = String(targetTurns);
+
+      const totalModelUsd = parsed.modelsRanked.reduce((acc, item) => acc + item[1].usd, 0) || 1;
+      window.__wbcImportedCsvSummary = {
+        spendLabel: '$' + parsed.spendUsd.toFixed(2) + (parsed.hasExplicitCost ? ' exact' : ' est.'),
+        cacheHitPct: parsed.totInPool > 0 ? parsed.cacheHitPct : clampedCache,
+        reroutableUsd: parsed.reroutableUsd,
+        topModelsLabel: parsed.modelsRanked.map((item) => item[0] + ' (' + Math.round((item[1].usd / totalModelUsd) * 100) + '%)').join(', ')
+      };
+
+      renderCsvImportSummary(parsed);
+      recalcROI();
+    }
+
+    function clearImportedCsv() {
+      window.__wbcImportedCsvSummary = null;
+      const box = document.getElementById('csv-import-summary');
+      while (box.firstChild) box.removeChild(box.firstChild);
+      box.classList.remove('visible');
+      document.getElementById('csv-clear-btn').style.display = 'none';
+      const fileInput = document.getElementById('csv-file-input');
+      if (fileInput) fileInput.value = '';
+      recalcROI();
+    }
+
+    function handleCsvFileList(fileList) {
+      if (!fileList || fileList.length === 0) return;
+      const files = Array.from(fileList).slice(0, 8);
+      Promise.all(
+        files.map((file) => new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve({ name: file.name, text: String(reader.result || '') });
+          reader.onerror = () => resolve({ name: file.name, text: '' });
+          reader.readAsText(file);
+        }))
+      ).then((entries) => {
+        const parsed = analyzeBillingCsvContents(entries);
+        applyImportedCsvToControls(parsed);
+      });
+    }
+
+    (function initCsvDropzone() {
+      const dz = document.getElementById('csv-dropzone');
+      const inp = document.getElementById('csv-file-input');
+      if (!dz || !inp) return;
+      dz.addEventListener('click', () => inp.click());
+      dz.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          inp.click();
+        }
+      });
+      inp.addEventListener('change', () => {
+        if (inp.files && inp.files.length > 0) handleCsvFileList(inp.files);
+      });
+      ['dragenter', 'dragover'].forEach((evtName) => {
+        dz.addEventListener(evtName, (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          dz.classList.add('drag-active');
+        });
+      });
+      ['dragleave', 'drop'].forEach((evtName) => {
+        dz.addEventListener(evtName, (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          dz.classList.remove('drag-active');
+        });
+      });
+      dz.addEventListener('drop', (ev) => {
+        if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
+          handleCsvFileList(ev.dataTransfer.files);
+        }
+      });
+    })();
+
+    function copyBoardMemo() {
+      const text = document.getElementById('board-memo-preview').textContent;
+      if (navigator.clipboard) navigator.clipboard.writeText(text);
+      const toast = document.getElementById('copy-toast');
+      toast.style.opacity = '1';
+      setTimeout(() => { toast.style.opacity = '0'; }, 2200);
+    }
+
+    recalcROI();
+  </script>
+</body>
+</html>

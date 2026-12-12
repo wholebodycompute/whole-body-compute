@@ -9,6 +9,7 @@ Implements SEP-1865 `ui://` resource serving and read-only visibility-split tool
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hmac
 import json
@@ -70,6 +71,8 @@ AUDIT_TAIL_BYTES = 1_048_576
 MAX_CACHED_AUDIT_EVENTS = 10_000
 USD_PER_MILLION_TOKENS = 3.0
 SECONDS_PER_DAY = 86400.0
+FINOPS_CACHE_TTL_SECONDS = 60.0
+FINOPS_COLD_WAIT_SECONDS = 0.6
 
 DEFAULT_UI_HTML_PATH = Path(__file__).parent / "ui" / "wbc_receipt.html"
 DEFAULT_HERMES_RUN_DIR = Path.home() / ".whole_body_compute" / "run"
@@ -151,6 +154,61 @@ TOOLS: list[dict[str, Any]] = [
                     "enum": ["conversation", "all"],
                     "default": "conversation",
                     "description": "Filter line items to the selected conversation or show all recent items.",
+                },
+            },
+            "required": [],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "app_export_diagnostic_receipt",
+        "description": "Collect and scrub a sanitized diagnostic receipt (Markdown + summary) for clipboard sharing (app-only).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "anonymize_paths": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Hash private directory/repo segments (default: true).",
+                },
+                "days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 90,
+                    "default": 7,
+                    "description": "Lookback window in days (1-90).",
+                },
+                "write_file": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Optionally also write a 0600 bundle under ~/.whole_body_compute/diagnostics/.",
+                },
+            },
+            "required": [],
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "app_send_diagnostic_receipt",
+        "description": "Upload a sanitized diagnostic bundle to Whole Body Compute support and return a WBC-DIAG-XXXXXX receipt ID (app-only).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "anonymize_paths": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Hash private directory/repo segments (default: true).",
+                },
+                "days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 90,
+                    "default": 7,
+                    "description": "Lookback window in days (1-90).",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "Optional short diagnostic note.",
                 },
             },
             "required": [],
@@ -439,9 +497,8 @@ def _load_context_hogs(run_dir: str | Path | None = None) -> dict[str, Any] | No
     }
 
 
-def _load_finops_and_conditioning_summary() -> dict[str, Any]:
-    """Load 3-tier savings_range, conditioning, and dual_metric safely (Open-Core guarded)."""
-    default_payload: dict[str, Any] = {
+def _default_finops_and_conditioning_summary() -> dict[str, Any]:
+    return {
         "savings_range": {
             "floor_usd": 0.0,
             "realistic_usd": 0.0,
@@ -462,6 +519,11 @@ def _load_finops_and_conditioning_summary() -> dict[str, Any]:
             "quota_runway_mult": 1.0,
         },
     }
+
+
+def _load_finops_and_conditioning_summary() -> dict[str, Any]:
+    """Load 3-tier savings_range, conditioning, and dual_metric safely (Open-Core guarded)."""
+    default_payload = _default_finops_and_conditioning_summary()
     try:
         from whole_body_compute.conditioning import (
             get_universal_finops_and_conditioning_bundle,
@@ -741,6 +803,8 @@ class WBCReceiptMCPServer:
         html_path: str | Path | None = None,
         hermes_run_dir: str | Path | None = None,
         now_ts: float | None = None,
+        finops_cache_ttl: float | None = None,
+        finops_wait_seconds: float = FINOPS_COLD_WAIT_SECONDS,
     ) -> None:
         self.audit_log_path = Path(audit_log_path) if audit_log_path is not None else None
         self.brain_dir = Path(brain_dir) if brain_dir is not None else None
@@ -752,6 +816,68 @@ class WBCReceiptMCPServer:
         self._audit_cache_events: list[tuple[dict[str, Any], str, bool, float]] = []
         self._last_focused_cid: str = ""
         self._rpc_lock = threading.Lock()
+        if finops_cache_ttl is None:
+            is_test_env = bool(
+                os.environ.get("WBC_TESTING") == "1"
+                or os.environ.get("PYTEST_CURRENT_TEST")
+            )
+            self._finops_cache_ttl = 0.0 if is_test_env else FINOPS_CACHE_TTL_SECONDS
+        else:
+            self._finops_cache_ttl = max(0.0, float(finops_cache_ttl))
+        self._finops_wait_seconds = max(0.0, float(finops_wait_seconds))
+        self._finops_lock = threading.Lock()
+        self._finops_cache: dict[str, Any] | None = None
+        self._finops_cache_ts: float = 0.0
+        self._finops_refresh_inflight: bool = False
+        self._finops_done_event = threading.Event()
+
+    def _trigger_finops_refresh(self) -> threading.Event:
+        with self._finops_lock:
+            if self._finops_refresh_inflight:
+                return self._finops_done_event
+            self._finops_refresh_inflight = True
+            ev = threading.Event()
+            self._finops_done_event = ev
+
+        def _worker() -> None:
+            try:
+                summary = _load_finops_and_conditioning_summary()
+            except Exception:  # noqa: BLE001
+                summary = _default_finops_and_conditioning_summary()
+            with self._finops_lock:
+                self._finops_cache = summary
+                self._finops_cache_ts = time.monotonic()
+                self._finops_refresh_inflight = False
+            ev.set()
+
+        thread = threading.Thread(
+            target=_worker,
+            name="wbc-receipt-finops-refresh",
+            daemon=True,
+        )
+        thread.start()
+        return ev
+
+    def _get_finops_and_conditioning_summary(self) -> dict[str, Any]:
+        stale_cached: dict[str, Any] | None = None
+        with self._finops_lock:
+            if self._finops_cache is not None and self._finops_cache_ttl > 0.0:
+                age = time.monotonic() - self._finops_cache_ts
+                if age < self._finops_cache_ttl:
+                    return self._finops_cache
+                stale_cached = self._finops_cache
+
+        if stale_cached is not None:
+            self._trigger_finops_refresh()
+            return stale_cached
+
+        ev = self._trigger_finops_refresh()
+        if self._finops_wait_seconds > 0.0:
+            ev.wait(timeout=self._finops_wait_seconds)
+        with self._finops_lock:
+            if ev.is_set() and self._finops_cache is not None:
+                return self._finops_cache
+        return _default_finops_and_conditioning_summary()
 
     def _now_ts(self) -> float:
         return float(self._now_ts_override) if self._now_ts_override is not None else time.time()
@@ -1076,7 +1202,7 @@ class WBCReceiptMCPServer:
 
         hermes_fleet = _load_hermes_fleet_receipt(self.hermes_run_dir)
         context_hogs = _load_context_hogs(self.hermes_run_dir)
-        finops_summary = _load_finops_and_conditioning_summary()
+        finops_summary = self._get_finops_and_conditioning_summary()
 
         return _sanitize_value(
             {
@@ -1222,12 +1348,125 @@ class WBCReceiptMCPServer:
         }
         return self._enforce_payload_budget(result, MAX_APP_PAYLOAD_BYTES)
 
+    def _tool_app_export_diagnostic_receipt(self, args: dict[str, Any]) -> dict[str, Any]:
+        from whole_body_compute.support_bundle import (
+            _build_bundle_summary,
+            collect_support_bundle,
+            export_doctor_diagnostics,
+            format_support_bundle_markdown,
+        )
+
+        anonymize_paths = bool(args.get("anonymize_paths", True))
+        days = _clamp_int(args.get("days"), default=7, lo=1, hi=90)
+        write_file = bool(args.get("write_file", False))
+        collect_kwargs: dict[str, Any] = {
+            "days": days,
+            "anonymize_paths": anonymize_paths,
+            "include_organ_vitals": True,
+            "now_ts": self._now_ts(),
+        }
+        if self.hermes_run_dir is not None:
+            collect_kwargs["run_dir"] = self.hermes_run_dir
+
+        if write_file:
+            exp_res = export_doctor_diagnostics(**collect_kwargs)
+            bundle = exp_res["bundle"]
+            json_path = exp_res.get("json_path")
+            md_path = exp_res.get("markdown_path")
+        else:
+            bundle = collect_support_bundle(**collect_kwargs)
+            json_path = None
+            md_path = None
+
+        markdown = format_support_bundle_markdown(bundle, anonymize_paths=anonymize_paths)
+        summary = _build_bundle_summary(
+            bundle,
+            days=days,
+            anonymize_paths=anonymize_paths,
+        )
+        max_md_chars = MAX_APP_PAYLOAD_BYTES - 16 * 1024
+        if len(markdown.encode("utf-8")) > max_md_chars:
+            markdown = markdown.encode("utf-8")[:max_md_chars].decode("utf-8", errors="ignore") + "\n...[truncated]\n"
+
+        structured: dict[str, Any] = {
+            "ok": True,
+            "window_days": days,
+            "anonymize_paths": anonymize_paths,
+            "markdown": markdown,
+            "summary": summary,
+        }
+        if json_path:
+            structured["json_path"] = json_path
+        if md_path:
+            structured["markdown_path"] = md_path
+
+        result = {
+            "content": [
+                {
+                    "type": "text",
+                    "text": f"Prepared sanitized diagnostic receipt ({days}d, anonymize_paths={anonymize_paths}).",
+                }
+            ],
+            "structuredContent": _sanitize_value(structured),
+        }
+        return self._enforce_payload_budget(result, MAX_APP_PAYLOAD_BYTES)
+
+    def _tool_app_send_diagnostic_receipt(self, args: dict[str, Any]) -> dict[str, Any]:
+        from whole_body_compute.support_bundle import submit_support_feedback
+
+        anonymize_paths = bool(args.get("anonymize_paths", True))
+        days = _clamp_int(args.get("days"), default=7, lo=1, hi=90)
+        title = _sanitize_text(str(args.get("title") or "").strip())[:160]
+        send_kwargs: dict[str, Any] = {
+            "category": "diagnostics",
+            "title": title,
+            "anonymize_paths": anonymize_paths,
+            "days": days,
+            "include_organ_vitals": True,
+            "now_ts": self._now_ts(),
+        }
+        if self.hermes_run_dir is not None:
+            send_kwargs["run_dir"] = self.hermes_run_dir
+
+        res = submit_support_feedback(**send_kwargs)
+        if not res.get("ok"):
+            err_msg = _sanitize_text(str(res.get("error") or "Diagnostic upload failed."))
+            return {
+                "isError": True,
+                "content": [{"type": "text", "text": err_msg}],
+                "structuredContent": _sanitize_value(res),
+            }
+
+        receipt_id = str(res.get("receipt_id") or "")
+        result = {
+            "content": [
+                {
+                    "type": "text",
+                    "text": f"Sent sanitized diagnostic receipt: {receipt_id}",
+                }
+            ],
+            "structuredContent": _sanitize_value(
+                {
+                    "ok": True,
+                    "receipt_id": receipt_id,
+                    "status_code": res.get("status_code", 200),
+                    "anonymize_paths": anonymize_paths,
+                    "window_days": days,
+                }
+            ),
+        }
+        return self._enforce_payload_budget(result, MAX_APP_PAYLOAD_BYTES)
+
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         args = arguments if isinstance(arguments, dict) else {}
         if name == "open_wbc_receipt":
             return self._tool_open_wbc_receipt(args)
         if name == "app_get_receipt_snapshot":
             return self._tool_app_get_receipt_snapshot(args)
+        if name == "app_export_diagnostic_receipt":
+            return self._tool_app_export_diagnostic_receipt(args)
+        if name == "app_send_diagnostic_receipt":
+            return self._tool_app_send_diagnostic_receipt(args)
         safe_name = _sanitize_text(str(name))
         return {
             "isError": True,
@@ -1300,6 +1539,8 @@ class WBCReceiptMCPServer:
     ) -> None:
         in_stream = stdin if stdin is not None else sys.stdin
         out_stream = stdout if stdout is not None else sys.stdout
+        if stdin is None and self._finops_cache_ttl > 0.0:
+            self._trigger_finops_refresh()
         for line in in_stream:
             raw = line.strip()
             if not raw:
@@ -1307,22 +1548,46 @@ class WBCReceiptMCPServer:
             try:
                 msg = json.loads(raw)
             except json.JSONDecodeError:
-                out_stream.write(
-                    json.dumps(
+                try:
+                    out_stream.write(
+                        json.dumps(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": None,
+                                "error": {"code": -32700, "message": "Parse error"},
+                            }
+                        )
+                        + "\n"
+                    )
+                    out_stream.flush()
+                except BrokenPipeError:
+                    return
+                continue
+            try:
+                resp = self.handle_rpc_message(msg)
+                payload = json.dumps(resp) if resp is not None else None
+            except Exception as exc:  # noqa: BLE001
+                safe_err = _sanitize_text(f"{type(exc).__name__}: {exc}")[:240]
+                with contextlib.suppress(Exception):
+                    sys.stderr.write(f"[wbc_receipt_server] RPC error: {safe_err}\n")
+                    sys.stderr.flush()
+                msg_id = msg.get("id") if isinstance(msg, dict) else None
+                if msg_id is None:
+                    payload = None
+                else:
+                    payload = json.dumps(
                         {
                             "jsonrpc": "2.0",
-                            "id": None,
-                            "error": {"code": -32700, "message": "Parse error"},
+                            "id": msg_id,
+                            "error": {"code": -32603, "message": f"Internal error: {safe_err}"},
                         }
                     )
-                    + "\n"
-                )
-                out_stream.flush()
-                continue
-            resp = self.handle_rpc_message(msg)
-            if resp is not None:
-                out_stream.write(json.dumps(resp) + "\n")
-                out_stream.flush()
+            if payload is not None:
+                try:
+                    out_stream.write(payload + "\n")
+                    out_stream.flush()
+                except BrokenPipeError:
+                    return
 
     def run_http(
         self,

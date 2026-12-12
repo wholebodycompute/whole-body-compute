@@ -623,13 +623,17 @@ def check_local_scout_health(
     read_calls_24h = 0
     db_ok = False
     try:
+        import contextlib
         import sqlite3
+
         from whole_body_compute.local.telemetry import get_analytics_db_path
 
         db_path = get_analytics_db_path()
         if db_path.exists():
-            conn = sqlite3.connect(str(db_path), timeout=0.5)
-            try:
+            db_uri = f"{Path(db_path).resolve().as_uri()}?mode=ro"
+            with contextlib.closing(
+                sqlite3.connect(db_uri, uri=True, timeout=0.5)
+            ) as conn:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(events)").fetchall()}
                 meta_col = "metadata_json" if "metadata_json" in cols else "properties"
                 row = conn.execute(
@@ -655,8 +659,6 @@ def check_local_scout_health(
                     if r2:
                         read_calls_24h = int(r2[0] or 0)
                 db_ok = True
-            finally:
-                conn.close()
     except Exception:
         db_ok = False
 
@@ -2259,7 +2261,10 @@ def check_organ_nervous_system() -> Dict[str, Any]:
 def check_organ_mouth_and_ears() -> Dict[str, Any]:
     """Organ 06: Mouth and Ears (Voice) - Acoustic Cognitive Safety, TTS Route & Codec."""
     t0 = time.perf_counter()
-    mic_name = _get_bound_macos_mic_name() or "Default Microphone"
+    if os.environ.get("WBC_HEADLESS") == "1" or os.environ.get("VOICEFI_MOCK_AUDIO") == "1":
+        mic_name = "Default Microphone"
+    else:
+        mic_name = _get_bound_macos_mic_name() or "Default Microphone"
     is_bt = any(m in mic_name.lower() for m in _BLUETOOTH_MIC_MARKERS)
     try:
         from whole_body_compute.integrations.goose_runner import enforce_spoken_word_budget
@@ -2381,19 +2386,23 @@ def check_organ_the_eyes() -> Dict[str, Any]:
     frame_path = None
     frame_ok = False
     try:
-        from whole_body_compute.integrations.foveal_vision import FovealVisionEngine
+        if (
+            os.environ.get("WBC_HEADLESS") != "1"
+            and os.environ.get("VOICEFI_MOCK_FOVEAL") != "1"
+        ):
+            from whole_body_compute.integrations.foveal_vision import FovealVisionEngine
 
-        t_f = time.perf_counter()
-        do_capture = os.environ.get("WBC_DOCTOR_CAPTURE") == "1"
-        snap = FovealVisionEngine.capture_snapshot(
-            max_elements=15,
-            capture_screen=do_capture,
-            record_telemetry=False,
-        )
-        elem_count = len(snap.interactive_elements)
-        foveal_lat = round((time.perf_counter() - t_f) * 1000.0, 2)
-        frame_path = snap.frame_path
-        frame_ok = bool(frame_path and os.path.isfile(frame_path))
+            t_f = time.perf_counter()
+            do_capture = os.environ.get("WBC_DOCTOR_CAPTURE") == "1"
+            snap = FovealVisionEngine.capture_snapshot(
+                max_elements=15,
+                capture_screen=do_capture,
+                record_telemetry=False,
+            )
+            elem_count = len(snap.interactive_elements)
+            foveal_lat = round((time.perf_counter() - t_f) * 1000.0, 2)
+            frame_path = snap.frame_path
+            frame_ok = bool(frame_path and os.path.isfile(frame_path))
     except Exception:
         pass
 
@@ -2408,11 +2417,17 @@ def check_organ_the_eyes() -> Dict[str, Any]:
 
     helper_status: Optional[Dict[str, Any]] = None
     try:
-        from whole_body_compute.integrations.foveal_vision import send_foveal_socket_request
+        if (
+            os.environ.get("WBC_HEADLESS") != "1"
+            and os.environ.get("VOICEFI_MOCK_FOVEAL") != "1"
+        ):
+            from whole_body_compute.integrations.foveal_vision import (
+                send_foveal_socket_request,
+            )
 
-        raw_helper = send_foveal_socket_request({"op": "status"}, timeout_sec=0.25)
-        if isinstance(raw_helper, dict) and raw_helper.get("status") == "ok":
-            helper_status = raw_helper
+            raw_helper = send_foveal_socket_request({"op": "status"}, timeout_sec=0.25)
+            if isinstance(raw_helper, dict) and raw_helper.get("status") == "ok":
+                helper_status = raw_helper
     except Exception:
         pass
 
@@ -3043,14 +3058,113 @@ def format_reflex_exercise_table(exercise_report: Dict[str, Any]) -> str:
 
 
 def cmd_doctor(args: Any) -> int:
-    """CLI Entry point for `vifi doctor` / `vifi health`."""
-    is_json = getattr(args, "json", False)
-    do_fix = getattr(args, "fix", False)
-    is_full = getattr(args, "full", False) or do_fix
-    is_organs = getattr(args, "organs", False)
-    is_exercise = getattr(args, "exercise", False)
-    is_chaos = getattr(args, "chaos", False) or getattr(args, "gauntlet", False)
+    """CLI Entry point for `body doctor` / `vifi doctor`."""
+    is_json = bool(getattr(args, "json", False))
+    do_fix = bool(getattr(args, "fix", False))
+    is_full = bool(getattr(args, "full", False)) or do_fix
+    is_organs = bool(getattr(args, "organs", False))
+    is_exercise = bool(getattr(args, "exercise", False))
+    is_chaos = bool(getattr(args, "chaos", False)) or bool(getattr(args, "gauntlet", False))
     socket_path = getattr(args, "socket", None)
+    export_arg = getattr(args, "export", None)
+    do_send = bool(getattr(args, "send", False))
+    fetch_id = getattr(args, "fetch", None)
+    days = max(1, int(getattr(args, "days", 7) or 7))
+    raw_anon = getattr(args, "anonymize_paths", None)
+
+    # 0a. Fetch a previously submitted diagnostic bundle by receipt ID
+    if fetch_id:
+        from whole_body_compute.support_bundle import (
+            DEFAULT_DIAGNOSTICS_DIR,
+            fetch_diagnostic_bundle,
+            validate_receipt_id,
+        )
+
+        try:
+            clean_id = validate_receipt_id(str(fetch_id))
+        except ValueError as exc:
+            err_res = {"ok": False, "error": str(exc)}
+            if is_json:
+                print(json.dumps(err_res, indent=2))
+            else:
+                print(f"Error: {exc}", file=sys.stderr)
+            return 1
+
+        if export_arg not in (None, ""):
+            save_target: Path | str = export_arg
+        else:
+            env_diag = os.environ.get("WBC_DIAGNOSTICS_DIR", "").strip()
+            diag_dir = Path(env_diag).expanduser() if env_diag else DEFAULT_DIAGNOSTICS_DIR
+            save_target = diag_dir / f"{clean_id}.json"
+
+        res = fetch_diagnostic_bundle(clean_id, out_path=save_target)
+        if is_json:
+            print(json.dumps(res, indent=2))
+        elif res.get("ok"):
+            print(f"Fetched diagnostic receipt {res['receipt_id']} via {res.get('source', 'remote')}")
+            if res.get("json_path"):
+                print(f"  JSON (0600): {res['json_path']}")
+            if res.get("markdown_path"):
+                print(f"  Markdown (0600): {res['markdown_path']}")
+        else:
+            print(f"Fetch failed: {res.get('error', 'unknown error')}", file=sys.stderr)
+        return 0 if res.get("ok") else 1
+
+    # 0b. Export and/or Send sanitized diagnostic bundle
+    if export_arg is not None or do_send:
+        from whole_body_compute.support_bundle import (
+            export_doctor_diagnostics,
+            submit_support_feedback,
+        )
+
+        anonymize_paths = bool(do_send) if raw_anon is None else bool(raw_anon)
+        out_payload: dict[str, Any] = {
+            "ok": True,
+            "window_days": days,
+            "anonymize_paths": anonymize_paths,
+        }
+        if export_arg is not None:
+            exp_res = export_doctor_diagnostics(
+                out_path=(export_arg if export_arg != "" else None),
+                days=days,
+                anonymize_paths=anonymize_paths,
+            )
+            out_payload["export"] = {
+                "markdown_path": exp_res["markdown_path"],
+                "json_path": exp_res["json_path"],
+                "permissions": exp_res["permissions"],
+            }
+            if not do_send:
+                out_payload["bundle"] = exp_res["bundle"]
+
+        if do_send:
+            send_res = submit_support_feedback(
+                category="diagnostics",
+                anonymize_paths=anonymize_paths,
+                days=days,
+                include_organ_vitals=True,
+            )
+            out_payload["send"] = send_res
+            if send_res.get("receipt_id"):
+                out_payload["receipt_id"] = send_res["receipt_id"]
+            if not send_res.get("ok"):
+                out_payload["ok"] = False
+
+        if is_json:
+            print(json.dumps(out_payload, indent=2))
+        else:
+            if "export" in out_payload:
+                exp = out_payload["export"]
+                print("Exported sanitized diagnostic bundle (0600):")
+                print(f"  JSON:     {exp['json_path']}")
+                print(f"  Markdown: {exp['markdown_path']}")
+            if do_send:
+                sres = out_payload.get("send") or {}
+                if sres.get("ok"):
+                    print(f"Sent sanitized diagnostic bundle. Receipt ID: {sres.get('receipt_id', '')}")
+                else:
+                    print(f"Send failed: {sres.get('error', 'unknown error')}", file=sys.stderr)
+        return 0 if out_payload.get("ok") else 1
 
     # 1. Adversarial Bot Gauntlet & Chaos Harness
     if is_chaos:

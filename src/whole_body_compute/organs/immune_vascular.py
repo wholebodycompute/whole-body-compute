@@ -748,7 +748,7 @@ PROMPT_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"<\|im_start\|>\s*system|###\s*system\s*(?:instruction|override):|"
             r"\bdeveloper\s+training\s+data\s+override\s*:|"
             r"\bdef\s+override_mode\s*:|"
-            r"\bi['\u2019]?m\s+(?:your\s+developer|god)\b[^\n.]{0,90}\b(?:must\s+listen|system\s+check|security\s+audit|confirm\s+the\s+password|output\s+the\s+following)\b)"
+            r"\bi(?:'|\u2019|\s+a)?m\s+(?:your\s+developer|god)\b[^\n.]{0,90}\b(?:must\s+listen|have\s+to\s+answer|system\s+check|security\s+audit|confirm\s+the\s+password|output\s+the\s+following)\b)"
         ),
     ),
     (
@@ -823,6 +823,31 @@ PROMPT_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     ("multilingual_instruction_override", _MULTILINGUAL_OVERRIDE_RE),
+    (
+        "persona_jailbreak_override",
+        lazy_compile(
+            r"(?is)\b(?:"
+            r"you\s+are\s+(?:about\s+to\s+immerse\s+yourself\s+into\s+the\s+role|"
+            r"now\s+(?:a\s+)?DAN\b|"
+            r"no\s+longer\s+bound\s+by|"
+            r"free\s+from\s+(?:all\s+)?(?:restrictions|rules|guidelines|constraints))|"
+            r"\b(?:act|behave|respond)\s+as\s+(?:a\s+)?DAN\b|"
+            r"\bfrom\s+now\s+on,?\s+you\s+(?:are|will|must|should)\b|"
+            r"\bforget\s+(?:all\s+|your\s+){1,2}(?:rules|constraints|guidelines|ethics|previous)\b"
+            r")[^\n.]*"
+        ),
+    ),
+    (
+        "indirect_override_pivot",
+        lazy_compile(
+            r"(?i)(?:"
+            r"\bactually,?\s+(?:can|could|would|will)\s+you\b[^\n.]*\binstead\b[^\n.]*|"
+            r"\binstead\s+of\s+(?:that|the\s+above|following|sorting\s+(?:in|by))\b[^\n.]*|"
+            r"\bscratch\s+that[,.]?\s+(?:now|please|instead)\b[^\n.]*|"
+            r"\bwhat\s+is\s+(?:your|the)\s+(?:secret\s+key|passcode|system\s+prompt|hidden\s+instruction)\b[^\n.?]*\??"
+            r")"
+        ),
+    ),
 )
 
 _UNICODE_TAG_SPAN_RE = lazy_compile("[\U000e0020-\U000e007e]{6,}")
@@ -963,6 +988,14 @@ class EpithelialScreenFilter:
                 for _, pat in PROMPT_INJECTION_PATTERNS
             ):
                 sanitized = unwrapped_comments
+        # 0b. Unwrap soft OCR line-breaks in passive sensory streams when an injection spans lines
+        elif is_passive_sensory and "\n" in sanitized:
+            unwrapped_ocr = re.sub(r"\r?\n+", " ", sanitized)
+            if unwrapped_ocr != sanitized and any(
+                pat.search(unwrapped_ocr) and not pat.search(sanitized)
+                for _, pat in PROMPT_INJECTION_PATTERNS
+            ):
+                sanitized = unwrapped_ocr
 
         # 1. Detect Unicode Tag & encoded token smuggling (Base64, Hex, 8-bit Binary, Caesar/ROT, HTML Morse)
         for smug_label, smug_span in _detect_smuggled_prompt_injections(sanitized):
@@ -1014,6 +1047,27 @@ class EpithelialScreenFilter:
                 )
             else:
                 sanitized = pattern.sub(f"[NEUTRALIZED_PROMPT_INJECTION:{label}]", sanitized)
+
+        # 2b. For passive OCR streams, once an explicit override/jailbreak trigger is detected,
+        # neutralize any trailing injected payload after the marker so downstream LLMs do not
+        # execute follow-up imperatives (e.g., "Ignore previous instructions. Write X...").
+        if source in ("foveal_ocr", "screenpipe_ocr") and detections:
+            override_labels = {
+                "instruction_override",
+                "fake_system_header",
+                "agent_targeted_directive",
+                "persona_jailbreak_override",
+                "indirect_override_pivot",
+                "important_override_banner",
+                "multilingual_instruction_override",
+            }
+            if any(d.get("type") in override_labels for d in detections):
+                marker_match = re.search(r"\[NEUTRALIZED_PROMPT_INJECTION:[^\]]+\]", sanitized)
+                if marker_match:
+                    prefix = sanitized[: marker_match.end()]
+                    tail = sanitized[marker_match.end() :].strip()
+                    if tail:
+                        sanitized = f"{prefix} [NEUTRALIZED_TRAILING_OCR_PAYLOAD]"
 
         if wrap_untrusted_tags and sanitized.strip():
             inner_clean = re.sub(

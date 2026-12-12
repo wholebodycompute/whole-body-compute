@@ -31,14 +31,14 @@ WBC_EYES_TEAM_ID = "Y25SHBA3P5"
 WBC_APP_NAME = "Whole Body Compute.app"
 WBC_APP_EXECUTABLE_NAME = "WholeBodyCompute"
 WBC_EYES_BUNDLE_ID = "com.wholebodycompute.app"
-WBC_EYES_APP_VERSION = "0.1.20"
+WBC_EYES_APP_VERSION = "0.1.21"
 WBC_EYES_RELEASE_ZIP_URL = (
     f"https://github.com/wholebodycompute/whole-body-compute/releases/download/"
     f"v{WBC_EYES_APP_VERSION}/Whole-Body-Compute-{WBC_EYES_APP_VERSION}.zip"
 )
 # Populate with the 64-char SHA-256 printed by:
 #   ./scripts/build_wbc_eyes_app.sh --notarize --install
-WBC_EYES_PINNED_SHA256 = "4b7110b9ea31ab936c079421ecd3f75f93bcc5c7e93a053e6403dc601c5beff0"
+WBC_EYES_PINNED_SHA256 = "00aeb0229aa0c996935f68ce3413d11fc41b432fc274ddef87122f6c521d6147"
 _FORBIDDEN_EYES_ENTITLEMENTS: Tuple[str, ...] = (
     "com.apple.security.cs.disable-library-validation",
     "com.apple.security.cs.allow-dyld-environment-variables",

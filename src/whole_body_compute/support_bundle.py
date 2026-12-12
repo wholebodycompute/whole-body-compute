@@ -29,9 +29,13 @@ import json
 import os
 import platform
 import re
+import secrets
+import sqlite3
+import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -43,16 +47,65 @@ from whole_body_compute.redaction import redact_secrets
 BUNDLE_SCHEMA_VERSION = 1
 
 DEFAULT_WBC_RUN_DIR = Path.home() / ".whole_body_compute" / "run"
+DEFAULT_DIAGNOSTICS_DIR = Path.home() / ".whole_body_compute" / "diagnostics"
 
 # Upper bound on bytes read per Claude Code `.jsonl` transcript to prevent OOM.
 MAX_CLAUDE_JSONL_BYTES = 8 * 1024 * 1024
 
 DEFAULT_FEEDBACK_ENDPOINT = "https://wholebodycompute.com/api/feedback"
+DEFAULT_POSTHOG_QUERY_URL = "https://us.posthog.com/api/projects/730830/query/"
+DIAGNOSTIC_FEEDBACK_EVENT = "wbc_diagnostic_bundle_submitted"
+RECEIPT_ID_RE = re.compile(r"^WBC-DIAG-[A-Z0-9]{6,12}$")
+_RECEIPT_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 MAX_FEEDBACK_BUNDLE_BYTES = 96 * 1024
 FEEDBACK_CATEGORIES = ("bug", "feature", "diagnostics")
 
 _TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
 _TRUNCATION_NOTICE = "\n\n...[truncated to fit 96 KiB upload limit]\n"
+_MACOS_SYSTEM_ROOT_SYMLINKS = frozenset({"/var", "/tmp", "/etc"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _is_safe_path(target: Path, root: Path | None = None) -> bool:
+    """Refuse symlinks on `target`, its parent, or any non-system ancestor / `root` component."""
+    try:
+        if target.is_symlink() or target.parent.is_symlink():
+            return False
+        for anc in target.parents:
+            if os.name == "posix" and sys.platform == "darwin" and str(anc) in _MACOS_SYSTEM_ROOT_SYMLINKS:
+                continue
+            if anc.is_symlink():
+                return False
+        if root is not None:
+            if root.is_symlink():
+                return False
+            resolved_root = root.resolve()
+            rel = target.relative_to(root)
+            cur = root
+            for part in rel.parts:
+                cur = cur / part
+                if cur.is_symlink():
+                    return False
+                if cur.exists() and not cur.resolve().is_relative_to(resolved_root):
+                    return False
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _is_secure_or_loopback_url(url: str) -> bool:
+    """Allow `https://` anywhere, or `http://` strictly on loopback (`127.0.0.1`, `localhost`, `::1`)."""
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return False
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False
+    if scheme == "https":
+        return True
+    return scheme == "http" and host in _LOOPBACK_HOSTS
 
 # Well-known generic filenames preserved during `--anonymize-paths`.
 _PRESERVED_FILENAMES = frozenset(
@@ -447,6 +500,208 @@ def _collect_shield_savings(
         return {"available": False, "reason": f"unavailable ({type(exc).__name__})"}
 
 
+def _collect_per_gate_telemetry(
+    *,
+    days: int,
+    dot_db_path: Path | None,
+    reflex_db_path: Path | None,
+    isolated: bool,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Read per-gate telemetry from `dot_memory.db` and `reflex_gates.sqlite` via `?mode=ro`.
+
+    Strictly non-locking and never creates missing database files.
+    """
+    eff_days = max(1, int(days))
+    eff_now = float(now_ts) if now_ts is not None else time.time()
+    cutoff_ts = eff_now - (eff_days * 86400.0)
+
+    resolved_dot: Path | None
+    if dot_db_path is not None:
+        resolved_dot = dot_db_path
+    elif not isolated:
+        try:
+            from whole_body_compute.local.dot_memory import _resolve_default_dot_db_path
+
+            resolved_dot = _resolve_default_dot_db_path()
+        except Exception:  # noqa: BLE001
+            resolved_dot = Path.home() / ".whole_body_compute" / "dot_memory.db"
+    else:
+        resolved_dot = None
+
+    resolved_reflex: Path | None
+    if reflex_db_path is not None:
+        resolved_reflex = reflex_db_path
+    elif not isolated:
+        resolved_reflex = Path.home() / ".whole_body_compute" / "reflex_gates.sqlite"
+    else:
+        resolved_reflex = None
+
+    dot_gates: dict[str, dict[str, Any]] = {}
+    dot_exists = bool(
+        resolved_dot is not None and not resolved_dot.is_symlink() and resolved_dot.is_file()
+    )
+    if dot_exists and resolved_dot is not None:
+        try:
+            conn = sqlite3.connect(
+                f"{resolved_dot.resolve().as_uri()}?mode=ro",
+                uri=True,
+                timeout=1.5,
+            )
+            try:
+                has_ledger = bool(
+                    conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='shield_savings_ledger'"
+                    ).fetchone()
+                )
+                if has_ledger:
+                    rows = conn.execute(
+                        """
+                        SELECT
+                            event_type,
+                            COUNT(*) AS event_count,
+                            COALESCE(SUM(tokens_saved), 0) AS tokens_saved,
+                            COALESCE(SUM(secrets_blocked), 0) AS secrets_blocked,
+                            COALESCE(AVG(latency_ms), 0.0) AS avg_latency_ms
+                        FROM shield_savings_ledger
+                        WHERE timestamp >= ?
+                        GROUP BY event_type
+                        ORDER BY tokens_saved DESC, event_count DESC
+                        """,
+                        (cutoff_ts,),
+                    ).fetchall()
+                    for ev_type, ev_cnt, tok_saved, sec_blk, avg_lat in rows:
+                        dot_gates[str(ev_type or "unknown")] = {
+                            "events": int(ev_cnt or 0),
+                            "tokens_saved": int(tok_saved or 0),
+                            "secrets_blocked": int(sec_blk or 0),
+                            "avg_latency_ms": round(float(avg_lat or 0.0), 2),
+                        }
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError):
+            pass
+
+    shadow_evals: dict[str, Any] = {"exists": False, "total_evaluations": 0, "gates": {}}
+    if dot_exists and resolved_dot is not None:
+        try:
+            from whole_body_compute.local.dot_memory import (
+                get_shadow_evaluation_summary_readonly,
+            )
+
+            raw_shadow = get_shadow_evaluation_summary_readonly(
+                db_path=resolved_dot,
+                window_sec=float(eff_days) * 86400.0,
+            )
+            if isinstance(raw_shadow, dict):
+                shadow_evals = raw_shadow
+        except Exception:  # noqa: BLE001, S110
+            pass
+
+    reflex_summary: dict[str, Any] = {"initialized": False, "gates": []}
+    reflex_exists = bool(
+        resolved_reflex is not None
+        and not resolved_reflex.is_symlink()
+        and resolved_reflex.is_file()
+    )
+    if reflex_exists and resolved_reflex is not None:
+        try:
+            from whole_body_compute.local.reflex_gate import (
+                get_reflex_gate_status_summary,
+            )
+
+            raw_reflex = get_reflex_gate_status_summary(
+                db_path=resolved_reflex,
+                dot_db_path=resolved_dot if dot_exists else None,
+            )
+            if isinstance(raw_reflex, dict):
+                reflex_summary = {
+                    "initialized": bool(raw_reflex.get("initialized")),
+                    "total_samples": int(raw_reflex.get("total_samples") or 0),
+                    "pending_scouts": int(raw_reflex.get("pending_scouts") or 0),
+                    "short_tag": str(raw_reflex.get("short_tag") or ""),
+                    "gates": list(raw_reflex.get("gates") or []),
+                }
+        except Exception:  # noqa: BLE001, S110
+            pass
+
+    available = bool(
+        dot_gates
+        or int(shadow_evals.get("total_evaluations") or 0) > 0
+        or reflex_summary.get("initialized")
+    )
+    return {
+        "available": available,
+        "dot_db_present": dot_exists,
+        "reflex_db_present": reflex_exists,
+        "dot_memory_gates": dot_gates,
+        "shadow_evaluations": shadow_evals,
+        "reflex_gates": reflex_summary,
+    }
+
+
+def _collect_organ_vitals_snapshot(
+    organ_report: dict[str, Any] | None = None,
+    organ_report_fn: Callable[[], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Collect sanitized 10-organ vitals without triggering WindowServer/audio/GPU work."""
+    raw_report: dict[str, Any] | None = None
+    if isinstance(organ_report, dict):
+        raw_report = dict(organ_report)
+    elif organ_report_fn is not None:
+        try:
+            candidate = organ_report_fn()
+            if isinstance(candidate, dict):
+                raw_report = dict(candidate)
+        except Exception:  # noqa: BLE001
+            raw_report = None
+    else:
+        try:
+            from whole_body_compute.doctor import check_10_organs
+
+            raw_report = check_10_organs()
+        except Exception:  # noqa: BLE001
+            raw_report = None
+
+    if not isinstance(raw_report, dict):
+        return {"available": False, "overall_status": "unknown", "total_organs": 0, "organs": []}
+
+    organs_out: list[dict[str, Any]] = []
+    for org in raw_report.get("organs") or []:
+        if not isinstance(org, dict):
+            continue
+        vs = org.get("vital_signs") if isinstance(org.get("vital_signs"), dict) else {}
+        organs_out.append(
+            {
+                "organ_num": str(org.get("organ_num") or ""),
+                "name": str(org.get("name") or ""),
+                "subsystem": str(org.get("subsystem") or ""),
+                "status": str(org.get("status") or "unknown"),
+                "latency_ms": round(float(org.get("latency_ms") or 0.0), 2),
+                "details": str(org.get("details") or ""),
+                "vital_signs": dict(vs),
+            }
+        )
+
+    return {
+        "available": True,
+        "overall_status": str(raw_report.get("overall_status") or "unknown"),
+        "elapsed_ms": round(float(raw_report.get("elapsed_ms") or 0.0), 2),
+        "total_organs": int(raw_report.get("total_organs") or len(organs_out)),
+        "organs": organs_out,
+        "storage_smart": (
+            dict(raw_report["storage_smart"])
+            if isinstance(raw_report.get("storage_smart"), dict)
+            else {}
+        ),
+        "toolchain": (
+            dict(raw_report["toolchain"])
+            if isinstance(raw_report.get("toolchain"), dict)
+            else {}
+        ),
+    }
+
+
 def _collect_hermes_snapshot(snapshot_path: Path | None) -> dict[str, Any]:
     """Read `hermes_snapshot.json` if present, extracting fleet metrics & top 10 hogs."""
     if snapshot_path is None or snapshot_path.is_symlink() or not snapshot_path.is_file():
@@ -542,6 +797,8 @@ def _collect_claude_top_sessions(
             except OSError:
                 continue
             if os.path.islink(full_p) or st.st_mtime < mtime_floor:
+                continue
+            if not _is_safe_path(Path(full_p), claude_dir):
                 continue
 
             rel_s = full_p[len(root_str) :].lstrip("/\\").replace("\\", "/")
@@ -753,7 +1010,12 @@ def collect_support_bundle(
     hermes_snapshot_path: Path | str | None = None,
     hermes_home: Path | str | None = None,
     savings_db_path: Path | str | None = None,
+    dot_db_path: Path | str | None = None,
+    reflex_db_path: Path | str | None = None,
     vitals_fn: Callable[[], dict[str, Any]] | None = None,
+    include_organ_vitals: bool = False,
+    organ_report: dict[str, Any] | None = None,
+    organ_report_fn: Callable[[], dict[str, Any]] | None = None,
     now_ts: float | None = None,
 ) -> dict[str, Any]:
     """Collect and scrub a complete Tier 3 opt-in diagnostic support bundle.
@@ -769,7 +1031,16 @@ def collect_support_bundle(
 
     isolated = any(
         p is not None
-        for p in (run_dir, home_dir, claude_dir, hermes_snapshot_path, hermes_home, savings_db_path)
+        for p in (
+            run_dir,
+            home_dir,
+            claude_dir,
+            hermes_snapshot_path,
+            hermes_home,
+            savings_db_path,
+            dot_db_path,
+            reflex_db_path,
+        )
     )
 
     resolved_home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
@@ -778,11 +1049,20 @@ def collect_support_bundle(
         if run_dir is not None
         else (resolved_home / ".whole_body_compute" / "run")
     )
-    resolved_snapshot = (
-        Path(hermes_snapshot_path).expanduser()
-        if hermes_snapshot_path is not None
-        else (resolved_run_dir / "hermes_snapshot.json")
-    )
+    if hermes_snapshot_path is not None:
+        resolved_snapshot = Path(hermes_snapshot_path).expanduser()
+    else:
+        run_snapshot = resolved_run_dir / "hermes_snapshot.json"
+        root_snapshot = resolved_home / ".whole_body_compute" / "hermes_snapshot.json"
+        resolved_snapshot = (
+            run_snapshot
+            if (run_snapshot.is_file() and not run_snapshot.is_symlink())
+            else (
+                root_snapshot
+                if (root_snapshot.is_file() and not root_snapshot.is_symlink())
+                else run_snapshot
+            )
+        )
     resolved_claude_dir = (
         Path(claude_dir).expanduser()
         if claude_dir is not None
@@ -802,6 +1082,24 @@ def collect_support_bundle(
             else None
         )
     )
+    resolved_dot_db: Path | None = (
+        Path(dot_db_path).expanduser()
+        if dot_db_path is not None
+        else (
+            resolved_home / ".whole_body_compute" / "dot_memory.db"
+            if isolated
+            else None
+        )
+    )
+    resolved_reflex_db: Path | None = (
+        Path(reflex_db_path).expanduser()
+        if reflex_db_path is not None
+        else (
+            resolved_home / ".whole_body_compute" / "reflex_gates.sqlite"
+            if isolated
+            else None
+        )
+    )
 
     home_dirs_for_mask: list[Path | str] = [resolved_home]
     if home_dir is not None:
@@ -812,6 +1110,13 @@ def collect_support_bundle(
         days=eff_days,
         savings_db_path=resolved_savings_db,
         isolated=isolated,
+    )
+    per_gate = _collect_per_gate_telemetry(
+        days=eff_days,
+        dot_db_path=resolved_dot_db,
+        reflex_db_path=resolved_reflex_db,
+        isolated=isolated,
+        now_ts=eff_now,
     )
     hermes = _collect_hermes_snapshot(resolved_snapshot)
     claude_code = _collect_claude_code_section(
@@ -866,11 +1171,17 @@ def collect_support_bundle(
         },
         "hardware_vitals": vitals,
         "shield_savings": savings,
+        "per_gate_telemetry": per_gate,
         "hermes": hermes,
         "claude_code": claude_code,
         "routing_headers": routing,
         "hygiene_audit": hygiene,
     }
+    if include_organ_vitals or organ_report is not None or organ_report_fn is not None:
+        raw_bundle["organ_vitals"] = _collect_organ_vitals_snapshot(
+            organ_report=organ_report,
+            organ_report_fn=organ_report_fn,
+        )
 
     return scrub_bundle_data(
         raw_bundle,
@@ -938,6 +1249,54 @@ def format_support_bundle_markdown(
         )
     else:
         lines.append(f"- _Not available ({sav.get('reason', 'not_found')})_")
+
+    org_v = bundle.get("organ_vitals") if isinstance(bundle.get("organ_vitals"), dict) else {}
+    if org_v.get("available"):
+        lines.extend(
+            [
+                "",
+                "## 1b. 10-Organ Health Vitals",
+                "",
+                (
+                    f"- **Overall:** `{org_v.get('overall_status', 'unknown')}` "
+                    f"| **Organs:** `{org_v.get('total_organs', 0)}` "
+                    f"| **Elapsed:** `{org_v.get('elapsed_ms', 0.0)}ms`"
+                ),
+            ]
+        )
+        for org in org_v.get("organs") or []:
+            if not isinstance(org, dict):
+                continue
+            lines.append(
+                f"- **[{org.get('organ_num', '')}] {org.get('name', '')}:** "
+                f"`{org.get('status', 'unknown')}` ({org.get('latency_ms', 0.0)}ms) — {org.get('details', '')}"
+            )
+
+    pg = bundle.get("per_gate_telemetry") if isinstance(bundle.get("per_gate_telemetry"), dict) else {}
+    if pg:
+        lines.extend(["", "## 2b. Per-Gate Telemetry (Read-Only)", ""])
+        dot_gates = pg.get("dot_memory_gates") if isinstance(pg.get("dot_memory_gates"), dict) else {}
+        if dot_gates:
+            lines.append("### DotMemory Shield Ledger Gates")
+            for gname, ginfo in sorted(dot_gates.items()):
+                if not isinstance(ginfo, dict):
+                    continue
+                lines.append(
+                    f"- `{gname}`: events=`{ginfo.get('events', 0)}`, "
+                    f"tokens_saved=`{ginfo.get('tokens_saved', 0):,}`, "
+                    f"secrets_blocked=`{ginfo.get('secrets_blocked', 0)}`"
+                )
+        sh_eval = pg.get("shadow_evaluations") if isinstance(pg.get("shadow_evaluations"), dict) else {}
+        if int(sh_eval.get("total_evaluations") or 0) > 0:
+            lines.append(f"- **Shadow Evaluations (`dot_memory.db`):** `{sh_eval.get('total_evaluations', 0)}`")
+        rg = pg.get("reflex_gates") if isinstance(pg.get("reflex_gates"), dict) else {}
+        if rg.get("initialized"):
+            lines.append(
+                f"- **SpinalReflexGate:** `{rg.get('short_tag', '')}` "
+                f"(samples=`{rg.get('total_samples', 0)}`)"
+            )
+        if not dot_gates and int(sh_eval.get("total_evaluations") or 0) == 0 and not rg.get("initialized"):
+            lines.append("- _No per-gate telemetry recorded in window._")
 
     lines.extend(["", "## 3. Hermes Fleet Snapshot", ""])
     hermes = bundle.get("hermes") if isinstance(bundle.get("hermes"), dict) else {}
@@ -1049,10 +1408,14 @@ def format_support_bundle_markdown(
 
     hyg = bundle.get("hygiene_audit") if isinstance(bundle.get("hygiene_audit"), dict) else {}
     if hyg:
-        from whole_body_compute.hygiene_audit import format_hygiene_markdown_lines
+        try:
+            from whole_body_compute.hygiene_audit import format_hygiene_markdown_lines
+        except ImportError:
+            format_hygiene_markdown_lines = None  # type: ignore[assignment]
 
-        lines.extend(["", "## 6. Local Hygiene Audit", ""])
-        lines.extend(format_hygiene_markdown_lines(hyg))
+        if format_hygiene_markdown_lines is not None:
+            lines.extend(["", "## 6. Local Hygiene Audit", ""])
+            lines.extend(format_hygiene_markdown_lines(hyg))
 
     lines.append("")
     raw_md = "\n".join(lines)
@@ -1065,6 +1428,8 @@ def format_support_bundle_markdown(
 
 def _atomic_write_text_0600(path: Path, content: str) -> None:
     """Atomically write UTF-8 text to `path` with strict `0o600` permissions."""
+    if not _is_safe_path(path):
+        raise ValueError(f"Refusing to write through symlink: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".support-bundle-", dir=str(path.parent))
     tmp_path = Path(tmp_name)
@@ -1087,16 +1452,27 @@ def _resolve_output_paths(
     out_path: Path | str | None,
     run_dir: Path,
     now_ts: float,
+    *,
+    file_prefix: str = "support-bundle",
+    timestamp_fmt: str = "%Y%m%d-%H%M",
 ) -> tuple[Path, Path]:
-    """Resolve `(markdown_path, json_path)` for the support bundle."""
-    if out_path is None:
-        slug = _dt.datetime.fromtimestamp(now_ts, tz=_dt.timezone.utc).strftime("%Y%m%d-%H%M")
+    """Resolve `(markdown_path, json_path)` for the support/diagnostic bundle."""
+    slug = _dt.datetime.fromtimestamp(now_ts, tz=_dt.timezone.utc).strftime(timestamp_fmt)
+    if out_path is None or str(out_path).strip() == "":
         return (
-            run_dir / f"support-bundle-{slug}.md",
-            run_dir / f"support-bundle-{slug}.json",
+            run_dir / f"{file_prefix}-{slug}.md",
+            run_dir / f"{file_prefix}-{slug}.json",
         )
 
-    target = Path(out_path).expanduser()
+    raw_str = str(out_path)
+    target = Path(raw_str).expanduser()
+    if not _is_safe_path(target):
+        raise ValueError(f"Refusing symlink output path: {target}")
+    if target.is_dir() or raw_str.endswith(("/", "\\")):
+        return (
+            target / f"{file_prefix}-{slug}.md",
+            target / f"{file_prefix}-{slug}.json",
+        )
     suffix = target.suffix.lower()
     if suffix == ".json":
         return target.with_suffix(".md"), target
@@ -1105,6 +1481,86 @@ def _resolve_output_paths(
     if suffix == "":
         return target.with_suffix(".md"), target.with_suffix(".json")
     return target, target.with_suffix(".json")
+
+
+def export_doctor_diagnostics(
+    *,
+    out_path: Path | str | None = None,
+    days: int = 7,
+    anonymize_paths: bool = False,
+    diagnostics_dir: Path | str | None = None,
+    run_dir: Path | str | None = None,
+    home_dir: Path | str | None = None,
+    claude_dir: Path | str | None = None,
+    hermes_snapshot_path: Path | str | None = None,
+    hermes_home: Path | str | None = None,
+    savings_db_path: Path | str | None = None,
+    dot_db_path: Path | str | None = None,
+    reflex_db_path: Path | str | None = None,
+    vitals_fn: Callable[[], dict[str, Any]] | None = None,
+    organ_report: dict[str, Any] | None = None,
+    organ_report_fn: Callable[[], dict[str, Any]] | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Collect, scrub, and atomically write `body doctor --export` `.json` + `.md` (`0o600`)."""
+    eff_now = float(now_ts) if now_ts is not None else time.time()
+    resolved_home = Path(home_dir).expanduser() if home_dir is not None else Path.home()
+    env_diag_dir = os.environ.get("WBC_DIAGNOSTICS_DIR", "").strip()
+    if diagnostics_dir is not None:
+        resolved_diag_dir = Path(diagnostics_dir).expanduser()
+    elif env_diag_dir:
+        resolved_diag_dir = Path(env_diag_dir).expanduser()
+    else:
+        resolved_diag_dir = resolved_home / ".whole_body_compute" / "diagnostics"
+
+    bundle = collect_support_bundle(
+        days=days,
+        anonymize_paths=anonymize_paths,
+        run_dir=run_dir,
+        home_dir=home_dir,
+        claude_dir=claude_dir,
+        hermes_snapshot_path=hermes_snapshot_path,
+        hermes_home=hermes_home,
+        savings_db_path=savings_db_path,
+        dot_db_path=dot_db_path,
+        reflex_db_path=reflex_db_path,
+        vitals_fn=vitals_fn,
+        include_organ_vitals=True,
+        organ_report=organ_report,
+        organ_report_fn=organ_report_fn,
+        now_ts=eff_now,
+    )
+
+    home_dirs_for_mask: list[Path | str] = [resolved_home]
+    if home_dir is not None:
+        home_dirs_for_mask.append(Path.home())
+
+    md_text = format_support_bundle_markdown(
+        bundle,
+        anonymize_paths=anonymize_paths,
+        home_dirs=home_dirs_for_mask,
+    )
+    json_text = json.dumps(bundle, indent=2, sort_keys=True) + "\n"
+
+    md_path, json_path = _resolve_output_paths(
+        out_path,
+        resolved_diag_dir,
+        eff_now,
+        file_prefix="doctor-export",
+        timestamp_fmt="%Y%m%d-%H%M%S",
+    )
+    _atomic_write_text_0600(md_path, md_text)
+    _atomic_write_text_0600(json_path, json_text)
+
+    return {
+        "ok": True,
+        "markdown_path": str(md_path),
+        "json_path": str(json_path),
+        "window_days": max(1, int(days)),
+        "anonymize_paths": bool(anonymize_paths),
+        "permissions": "0600",
+        "bundle": bundle,
+    }
 
 
 def write_support_bundle(
@@ -1194,6 +1650,7 @@ def _build_bundle_summary(
     days: int,
     anonymize_paths: bool,
     home_dirs: Sequence[Path | str] | None = None,
+    receipt_id: str = "",
 ) -> dict[str, Any]:
     """Build a compact, scrubbed metadata summary from a collected support bundle."""
     vitals = bundle.get("hardware_vitals") if isinstance(bundle.get("hardware_vitals"), dict) else {}
@@ -1218,14 +1675,46 @@ def _build_bundle_summary(
         "schema_version": int(bundle.get("schema_version") or BUNDLE_SCHEMA_VERSION),
         "hardware": hardware,
     }
+    if receipt_id:
+        summary["receipt_id"] = receipt_id
     sav = bundle.get("shield_savings") if isinstance(bundle.get("shield_savings"), dict) else {}
     if sav.get("available") and "estimated_usd_saved" in sav:
         summary["savings_usd"] = sav["estimated_usd_saved"]
+    pg = bundle.get("per_gate_telemetry") if isinstance(bundle.get("per_gate_telemetry"), dict) else {}
+    if pg.get("available"):
+        summary["per_gate_telemetry"] = {
+            "dot_memory_gates": pg.get("dot_memory_gates") or {},
+            "shadow_total": int((pg.get("shadow_evaluations") or {}).get("total_evaluations") or 0),
+            "reflex_short_tag": str((pg.get("reflex_gates") or {}).get("short_tag") or ""),
+        }
+    org_v = bundle.get("organ_vitals") if isinstance(bundle.get("organ_vitals"), dict) else {}
+    if org_v.get("available"):
+        summary["organ_overall_status"] = str(org_v.get("overall_status") or "unknown")
+        summary["organ_count"] = int(org_v.get("total_organs") or 0)
+    hyg = bundle.get("hygiene_audit") if isinstance(bundle.get("hygiene_audit"), dict) else {}
+    if hyg:
+        summary["hygiene_flagged_checks"] = int(hyg.get("flagged_checks") or 0)
     return scrub_bundle_data(
         summary,
         anonymize_paths=anonymize_paths,
         home_dirs=home_dirs,
     )
+
+
+def generate_diagnostic_receipt_id() -> str:
+    """Generate a short diagnostic receipt ID (`WBC-DIAG-XXXXXX`)."""
+    suffix = "".join(secrets.choice(_RECEIPT_ID_ALPHABET) for _ in range(6))
+    return f"WBC-DIAG-{suffix}"
+
+
+def validate_receipt_id(receipt_id: str) -> str:
+    """Strictly validate a diagnostic receipt ID (`^WBC-DIAG-[A-Z0-9]{6,12}$`)."""
+    cleaned = str(receipt_id or "").strip()
+    if not RECEIPT_ID_RE.fullmatch(cleaned):
+        raise ValueError(
+            "Invalid receipt ID format (expected WBC-DIAG-XXXXXX with 6-12 uppercase alphanumeric chars)."
+        )
+    return cleaned
 
 
 def submit_support_feedback(
@@ -1239,6 +1728,7 @@ def submit_support_feedback(
     days: int = 7,
     endpoint: str | None = None,
     timeout_sec: float = 10.0,
+    include_organ_vitals: bool | None = None,
     **collect_kwargs: Any,
 ) -> dict[str, Any]:
     """Submit opt-in feedback and/or a scrubbed diagnostic support bundle."""
@@ -1248,13 +1738,31 @@ def submit_support_feedback(
 
     if norm_category == "diagnostics":
         include_bundle = True
+        if include_organ_vitals is None:
+            include_organ_vitals = True
 
-    clean_title = str(title or "").strip()
-    clean_description = str(description or "").strip()
-    clean_email = str(contact_email or "").strip()
+    home_dir_kw = collect_kwargs.get("home_dir")
+    home_dirs_for_mask: list[Path | str] | None = None
+    if home_dir_kw is not None:
+        home_dirs_for_mask = [Path(home_dir_kw).expanduser(), Path.home()]
 
-    if norm_category in ("bug", "feature") and not clean_title and not clean_description:
+    raw_title = str(title or "").strip()
+    raw_description = str(description or "").strip()
+    clean_email = redact_secrets(str(contact_email or "").strip())
+
+    if norm_category in ("bug", "feature") and not raw_title and not raw_description:
         return {"ok": False, "error": "Please provide a title or description."}
+
+    clean_title = scrub_bundle_text(
+        raw_title,
+        anonymize_paths=bool(anonymize_paths),
+        home_dirs=home_dirs_for_mask,
+    )
+    clean_description = scrub_bundle_text(
+        raw_description,
+        anonymize_paths=bool(anonymize_paths),
+        home_dirs=home_dirs_for_mask,
+    )
 
     if is_airgap_active():
         return {
@@ -1266,17 +1774,14 @@ def submit_support_feedback(
             ),
         }
 
+    client_receipt_id = generate_diagnostic_receipt_id() if norm_category == "diagnostics" else ""
     bundle_markdown = ""
     bundle_summary: dict[str, Any] = {}
     if include_bundle:
-        home_dir_kw = collect_kwargs.get("home_dir")
-        home_dirs_for_mask: list[Path | str] | None = None
-        if home_dir_kw is not None:
-            home_dirs_for_mask = [Path(home_dir_kw).expanduser(), Path.home()]
-
         bundle = collect_support_bundle(
             days=days,
             anonymize_paths=anonymize_paths,
+            include_organ_vitals=bool(include_organ_vitals),
             **collect_kwargs,
         )
         raw_md = format_support_bundle_markdown(
@@ -1284,12 +1789,13 @@ def submit_support_feedback(
             anonymize_paths=anonymize_paths,
             home_dirs=home_dirs_for_mask,
         )
-        bundle_markdown = _truncate_utf8_markdown(raw_md, MAX_FEEDBACK_BUNDLE_BYTES)
+        bundle_markdown = _truncate_utf8_markdown(raw_md, min(MAX_FEEDBACK_BUNDLE_BYTES, 65536))
         bundle_summary = _build_bundle_summary(
             bundle,
             days=days,
             anonymize_paths=anonymize_paths,
             home_dirs=home_dirs_for_mask,
+            receipt_id=client_receipt_id,
         )
 
     target_url = str(
@@ -1316,10 +1822,19 @@ def submit_support_feedback(
         "bundle_markdown": bundle_markdown,
         "bundle_summary": bundle_summary,
     }
+    if client_receipt_id:
+        payload["receipt_id"] = client_receipt_id
+
+    encoded_payload = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if len(encoded_payload) > MAX_FEEDBACK_BUNDLE_BYTES and bundle_markdown:
+        overhead = len(encoded_payload) - len(bundle_markdown.encode("utf-8"))
+        safe_md_budget = max(512, MAX_FEEDBACK_BUNDLE_BYTES - overhead - 512)
+        payload["bundle_markdown"] = _truncate_utf8_markdown(raw_md, min(safe_md_budget, 65536))
+        encoded_payload = json.dumps(payload, ensure_ascii=False).encode("utf-8")
 
     req = urllib.request.Request(
         target_url,
-        data=json.dumps(payload).encode("utf-8"),
+        data=encoded_payload,
         headers={
             "Content-Type": "application/json",
             "Accept": "application/json",
@@ -1367,4 +1882,232 @@ def submit_support_feedback(
     result = dict(parsed)
     result.setdefault("ok", 200 <= status_code < 300)
     result.setdefault("status_code", status_code)
+    if result.get("ok") and client_receipt_id:
+        srv_rid = str(result.get("receipt_id") or "").strip()
+        if not RECEIPT_ID_RE.fullmatch(srv_rid):
+            result["receipt_id"] = client_receipt_id
+    return result
+
+
+def fetch_diagnostic_bundle(
+    receipt_id: str,
+    *,
+    out_path: Path | str | None = None,
+    endpoint: str | None = None,
+    posthog_query_url: str | None = None,
+    timeout_sec: float = 10.0,
+) -> dict[str, Any]:
+    """Fetch a submitted diagnostic bundle by `RECEIPT_ID` (`WBC-DIAG-XXXXXX`).
+
+    Lookup order:
+      1) Edge `GET https://wholebodycompute.com/api/feedback/<RECEIPT_ID>`
+         (using `WBC_DIAGNOSTICS_READ_TOKEN` or `WBC_SUPPORT_FETCH_TOKEN` if set).
+      2) PostHog project `#730830` Query API (`POSTHOG_PERSONAL_API_KEY` or
+         `WBC_POSTHOG_READ_KEY`) querying `wbc_diagnostic_bundle_submitted`.
+    """
+    try:
+        clean_id = validate_receipt_id(receipt_id)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+
+    if is_airgap_active():
+        return {
+            "ok": False,
+            "airgap_active": True,
+            "error": "Air-gap mode active (WBC_OFFLINE / WBC_AIRGAP); remote fetch blocked.",
+        }
+
+    try:
+        from whole_body_compute import __version__ as app_version
+    except Exception:  # noqa: BLE001
+        app_version = "0.0.0"
+
+    edge_base = str(
+        endpoint or os.environ.get("WBC_FEEDBACK_URL") or DEFAULT_FEEDBACK_ENDPOINT
+    ).strip().rstrip("/")
+    if not edge_base.startswith(("https://", "http://")):
+        return {"ok": False, "error": f"Invalid feedback endpoint URL: {edge_base}"}
+
+    edge_err = ""
+    fetched_record: dict[str, Any] | None = None
+    fetch_source = ""
+
+    # 1. Try Edge GET /api/feedback/<RECEIPT_ID>
+    edge_url = f"{edge_base}/{clean_id}"
+    edge_headers = {
+        "Accept": "application/json",
+        "User-Agent": f"whole-body-compute/{app_version}",
+    }
+    edge_token = (
+        os.environ.get("WBC_DIAGNOSTICS_READ_TOKEN")
+        or os.environ.get("WBC_SUPPORT_FETCH_TOKEN")
+        or ""
+    ).strip()
+    if edge_token:
+        if not _is_secure_or_loopback_url(edge_base):
+            return {
+                "ok": False,
+                "error": (
+                    "Refusing to send Authorization token over non-HTTPS endpoint "
+                    f"(only https:// or loopback allowed): {edge_base}"
+                ),
+            }
+        edge_headers["Authorization"] = f"Bearer {edge_token}"
+
+    edge_req = urllib.request.Request(edge_url, headers=edge_headers, method="GET")
+    try:
+        with urllib.request.urlopen(edge_req, timeout=float(timeout_sec)) as resp:
+            raw_edge = resp.read().decode("utf-8", errors="replace")
+            status_code = int(getattr(resp, "status", 200) or 200)
+        if 200 <= status_code < 300 and raw_edge.strip():
+            parsed_edge = json.loads(raw_edge)
+            if isinstance(parsed_edge, dict) and parsed_edge.get("ok", True):
+                inner_rec = parsed_edge.get("record")
+                fetched_record = dict(inner_rec) if isinstance(inner_rec, dict) else parsed_edge
+                fetch_source = "edge"
+    except urllib.error.HTTPError as exc:
+        edge_err = f"Edge HTTP {exc.code}: {exc.reason}"
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        edge_err = f"Edge error: {exc}"
+
+    # 2. Fallback to PostHog project #730830 Query API
+    ph_err = ""
+    if fetched_record is None:
+        ph_key = (
+            os.environ.get("POSTHOG_PERSONAL_API_KEY")
+            or os.environ.get("WBC_POSTHOG_READ_KEY")
+            or ""
+        ).strip()
+        if not ph_key:
+            ph_err = "PostHog read key not configured (set POSTHOG_PERSONAL_API_KEY or WBC_POSTHOG_READ_KEY)."
+        else:
+            ph_url = str(
+                posthog_query_url
+                or os.environ.get("WBC_POSTHOG_QUERY_URL")
+                or DEFAULT_POSTHOG_QUERY_URL
+            ).strip()
+            if not ph_url.startswith(("https://", "http://")):
+                return {"ok": False, "error": f"Invalid PostHog query URL: {ph_url}"}
+            if not _is_secure_or_loopback_url(ph_url):
+                return {
+                    "ok": False,
+                    "error": (
+                        "Refusing to send PostHog Authorization token over non-HTTPS URL "
+                        f"(only https:// or loopback allowed): {ph_url}"
+                    ),
+                }
+            hogql_payload = {
+                "query": {
+                    "kind": "HogQLQuery",
+                    "query": (
+                        "SELECT uuid, timestamp, properties FROM events "
+                        f"WHERE event = '{DIAGNOSTIC_FEEDBACK_EVENT}' "
+                        "AND properties.receipt_id = {receipt_id} "
+                        "ORDER BY timestamp ASC LIMIT 1"
+                    ),
+                    "values": {"receipt_id": clean_id},
+                }
+            }
+            ph_req = urllib.request.Request(
+                ph_url,
+                data=json.dumps(hogql_payload).encode("utf-8"),
+                headers={
+                    "Authorization": f"Bearer {ph_key}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "User-Agent": f"whole-body-compute/{app_version}",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(ph_req, timeout=float(timeout_sec)) as resp:
+                    raw_ph = resp.read().decode("utf-8", errors="replace")
+                parsed_ph = json.loads(raw_ph) if raw_ph.strip() else {}
+                rows = parsed_ph.get("results") if isinstance(parsed_ph, dict) else None
+                cols = parsed_ph.get("columns") if isinstance(parsed_ph, dict) else None
+                if isinstance(rows, list) and rows:
+                    first = rows[0]
+                    row_props: Any = {}
+                    row_ts: Any = ""
+                    if isinstance(first, dict):
+                        row_ts = first.get("timestamp") or ""
+                        row_props = first.get("properties") or first
+                    elif isinstance(first, list):
+                        if isinstance(cols, list) and "properties" in cols:
+                            p_idx = cols.index("properties")
+                            row_props = first[p_idx] if p_idx < len(first) else {}
+                            if "timestamp" in cols:
+                                t_idx = cols.index("timestamp")
+                                row_ts = first[t_idx] if t_idx < len(first) else ""
+                        elif len(first) >= 3:
+                            row_ts = first[1]
+                            row_props = first[2]
+                        elif len(first) >= 1:
+                            row_props = first[-1]
+                    if isinstance(row_props, str):
+                        try:
+                            row_props = json.loads(row_props)
+                        except json.JSONDecodeError:
+                            row_props = {}
+                    if isinstance(row_props, dict):
+                        fetched_record = {
+                            "receipt_id": clean_id,
+                            "timestamp": row_ts,
+                            "bundle_summary": row_props.get("bundle_summary")
+                            if isinstance(row_props.get("bundle_summary"), dict)
+                            else {},
+                            "bundle_markdown": str(row_props.get("bundle_markdown") or ""),
+                            "bundle": row_props.get("bundle")
+                            if isinstance(row_props.get("bundle"), dict)
+                            else None,
+                            "properties": row_props,
+                        }
+                        fetch_source = "posthog"
+                else:
+                    ph_err = f"Receipt {clean_id} not found in PostHog project #730830."
+            except urllib.error.HTTPError as exc:
+                ph_err = f"PostHog HTTP {exc.code}: {exc.reason}"
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+                ph_err = f"PostHog error: {exc}"
+
+    if fetched_record is None:
+        details = "; ".join(p for p in (edge_err, ph_err) if p)
+        return {
+            "ok": False,
+            "receipt_id": clean_id,
+            "error": details or f"Diagnostic receipt {clean_id} not found.",
+        }
+
+    cleaned_record = scrub_bundle_data(fetched_record, anonymize_paths=False)
+    if not isinstance(cleaned_record, dict):
+        cleaned_record = {"receipt_id": clean_id, "data": cleaned_record}
+    cleaned_record["receipt_id"] = clean_id
+    cleaned_record["source"] = fetch_source
+
+    result: dict[str, Any] = {
+        "ok": True,
+        "receipt_id": clean_id,
+        "source": fetch_source,
+        "record": cleaned_record,
+    }
+
+    if out_path is not None:
+        target = Path(str(out_path)).expanduser()
+        if not _is_safe_path(target):
+            return {"ok": False, "receipt_id": clean_id, "error": f"Refusing symlink output path: {target}"}
+        if target.is_dir() or str(out_path).endswith(("/", "\\")):
+            json_path = target / f"{clean_id}.json"
+        elif target.suffix.lower() in (".md", ".markdown"):
+            json_path = target.with_suffix(".json")
+        else:
+            json_path = target if target.suffix.lower() == ".json" else target.with_suffix(".json")
+        _atomic_write_text_0600(json_path, json.dumps(cleaned_record, indent=2, sort_keys=True) + "\n")
+        result["json_path"] = str(json_path)
+        result["permissions"] = "0600"
+        md_body = str(cleaned_record.get("bundle_markdown") or "").strip()
+        if md_body:
+            md_path = json_path.with_suffix(".md")
+            _atomic_write_text_0600(md_path, scrub_bundle_text(md_body) + "\n")
+            result["markdown_path"] = str(md_path)
+
     return result

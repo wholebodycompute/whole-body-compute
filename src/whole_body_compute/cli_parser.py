@@ -127,11 +127,44 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc = subparsers.add_parser(
         "doctor",
         aliases=["status", "organs"],
-        help="[Setup] Concurrent 5-Organ anatomical health audit (--exercise, --chaos)",
+        help="[Setup] Concurrent 5-Organ anatomical health audit (--exercise, --chaos, --export)",
     )
     p_doc.add_argument("--json", action="store_true", help="Output structured JSON")
     p_doc.add_argument("--exercise", action="store_true", help="Also run closed-loop 5-step reflex exercise")
     p_doc.add_argument("--chaos", "--gauntlet", dest="chaos", action="store_true", help="Also run adversarial ChaosOrganFuzzer stress suite")
+    p_doc.add_argument(
+        "--export",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PATH",
+        help="Export sanitized 0600 diagnostic bundle (.json + .md) to PATH or ~/.whole_body_compute/diagnostics/",
+    )
+    p_doc.add_argument(
+        "--send",
+        action="store_true",
+        help="Upload sanitized diagnostic bundle to Whole Body Compute support intake and print WBC-DIAG-XXXXXX receipt ID",
+    )
+    p_doc.add_argument(
+        "--fetch",
+        dest="fetch",
+        default=None,
+        metavar="RECEIPT_ID",
+        help="Fetch a submitted diagnostic bundle by receipt ID (WBC-DIAG-XXXXXX)",
+    )
+    p_doc.add_argument(
+        "--anonymize-paths",
+        dest="anonymize_paths",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Hash private repo/directory segments (defaults to true when --send is active)",
+    )
+    p_doc.add_argument(
+        "--days",
+        type=int,
+        default=7,
+        help="Lookback window in days for savings, per-gate telemetry, and hygiene audit (default: 7)",
+    )
 
     # body tips (aliases: pro-tips, guide, playbook)
     p_tips = subparsers.add_parser(
@@ -1504,19 +1537,73 @@ def build_parser() -> argparse.ArgumentParser:
     p_skills = subparsers.add_parser(
         "skills",
         aliases=["skill"],
-        help="[Workflow] Audit skill token tax, export recipes as skills, and prune dormant skills",
+        help="[Workflow] Audit skill token tax, manage FTS5 skills vault, export recipes, and prune dormant skills",
     )
     p_skills.add_argument(
         "action",
         nargs="?",
-        choices=["audit", "prune", "restore", "archive", "export", "prune-mcp", "restore-mcp"],
+        choices=[
+            "audit",
+            "prune",
+            "restore",
+            "archive",
+            "export",
+            "prune-mcp",
+            "restore-mcp",
+            "vault",
+            "run",
+        ],
         default="audit",
-        help="Action: audit (default), export (<recipe_or_id>), prune (shelve 0-use skills), prune-mcp (shelve 0-use MCP servers), restore (<name> or 'all'), restore-mcp (<name> or 'all'), archive (list shelf)",
+        help=(
+            "Action: audit (default), vault (init|shelve|restore|query|status), "
+            "run (<name> --goal ...), export (<recipe_or_id>), prune (shelve 0-use skills), "
+            "prune-mcp (shelve 0-use MCP servers), restore (<name> or 'all'), "
+            "restore-mcp (<name> or 'all'), archive (list shelf)"
+        ),
     )
     p_skills.add_argument(
         "targets",
         nargs="*",
-        help="Skill name(s) to prune/restore, or recipe path/name to export",
+        help="Skill name(s) / vault subcommand & args, or recipe path/name to export",
+    )
+    p_skills.add_argument(
+        "--vault-dir",
+        dest="vault_dir",
+        default=None,
+        help="Override SkillsVault root directory (default: ~/.whole_body_compute/skills_vault)",
+    )
+    p_skills.add_argument(
+        "--skills-dir",
+        dest="skills_dirs",
+        action="append",
+        default=None,
+        help="Active skills directory to scan/shelve from (repeatable)",
+    )
+    p_skills.add_argument(
+        "--top-k",
+        dest="top_k",
+        type=int,
+        default=5,
+        help="Max FTS5 sections returned by `body skills vault query` (default: 5)",
+    )
+    p_skills.add_argument(
+        "--skill",
+        dest="skill_filter",
+        default=None,
+        help="Filter `body skills vault query` results to a specific skill name",
+    )
+    p_skills.add_argument(
+        "--goal",
+        dest="goal",
+        default=None,
+        help="Execution goal/query for `body skills run <name> --goal ...`",
+    )
+    p_skills.add_argument(
+        "--mode",
+        dest="mode",
+        choices=["auto", "local", "slice", "frontier"],
+        default="auto",
+        help="Execution mode for `body skills run` (default: auto from frontmatter)",
     )
     p_skills.add_argument(
         "--output-dir",
@@ -1547,13 +1634,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--all",
         dest="show_all",
         action="store_true",
-        help="Include built-in Antigravity skills in the audit table",
+        help="Include built-in Antigravity skills in audit, or shelve/restore all in vault",
     )
     p_skills.add_argument(
         "--dry-run",
         dest="dry_run",
         action="store_true",
-        help="Preview skills that would be shelved without moving files",
+        help="Preview skills that would be shelved/run without mutating files",
     )
     p_skills.add_argument("--json", action="store_true", help="Emit structured JSON output")
 

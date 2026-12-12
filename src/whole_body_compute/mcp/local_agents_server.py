@@ -1175,6 +1175,26 @@ class LocalAgentsMCPServer:
                 "local_scout slice telemetry skipped: %s", exc
             )
 
+        if slice_success:
+            try:
+                from whole_body_compute.shield import record_shield_event
+
+                shield_target = str(slices[0]) if len(slices) == 1 else ",".join(slices)[:120]
+                record_shield_event(
+                    event_type="ast_slice_gate",
+                    target=shield_target,
+                    raw_tokens_est=raw_tok,
+                    compressed_tokens_est=out_tok,
+                    tokens_saved=saved_tok,
+                    secrets_blocked=0,
+                    latency_ms=float(slice_dur_ms),
+                    action_mode="mcp_batch_slice",
+                )
+            except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                logging.getLogger("whole_body_compute.mcp.local_agents_server").debug(
+                    "local_scout shield_event skipped: %s", exc
+                )
+
         compact_slices: list[dict[str, Any]] = []
         for spec_key, info in slice_entries.items():
             if not isinstance(info, dict):

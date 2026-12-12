@@ -1,0 +1,4455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Whole Body Compute</title>
+  <link rel="icon" type="image/svg+xml" href="assets/logo-wbc-mark.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #FAFAFB;
+      --surface: #FFFFFF;
+      --surface-subtle: #F4F5F7;
+      --border: #E5E7EB;
+      --border-strong: #D1D5DB;
+      --text: #111827;
+      --text-secondary: #4B5563;
+      --text-muted: #6B7280;
+      --green: #15803D;
+      --green-bar: #16A34A;
+      --green-tint: rgba(22, 163, 74, 0.10);
+      --blue: #0369A1;
+      --blue-bar: #0284C7;
+      --blue-tint: rgba(2, 132, 199, 0.10);
+      --purple: #6D28D9;
+      --purple-bar: #7C3AED;
+      --amber: #B45309;
+      --amber-tint: rgba(217, 119, 6, 0.10);
+      --red: #B91C1C;
+      --red-tint: rgba(220, 38, 38, 0.10);
+      --brand-red: #DC2626;
+      --bar-track: #E5E7EB;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .mono {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    }
+
+    /* Header & Segmented Navigation */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(250, 250, 251, 0.94);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .header-inner {
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 10px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-link {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      text-decoration: none;
+      white-space: nowrap;
+    }
+
+    .brand-accent { color: var(--brand-red); }
+
+    .hardware-meta {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .nav-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+
+    .nav-tab-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      border-radius: 6px;
+      padding: 5px 11px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+    }
+
+    .nav-tab-btn:hover {
+      color: var(--text);
+    }
+
+    .nav-tab-btn.active {
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(17, 24, 39, 0.06);
+    }
+
+    .header-stats {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-size: 12px;
+      white-space: nowrap;
+    }
+
+    .header-stat {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 5px;
+    }
+
+    .header-stat-label {
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+
+    .header-stat-val {
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    /* Main Container */
+    main {
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 16px 20px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .tab-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .tab-panel.hidden {
+      display: none !important;
+    }
+
+    .offline-bar {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 12px;
+      background: #FEF3C7;
+      border: 1px solid #FDE68A;
+      border-radius: 8px;
+      font-size: 12px;
+      color: #92400E;
+    }
+
+    .offline-bar.visible { display: flex; }
+
+    /* Cards & Grids */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+    }
+
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .kpi-grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+      gap: 12px;
+      align-items: start;
+    }
+
+    .metric-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .metric-primary {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      line-height: 1.2;
+    }
+
+    .metric-hero {
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      color: var(--text);
+      line-height: 1.15;
+    }
+
+    .metric-unit {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-muted);
+    }
+
+    .metric-sub {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      margin-top: 3px;
+    }
+
+    /* Pills & Badges */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 9999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .pill.good {
+      background: var(--green-tint);
+      border-color: rgba(22, 163, 74, 0.25);
+      color: var(--green);
+    }
+
+    .pill.blue {
+      background: var(--blue-tint);
+      border-color: rgba(2, 132, 199, 0.25);
+      color: var(--blue);
+    }
+
+    .pill.warn {
+      background: var(--amber-tint);
+      border-color: rgba(217, 119, 6, 0.25);
+      color: var(--amber);
+    }
+
+    .pill.bad {
+      background: var(--red-tint);
+      border-color: rgba(220, 38, 38, 0.25);
+      color: var(--red);
+    }
+
+    .kv-list {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 12px;
+    }
+
+    .kv-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .kv-label {
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+
+    .kv-val {
+      color: var(--text);
+      font-weight: 500;
+      text-align: right;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Coach Hero, Check-in, Day-0 Lift, Missed Pro */
+    .coach-hero-card {
+      background: linear-gradient(180deg, #FFFFFF 0%, #FAFAFB 100%);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .hero-pane {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .hero-pane + .hero-pane {
+      border-left: 1px solid var(--border);
+      padding-left: 16px;
+    }
+
+    .hero-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .hero-meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 4px;
+    }
+
+    .compute-inputs-btn {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-soft, #F8FAFC);
+      color: var(--text-secondary);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+    .compute-inputs-btn:hover {
+      border-color: var(--accent, #2563EB);
+      color: var(--text);
+    }
+    .compute-inputs-btn.filtered {
+      border-color: #F59E0B;
+      background: rgba(245, 158, 11, 0.10);
+      color: #B45309;
+    }
+
+    .compute-inputs-panel {
+      margin-top: 8px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--bg-soft, #F8FAFC);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .compute-inputs-panel.hidden {
+      display: none;
+    }
+    .compute-inputs-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--text-secondary);
+      padding-bottom: 4px;
+      border-bottom: 1px solid var(--border);
+    }
+    .compute-inputs-actions {
+      display: inline-flex;
+      gap: 8px;
+    }
+    .compute-inputs-actions button {
+      background: none;
+      border: none;
+      padding: 0;
+      font-size: 11px;
+      color: var(--accent, #2563EB);
+      cursor: pointer;
+      font-weight: 600;
+    }
+    .compute-inputs-actions button:hover {
+      text-decoration: underline;
+    }
+    .compute-inputs-list {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .compute-input-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text);
+      cursor: pointer;
+      padding: 2px 4px;
+      border-radius: 6px;
+    }
+    .compute-input-row:hover {
+      background: rgba(15, 23, 42, 0.04);
+    }
+    .compute-input-row.unchecked {
+      opacity: 0.55;
+    }
+    .compute-input-left {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .compute-input-left input[type="checkbox"] {
+      accent-color: var(--accent, #2563EB);
+      cursor: pointer;
+      margin: 0;
+    }
+    .compute-input-val {
+      font-size: 11px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .checkin-banner {
+      background: var(--surface);
+      border: 1px solid rgba(22, 163, 74, 0.35);
+      border-left: 3px solid var(--green-bar);
+      border-radius: 10px;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      transition: box-shadow 0.2s ease;
+    }
+
+    .checkin-banner.highlight {
+      box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.16);
+    }
+
+    .checkin-banner.acked {
+      border-color: var(--border);
+      border-left-color: var(--border-strong);
+      opacity: 0.85;
+    }
+
+    .day0-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .day0-cell {
+      padding: 10px 12px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .day0-cell-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+
+    .day0-cell-vals {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      display: flex;
+      align-items: baseline;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    .day0-before {
+      color: var(--text-muted);
+      text-decoration: line-through;
+      font-weight: 400;
+      font-size: 11.5px;
+    }
+
+    .missed-pro-card {
+      background: #FFFBEB;
+      border: 1px solid #FDE68A;
+      border-radius: 10px;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    /* Charts */
+    .chart-wrap {
+      width: 100%;
+      overflow: hidden;
+    }
+
+    .chart-svg {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    .chart-legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      font-size: 11px;
+      color: var(--text-secondary);
+      margin-top: 6px;
+    }
+
+    .legend-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      margin-right: 4px;
+    }
+
+    /* Readiness Ring & Progress Bars */
+    .conditioning-layout {
+      display: grid;
+      grid-template-columns: 220px minmax(0, 1fr);
+      gap: 20px;
+      align-items: center;
+    }
+
+    .ring-wrap {
+      position: relative;
+      width: 176px;
+      height: 176px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .ring-center {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+    }
+
+    .ring-score {
+      font-size: 36px;
+      font-weight: 700;
+      letter-spacing: -0.04em;
+      line-height: 1;
+      color: var(--text);
+    }
+
+    .ring-zone {
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin-top: 4px;
+    }
+
+    .pillar-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .pillar-list-scroll {
+      max-height: 394px;
+      overflow-y: auto;
+      padding-right: 6px;
+      scrollbar-width: thin;
+      scrollbar-color: #D1D5DB transparent;
+    }
+
+    .pillar-list-scroll::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    .pillar-list-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .pillar-list-scroll::-webkit-scrollbar-thumb {
+      background: #D1D5DB;
+      border-radius: 999px;
+    }
+
+    .pillar-list-scroll::-webkit-scrollbar-thumb:hover {
+      background: #9CA3AF;
+    }
+
+    .pillar-item {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .pillar-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      font-size: 12px;
+    }
+
+    .pillar-track {
+      height: 7px;
+      width: 100%;
+      background: var(--bar-track);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    .pillar-fill {
+      height: 100%;
+      border-radius: 4px;
+      background: var(--green-bar);
+      transition: width 0.3s ease;
+    }
+
+    /* Shareable Compute Receipt */
+    .receipt-plate {
+      background: linear-gradient(135deg, #111827 0%, #1F2937 100%);
+      color: #F9FAFB;
+      border-radius: 12px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .receipt-plate-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .receipt-plate-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      border-top: 1px solid rgba(255, 255, 255, 0.12);
+      padding-top: 12px;
+    }
+
+    .receipt-stat-label {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #9CA3AF;
+    }
+
+    .receipt-stat-val {
+      font-size: 16px;
+      font-weight: 700;
+      color: #FFFFFF;
+      margin-top: 2px;
+    }
+
+    .receipt-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Modal / Drawer */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 80;
+      background: rgba(17, 24, 39, 0.45);
+      backdrop-filter: blur(4px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .modal-backdrop.hidden {
+      display: none !important;
+    }
+
+    .modal-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      width: 100%;
+      max-width: 720px;
+      max-height: 88vh;
+      overflow-y: auto;
+      padding: 18px 20px;
+      box-shadow: 0 20px 50px rgba(17, 24, 39, 0.18);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .input-sm {
+      font-family: inherit;
+      font-size: 12px;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 5px 8px;
+      outline: none;
+    }
+
+    .input-sm:focus {
+      border-color: var(--blue-bar);
+    }
+
+    /* Heaviest Threads Mini List & Bubbles */
+    .thread-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .thread-controls select {
+      font-family: inherit;
+      font-size: 11px;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 2px 6px;
+      outline: none;
+    }
+
+    .thread-controls label {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .view-toggle {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      overflow: hidden;
+      background: var(--surface-subtle);
+    }
+
+    .view-toggle button {
+      appearance: none;
+      border: none;
+      background: transparent;
+      padding: 2px 8px;
+      font-family: inherit;
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+
+    .view-toggle button.active {
+      background: var(--surface);
+      color: var(--text);
+      font-weight: 600;
+    }
+
+    .thread-list {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .thread-row {
+      cursor: default;
+      padding: 4px 5px;
+      margin: 0 -5px;
+      border-radius: 6px;
+      transition: background 0.12s ease;
+    }
+
+    .thread-row:hover {
+      background: var(--surface-subtle);
+    }
+
+    .thread-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+    }
+
+    .thread-name {
+      font-weight: 500;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      min-width: 0;
+    }
+
+    .thread-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .thread-meta {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+    }
+
+    .thread-csi {
+      font-size: 11px;
+      font-weight: 600;
+      min-width: 38px;
+      text-align: right;
+    }
+
+    .btn-xs {
+      padding: 1px 6px;
+      font-size: 10px;
+      border-radius: 4px;
+    }
+
+    .thread-bar-track {
+      position: relative;
+      height: 4px;
+      width: 100%;
+      background: var(--bar-track);
+      border-radius: 2px;
+      margin-top: 4px;
+      overflow: hidden;
+    }
+
+    .thread-bar-fill {
+      height: 100%;
+      border-radius: 2px;
+      transition: width 0.25s ease;
+    }
+
+    .thread-bar-tick {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background: rgba(17, 24, 39, 0.22);
+      pointer-events: none;
+    }
+
+    .thread-bubbles {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 4px 0;
+    }
+
+    .thread-bubble {
+      border-radius: 9999px;
+      border: 1.5px solid var(--border-strong);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 4px;
+      cursor: pointer;
+      transition: transform 0.14s ease;
+      background: var(--surface);
+      color: var(--text);
+    }
+
+    .thread-bubble:hover {
+      transform: scale(1.06);
+    }
+
+    .hidden { display: none !important; }
+
+    /* Bicameral Split & Tier Table */
+    .split-box {
+      padding: 10px 12px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 12px;
+    }
+
+    .split-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      margin-bottom: 6px;
+    }
+
+    .split-label {
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .split-values {
+      color: var(--text-secondary);
+      font-size: 11px;
+    }
+
+    .split-select {
+      font-family: inherit;
+      font-size: 11px;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 5px;
+      padding: 2px 6px;
+      outline: none;
+      cursor: pointer;
+    }
+
+    .seg-bar {
+      height: 7px;
+      width: 100%;
+      border-radius: 4px;
+      overflow: hidden;
+      display: flex;
+      background: var(--bar-track);
+    }
+
+    .seg-l1 { background: var(--green-bar); transition: width 0.35s ease; }
+    .seg-l2 { background: var(--blue-bar); transition: width 0.35s ease; }
+    .seg-l3 { background: var(--purple-bar); transition: width 0.35s ease; }
+    .seg-red { background: var(--brand-red); transition: width 0.35s ease; }
+
+    .bicameral-pie-layout {
+      display: grid;
+      grid-template-columns: 196px minmax(0, 1fr);
+      gap: 18px;
+      align-items: center;
+    }
+
+    .bicameral-pie-pane {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+
+    .bicameral-pie-svg {
+      width: 152px;
+      height: 152px;
+      display: block;
+      overflow: visible;
+    }
+
+    .pie-slice {
+      cursor: default;
+      transform-origin: 80px 80px;
+      transition: opacity 0.16s ease, transform 0.16s ease;
+    }
+
+    .pie-slice:hover {
+      opacity: 0.9;
+      transform: scale(1.025);
+    }
+
+    .tier-legend-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 3px 9px 3px 3px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      line-height: 1.2;
+      border: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    .tier-legend-chip {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 26px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      color: #FFFFFF;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+    }
+
+    .tier-legend-badge.tier-l1 {
+      background: rgba(22, 163, 74, 0.09);
+      border-color: rgba(22, 163, 74, 0.28);
+      color: var(--green);
+    }
+    .tier-legend-badge.tier-l1 .tier-legend-chip {
+      background: var(--green-bar);
+    }
+
+    .tier-legend-badge.tier-l2 {
+      background: rgba(2, 132, 199, 0.09);
+      border-color: rgba(2, 132, 199, 0.28);
+      color: var(--blue);
+    }
+    .tier-legend-badge.tier-l2 .tier-legend-chip {
+      background: var(--blue-bar);
+    }
+
+    .tier-legend-badge.tier-l3 {
+      background: rgba(124, 58, 237, 0.09);
+      border-color: rgba(124, 58, 237, 0.28);
+      color: var(--purple);
+    }
+    .tier-legend-badge.tier-l3 .tier-legend-chip {
+      background: var(--purple-bar);
+    }
+
+    .tier-table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+
+    table.tier-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+      text-align: left;
+    }
+
+    .tier-table thead th {
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    .tier-table tbody td {
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+
+    .tier-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    .tier-table th.num,
+    .tier-table td.num {
+      text-align: right;
+    }
+
+    /* Coach Actions */
+    .actions-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .action-item {
+      padding: 10px 12px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .action-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .action-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .action-impact {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--green);
+      white-space: nowrap;
+    }
+
+    .action-why {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      line-height: 1.4;
+    }
+
+    .action-cmd-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 2px;
+    }
+
+    .action-cmd {
+      font-size: 11px;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 3px 7px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+      min-width: 0;
+    }
+
+    /* Buttons */
+    .btn {
+      appearance: none;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text);
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: var(--surface-subtle);
+      border-color: #9CA3AF;
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+
+    .btn-primary {
+      background: var(--text);
+      border-color: var(--text);
+      color: #FFFFFF;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: #1F2937;
+      border-color: #1F2937;
+    }
+
+    .btn-green {
+      background: var(--green);
+      border-color: var(--green);
+      color: #FFFFFF;
+    }
+
+    .btn-green:hover:not(:disabled) {
+      background: #166534;
+      border-color: #166534;
+    }
+
+    .empty-state {
+      padding: 16px 8px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 90;
+      background: var(--text);
+      color: #FFFFFF;
+      font-size: 12px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      opacity: 0;
+      transform: translateY(6px);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+
+    .toast.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .good   { color: var(--green); }
+    .blue   { color: var(--blue); }
+    .purple { color: var(--purple); }
+    .warn   { color: var(--amber); }
+    .bad    { color: var(--red); }
+
+    /* Loading & Background Refresh Signals */
+    .top-load-bar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      z-index: 90;
+      pointer-events: none;
+      overflow: hidden;
+      opacity: 0;
+      transition: opacity 0.18s ease;
+    }
+
+    .top-load-bar.active {
+      opacity: 1;
+    }
+
+    .top-load-bar::before {
+      content: '';
+      position: absolute;
+      inset: 0;
+      width: 40%;
+      background: linear-gradient(90deg, transparent, var(--blue), var(--green), transparent);
+      animation: wbc-indeterminate 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+
+    @keyframes wbc-indeterminate {
+      0%   { transform: translateX(-110%); }
+      100% { transform: translateX(260%); }
+    }
+
+    .sync-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px 8px;
+      transition: opacity 0.2s ease;
+    }
+
+    .sync-pill.hidden {
+      display: none;
+    }
+
+    .sync-spinner {
+      width: 10px;
+      height: 10px;
+      border: 1.5px solid var(--border-strong);
+      border-top-color: var(--blue);
+      border-radius: 50%;
+      animation: wbc-spin 0.75s linear infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes wbc-spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .is-loading .metric-hero,
+    .is-loading .metric-primary {
+      opacity: 0.52;
+      animation: wbc-pulse 1.3s ease-in-out infinite;
+    }
+
+    @keyframes wbc-pulse {
+      0%, 100% { opacity: 0.52; }
+      50%      { opacity: 0.85; }
+    }
+
+    @media (max-width: 900px) {
+      .summary-grid,
+      .bottom-grid,
+      .coach-hero-card,
+      .conditioning-layout,
+      .bicameral-pie-layout {
+        grid-template-columns: 1fr;
+      }
+      .hero-pane + .hero-pane {
+        border-left: none;
+        padding-left: 0;
+        border-top: 1px solid var(--border);
+        padding-top: 12px;
+      }
+      .kpi-grid-4,
+      .day0-grid,
+      .receipt-plate-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <div id="top-load-bar" class="top-load-bar" aria-hidden="true"></div>
+
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <a href="/" class="brand-link">
+          <span class="brand-accent">W</span>hole <span class="brand-accent">B</span>ody <span class="brand-accent">C</span>ompute
+        </a>
+        <span id="header-chip" class="hardware-meta mono">Detecting hardware...</span>
+      </div>
+
+      <nav class="nav-tabs" role="tablist" aria-label="Dashboard sections">
+        <button id="tab-btn-coach" type="button" class="nav-tab-btn active" role="tab" aria-selected="true" data-tab="coach" onclick="switchHudTab('tab-coach')">🎯 Progress &amp; Coach</button>
+        <button id="nav-tab-spend" type="button" class="nav-tab-btn" role="tab" aria-selected="false" data-tab="spend" onclick="switchTab('spend')">💰 Spend &amp; Savings</button>
+        <button id="nav-tab-readiness" type="button" class="nav-tab-btn" role="tab" aria-selected="false" data-tab="readiness" onclick="switchTab('readiness')">🔋 Readiness &amp; Conditioning</button>
+      </nav>
+
+      <div class="header-stats mono">
+        <span id="sync-status-pill" class="sync-pill hidden" role="status" aria-live="polite">
+          <span class="sync-spinner" aria-hidden="true"></span>
+          <span id="sync-status-text">Loading…</span>
+        </span>
+        <span class="header-stat">
+          <span class="header-stat-label">Conditioning</span>
+          <span id="header-conditioning-val" class="header-stat-val">--/100</span>
+        </span>
+        <span class="header-stat">
+          <span class="header-stat-label">Readiness</span>
+          <span id="header-readiness-val" class="header-stat-val">--%</span>
+        </span>
+        <span class="header-stat">
+          <span class="header-stat-label">RAM Free</span>
+          <span id="stat-ram-free" class="header-stat-val">-- GB</span>
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <div id="ws-offline-banner" class="offline-bar" role="status" aria-live="polite">
+      <span>Live sensor stream disconnected - reconnecting automatically.</span>
+      <button type="button" class="btn" onclick="initWebSocket(true)">Reconnect</button>
+    </div>
+
+    <!-- ==================== TAB 1: PROGRESS & COACH ==================== -->
+    <div id="panel-tab-coach" class="tab-panel" data-tab-panel="coach" role="tabpanel">
+      <div id="coach-trial-panel" class="hidden" aria-hidden="true"></div>
+      <div id="coach-power-panel" class="hidden" aria-hidden="true"></div>
+      <!-- Universal Spend & 3-Tier Savings Hero -->
+      <section id="coach-hero-banner" class="coach-hero-card">
+        <div id="universal-spend-kpi" class="hero-pane">
+          <div class="hero-top">
+            <span class="card-title">TOTAL AI COMPUTE COST</span>
+            <div style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <button id="btn-compute-inputs" type="button" class="compute-inputs-btn mono" onclick="toggleComputeInputsPanel()" title="Select which compute sources are included in Total AI Compute Cost">⚙ Inputs</button>
+              <span id="coach-window-badge" class="pill mono">30d window</span>
+            </div>
+          </div>
+          <div class="metric-row" style="align-items:baseline; justify-content:flex-start; gap:10px; flex-wrap:wrap;">
+            <span id="coach-api-equiv-usd" class="metric-hero mono">$--.--</span>
+          </div>
+          <div id="compute-inputs-panel" class="compute-inputs-panel hidden" aria-label="Total AI Compute Cost Inputs">
+            <div class="compute-inputs-head">
+              <span>Included Compute Inputs</span>
+              <div class="compute-inputs-actions">
+                <button type="button" onclick="setAllComputeInputs(true)">All</button>
+                <button type="button" onclick="setAllComputeInputs(false)">None</button>
+              </div>
+            </div>
+            <div id="compute-inputs-list" class="compute-inputs-list"></div>
+          </div>
+        </div>
+
+        <div id="three-tier-savings-band" class="hero-pane">
+          <div class="hero-top">
+            <span class="card-title">WBC Total Savings</span>
+          </div>
+          <div class="metric-row" style="align-items:baseline; justify-content:flex-start; gap:10px; flex-wrap:wrap;">
+            <span id="coach-realistic-saved" class="metric-hero mono good">$--.--</span>
+          </div>
+          <div id="coach-savings-range-pill" class="metric-sub mono">$--.-- floor verified - $--.-- ceiling peak API</div>
+        </div>
+      </section>
+
+      <!-- Weekly / Milestone Check-In Card -->
+      <section id="checkin-card" class="checkin-banner hidden" aria-live="polite">
+        <div style="display:flex; flex-direction:column; gap:3px; min-width:0; flex:1;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span id="checkin-title" style="font-size:13px; font-weight:700; color:var(--text);">Weekly Check-In Ready</span>
+            <span id="checkin-badge" class="pill good mono">Unreviewed</span>
+          </div>
+          <div id="checkin-summary" style="font-size:12px; color:var(--text-secondary);">--</div>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px;">
+          <button id="btn-ack-checkin" type="button" class="btn btn-green" onclick="acknowledgeLatestCheckin()">Mark Reviewed</button>
+        </div>
+      </section>
+
+      <!-- Day-0 Efficiency Lift Card -->
+      <section id="day0-lift-card" class="card">
+        <div class="card-header">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h2 class="card-title">Day-0 Efficiency Lift</h2>
+          </div>
+          <span id="day0-headline-lift" class="pill good mono">1.0x Efficiency</span>
+        </div>
+        <div class="day0-grid">
+          <div class="day0-cell">
+            <span class="day0-cell-label">Cost / Step</span>
+            <div id="day0-cost-per-step" class="day0-cell-vals mono">--</div>
+          </div>
+          <div class="day0-cell">
+            <span class="day0-cell-label">Input Tok / Step</span>
+            <div id="day0-tok-per-step" class="day0-cell-vals mono">--</div>
+          </div>
+          <div class="day0-cell">
+            <span class="day0-cell-label">Marathon Rate</span>
+            <div id="day0-marathon-rate" class="day0-cell-vals mono">--</div>
+          </div>
+          <div class="day0-cell">
+            <span class="day0-cell-label">Avg Thread API-Equiv</span>
+            <div id="day0-thread-usd" class="day0-cell-vals mono">--</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Community Missed Pro Savings Card (shown only when is_community_tier === true) -->
+      <section id="missed-pro-card" class="missed-pro-card hidden">
+        <div style="display:flex; flex-direction:column; gap:3px; flex:1; min-width:220px;">
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span class="card-title" style="color:#92400E;">Community Tier · Measured Pro Upside</span>
+            <span id="missed-pro-total-pill" class="pill warn mono">$0.00 uncaptured</span>
+          </div>
+          <div id="missed-pro-detail" style="font-size:12px; color:#78350F;">
+            Measured from &gt;100/day Blood-Brain Barrier caps &amp; un-flushed &gt;160K marathon threads.
+          </div>
+        </div>
+        <div id="missed-pro-breakdown" class="mono" style="font-size:11.5px; color:#92400E; text-align:right;">
+          BBB Cap: $0.00 · Marathons: $0.00
+        </div>
+      </section>
+
+      <!-- Compute Conditioning Snapshot -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Compute Conditioning</h2>
+          <button type="button" class="btn btn-xs" onclick="switchTab('readiness')">View Rings</button>
+        </div>
+        <div class="metric-row" style="justify-content:flex-start; gap:10px; align-items:baseline;">
+          <span id="coach-cond-score" class="metric-primary mono">-- / 100</span>
+          <span id="coach-cond-zone" class="pill mono">--</span>
+        </div>
+        <div id="coach-cond-streak" class="metric-sub mono">-- days · -- threads free of &gt;160K RED_TIGHT</div>
+        <div class="kv-list">
+          <div class="kv-row">
+            <span class="kv-label">Subscriptions</span>
+            <span id="coach-subs-summary" class="kv-val mono">0 active ($0/mo)</span>
+          </div>
+          <div class="kv-row">
+            <span class="kv-label">Usage API Connectors</span>
+            <span id="coach-providers-summary" class="kv-val mono">0 configured</span>
+          </div>
+        </div>
+        <div style="margin-top:10px; display:flex; justify-content:flex-end;">
+          <button type="button" class="btn btn-xs" onclick="openFinopsModal()">Set Up Subscriptions &amp; APIs</button>
+        </div>
+      </section>
+
+      <!-- Local vs. Cloud Split -->
+      <section class="card">
+        <div class="card-header">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <h2 class="card-title">Local vs. Cloud Split</h2>
+            <select id="bicameral-slice-select" class="split-select" onchange="setBicameralSliceMode(this.value)" aria-label="Slice Local vs. Cloud Split by">
+              <option value="ops" selected>Metric: Tool Ops</option>
+              <option value="cost">Metric: API-Equiv Value ($)</option>
+              <option value="tokens">Metric: Token Volume</option>
+              <option value="turns">Metric: Model Turns</option>
+            </select>
+          </div>
+          <span id="bicameral-observed-bar-label" class="split-values mono">--% L1 · --% L2 · --% L3</span>
+        </div>
+
+        <div class="bicameral-pie-layout">
+          <div class="bicameral-pie-pane">
+            <svg id="bicameral-pie-svg" class="bicameral-pie-svg" viewBox="0 0 160 160" role="img" aria-label="Local vs. Cloud Split pie chart">
+              <circle cx="80" cy="80" r="72" fill="#E5E7EB">
+                <title>Loading live Local vs. Cloud split…</title>
+              </circle>
+            </svg>
+          </div>
+
+          <div class="tier-table-wrap">
+            <table class="tier-table mono">
+              <thead>
+                <tr>
+                  <th>Tier</th>
+                  <th id="bc-desc-col-header">Engine</th>
+                  <th id="bc-metric-col-header" class="num">Ops</th>
+                  <th class="num">Share</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="tier-legend-badge tier-l1"><span id="bc-l1-chip" class="tier-legend-chip">L1</span><span id="bc-l1-name">Local Metal</span></span></td>
+                  <td id="bc-l1-engine">Metal AST (&lt;5ms) + Local MLX</td>
+                  <td id="bc-l1-ops" class="num">--</td>
+                  <td id="bc-l1-share" class="num good">--%</td>
+                </tr>
+                <tr>
+                  <td><span class="tier-legend-badge tier-l2"><span id="bc-l2-chip" class="tier-legend-chip">L2</span><span id="bc-l2-name">Subagents</span></span></td>
+                  <td id="bc-l2-engine">Ephemeral Subagent (flash / inherit)</td>
+                  <td id="bc-l2-ops" class="num">--</td>
+                  <td id="bc-l2-share" class="num blue">--%</td>
+                </tr>
+                <tr>
+                  <td><span class="tier-legend-badge tier-l3"><span id="bc-l3-chip" class="tier-legend-chip">L3</span><span id="bc-l3-name">Main Cloud</span></span></td>
+                  <td id="bc-l3-engine">Frontier Main Thread</td>
+                  <td id="bc-l3-ops" class="num">--</td>
+                  <td id="bc-l3-share" class="num purple">--%</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Harness Coverage + Top Next Actions -->
+      <section class="bottom-grid">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Harness Coverage</h2>
+            <span id="harness-count-note" class="metric-sub mono" style="margin:0;">--</span>
+          </div>
+          <div class="tier-table-wrap">
+            <table class="tier-table mono">
+              <thead>
+                <tr>
+                  <th>Tool</th>
+                  <th class="num">Threads</th>
+                  <th class="num">Saved</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="harness-coverage-tbody">
+                <tr><td colspan="4" class="empty-state">Scanning harnesses...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Top Next Actions</h2>
+            <span id="coach-mode-note" class="metric-sub mono" style="margin:0;">--</span>
+          </div>
+          <div id="coach-actions-list" class="actions-grid">
+            <div class="empty-state mono">Loading recommendations...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Hygiene Score & Ranked Levers -->
+      <section id="hygiene-audit-card" class="card">
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h2 class="card-title">Hygiene Score &amp; Ranked Levers</h2>
+            <span id="hygiene-score-badge" class="pill mono">-- / 100</span>
+            <span id="hygiene-checks-summary" class="metric-sub mono" style="margin:0;">Scanning...</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <button type="button" class="btn btn-xs" onclick="fetchHygieneAudit({ refresh: true })">Refresh</button>
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:10px; padding:8px 10px; border:1px solid var(--border); border-radius:8px; background:var(--surface-subtle);">
+          <span class="metric-sub mono" style="margin:0;">Safe local auto-fix (MCP wiring, autocompact 40%, stale worktree prune):</span>
+          <div class="action-cmd-row" style="margin:0;">
+            <code class="action-cmd mono">body hygiene --fix</code>
+            <button type="button" class="btn btn-xs" data-cmd="body hygiene --fix" onclick="copyCmd(this)">Copy</button>
+          </div>
+        </div>
+        <div id="hygiene-levers-list" class="actions-grid">
+          <div class="empty-state mono">Loading hygiene audit...</div>
+        </div>
+      </section>
+
+      <!-- Thread Bloat (24h) -->
+      <section class="card">
+        <div class="card-header" style="flex-wrap:wrap;">
+          <div style="display:flex;align-items:baseline;gap:8px;">
+            <h2 class="card-title">Thread Bloat (24h)</h2>
+            <span id="conv-count-note" class="metric-sub mono" style="margin:0;">-- active</span>
+          </div>
+          <div class="thread-controls">
+            <div class="view-toggle" role="group" aria-label="Thread view mode">
+              <button id="btn-view-bars" type="button" class="active" onclick="setThreadView('bars')">Lines</button>
+              <button id="btn-view-bubbles" type="button" onclick="setThreadView('bubbles')">Circles</button>
+            </div>
+            <select id="conv-sort-select" onchange="fetchTopThreads()" aria-label="Sort threads">
+              <option value="csi">Sort: Bloat (CSI)</option>
+              <option value="recent">Sort: Recent</option>
+              <option value="size">Sort: Size (KB)</option>
+            </select>
+            <label>
+              <input id="conv-include-flushed" type="checkbox" onchange="fetchTopThreads()">
+              <span>Show Flushed</span>
+            </label>
+            <button type="button" class="btn btn-xs" onclick="fetchTopThreads()">Refresh</button>
+          </div>
+        </div>
+        <div id="top-threads-list" class="thread-list">
+          <div class="empty-state mono">Loading threads...</div>
+        </div>
+        <div id="top-threads-bubbles" class="thread-bubbles hidden"></div>
+      </section>
+    </div>
+
+    <!-- ==================== TAB 2: SPEND & SAVINGS ==================== -->
+    <div id="tab-spend" class="tab-panel hidden" data-tab-panel="spend" role="tabpanel">
+      <!-- Top Controls Bar -->
+      <section class="card" style="padding: 10px 14px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <div class="view-toggle" role="group" aria-label="Spend time window">
+              <button id="spend-window-7d" type="button" data-window="7d" onclick="setSpendWindow('7d')">7d</button>
+              <button id="spend-window-30d" type="button" data-window="30d" class="active" onclick="setSpendWindow('30d')">30d</button>
+              <button id="spend-window-all" type="button" data-window="all" onclick="setSpendWindow('all')">All</button>
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <button id="btn-sync-providers" type="button" class="btn" onclick="syncAllProviders()">Sync Usage APIs</button>
+            <button id="btn-open-finops-drawer" type="button" class="btn btn-primary" onclick="openFinopsModal()">Subscriptions &amp; API Keys</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4 Spend KPI Cards -->
+      <section class="kpi-grid-4">
+        <div class="card">
+          <div class="card-title">API-Equivalent Value</div>
+          <div id="spend-api-equiv" class="metric-primary mono" style="margin-top:6px;">-</div>
+          <div id="spend-local-metal-sub" class="metric-sub mono">Includes - Local Metal</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Actual Billed Spend</div>
+          <div id="spend-actual-billed" class="metric-primary mono" style="margin-top:6px;">-</div>
+          <div id="spend-billed-sub" class="metric-sub mono">Subs - · Metered -</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Quota Runway</div>
+          <div id="spend-quota-runway" class="metric-primary mono blue" style="margin-top:6px;">-</div>
+          <div id="spend-runway-sub" class="metric-sub mono">Longer before rate limits</div>
+        </div>
+        <div class="card">
+          <div class="card-title">Realistic Saved</div>
+          <div id="spend-realistic-saved" class="metric-primary mono good" style="margin-top:6px;">-</div>
+          <div id="spend-range-sub" class="metric-sub mono">- floor - - ceiling</div>
+        </div>
+      </section>
+
+      <!-- Charts: Cumulative/Daily Spend Fan + Day-0 Bloat/Steps Trend -->
+      <section class="summary-grid">
+        <div class="card">
+          <div class="card-header">
+            <h2 id="spend-fan-title" class="card-title">Cumulative Spend</h2>
+            <div class="view-toggle" role="group" aria-label="Spend chart mode">
+              <button id="spend-fan-mode-cumulative" type="button" class="active" onclick="setSpendFanMode('cumulative')">Cumulative</button>
+              <button id="spend-fan-mode-daily" type="button" onclick="setSpendFanMode('daily')">Daily</button>
+            </div>
+          </div>
+          <div id="spend-fan-chart-wrap" class="chart-wrap">
+            <svg id="spend-fan-svg" class="chart-svg" viewBox="0 0 480 200" preserveAspectRatio="xMidYMid meet"></svg>
+          </div>
+          <div class="chart-legend mono">
+            <span><span class="legend-dot" style="background:#0284C7;"></span>API-Equiv</span>
+            <span><span class="legend-dot" style="background:#16A34A;"></span>Realistic Saved</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+            <h2 class="card-title">Daily steps &amp; bloat:</h2>
+            <div style="display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div class="view-toggle" role="group" aria-label="Daily bloat metric mode">
+                <button id="day0-mode-normalized" type="button" class="active" onclick="setDay0BloatMode('normalized')">Bloat %</button>
+                <button id="day0-mode-raw" type="button" onclick="setDay0BloatMode('raw')">Raw Tokens</button>
+              </div>
+              <label class="mono" style="display:inline-flex; align-items:center; gap:5px; font-size:11px; color:var(--text-secondary); cursor:pointer; user-select:none;">
+                <input id="day0-show-spend-checkbox" type="checkbox" onchange="toggleDay0SpendOverlay(this.checked)">
+                <span>Daily Spend ($)</span>
+              </label>
+            </div>
+          </div>
+          <div id="day0-trend-chart-wrap" class="chart-wrap">
+            <svg id="day0-trend-svg" class="chart-svg" viewBox="0 0 480 200" preserveAspectRatio="xMidYMid meet"></svg>
+          </div>
+          <div class="chart-legend mono">
+            <span><span class="legend-dot" style="background:#D97706;"></span><span id="day0-bloat-legend-text">Bloat % (Normalized)</span></span>
+            <span><span class="legend-dot" style="background:#0284C7;"></span>Avg Steps</span>
+            <span id="day0-spend-legend" class="hidden"><span class="legend-dot" style="background:rgba(22,163,74,0.32); border:1px solid #16A34A;"></span><span id="day0-spend-legend-text">Daily Spend</span></span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4 Breakdown Panels: By Agent, By Model, By Repo, Core vs Bloat -->
+      <section class="summary-grid">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">By Agent / App</h2>
+            <span id="spend-agent-count" class="metric-sub mono" style="margin:0;">--</span>
+          </div>
+          <div class="tier-table-wrap">
+            <table class="tier-table mono">
+              <thead>
+                <tr>
+                  <th>Agent / Surface</th>
+                  <th class="num">Vol</th>
+                  <th class="num">API-Equiv</th>
+                  <th class="num">Billed</th>
+                </tr>
+              </thead>
+              <tbody id="spend-by-agent-tbody">
+                <tr><td colspan="4" class="empty-state">Loading agents...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">By Model</h2>
+            <span id="spend-model-count" class="metric-sub mono" style="margin:0;">--</span>
+          </div>
+          <div class="tier-table-wrap">
+            <table class="tier-table mono">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th class="num">Turns</th>
+                  <th class="num">API-Equiv</th>
+                  <th class="num">Share</th>
+                </tr>
+              </thead>
+              <tbody id="spend-by-model-tbody">
+                <tr><td colspan="4" class="empty-state">Loading models...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <section class="summary-grid">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">By Repo</h2>
+            <span id="spend-repo-count" class="metric-sub mono" style="margin:0;">--</span>
+          </div>
+          <div class="tier-table-wrap">
+            <table class="tier-table mono">
+              <thead>
+                <tr>
+                  <th>Repo</th>
+                  <th class="num">Threads</th>
+                  <th class="num">Bloat</th>
+                  <th class="num">API-Equiv</th>
+                </tr>
+              </thead>
+              <tbody id="spend-by-repo-tbody">
+                <tr><td colspan="4" class="empty-state">Loading repos...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Core vs. Bloat Token Hygiene</h2>
+            <span id="spend-core-bloat-pct" class="pill mono">--% bloat</span>
+          </div>
+          <div id="spend-core-vs-bloat">
+            <div class="split-box" style="margin-bottom:10px;">
+              <div class="split-head">
+                <span class="split-label">Token Composition</span>
+                <span id="core-bloat-label" class="split-values mono">--</span>
+              </div>
+              <div class="seg-bar">
+                <div id="bar-core-tokens" class="seg-l1" style="width: 70%;"></div>
+                <div id="bar-local-offload" class="seg-l2" style="width: 15%;"></div>
+                <div id="bar-bloat-tokens" class="seg-red" style="width: 15%;"></div>
+              </div>
+            </div>
+            <div class="kv-list" style="margin-top:0; border-top:none; padding-top:0;">
+              <div class="kv-row">
+                <span class="kv-label">Core Productive Tokens</span>
+                <span id="cb-core-tokens" class="kv-val mono good">--</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-label">Local Metal Offload ($0 cash)</span>
+                <span id="cb-local-tokens" class="kv-val mono blue">--</span>
+              </div>
+              <div class="kv-row">
+                <span class="kv-label">Captureable Bloat (Quota/Token Tax)</span>
+                <span id="cb-bloat-tokens" class="kv-val mono bad">--</span>
+              </div>
+              <div class="kv-row" style="font-size:11px; opacity:0.86; padding-left:10px;">
+                <span class="kv-label">↳ Marathon Tail (&gt;45 steps)</span>
+                <span id="cb-bloat-marathon" class="kv-val mono">--</span>
+              </div>
+              <div class="kv-row" style="font-size:11px; opacity:0.86; padding-left:10px;">
+                <span class="kv-label">↳ Unbounded Shell Dumps</span>
+                <span id="cb-bloat-shell" class="kv-val mono">--</span>
+              </div>
+              <div class="kv-row" style="font-size:11px; opacity:0.86; padding-left:10px;">
+                <span class="kv-label">↳ Monster File Reads (&gt;8 KB)</span>
+                <span id="cb-bloat-read" class="kv-val mono">--</span>
+              </div>
+            </div>
+            <div style="font-size:11px; color:var(--muted); margin-top:8px; line-height:1.4;">
+              Calibrated captureable token/quota bloat (normal &lt;8 KB reads &amp; reasoning = 0% bloat). Cash impact is lower where prompt caching discounts repeated prefixes.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 1-Click Shareable Compute Conditioning Receipt Card -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Shareable Compute Conditioning Receipt</h2>
+          <div class="receipt-actions">
+            <button id="btn-download-receipt-svg" type="button" class="btn" onclick="downloadReceiptSVG()">Download SVG</button>
+            <button id="btn-download-receipt-png" type="button" class="btn" onclick="downloadReceiptPNG()">Download PNG</button>
+            <button id="btn-copy-receipt-summary" type="button" class="btn btn-primary" onclick="copyReceiptSummary()">Copy Summary</button>
+          </div>
+        </div>
+        <div id="shareable-receipt-card" class="receipt-plate">
+          <div class="receipt-plate-top">
+            <div>
+              <div style="font-size:11px; text-transform:uppercase; letter-spacing:0.08em; color:#9CA3AF;">Whole Body Compute · Universal FinOps Receipt</div>
+              <div id="receipt-headline-saved" class="mono" style="font-size:28px; font-weight:700; color:#4ADE80; margin-top:2px;">$0.00 Saved</div>
+              <div id="receipt-range-line" class="mono" style="font-size:12px; color:#D1D5DB;">$0.00 floor - $0.00 ceiling · 30d window</div>
+            </div>
+            <div style="text-align:right;">
+              <div id="receipt-zone-badge" class="pill good mono" style="background:rgba(74,222,128,0.16); color:#4ADE80; border-color:rgba(74,222,128,0.35);">CONDITIONED</div>
+              <div id="receipt-timestamp" class="mono" style="font-size:11px; color:#9CA3AF; margin-top:6px;">--</div>
+            </div>
+          </div>
+          <div class="receipt-plate-grid mono">
+            <div>
+              <div class="receipt-stat-label">Quota Runway</div>
+              <div id="receipt-runway" class="receipt-stat-val">1.0x</div>
+            </div>
+            <div>
+              <div class="receipt-stat-label">Conditioning Score</div>
+              <div id="receipt-score" class="receipt-stat-val">0 / 100</div>
+            </div>
+            <div>
+              <div class="receipt-stat-label">Clean-Context Streak</div>
+              <div id="receipt-streak" class="receipt-stat-val">0d · 0 threads</div>
+            </div>
+            <div>
+              <div class="receipt-stat-label">Day-0 Lift</div>
+              <div id="receipt-day0-lift" class="receipt-stat-val">+0.0%</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ==================== TAB 3: READINESS & CONDITIONING ==================== -->
+    <div id="tab-readiness" class="tab-panel hidden" data-tab-panel="readiness" role="tabpanel">
+      <!-- Top Row: System Vitals (left) + Compute Conditioning Score (right) -->
+      <section class="summary-grid">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">System Vitals</h2>
+            <button id="btn-sweep" type="button" class="btn" onclick="triggerSweepPass()">Free Idle RAM</button>
+          </div>
+          <div id="vitals-ram-primary" class="metric-primary mono">--%</div>
+          <div id="vitals-ram-sub" class="metric-sub mono">-- / -- GB used · -- GB swap</div>
+          <div class="kv-list">
+            <div class="kv-row">
+              <span class="kv-label">Thermal</span>
+              <span id="vitals-thermal" class="kv-val mono">--</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">Power</span>
+              <span id="vitals-power" class="kv-val mono">--</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">Reclaimable RAM</span>
+              <span id="vitals-reclaimable" class="kv-val mono">-- GB</span>
+            </div>
+          </div>
+        </div>
+
+        <section id="conditioning-hero" class="card">
+          <div class="card-header">
+            <h2 class="card-title">Compute Conditioning Score</h2>
+            <span id="conditioning-streak-pill" class="pill good mono">0d · 0 clean threads</span>
+          </div>
+          <div class="conditioning-layout">
+            <div class="ring-wrap">
+              <svg id="conditioning-ring-svg" width="176" height="176" viewBox="0 0 176 176" aria-label="Compute Conditioning Gauge">
+                <circle cx="88" cy="88" r="74" fill="none" stroke="#E5E7EB" stroke-width="12"></circle>
+                <circle id="conditioning-ring-arc" cx="88" cy="88" r="74" fill="none" stroke="#16A34A" stroke-width="12" stroke-linecap="round"
+                        stroke-dasharray="464.96" stroke-dashoffset="464.96" transform="rotate(-90 88 88)"
+                        style="transition: stroke-dashoffset 0.5s ease, stroke 0.3s ease;"></circle>
+              </svg>
+              <div class="ring-center">
+                <div id="conditioning-score-val" class="ring-score mono">--</div>
+                <div id="conditioning-zone-badge" class="ring-zone good">--</div>
+              </div>
+            </div>
+
+            <div id="conditioning-pillars" class="pillar-list">
+              <div class="pillar-item">
+                <div class="pillar-head">
+                  <span style="font-weight:600;">Context Hygiene</span>
+                  <span id="pillar-hygiene-val" class="mono">0 / 35</span>
+                </div>
+                <div class="pillar-track"><div id="pillar-hygiene-bar" class="pillar-fill" style="width:0%;"></div></div>
+              </div>
+              <div class="pillar-item">
+                <div class="pillar-head">
+                  <span style="font-weight:600;">Flush &amp; Thread Discipline</span>
+                  <span id="pillar-flush-val" class="mono">0 / 25</span>
+                </div>
+                <div class="pillar-track"><div id="pillar-flush-bar" class="pillar-fill" style="width:0%; background:var(--blue-bar);"></div></div>
+              </div>
+              <div class="pillar-item">
+                <div class="pillar-head">
+                  <span style="font-weight:600;">Zero-Token Reflex Adoption</span>
+                  <span id="pillar-reflex-val" class="mono">0 / 25</span>
+                </div>
+                <div class="pillar-track"><div id="pillar-reflex-bar" class="pillar-fill" style="width:0%; background:var(--purple-bar);"></div></div>
+              </div>
+              <div class="pillar-item">
+                <div class="pillar-head">
+                  <span style="font-weight:600;">Shield Precision</span>
+                  <span id="pillar-precision-val" class="mono">0 / 15</span>
+                </div>
+                <div class="pillar-track"><div id="pillar-precision-bar" class="pillar-fill" style="width:0%;"></div></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- Clean-Context Streak / Personal Bests + Spinal Reflex Gate XP Bars -->
+      <section class="summary-grid">
+        <div id="conditioning-streak-card" class="card">
+          <div class="card-header">
+            <h2 class="card-title">Clean-Context Streak &amp; Personal Bests</h2>
+            <span class="metric-sub mono" style="margin:0;">Free of &gt;160K RED_TIGHT</span>
+          </div>
+          <div id="streak-headline" class="metric-primary mono good">0 days · 0 threads</div>
+          <div class="kv-list">
+            <div class="kv-row">
+              <span class="kv-label">Best Thread Streak</span>
+              <span id="pb-best-streak-threads" class="kv-val mono">--</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">Lowest Bloat %</span>
+              <span id="pb-lowest-bloat" class="kv-val mono">--</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">Shortest Thread</span>
+              <span id="pb-shortest-thread" class="kv-val mono">--</span>
+            </div>
+            <div class="kv-row">
+              <span class="kv-label">Highest Conditioning Score</span>
+              <span id="pb-highest-score" class="kv-val mono">--</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Spinal Reflex Gate XP</h2>
+            <span class="metric-sub mono" style="margin:0;">SHADOW → GRADUATED @ 50 samples</span>
+          </div>
+          <div id="reflex-xp-bars-list" class="pillar-list pillar-list-scroll">
+            <div class="empty-state mono">Loading reflex gates...</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Readiness & Strain Curves -->
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">Readiness &amp; Strain Curves</h2>
+          <span id="strain-latest-note" class="metric-sub mono" style="margin:0;">Live history</span>
+        </div>
+        <div class="chart-wrap">
+          <svg id="strain-curves-svg" class="chart-svg" viewBox="0 0 460 150" preserveAspectRatio="xMidYMid meet"></svg>
+        </div>
+        <div class="chart-legend mono">
+          <span><span class="legend-dot" style="background:#16A34A;"></span>Readiness %</span>
+          <span><span class="legend-dot" style="background:#D97706;"></span>Strain %</span>
+          <span><span class="legend-dot" style="background:#0284C7;"></span>RAM Used %</span>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- Subscription & Provider Usage API Drawer / Modal -->
+  <div id="finops-config-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="finops-modal-title">
+    <div class="modal-card">
+      <div class="card-header" style="margin-bottom:0;">
+        <div>
+          <h2 id="finops-modal-title" style="font-size:15px; font-weight:700;">Subscriptions &amp; Provider Usage APIs</h2>
+          <div style="font-size:11.5px; color:var(--text-muted);">Configure flat-rate monthly plans &amp; read-only Usage API keys (auto-deduped against <code>body proxy</code>).</div>
+        </div>
+        <button type="button" class="btn" onclick="closeFinopsModal()">Close</button>
+      </div>
+
+      <!-- Subscriptions Editor -->
+      <div style="border-top:1px solid var(--border); padding-top:12px;">
+        <div class="card-header" style="margin-bottom:8px;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h3 class="card-title">Monthly Subscriptions</h3>
+            <span id="subs-modal-total" class="pill mono">0 active · $0/mo</span>
+          </div>
+          <button type="button" class="btn btn-xs" onclick="toggleCustomSubForm()">+ Other App</button>
+        </div>
+        <div id="subs-form-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+        <div id="subs-custom-list" style="display:flex; flex-direction:column; gap:6px; margin-top:6px;"></div>
+        <div id="subs-custom-form" class="hidden" style="display:grid; grid-template-columns: 1.4fr 0.9fr 0.7fr 1.3fr auto; gap:6px; margin-top:10px; align-items:center; padding-top:10px; border-top:1px solid var(--border);">
+          <input id="sub-new-name" class="input-sm" type="text" placeholder="App &amp; plan (e.g. Poe Pro)">
+          <input id="sub-new-provider" class="input-sm" type="text" placeholder="provider">
+          <input id="sub-new-usd" class="input-sm mono" type="number" min="0" step="1" placeholder="$/mo">
+          <input id="sub-new-harnesses" class="input-sm mono" type="text" placeholder="harnesses csv">
+          <button type="button" class="btn btn-primary" onclick="addCustomSubscription()">Add &amp; Save</button>
+        </div>
+      </div>
+
+      <!-- Provider Usage API Keys -->
+      <div style="border-top:1px solid var(--border); padding-top:12px;">
+        <div class="card-header" style="margin-bottom:8px;">
+          <h3 class="card-title">Read-Only Usage API Connectors</h3>
+          <span class="pill blue mono">Proxy Auto-Dedup Active</span>
+        </div>
+        <div id="provider-connectors-list" style="display:flex; flex-direction:column; gap:8px;">
+          <div class="empty-state mono">Loading connectors...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast mono" role="status" aria-live="polite"></div>
+
+  <script>
+    const wsHost = window.__WBC_TELEMETRY_HOST__ || window.location.host || '127.0.0.1:9383';
+    let socket = null;
+    let wsReconnectTimer = null;
+    let wsBackoffMs = 1500;
+    const WS_BACKOFF_MIN_MS = 1500;
+    const WS_BACKOFF_MAX_MS = 15000;
+    let toastTimer = null;
+    let activeTab = 'coach';
+    let activeSpendWindow = '30d';
+    let universalBundle = null;
+    let currentCheckinId = null;
+
+    const inFlight = { vitals: false, coach: false, hygiene: false, bicameral: false, convs: false, universal: false };
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function setText(id, val) {
+      const el = document.getElementById(id);
+      if (el && val !== undefined && val !== null) el.textContent = String(val);
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.add('visible');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('visible'), 2400);
+    }
+
+    function fmtCompact(n) {
+      const num = Number(n || 0);
+      if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1)}M`;
+      if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
+      return String(Math.round(num));
+    }
+
+    function fmtUsd(n) {
+      if (n === null || n === undefined || n === '' || Number.isNaN(Number(n))) return '-';
+      return `$${Number(n).toFixed(2)}`;
+    }
+
+    async function fetchJson(url, options = {}, timeoutMs = 8000) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await fetch(url, { ...options, signal: ctrl.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return await res.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    /* ================= TABS & DEEP LINKS ================= */
+    function switchHudTab(hudTabId) {
+      const clean = String(hudTabId || '').replace(/^tab-/, '');
+      switchTab(clean || 'coach');
+    }
+
+    function switchTab(tabName) {
+      const normalized = ['coach', 'spend', 'readiness'].includes(tabName) ? tabName : 'coach';
+      activeTab = normalized;
+      document.querySelectorAll('.nav-tab-btn').forEach((btn) => {
+        const isTarget = btn.getAttribute('data-tab') === normalized;
+        btn.classList.toggle('active', isTarget);
+        btn.setAttribute('aria-selected', isTarget ? 'true' : 'false');
+      });
+      document.querySelectorAll('.tab-panel').forEach((panel) => {
+        const isTarget = panel.getAttribute('data-tab-panel') === normalized;
+        panel.classList.toggle('hidden', !isTarget);
+      });
+    }
+
+    function applyDeepLinkFromUrl() {
+      try {
+        const params = new URLSearchParams(window.location.search || '');
+        const hash = (window.location.hash || '').replace(/^#/, '').toLowerCase();
+        const winParam = (params.get('window') || '').toLowerCase();
+        if (['7d', '30d', 'all'].includes(winParam)) {
+          activeSpendWindow = winParam;
+        }
+        const tabParam = (params.get('tab') || '').toLowerCase();
+        const wantsCheckin = hash === 'checkin' || params.get('checkin') === '1' || params.get('checkin') === 'true';
+        if (wantsCheckin) {
+          switchTab('coach');
+          setTimeout(() => {
+            const card = document.getElementById('checkin-card');
+            if (card) {
+              card.classList.remove('hidden');
+              card.classList.remove('highlight');
+              void card.offsetWidth;
+              card.classList.add('highlight');
+              card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+          }, 150);
+          return;
+        }
+        if (['coach', 'spend', 'readiness'].includes(tabParam)) {
+          switchTab(tabParam);
+        } else if (['coach', 'spend', 'readiness'].includes(hash)) {
+          switchTab(hash);
+        }
+      } catch (_) {}
+    }
+
+    /* ================= UNIVERSAL FINOPS & CONDITIONING ================= */
+    const loadingReasons = new Set();
+    let universalSwrTimer = null;
+    let universalSwrRetries = 0;
+    let coachSwrTimer = null;
+    let coachSwrRetries = 0;
+
+    function setLoadingSignal(reason, active, label) {
+      if (active) {
+        loadingReasons.add(reason);
+      } else {
+        loadingReasons.delete(reason);
+      }
+      const bar = document.getElementById('top-load-bar');
+      const pill = document.getElementById('sync-status-pill');
+      const txt = document.getElementById('sync-status-text');
+      const hasAny = loadingReasons.size > 0;
+      if (bar) bar.classList.toggle('active', hasAny);
+      if (pill) pill.classList.toggle('hidden', !hasAny);
+      if (txt && hasAny) {
+        if (label) {
+          txt.textContent = label;
+        } else if (loadingReasons.has('universal-initial') || loadingReasons.has('window-switch')) {
+          txt.textContent = 'Loading…';
+        } else if (loadingReasons.has('universal-swr') || loadingReasons.has('coach-swr')) {
+          txt.textContent = 'Refreshing…';
+        } else {
+          txt.textContent = 'Syncing…';
+        }
+      }
+      const hero = document.getElementById('coach-hero-banner');
+      if (hero) {
+        hero.classList.toggle(
+          'is-loading',
+          loadingReasons.has('universal-initial') || loadingReasons.has('window-switch')
+        );
+      }
+    }
+
+    const universalBundleByWindow = {};
+
+    function setSpendKpisLoading() {
+      setText('coach-api-equiv-usd', '-');
+      setText('coach-realistic-saved', '-');
+      setText('coach-savings-range-pill', 'Loading…');
+      setText('spend-api-equiv', '-');
+      setText('spend-local-metal-sub', 'Includes - Local Metal');
+      setText('spend-actual-billed', '-');
+      setText('spend-billed-sub', 'Subs - · Metered -');
+      setText('spend-quota-runway', '-');
+      setText('spend-realistic-saved', '-');
+      setText('spend-range-sub', '- floor - - ceiling');
+    }
+
+    function setSpendWindow(win) {
+      if (!['7d', '30d', 'all'].includes(win)) return;
+      const changed = win !== activeSpendWindow;
+      activeSpendWindow = win;
+      universalSwrRetries = 0;
+      document.querySelectorAll('[data-window]').forEach((btn) => {
+        btn.classList.toggle('active', btn.getAttribute('data-window') === win);
+      });
+      if (universalBundleByWindow[win]) {
+        universalBundle = universalBundleByWindow[win];
+        renderUniversalBundle(universalBundle);
+        fetchUniversalBundle({ force: true, windowSwitch: false });
+      } else {
+        if (changed) setSpendKpisLoading();
+        fetchUniversalBundle({ force: true, windowSwitch: changed && Boolean(universalBundle) });
+      }
+    }
+
+    function renderUniversalLoadError(err) {
+      const msg = (err && err.message) ? String(err.message) : 'Request timed out';
+      const retryHtml = `<tr><td colspan="4" class="empty-state">Unable to load spend data (${escapeHtml(msg)}). <button type="button" class="btn btn-xs" onclick="fetchUniversalBundle({ force: true, refresh: true })">Retry</button></td></tr>`;
+      ['spend-by-agent-tbody', 'spend-by-model-tbody', 'spend-by-repo-tbody'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.innerHTML = retryHtml;
+      });
+      setText('spend-agent-count', 'retry');
+    }
+
+    async function fetchUniversalBundle(opts = {}) {
+      if (opts.periodic && document.hidden) return;
+      if (inFlight.universal && !opts.force) return;
+      if (universalSwrTimer) {
+        clearTimeout(universalSwrTimer);
+        universalSwrTimer = null;
+      }
+      inFlight.universal = true;
+      const reqWin = activeSpendWindow;
+      const reason = !universalBundle
+        ? 'universal-initial'
+        : (opts.windowSwitch ? 'window-switch' : (opts.periodic ? null : 'universal-sync'));
+      if (reason) {
+        setLoadingSignal(reason, true, opts.windowSwitch ? `Loading ${reqWin}…` : (!universalBundle ? 'Loading…' : 'Syncing…'));
+      }
+      try {
+        const qs = new URLSearchParams({ window: reqWin });
+        if (opts.sync) qs.set('sync', '1');
+        if (opts.refresh) qs.set('refresh', '1');
+        const data = await fetchJson(`/api/finops/universal?${qs.toString()}`, {}, 30000);
+        if (data && reqWin === activeSpendWindow) {
+          universalBundleByWindow[reqWin] = data;
+          universalBundle = data;
+          renderUniversalBundle(data);
+          if (data.refreshing && universalSwrRetries < 2) {
+            universalSwrRetries += 1;
+            setLoadingSignal('universal-swr', true, 'Refreshing…');
+            universalSwrTimer = setTimeout(() => {
+              universalSwrTimer = null;
+              fetchUniversalBundle({ periodic: true });
+            }, 3500);
+          } else {
+            universalSwrRetries = 0;
+            setLoadingSignal('universal-swr', false);
+          }
+        }
+      } catch (err) {
+        setLoadingSignal('universal-swr', false);
+        if (!universalBundle) {
+          renderUniversalLoadError(err);
+        }
+        if (!opts.periodic) {
+          showToast('Spend telemetry load timed out - click Retry');
+        }
+      } finally {
+        inFlight.universal = false;
+        if (reason) setLoadingSignal(reason, false);
+      }
+    }
+
+    function applyFinopsPulseFromVitals(pulse) {
+      if (!pulse || typeof pulse !== 'object') return;
+      const cond = pulse.conditioning || {};
+      if (cond.score !== undefined) {
+        const sc = Math.round(Number(cond.score || 0));
+        setText('header-conditioning-val', `${sc}/100`);
+        if (!universalBundle) {
+          renderConditioningUI(cond);
+        }
+      }
+      if (!universalBundle && pulse.dual_metric && pulse.savings_range) {
+        renderHeroSpendAndSavings(
+          { dual_metric: pulse.dual_metric, savings_range: pulse.savings_range, window: pulse.window || '30d' },
+          pulse.checkins || {},
+          cond
+        );
+      }
+    }
+
+    function zoneClassFor(zone) {
+      const z = String(zone || '').toUpperCase();
+      if (z === 'PEAK' || z === 'CONDITIONED') return 'good';
+      if (z === 'BUILDING') return 'warn';
+      return 'bad';
+    }
+
+    const COMPUTE_INPUTS_STORAGE_KEY = 'wbc_compute_value_excluded_inputs_v1';
+    let excludedComputeInputs = new Set();
+    try {
+      const savedExcl = JSON.parse(localStorage.getItem(COMPUTE_INPUTS_STORAGE_KEY) || '[]');
+      if (Array.isArray(savedExcl)) {
+        excludedComputeInputs = new Set(savedExcl.map(String));
+      }
+    } catch (_) {
+      excludedComputeInputs = new Set();
+    }
+    let lastHeroRenderArgs = null;
+
+    function persistExcludedComputeInputs() {
+      try {
+        localStorage.setItem(COMPUTE_INPUTS_STORAGE_KEY, JSON.stringify(Array.from(excludedComputeInputs)));
+      } catch (_) {}
+    }
+
+    function toggleComputeInputsPanel() {
+      const panel = document.getElementById('compute-inputs-panel');
+      if (panel) panel.classList.toggle('hidden');
+    }
+
+    function toggleComputeInput(agentKey, checked) {
+      if (checked) {
+        excludedComputeInputs.delete(agentKey);
+      } else {
+        excludedComputeInputs.add(agentKey);
+      }
+      persistExcludedComputeInputs();
+      if (lastHeroRenderArgs) {
+        renderHeroSpendAndSavings(lastHeroRenderArgs.spend, lastHeroRenderArgs.checkins, lastHeroRenderArgs.conditioning);
+      }
+    }
+
+    function setAllComputeInputs(includeAll) {
+      const byAgent = (lastHeroRenderArgs && lastHeroRenderArgs.spend && lastHeroRenderArgs.spend.by_agent) || {};
+      if (includeAll) {
+        excludedComputeInputs.clear();
+      } else {
+        Object.keys(byAgent).forEach((k) => excludedComputeInputs.add(k));
+      }
+      persistExcludedComputeInputs();
+      if (lastHeroRenderArgs) {
+        renderHeroSpendAndSavings(lastHeroRenderArgs.spend, lastHeroRenderArgs.checkins, lastHeroRenderArgs.conditioning);
+      }
+    }
+
+    function renderComputeInputsSettings(byAgent) {
+      const listEl = document.getElementById('compute-inputs-list');
+      const btnEl = document.getElementById('btn-compute-inputs');
+      const entries = Object.entries(byAgent || {})
+        .filter(([k]) => k !== 'local_metal')
+        .sort(
+          (a, b) => Number((b[1] || {}).api_equiv_usd || 0) - Number((a[1] || {}).api_equiv_usd || 0)
+        );
+      if (btnEl) {
+        const total = entries.length;
+        const active = entries.filter(([k]) => !excludedComputeInputs.has(k)).length;
+        if (total > 0 && active < total) {
+          btnEl.textContent = `⚙ Inputs (${active}/${total})`;
+          btnEl.classList.add('filtered');
+        } else {
+          btnEl.textContent = total > 0 ? `⚙ Inputs (${total})` : '⚙ Inputs';
+          btnEl.classList.remove('filtered');
+        }
+      }
+      if (!listEl) return;
+      if (!entries.length) {
+        listEl.innerHTML = '<div style="font-size:11px;color:var(--text-secondary);">No compute inputs detected in this window.</div>';
+        return;
+      }
+      listEl.innerHTML = entries
+        .map(([key, info]) => {
+          const checked = !excludedComputeInputs.has(key);
+          const label = String((info && info.label) || key);
+          const val = fmtUsd((info && info.api_equiv_usd) || 0);
+          return `<label class="compute-input-row${checked ? '' : ' unchecked'}">`
+            + `<span class="compute-input-left">`
+            + `<input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleComputeInput('${escapeHtml(key)}', this.checked)" />`
+            + `<span>${escapeHtml(label)}</span>`
+            + `</span>`
+            + `<span class="compute-input-val mono">${escapeHtml(val)}</span>`
+            + `</label>`;
+        })
+        .join('');
+    }
+
+    function renderHeroSpendAndSavings(spend, checkins, conditioning) {
+      lastHeroRenderArgs = { spend, checkins, conditioning };
+      const dm = spend.dual_metric || {};
+      const sr = spend.savings_range || {};
+      const byAgent = spend.by_agent || {};
+      const winLabel = spend.window || activeSpendWindow || '30d';
+
+      renderComputeInputsSettings(byAgent);
+
+      const agentEntries = Object.entries(byAgent).filter(([k]) => k !== 'local_metal');
+      let apiEquivUsd = Number(dm.api_equiv_usd || 0);
+      let actualBilledUsd = Number(dm.actual_billed_usd || 0);
+      let meteredApiUsd = Number(dm.metered_api_usd || 0);
+      const localMetalUsd = Number(dm.local_metal_value_usd || 0);
+      const subWindowUsd = Number(dm.subscription_window_usd || 0);
+
+      if (agentEntries.length > 0) {
+        let sumApi = 0;
+        let sumBilled = 0;
+        agentEntries.forEach(([key, info]) => {
+          if (excludedComputeInputs.has(key)) return;
+          sumApi += Number((info && info.api_equiv_usd) || 0);
+          sumBilled += Number((info && info.actual_billed_usd) || 0);
+        });
+        apiEquivUsd = sumApi;
+        meteredApiUsd = sumBilled;
+        actualBilledUsd = subWindowUsd + sumBilled;
+      }
+
+      setText('coach-window-badge', `${winLabel} window`);
+      setText('coach-api-equiv-usd', fmtUsd(apiEquivUsd));
+      const shieldMult = Number(dm.shield_quota_mult || dm.quota_runway_mult || 1.0);
+      const runway = shieldMult.toFixed(1);
+
+      setText('coach-realistic-saved', fmtUsd(sr.realistic_usd));
+      setText('coach-savings-range-pill', `${fmtUsd(sr.floor_usd)} floor verified - ${fmtUsd(sr.ceiling_usd)} ceiling peak API`);
+
+      // Spend tab KPI strip
+      setText('spend-api-equiv', fmtUsd(apiEquivUsd));
+      setText('spend-local-metal-sub', excludedComputeInputs.has('local_metal') ? 'Local Metal excluded from total' : `Includes ${fmtUsd(localMetalUsd)} Local Metal ($0)`);
+      setText('spend-actual-billed', fmtUsd(actualBilledUsd));
+      setText('spend-billed-sub', `Subs ${fmtUsd(subWindowUsd)} · Metered ${fmtUsd(meteredApiUsd)}`);
+      setText('spend-quota-runway', `${runway}x`);
+      setText('spend-runway-sub', 'Longer before rate limits');
+      setText('spend-realistic-saved', fmtUsd(sr.realistic_usd));
+      setText('spend-range-sub', `${fmtUsd(sr.floor_usd)} floor - ${fmtUsd(sr.ceiling_usd)} ceiling`);
+
+      // Conditioning summary on Coach tab
+      const score = Math.round(Number(conditioning.score || 0));
+      const zone = String(conditioning.zone || 'STRAINED').toUpperCase();
+      setText('header-conditioning-val', `${score}/100`);
+      setText('coach-cond-score', `${score} / 100`);
+      const zEl = document.getElementById('coach-cond-zone');
+      if (zEl) {
+        zEl.textContent = zone;
+        zEl.className = `pill mono ${zoneClassFor(zone)}`;
+      }
+      setText(
+        'coach-cond-streak',
+        `${Number(conditioning.clean_context_streak_days || 0)} days · ${Number(conditioning.clean_context_streak_threads || 0)} threads free of >160K RED_TIGHT`
+      );
+
+      renderCheckinBanner(checkins || {});
+    }
+
+    function renderCheckinBanner(checkins) {
+      const card = document.getElementById('checkin-card');
+      if (!card) return;
+      const unacked = Array.isArray(checkins.unacked_checkins) ? checkins.unacked_checkins : [];
+      const latest = unacked[0] || checkins.latest_checkin || null;
+      if (!latest) {
+        currentCheckinId = null;
+        card.classList.add('hidden');
+        return;
+      }
+      currentCheckinId = latest.checkin_id || null;
+      const isPending = !latest.acked_at;
+      card.classList.remove('hidden');
+      card.classList.toggle('acked', !isPending);
+      setText('checkin-title', latest.title || 'Conditioning Check-In');
+      setText('checkin-summary', latest.summary || '');
+      const badge = document.getElementById('checkin-badge');
+      const btn = document.getElementById('btn-ack-checkin');
+      if (badge) {
+        badge.textContent = isPending ? 'Unreviewed' : 'Reviewed';
+        badge.className = `pill mono ${isPending ? 'good' : ''}`;
+      }
+      if (btn) {
+        btn.classList.toggle('hidden', !isPending);
+        btn.disabled = false;
+        btn.textContent = 'Mark Reviewed';
+      }
+    }
+
+    async function acknowledgeLatestCheckin() {
+      const btn = document.getElementById('btn-ack-checkin');
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+      try {
+        const res = await fetchJson('/api/finops/checkin/ack', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ checkin_id: currentCheckinId || 'latest' }),
+        });
+        if (res && res.checkins) {
+          if (universalBundle) universalBundle.checkins = res.checkins;
+          renderCheckinBanner(res.checkins);
+          showToast('Check-in marked reviewed');
+        }
+      } catch (_) {
+        showToast('Could not acknowledge check-in');
+        if (btn) { btn.disabled = false; btn.textContent = 'Mark Reviewed'; }
+      }
+    }
+
+    function renderDay0LiftUI(day0Lift) {
+      const d = day0Lift || {};
+
+      const costStep = d.avg_cost_per_step || {};
+      const tokStep = d.input_tokens_per_step || {};
+      const marathon = d.marathon_rate_pct || {};
+      const usd = d.avg_api_equiv_per_thread || {};
+
+      const fmtStepUsd = (v) => {
+        const n = Number(v || 0);
+        return n >= 0.1 ? `$${n.toFixed(2)}` : `$${n.toFixed(3)}`;
+      };
+      const fmtCompactTok = (v) => {
+        const n = Number(v || 0);
+        if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+        if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+        return `${Math.round(n)}`;
+      };
+
+      const liftEl = document.getElementById('day0-headline-lift');
+      if (liftEl) {
+        const bCost = Number(costStep.before || 0);
+        const aCost = Number(costStep.after || 0);
+        const bTok = Number(tokStep.before || 0);
+        const aTok = Number(tokStep.after || 0);
+        let mult = 1.0;
+        let tip = 'Cost efficiency vs Day-0 Origin Baseline';
+        if (bCost > 0 && aCost > 0) {
+          mult = bCost / aCost;
+          tip = `${mult.toFixed(2)}x more steps per dollar vs Day-0 (${fmtStepUsd(bCost)} → ${fmtStepUsd(aCost)}/step)`;
+        } else if (bTok > 0 && aTok > 0) {
+          mult = bTok / aTok;
+          tip = `${mult.toFixed(2)}x leaner input tokens per step vs Day-0 (${fmtCompactTok(bTok)} → ${fmtCompactTok(aTok)}/step)`;
+        }
+        liftEl.textContent = `${mult.toFixed(1)}x Efficiency`;
+        liftEl.title = tip;
+        liftEl.className = `pill mono ${mult >= 1.0 ? 'good' : 'warn'}`;
+      }
+
+      const renderDelta = (elId, beforeTxt, afterTxt, deltaTxt, goodWhenNeg = true) => {
+        const el = document.getElementById(elId);
+        if (!el) return;
+        const num = parseFloat(deltaTxt);
+        const cls = Number.isFinite(num) ? ((goodWhenNeg ? num <= 0 : num >= 0) ? 'good' : 'warn') : '';
+        el.innerHTML = `<span class="day0-before">${escapeHtml(beforeTxt)}</span> <span>→ ${escapeHtml(afterTxt)}</span> <span class="${cls}" style="font-size:11px;">(${escapeHtml(deltaTxt)})</span>`;
+      };
+
+      renderDelta('day0-cost-per-step', fmtStepUsd(costStep.before), fmtStepUsd(costStep.after), `${Number(costStep.delta_pct || 0) >= 0 ? '+' : ''}${Number(costStep.delta_pct || 0).toFixed(1)}%`);
+      renderDelta('day0-tok-per-step', fmtCompactTok(tokStep.before), fmtCompactTok(tokStep.after), `${Number(tokStep.delta_pct || 0) >= 0 ? '+' : ''}${Number(tokStep.delta_pct || 0).toFixed(1)}%`);
+      renderDelta('day0-marathon-rate', `${Number(marathon.before || 0).toFixed(1)}%`, `${Number(marathon.after || 0).toFixed(1)}%`, `${Number(marathon.delta_pts || 0) >= 0 ? '+' : ''}${Number(marathon.delta_pts || 0).toFixed(1)} pts`);
+      renderDelta('day0-thread-usd', fmtUsd(usd.before), fmtUsd(usd.after), `${Number(usd.delta_pct || 0) >= 0 ? '+' : ''}${Number(usd.delta_pct || 0).toFixed(1)}%`);
+    }
+
+    function renderMissedProUI(missed) {
+      const card = document.getElementById('missed-pro-card');
+      if (!card) return;
+      const m = missed || {};
+      if (!m.is_community_tier) {
+        card.classList.add('hidden');
+        return;
+      }
+      card.classList.remove('hidden');
+      const tot = Number(m.missed_usd_total || 0);
+      setText('missed-pro-total-pill', `${fmtUsd(tot)} uncaptured`);
+      setText(
+        'missed-pro-breakdown',
+        `BBB Caps (${Number(m.overflow_days_count || 0)}d >100/day): ${fmtUsd(m.bbb_cap_missed_usd)} · Un-flushed >160K (${Number(m.unflushed_marathon_count || 0)}): ${fmtUsd(m.unflushed_marathon_missed_usd)}`
+      );
+    }
+
+    function renderConditioningUI(cond) {
+      if (!cond) return;
+      const score = Math.max(0, Math.min(100, Math.round(Number(cond.score || 0))));
+      const zone = String(cond.zone || 'STRAINED').toUpperCase();
+      const cls = zoneClassFor(zone);
+      const color = cls === 'good' ? '#16A34A' : (cls === 'warn' ? '#D97706' : '#DC2626');
+
+      setText('header-conditioning-val', `${score}/100`);
+      setText('conditioning-score-val', String(score));
+      const zBadge = document.getElementById('conditioning-zone-badge');
+      if (zBadge) {
+        zBadge.textContent = zone;
+        zBadge.className = `ring-zone ${cls}`;
+      }
+      const arc = document.getElementById('conditioning-ring-arc');
+      if (arc) {
+        const circum = 464.96;
+        arc.style.strokeDashoffset = String(circum * (1 - score / 100));
+        arc.style.stroke = color;
+      }
+
+      const streakStr = `${Number(cond.clean_context_streak_days || 0)}d · ${Number(cond.clean_context_streak_threads || 0)} threads`;
+      setText('conditioning-streak-pill', `${streakStr} clean`);
+      setText('streak-headline', `${Number(cond.clean_context_streak_days || 0)} days · ${Number(cond.clean_context_streak_threads || 0)} threads`);
+
+      const p = cond.pillars || {};
+      const setPillar = (key, maxVal, valId, barId) => {
+        const s = Number((p[key] || {}).score || 0);
+        setText(valId, `${s.toFixed(1)} / ${maxVal}`);
+        const bar = document.getElementById(barId);
+        if (bar) bar.style.width = `${Math.max(0, Math.min(100, (s / maxVal) * 100)).toFixed(1)}%`;
+      };
+      setPillar('context_hygiene', 35, 'pillar-hygiene-val', 'pillar-hygiene-bar');
+      setPillar('flush_thread_discipline', 25, 'pillar-flush-val', 'pillar-flush-bar');
+      setPillar('zero_token_reflex_adoption', 25, 'pillar-reflex-val', 'pillar-reflex-bar');
+      setPillar('shield_precision', 15, 'pillar-precision-val', 'pillar-precision-bar');
+
+      const pb = cond.personal_bests || {};
+      setText('pb-best-streak-threads', `${Number(pb.best_streak_threads || 0)} threads (${Number(pb.best_streak_days || 0)}d)`);
+      setText('pb-lowest-bloat', `${Number(pb.lowest_bloat_pct || 0).toFixed(1)}%`);
+      setText('pb-shortest-thread', pb.shortest_thread_steps ? `${pb.shortest_thread_steps} steps` : '--');
+      setText('pb-highest-score', `${Number(pb.highest_score || score)} / 100`);
+
+      const xpList = document.getElementById('reflex-xp-bars-list');
+      const bars = Array.isArray(cond.reflex_xp_bars) ? cond.reflex_xp_bars : [];
+      if (xpList) {
+        if (!bars.length) {
+          xpList.innerHTML = `<div class="empty-state mono">No reflex gates recorded yet.</div>`;
+        } else {
+          xpList.innerHTML = bars.map((g) => {
+            const state = String(g.state || 'SHADOW').toUpperCase();
+            const isGrad = state === 'GRADUATED';
+            const cnt = Number(g.sample_count || 0);
+            const target = Number(g.target_samples || 50);
+            const pct = Math.max(0, Math.min(100, Number(g.xp_pct || (cnt / Math.max(1, target)) * 100)));
+            const cv = Number(g.cv_accuracy || 0);
+            return `
+              <div class="pillar-item">
+                <div class="pillar-head">
+                  <span class="mono" style="font-weight:600; color:var(--text);">${escapeHtml(g.gate_id || 'reflex')}</span>
+                  <div style="display:flex; align-items:center; gap:6px;">
+                    <span class="pill ${isGrad ? 'good' : 'blue'} mono" style="padding:1px 6px; font-size:10px;">${escapeHtml(state)}</span>
+                    <span class="mono" style="font-size:11px; color:var(--text-muted);">${cnt}/${target}${cv > 0 ? ` · ${(cv * 100).toFixed(0)}% CV` : ''}</span>
+                  </div>
+                </div>
+                <div class="pillar-track"><div class="pillar-fill" style="width:${pct.toFixed(1)}%; background:${isGrad ? 'var(--green-bar)' : 'var(--blue-bar)'};"></div></div>
+              </div>
+            `;
+          }).join('');
+        }
+      }
+    }
+
+    /* ================= CHARTS (INLINE SVG) ================= */
+    let spendFanMode = 'cumulative';
+    let day0BloatMode = 'normalized';
+    let lastSpendDailyRows = [];
+    let lastDay0OriginBaseline = null;
+
+    function setSpendFanMode(mode) {
+      spendFanMode = (mode === 'daily') ? 'daily' : 'cumulative';
+      const cumBtn = document.getElementById('spend-fan-mode-cumulative');
+      const dayBtn = document.getElementById('spend-fan-mode-daily');
+      if (cumBtn) cumBtn.classList.toggle('active', spendFanMode === 'cumulative');
+      if (dayBtn) dayBtn.classList.toggle('active', spendFanMode === 'daily');
+      renderSpendFanChart(lastSpendDailyRows);
+    }
+
+    function setDay0BloatMode(mode) {
+      day0BloatMode = (mode === 'raw') ? 'raw' : 'normalized';
+      const normBtn = document.getElementById('day0-mode-normalized');
+      const rawBtn = document.getElementById('day0-mode-raw');
+      const legendText = document.getElementById('day0-bloat-legend-text');
+      if (normBtn) normBtn.classList.toggle('active', day0BloatMode === 'normalized');
+      if (rawBtn) rawBtn.classList.toggle('active', day0BloatMode === 'raw');
+      if (legendText) {
+        legendText.textContent = day0BloatMode === 'raw' ? 'Daily Bloat Tokens' : 'Bloat % (Normalized)';
+      }
+      renderDay0TrendChart(lastSpendDailyRows, lastDay0OriginBaseline);
+    }
+
+    function toggleDay0SpendOverlay(_checked) {
+      renderDay0TrendChart(lastSpendDailyRows, lastDay0OriginBaseline);
+    }
+
+    function renderSpendFanChart(dailyRows) {
+      const svg = document.getElementById('spend-fan-svg');
+      if (!svg) return;
+      const rows = Array.isArray(dailyRows) ? dailyRows : [];
+      lastSpendDailyRows = rows;
+      const isDaily = spendFanMode === 'daily';
+      const titleEl = document.getElementById('spend-fan-title');
+      if (titleEl) {
+        titleEl.textContent = isDaily
+          ? 'Daily Spend'
+          : 'Cumulative Spend';
+      }
+      if (!rows.length) {
+        svg.innerHTML = `<text x="240" y="102" text-anchor="middle" fill="#6B7280" font-size="12" font-family="JetBrains Mono, monospace">No daily spend history in this window yet.</text>`;
+        return;
+      }
+
+      const apiKey = isDaily ? 'api_equiv_usd' : 'cum_api_equiv_usd';
+      const realKey = isDaily ? 'realistic_saved_usd' : 'cum_realistic_saved_usd';
+
+      const W = 480, H = 200, padL = 48, padR = 14, padT = 14, padB = 26;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const maxY = Math.max(
+        1,
+        ...rows.map((r) => Math.max(
+          Number(r[apiKey] || 0),
+          Number(r[realKey] || 0)
+        ))
+      );
+      const n = rows.length;
+      const xFor = (i) => padL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+      const yFor = (v) => padT + plotH - (Math.max(0, Number(v || 0)) / maxY) * plotH;
+
+      const linePath = (key) => rows.map((r, i) => `${i === 0 ? 'M' : 'L'}${xFor(i).toFixed(1)},${yFor(r[key]).toFixed(1)}`).join(' ');
+
+      const fmtUsdTick = (val) => (maxY < 10 ? `$${val.toFixed(1)}` : `$${Math.round(val)}`);
+      const ticks = [0, 0.5, 1].map((f) => {
+        const val = maxY * f;
+        const y = yFor(val);
+        return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#E5E7EB" stroke-dasharray="3,3" />
+                <text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" fill="#6B7280" font-size="9.5" font-family="JetBrains Mono, monospace">${fmtUsdTick(val)}</text>`;
+      }).join('');
+
+      const hoverDots = rows.map((r, i) => {
+        const cx = xFor(i).toFixed(1);
+        const ay = yFor(r[apiKey]).toFixed(1);
+        const ry = yFor(r[realKey]).toFixed(1);
+        const tip = `${escapeHtml(String(r.bucket || ''))} · API-Equiv $${Number(r[apiKey] || 0).toFixed(2)} · Saved $${Number(r[realKey] || 0).toFixed(2)}`;
+        return `<circle cx="${cx}" cy="${ay}" r="2.2" fill="#0284C7"><title>${tip}</title></circle>`
+          + `<circle cx="${cx}" cy="${ry}" r="2.2" fill="#16A34A"><title>${tip}</title></circle>`;
+      }).join('');
+
+      const firstLabel = escapeHtml(String(rows[0].bucket || '').slice(5));
+      const lastLabel = escapeHtml(String(rows[n - 1].bucket || '').slice(5));
+
+      svg.innerHTML = `
+        ${ticks}
+        <path d="${linePath(apiKey)}" fill="none" stroke="#0284C7" stroke-width="2" />
+        <path d="${linePath(realKey)}" fill="none" stroke="#16A34A" stroke-width="2.4" />
+        ${hoverDots}
+        <text x="${padL}" y="${H - 6}" fill="#6B7280" font-size="9.5" font-family="JetBrains Mono, monospace">${firstLabel}</text>
+        <text x="${W - padR}" y="${H - 6}" text-anchor="end" fill="#6B7280" font-size="9.5" font-family="JetBrains Mono, monospace">${lastLabel}</text>
+      `;
+    }
+
+    function renderDay0TrendChart(dailyRows, originBaseline) {
+      const svg = document.getElementById('day0-trend-svg');
+      if (!svg) return;
+      const rawRows = Array.isArray(dailyRows) ? dailyRows : [];
+      lastSpendDailyRows = rawRows;
+      lastDay0OriginBaseline = originBaseline;
+      const showSpend = Boolean(document.getElementById('day0-show-spend-checkbox')?.checked);
+      const spendLegend = document.getElementById('day0-spend-legend');
+      const spendLegendText = document.getElementById('day0-spend-legend-text');
+      const isRawMode = day0BloatMode === 'raw';
+      const parseDayMs = (bucket) => {
+        const s = String(bucket || '').slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return NaN;
+        return Date.parse(`${s}T00:00:00Z`);
+      };
+
+      // Skip 0-thread days so missing-activity days never create fake drop-to-zero vertical cliffs
+      const activeRows = rawRows
+        .filter((r) => Number(r.threads || 0) > 0)
+        .map((r, idx) => {
+          const parsed = parseDayMs(r.bucket);
+          return { ...r, _dayMs: Number.isFinite(parsed) ? parsed : idx * 86400000 };
+        })
+        .sort((a, b) => a._dayMs - b._dayMs);
+
+      if (!activeRows.length) {
+        if (spendLegend) spendLegend.classList.add('hidden');
+        svg.innerHTML = `<text x="240" y="102" text-anchor="middle" fill="#6B7280" font-size="12" font-family="JetBrains Mono, monospace">No thread trendline data yet.</text>`;
+        return;
+      }
+
+      const rawBloatFor = (r) => (r && r.bloat_tokens !== undefined && r.bloat_tokens !== null)
+        ? Math.max(0, Number(r.bloat_tokens || 0))
+        : Math.round(Math.max(0, Number(r.tokens || 0)) * (Math.max(0, Math.min(100, Number(r.bloat_pct || 0))) / 100));
+      const normBloatPctFor = (r) => {
+        if (r && r.bloat_pct !== undefined && r.bloat_pct !== null) {
+          return Math.max(0, Math.min(100, Number(r.bloat_pct || 0)));
+        }
+        const tot = Math.max(0, Number((r && r.tokens) || 0));
+        if (tot > 0) return Math.max(0, Math.min(100, (rawBloatFor(r) / tot) * 100));
+        return 0;
+      };
+      const bloatTokPerThreadFor = (r) => Math.round(rawBloatFor(r) / Math.max(1, Number((r && r.threads) || 1)));
+      const bloatMetricFor = (r) => (isRawMode ? rawBloatFor(r) : normBloatPctFor(r));
+      const spendFor = (r) => Math.max(0, Number((r && r.api_equiv_usd) || 0));
+      const niceCeil = (v) => {
+        if (v <= 0) return 1000;
+        const mag = Math.pow(10, Math.floor(Math.log10(v)));
+        const norm = v / mag;
+        const step = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+        return step * mag;
+      };
+      const fmtAxisCount = (val) => {
+        const num = Number(val || 0);
+        if (num >= 1_000_000_000) return `${(num / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
+        if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+        if (num >= 1_000) return `${(num / 1_000).toFixed(1).replace(/\.0$/, '')}K`;
+        return String(Math.round(num));
+      };
+
+      const W = 480, H = 200, padL = 56, padR = 52, padT = 16, padB = 26;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const midY = (padT + plotH / 2).toFixed(1);
+      const peakMetric = Math.max(0, ...activeRows.map(bloatMetricFor));
+      const maxBloat = isRawMode
+        ? niceCeil(peakMetric)
+        : Math.max(10, Math.min(100, Math.ceil(peakMetric / 10) * 10));
+      const maxSteps = Math.max(10, Math.ceil(Math.max(...activeRows.map((r) => Number(r.avg_steps || 0))) / 10) * 10);
+      const maxSpend = Math.max(1, ...activeRows.map(spendFor));
+
+      const minDayMs = activeRows[0]._dayMs;
+      const maxDayMs = activeRows[activeRows.length - 1]._dayMs;
+      const spanMs = Math.max(86400000, maxDayMs - minDayMs);
+      const xForDayMs = (dayMs) => (
+        maxDayMs <= minDayMs
+          ? padL + plotW / 2
+          : padL + ((dayMs - minDayMs) / spanMs) * plotW
+      );
+      const yBloat = (v) => padT + plotH - (Math.max(0, Math.min(maxBloat, Number(v || 0))) / maxBloat) * plotH;
+      const ySteps = (s) => padT + plotH - (Math.max(0, Number(s || 0)) / maxSteps) * plotH;
+      const ySpend = (u) => padT + plotH - (Math.max(0, Math.min(maxSpend, Number(u || 0))) / maxSpend) * plotH;
+      const fmtDayFromMs = (ms) => {
+        try {
+          return new Date(ms).toISOString().slice(5, 10);
+        } catch (_) {
+          return '';
+        }
+      };
+
+      if (spendLegend) {
+        spendLegend.classList.toggle('hidden', !showSpend);
+        if (showSpend && spendLegendText) {
+          const peakLabel = maxSpend < 10 ? `$${maxSpend.toFixed(2)}` : `$${Math.round(maxSpend)}`;
+          spendLegendText.textContent = `Daily Spend (peak ${peakLabel})`;
+        }
+      }
+
+      const daySpanCount = Math.max(1, Math.round(spanMs / 86400000) + 1);
+      const barW = Math.max(4, Math.min(18, (plotW / daySpanCount) * 0.6));
+      const spendBars = showSpend
+        ? activeRows.map((r) => {
+            const usd = spendFor(r);
+            if (usd <= 0) return '';
+            const cx = xForDayMs(r._dayMs);
+            const yTop = ySpend(usd);
+            const h = Math.max(1.5, (padT + plotH) - yTop);
+            const tip = `${escapeHtml(String(r.bucket || ''))} · Daily Spend $${usd.toFixed(2)} (API-Equiv) · Bloat ${normBloatPctFor(r).toFixed(1)}% (${fmtCompact(bloatTokPerThreadFor(r))} tok/thread) · ${Number(r.avg_steps || 0).toFixed(1)} steps`;
+            return `<rect x="${(cx - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="rgba(22, 163, 74, 0.16)" stroke="rgba(22, 163, 74, 0.45)" stroke-width="1"><title>${tip}</title></rect>`;
+          }).join('')
+        : '';
+
+      const bloatPath = activeRows.map((r, i) => `${i === 0 ? 'M' : 'L'}${xForDayMs(r._dayMs).toFixed(1)},${yBloat(bloatMetricFor(r)).toFixed(1)}`).join(' ');
+      const stepsPath = activeRows.map((r, i) => `${i === 0 ? 'M' : 'L'}${xForDayMs(r._dayMs).toFixed(1)},${ySteps(r.avg_steps).toFixed(1)}`).join(' ');
+
+      const dots = activeRows.map((r) => {
+        const cx = xForDayMs(r._dayMs).toFixed(1);
+        const rawTok = rawBloatFor(r);
+        const pct = normBloatPctFor(r);
+        const perThread = bloatTokPerThreadFor(r);
+        const usd = spendFor(r);
+        const by = yBloat(bloatMetricFor(r)).toFixed(1);
+        const sy = ySteps(r.avg_steps).toFixed(1);
+        const spendBit = showSpend ? ` · Spend $${usd.toFixed(2)}` : '';
+        const tip = `${escapeHtml(String(r.bucket || ''))} · Bloat ${pct.toFixed(1)}% (${fmtCompact(perThread)} tok/thread, ${fmtCompact(rawTok)} raw) · ${Number(r.avg_steps || 0).toFixed(1)} steps (${Number(r.threads || 0)} threads)${spendBit}`;
+        return `<circle cx="${cx}" cy="${by}" r="2.3" fill="#D97706"><title>${tip}</title></circle>`
+          + `<circle cx="${cx}" cy="${sy}" r="2.1" fill="#0284C7"><title>${tip}</title></circle>`;
+      }).join('');
+
+      let xLabels = '';
+      if (maxDayMs <= minDayMs) {
+        xLabels = `<text x="${xForDayMs(minDayMs).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#6B7280" font-size="9" font-family="JetBrains Mono, monospace">${escapeHtml(fmtDayFromMs(minDayMs))}</text>`;
+      } else {
+        const tickFracs = [0, 0.5, 1];
+        xLabels = tickFracs.map((f, pos) => {
+          const tMs = minDayMs + f * (maxDayMs - minDayMs);
+          const tx = xForDayMs(tMs).toFixed(1);
+          const anchor = pos === 0 ? 'start' : (pos === tickFracs.length - 1 ? 'end' : 'middle');
+          const grid = (pos > 0 && pos < tickFracs.length - 1)
+            ? `<line x1="${tx}" y1="${padT}" x2="${tx}" y2="${(padT + plotH).toFixed(1)}" stroke="#F3F4F6" stroke-dasharray="2,3" />`
+            : '';
+          return `${grid}<text x="${tx}" y="${H - 8}" text-anchor="${anchor}" fill="#6B7280" font-size="9" font-family="JetBrains Mono, monospace">${escapeHtml(fmtDayFromMs(tMs))}</text>`;
+        }).join('');
+      }
+
+      const leftAxisTitle = isRawMode ? 'BLOAT TOKENS' : 'BLOAT %';
+      const fmtLeftTick = (v) => (isRawMode ? fmtAxisCount(v) : `${Math.round(v)}%`);
+
+      svg.innerHTML = `
+        <line x1="${padL}" y1="${yBloat(maxBloat / 2).toFixed(1)}" x2="${W - padR}" y2="${yBloat(maxBloat / 2).toFixed(1)}" stroke="#E5E7EB" stroke-dasharray="2,3" />
+        <line x1="${padL}" y1="${yBloat(0).toFixed(1)}" x2="${W - padR}" y2="${yBloat(0).toFixed(1)}" stroke="#E5E7EB" />
+        ${spendBars}
+        <text x="11" y="${midY}" text-anchor="middle" fill="#D97706" font-size="8.5" font-weight="600" font-family="JetBrains Mono, monospace" transform="rotate(-90 11 ${midY})">${leftAxisTitle}</text>
+        <text x="${padL - 6}" y="${yBloat(maxBloat) + 4}" text-anchor="end" fill="#D97706" font-size="9" font-family="JetBrains Mono, monospace">${fmtLeftTick(maxBloat)}</text>
+        <text x="${padL - 6}" y="${yBloat(maxBloat / 2) + 3}" text-anchor="end" fill="#9CA3AF" font-size="9" font-family="JetBrains Mono, monospace">${fmtLeftTick(maxBloat / 2)}</text>
+        <text x="${padL - 6}" y="${yBloat(0) + 3}" text-anchor="end" fill="#9CA3AF" font-size="9" font-family="JetBrains Mono, monospace">${fmtLeftTick(0)}</text>
+        <text x="${W - 11}" y="${midY}" text-anchor="middle" fill="#0284C7" font-size="8.5" font-weight="600" font-family="JetBrains Mono, monospace" transform="rotate(90 ${W - 11} ${midY})">AVG STEPS</text>
+        <text x="${W - padR + 6}" y="${yBloat(maxBloat) + 4}" text-anchor="start" fill="#0284C7" font-size="9" font-family="JetBrains Mono, monospace">${maxSteps}</text>
+        <text x="${W - padR + 6}" y="${yBloat(maxBloat / 2) + 3}" text-anchor="start" fill="#9CA3AF" font-size="9" font-family="JetBrains Mono, monospace">${Math.round(maxSteps / 2)}</text>
+        <text x="${W - padR + 6}" y="${yBloat(0) + 3}" text-anchor="start" fill="#9CA3AF" font-size="9" font-family="JetBrains Mono, monospace">0</text>
+        <path d="${bloatPath}" fill="none" stroke="#D97706" stroke-width="2.1" />
+        <path d="${stepsPath}" fill="none" stroke="#0284C7" stroke-width="1.8" />
+        ${dots}
+        ${xLabels}
+      `;
+    }
+
+    function renderStrainCurvesChart(historyRows) {
+      const svg = document.getElementById('strain-curves-svg');
+      if (!svg) return;
+      const rows = Array.isArray(historyRows) ? historyRows : [];
+      if (!rows.length) {
+        svg.innerHTML = `<text x="230" y="78" text-anchor="middle" fill="#6B7280" font-size="11.5" font-family="JetBrains Mono, monospace">Sampling live telemetry history...</text>`;
+        return;
+      }
+      const W = 460, H = 150, padL = 34, padR = 10, padT = 12, padB = 18;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const n = rows.length;
+      const xFor = (i) => padL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+      const yFor = (v) => padT + plotH - (Math.max(0, Math.min(100, Number(v || 0))) / 100) * plotH;
+      const pathFor = (key) => rows.map((r, i) => `${i === 0 ? 'M' : 'L'}${xFor(i).toFixed(1)},${yFor(r[key]).toFixed(1)}`).join(' ');
+
+      const last = rows[n - 1] || {};
+      setText('strain-latest-note', `Readiness ${Math.round(Number(last.recovery_score || 0))}% · Strain ${Math.round(Number(last.strain_score || 0))}%`);
+
+      svg.innerHTML = `
+        <line x1="${padL}" y1="${yFor(50).toFixed(1)}" x2="${W - padR}" y2="${yFor(50).toFixed(1)}" stroke="#E5E7EB" stroke-dasharray="3,3" />
+        <text x="${padL - 4}" y="${yFor(100) + 6}" text-anchor="end" fill="#6B7280" font-size="9" font-family="JetBrains Mono, monospace">100</text>
+        <text x="${padL - 4}" y="${yFor(0)}" text-anchor="end" fill="#6B7280" font-size="9" font-family="JetBrains Mono, monospace">0</text>
+        <path d="${pathFor('ram_used_pct')}" fill="none" stroke="#0284C7" stroke-width="1.6" />
+        <path d="${pathFor('strain_score')}" fill="none" stroke="#D97706" stroke-width="1.8" />
+        <path d="${pathFor('recovery_score')}" fill="none" stroke="#16A34A" stroke-width="2.2" />
+      `;
+    }
+
+    /* ================= BREAKDOWNS & RECEIPT ================= */
+    function renderBreakdowns(spend) {
+      const byAgentObj = spend.by_agent || {};
+      const agents = Object.values(byAgentObj).sort((a, b) => Number(b.api_equiv_usd || 0) - Number(a.api_equiv_usd || 0));
+      setText('spend-agent-count', `${agents.length} active`);
+      const agBody = document.getElementById('spend-by-agent-tbody');
+      if (agBody) {
+        agBody.innerHTML = agents.length
+          ? agents.map((a) => `
+              <tr>
+                <td style="font-weight:600; color:var(--text);">
+                  ${escapeHtml(a.label || a.agent)}
+                  ${a.covered_by_sub ? '<span class="pill blue" style="padding:0 5px; font-size:9.5px; margin-left:4px;">Sub</span>' : ''}
+                </td>
+                <td class="num">${Number(a.threads || a.steps || 0)}</td>
+                <td class="num">${fmtUsd(a.api_equiv_usd)}</td>
+                <td class="num ${Number(a.actual_billed_usd || 0) === 0 ? 'good' : ''}">${fmtUsd(a.actual_billed_usd)}</td>
+              </tr>
+            `).join('')
+          : `<tr><td colspan="4" class="empty-state">No agent usage in window.</td></tr>`;
+      }
+
+      const models = Array.isArray(spend.by_model) ? spend.by_model : [];
+      setText('spend-model-count', `${models.length} models`);
+      const mBody = document.getElementById('spend-by-model-tbody');
+      if (mBody) {
+        mBody.innerHTML = models.length
+          ? models.slice(0, 10).map((m) => `
+              <tr>
+                <td style="font-weight:600; color:var(--text);">${escapeHtml(m.model)}</td>
+                <td class="num">${Number(m.turns || 0)}</td>
+                <td class="num">${fmtUsd(m.api_equiv_usd)}</td>
+                <td class="num">${Number(m.share_pct || 0).toFixed(1)}%</td>
+              </tr>
+            `).join('')
+          : `<tr><td colspan="4" class="empty-state">No model breakdown yet.</td></tr>`;
+      }
+
+      const repos = Array.isArray(spend.by_repo) ? spend.by_repo : [];
+      setText('spend-repo-count', `${repos.length} repos`);
+      const rBody = document.getElementById('spend-by-repo-tbody');
+      if (rBody) {
+        rBody.innerHTML = repos.length
+          ? repos.slice(0, 10).map((r) => `
+              <tr>
+                <td style="font-weight:600; color:var(--text);">${escapeHtml(r.repo)}</td>
+                <td class="num">${Number(r.threads || 0)}</td>
+                <td class="num ${Number(r.bloat_pct || 0) > 50 ? 'warn' : 'good'}">${Number(r.bloat_pct || 0).toFixed(1)}%</td>
+                <td class="num">${fmtUsd(r.api_equiv_usd)}</td>
+              </tr>
+            `).join('')
+          : `<tr><td colspan="4" class="empty-state">No repo data yet.</td></tr>`;
+      }
+
+      const cb = spend.core_vs_bloat || {};
+      const tot = Math.max(1, Number(cb.total_tokens || 0));
+      const core = Number(cb.core_tokens || 0);
+      const loc = Number(cb.local_offload_tokens || 0);
+      const bloat = Number(cb.bloat_tokens || 0);
+      const corePct = ((core / tot) * 100).toFixed(1);
+      const locPct = ((loc / tot) * 100).toFixed(1);
+      const bloatPct = ((bloat / tot) * 100).toFixed(1);
+
+      setText('spend-core-bloat-pct', `${Number(cb.bloat_pct || 0).toFixed(1)}% captureable bloat`);
+      setText('core-bloat-label', `${corePct}% Core · ${locPct}% Local · ${bloatPct}% Bloat`);
+      setText('cb-core-tokens', fmtCompact(core));
+      setText('cb-local-tokens', fmtCompact(loc));
+      setText('cb-bloat-tokens', fmtCompact(bloat));
+      const bd = cb.bloat_breakdown || {};
+      const bDen = Math.max(1, bloat);
+      const bMar = Number(bd.marathon_tail_tokens || 0);
+      const bSh = Number(bd.shell_dump_tokens || 0);
+      const bRd = Number(bd.monster_read_tokens || 0);
+      setText('cb-bloat-marathon', `${fmtCompact(bMar)} (${((bMar / bDen) * 100).toFixed(0)}%)`);
+      setText('cb-bloat-shell', `${fmtCompact(bSh)} (${((bSh / bDen) * 100).toFixed(0)}%)`);
+      setText('cb-bloat-read', `${fmtCompact(bRd)} (${((bRd / bDen) * 100).toFixed(0)}%)`);
+      const bCore = document.getElementById('bar-core-tokens');
+      const bLoc = document.getElementById('bar-local-offload');
+      const bBloat = document.getElementById('bar-bloat-tokens');
+      if (bCore) bCore.style.width = `${corePct}%`;
+      if (bLoc) bLoc.style.width = `${locPct}%`;
+      if (bBloat) bBloat.style.width = `${bloatPct}%`;
+    }
+
+    function renderShareableReceipt(bundle) {
+      const card = bundle.shareable_card || {};
+      const sr = (bundle.spend || {}).savings_range || {};
+      const dm = (bundle.spend || {}).dual_metric || {};
+      const cond = bundle.conditioning || {};
+      const lift = bundle.day0_lift || {};
+
+      const real = Number(card.headline_saved_usd ?? sr.realistic_usd ?? 0);
+      const floor = Number(card.floor_usd ?? sr.floor_usd ?? 0);
+      const ceil = Number(card.ceiling_usd ?? sr.ceiling_usd ?? 0);
+      const runway = Number(card.quota_runway_mult ?? dm.quota_runway_mult ?? 1.0);
+      const score = Math.round(Number(card.conditioning_score ?? cond.score ?? 0));
+      const zone = String(card.conditioning_zone || cond.zone || 'BUILDING').toUpperCase();
+      const sDays = Number(card.streak_days ?? cond.clean_context_streak_days ?? 0);
+      const sThreads = Number(card.streak_threads ?? cond.clean_context_streak_threads ?? 0);
+      const liftPct = Number(card.day0_lift_pct ?? lift.headline_lift_pct ?? 0);
+      const win = String(card.window || bundle.window || activeSpendWindow);
+
+      setText('receipt-headline-saved', `${fmtUsd(real)} Saved`);
+      setText('receipt-range-line', `${fmtUsd(floor)} floor - ${fmtUsd(ceil)} ceiling · ${win} window`);
+      setText('receipt-zone-badge', zone);
+      setText('receipt-timestamp', String(card.generated_at || bundle.generated_at || '').slice(0, 10) || 'Live');
+      setText('receipt-runway', `${runway.toFixed(1)}x`);
+      setText('receipt-score', `${score} / 100`);
+      setText('receipt-streak', `${sDays}d · ${sThreads} threads`);
+      setText('receipt-day0-lift', `${liftPct >= 0 ? '+' : ''}${liftPct.toFixed(1)}%`);
+    }
+
+    function buildReceiptSvgMarkup() {
+      const saved = document.getElementById('receipt-headline-saved')?.textContent || '$0.00 Saved';
+      const range = document.getElementById('receipt-range-line')?.textContent || '';
+      const zone = document.getElementById('receipt-zone-badge')?.textContent || 'CONDITIONED';
+      const runway = document.getElementById('receipt-runway')?.textContent || '1.0x';
+      const score = document.getElementById('receipt-score')?.textContent || '0 / 100';
+      const streak = document.getElementById('receipt-streak')?.textContent || '0d · 0 threads';
+      const lift = document.getElementById('receipt-day0-lift')?.textContent || '+0.0%';
+      const dateStr = document.getElementById('receipt-timestamp')?.textContent || '';
+
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="340" viewBox="0 0 640 340">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#1F2937"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="340" rx="18" fill="url(#bg)"/>
+  <text x="32" y="44" fill="#9CA3AF" font-family="Plus Jakarta Sans, -apple-system, sans-serif" font-size="12" font-weight="600" letter-spacing="1.4">WHOLE BODY COMPUTE · COMPUTE CONDITIONING RECEIPT</text>
+  <text x="32" y="96" fill="#4ADE80" font-family="JetBrains Mono, monospace" font-size="40" font-weight="700">${escapeHtml(saved)}</text>
+  <text x="32" y="124" fill="#D1D5DB" font-family="JetBrains Mono, monospace" font-size="14">${escapeHtml(range)}</text>
+  <rect x="470" y="30" width="138" height="28" rx="14" fill="rgba(74,222,128,0.16)" stroke="rgba(74,222,128,0.4)"/>
+  <text x="539" y="49" text-anchor="middle" fill="#4ADE80" font-family="JetBrains Mono, monospace" font-size="12" font-weight="700">${escapeHtml(zone)}</text>
+  <text x="608" y="80" text-anchor="end" fill="#9CA3AF" font-family="JetBrains Mono, monospace" font-size="12">${escapeHtml(dateStr)}</text>
+  <line x1="32" y1="168" x2="608" y2="168" stroke="rgba(255,255,255,0.14)"/>
+  <text x="32" y="202" fill="#9CA3AF" font-family="Plus Jakarta Sans, sans-serif" font-size="11">QUOTA RUNWAY</text>
+  <text x="32" y="232" fill="#FFFFFF" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700">${escapeHtml(runway)}</text>
+  <text x="180" y="202" fill="#9CA3AF" font-family="Plus Jakarta Sans, sans-serif" font-size="11">CONDITIONING</text>
+  <text x="180" y="232" fill="#FFFFFF" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700">${escapeHtml(score)}</text>
+  <text x="340" y="202" fill="#9CA3AF" font-family="Plus Jakarta Sans, sans-serif" font-size="11">CLEAN STREAK</text>
+  <text x="340" y="232" fill="#FFFFFF" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700">${escapeHtml(streak)}</text>
+  <text x="510" y="202" fill="#9CA3AF" font-family="Plus Jakarta Sans, sans-serif" font-size="11">DAY-0 LIFT</text>
+  <text x="510" y="232" fill="#4ADE80" font-family="JetBrains Mono, monospace" font-size="22" font-weight="700">${escapeHtml(lift)}</text>
+  <text x="32" y="306" fill="#6B7280" font-family="JetBrains Mono, monospace" font-size="12">wholebodycompute.com · 100% Local-First FinOps</text>
+</svg>`;
+    }
+
+    function downloadReceiptSVG() {
+      const svgText = buildReceiptSvgMarkup();
+      const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'wbc-compute-receipt.svg';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('Downloaded wbc-compute-receipt.svg');
+    }
+
+    function downloadReceiptPNG() {
+      const svgText = buildReceiptSvgMarkup();
+      const img = new Image();
+      const svgBlob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(svgBlob);
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1280;
+        canvas.height = 680;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, 1280, 680);
+          canvas.toBlob((pngBlob) => {
+            if (!pngBlob) return;
+            const pngUrl = URL.createObjectURL(pngBlob);
+            const a = document.createElement('a');
+            a.href = pngUrl;
+            a.download = 'wbc-compute-receipt.png';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
+            showToast('Downloaded wbc-compute-receipt.png');
+          }, 'image/png');
+        }
+        URL.revokeObjectURL(url);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        showToast('PNG export unavailable in headless view');
+      };
+      img.src = url;
+    }
+
+    function copyReceiptSummary() {
+      const saved = document.getElementById('receipt-headline-saved')?.textContent || '$0.00 Saved';
+      const range = document.getElementById('receipt-range-line')?.textContent || '';
+      const runway = document.getElementById('receipt-runway')?.textContent || '1.0x';
+      const score = document.getElementById('receipt-score')?.textContent || '0 / 100';
+      const streak = document.getElementById('receipt-streak')?.textContent || '0d';
+      const lift = document.getElementById('receipt-day0-lift')?.textContent || '+0.0%';
+      const text = [
+        `Whole Body Compute - Compute Conditioning Receipt`,
+        `Saved: ${saved} (${range})`,
+        `Quota Runway: ${runway} · Conditioning Score: ${score}`,
+        `Clean-Context Streak: ${streak} · Day-0 Efficiency Lift: ${lift}`,
+      ].join('\n');
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(text).then(() => showToast('Receipt summary copied')).catch(() => showToast('Copy failed'));
+      }
+    }
+
+    /* ================= SUBSCRIPTIONS & PROVIDER CONNECTORS MODAL ================= */
+    const SUBSCRIPTION_APP_CATALOG = [
+      {
+        appId: 'claude',
+        label: 'Claude',
+        provider: 'anthropic',
+        harnesses: ['claude_code', 'claude_desktop'],
+        plans: [
+          { planId: 'pro', label: 'Pro', usd: 20 },
+          { planId: 'max_5x', label: 'Max 5x', usd: 100 },
+          { planId: 'max_20x', label: 'Max 20x', usd: 200 },
+          { planId: 'team_std', label: 'Team Standard', usd: 25 },
+          { planId: 'team_prem', label: 'Team Premium', usd: 150 },
+        ],
+      },
+      {
+        appId: 'google_ai',
+        label: 'Google / Antigravity & Gemini',
+        provider: 'google',
+        harnesses: ['antigravity', 'gemini_cli', 'gemini'],
+        plans: [
+          { planId: 'ai_pro', label: 'Google AI Pro', usd: 20 },
+          { planId: 'ai_ultra_5x', label: 'Google AI Ultra 5x', usd: 100 },
+          { planId: 'ai_ultra_20x', label: 'Google AI Ultra 20x', usd: 200 },
+          { planId: 'code_assist_std', label: 'Gemini Code Assist Standard', usd: 19 },
+          { planId: 'code_assist_ent', label: 'Gemini Code Assist Enterprise', usd: 45 },
+        ],
+      },
+      {
+        appId: 'openai',
+        label: 'ChatGPT / Codex',
+        provider: 'openai',
+        harnesses: ['codex', 'openai'],
+        plans: [
+          { planId: 'plus', label: 'Plus', usd: 20 },
+          { planId: 'pro', label: 'Pro', usd: 200 },
+          { planId: 'team', label: 'Business / Team', usd: 30 },
+        ],
+      },
+      {
+        appId: 'xai',
+        label: 'xAI / Grok',
+        provider: 'xai',
+        harnesses: ['grok_bot', 'grok'],
+        plans: [
+          { planId: 'supergrok', label: 'SuperGrok', usd: 30 },
+          { planId: 'x_premium_plus', label: 'X Premium+', usd: 40 },
+          { planId: 'supergrok_heavy', label: 'SuperGrok Heavy', usd: 300 },
+        ],
+      },
+      {
+        appId: 'cursor',
+        label: 'Cursor',
+        provider: 'cursor',
+        harnesses: ['cursor'],
+        plans: [
+          { planId: 'pro', label: 'Pro', usd: 20 },
+          { planId: 'pro_plus', label: 'Pro+', usd: 60 },
+          { planId: 'ultra', label: 'Ultra', usd: 200 },
+          { planId: 'teams', label: 'Teams', usd: 40 },
+        ],
+      },
+      {
+        appId: 'github_copilot',
+        label: 'GitHub Copilot',
+        provider: 'github',
+        harnesses: ['copilot'],
+        plans: [
+          { planId: 'pro', label: 'Pro', usd: 10 },
+          { planId: 'pro_plus', label: 'Pro+', usd: 39 },
+          { planId: 'business', label: 'Business', usd: 19 },
+          { planId: 'enterprise', label: 'Enterprise', usd: 39 },
+        ],
+      },
+      {
+        appId: 'windsurf',
+        label: 'Windsurf',
+        provider: 'windsurf',
+        harnesses: ['windsurf'],
+        plans: [
+          { planId: 'pro', label: 'Pro', usd: 15 },
+          { planId: 'teams', label: 'Teams', usd: 30 },
+        ],
+      },
+      {
+        appId: 'perplexity',
+        label: 'Perplexity',
+        provider: 'perplexity',
+        harnesses: ['perplexity'],
+        plans: [
+          { planId: 'pro', label: 'Pro', usd: 20 },
+          { planId: 'max', label: 'Max', usd: 200 },
+        ],
+      },
+    ];
+
+    function findAppSubscription(app, subs) {
+      return subs.find((s) => {
+        const sid = String(s.id || '');
+        const prov = String(s.provider || '').toLowerCase();
+        return sid === app.appId || sid.startsWith(`${app.appId}_`) || prov === app.provider;
+      }) || null;
+    }
+
+    function openFinopsModal() {
+      const modal = document.getElementById('finops-config-modal');
+      if (modal) modal.classList.remove('hidden');
+      renderSubscriptionsModal((universalBundle?.spend || {}).subscriptions || []);
+      fetchProvidersStatus();
+    }
+
+    function closeFinopsModal() {
+      document.getElementById('finops-config-modal')?.classList.add('hidden');
+    }
+
+    function toggleCustomSubForm() {
+      const form = document.getElementById('subs-custom-form');
+      if (!form) return;
+      const hidden = form.classList.toggle('hidden');
+      if (!hidden) document.getElementById('sub-new-name')?.focus();
+    }
+
+    function renderSubscriptionsModal(subs) {
+      const list = Array.isArray(subs) ? subs : [];
+      const container = document.getElementById('subs-form-list');
+      const customContainer = document.getElementById('subs-custom-list');
+      const activeCount = list.filter((s) => s.active !== false && Number(s.monthly_usd || 0) > 0).length;
+      const monthlyTot = list.filter((s) => s.active !== false).reduce((acc, s) => acc + Number(s.monthly_usd || 0), 0);
+      setText('coach-subs-summary', `${activeCount} active ($${monthlyTot.toFixed(0)}/mo)`);
+      setText('subs-modal-total', `${activeCount} active · $${monthlyTot.toFixed(0)}/mo`);
+      if (!container) return;
+
+      const matchedIds = new Set();
+      container.innerHTML = SUBSCRIPTION_APP_CATALOG.map((app) => {
+        const sub = findAppSubscription(app, list);
+        if (sub) matchedIds.add(String(sub.id || sub.name));
+        const isActive = Boolean(sub && sub.active !== false && Number(sub.monthly_usd || 0) > 0);
+
+        let selectedVal = 'none';
+        let isCustom = false;
+        let customUsd = '';
+        if (isActive) {
+          const matchedPlan = app.plans.find((p) => {
+            const expectedId = `${app.appId}_${p.planId}`;
+            const expectedName = `${app.label} ${p.label}`;
+            return String(sub.id || '') === expectedId
+              || String(sub.name || '') === expectedName
+              || Number(sub.monthly_usd || 0) === p.usd;
+          });
+          if (matchedPlan) {
+            selectedVal = matchedPlan.planId;
+          } else {
+            selectedVal = 'custom';
+            isCustom = true;
+            customUsd = String(Number(sub.monthly_usd || 0));
+          }
+        }
+
+        const optionsHtml = [
+          `<option value="none"${selectedVal === 'none' ? ' selected' : ''}>None</option>`,
+          ...app.plans.map((p) => (
+            `<option value="${p.planId}"${selectedVal === p.planId ? ' selected' : ''}>${escapeHtml(p.label)} · $${p.usd}/mo</option>`
+          )),
+          `<option value="custom"${selectedVal === 'custom' ? ' selected' : ''}>Custom $/mo...</option>`,
+        ].join('');
+
+        return `
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; background:var(--surface-subtle); border:1px solid ${isActive ? 'var(--good-border, rgba(22,163,74,0.35))' : 'var(--border)'}; border-radius:8px; flex-wrap:wrap;">
+            <div style="min-width:0; display:flex; align-items:center; gap:8px;">
+              <span style="width:7px; height:7px; border-radius:50%; flex-shrink:0; background:${isActive ? '#16A34A' : 'var(--border-strong)'};"></span>
+              <div>
+                <div style="font-weight:600; font-size:12px;">${escapeHtml(app.label)}</div>
+                <div class="mono" style="font-size:10.5px; color:var(--text-muted);">${escapeHtml(app.harnesses.join(', '))}</div>
+              </div>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px;">
+              <select id="sub-select-${app.appId}" class="input-sm" style="min-width:185px;" onchange="onAppPlanChange('${app.appId}', this.value)">
+                ${optionsHtml}
+              </select>
+              <div id="sub-custom-wrap-${app.appId}" class="${isCustom ? '' : 'hidden'}" style="display:${isCustom ? 'flex' : 'none'}; align-items:center; gap:4px;">
+                <input id="sub-custom-usd-${app.appId}" class="input-sm mono" type="number" min="0" step="1" value="${escapeHtml(customUsd)}" placeholder="$/mo" style="width:74px;">
+                <button type="button" class="btn btn-xs btn-primary" onclick="saveAppCustomPlan('${app.appId}')">Save</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      if (customContainer) {
+        const extras = list.filter((s) => !matchedIds.has(String(s.id || s.name)));
+        customContainer.innerHTML = extras.map((s) => {
+          const sid = escapeHtml(s.id || s.name);
+          const active = s.active !== false;
+          return `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 10px; background:var(--surface-subtle); border:1px solid var(--border); border-radius:8px;">
+              <div style="min-width:0;">
+                <div style="font-weight:600; font-size:12px;">${escapeHtml(s.name)} <span class="mono" style="color:var(--text-muted); font-weight:400;">($${Number(s.monthly_usd || 0).toFixed(0)}/mo · ${escapeHtml(s.provider || 'other')})</span></div>
+                <div class="mono" style="font-size:10.5px; color:var(--text-muted);">Harnesses: ${escapeHtml((s.harnesses || []).join(', ') || 'none')}</div>
+              </div>
+              <div style="display:flex; align-items:center; gap:6px;">
+                <button type="button" class="btn btn-xs" onclick="toggleSubscriptionActive('${sid}', ${!active})">${active ? 'Active' : 'Paused'}</button>
+                <button type="button" class="btn btn-xs" onclick="removeSubscriptionPlan('${sid}')">Remove</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    async function onAppPlanChange(appId, planId) {
+      const app = SUBSCRIPTION_APP_CATALOG.find((a) => a.appId === appId);
+      if (!app) return;
+      const customWrap = document.getElementById(`sub-custom-wrap-${appId}`);
+      if (planId === 'custom') {
+        if (customWrap) {
+          customWrap.classList.remove('hidden');
+          customWrap.style.display = 'flex';
+          document.getElementById(`sub-custom-usd-${appId}`)?.focus();
+        }
+        return;
+      }
+      if (customWrap) {
+        customWrap.classList.add('hidden');
+        customWrap.style.display = 'none';
+      }
+
+      const current = ((universalBundle?.spend || {}).subscriptions || []).filter((s) => {
+        const sid = String(s.id || '');
+        const prov = String(s.provider || '').toLowerCase();
+        return !(sid === app.appId || sid.startsWith(`${app.appId}_`) || prov === app.provider);
+      });
+
+      if (planId !== 'none') {
+        const plan = app.plans.find((p) => p.planId === planId);
+        if (plan) {
+          current.push({
+            id: `${app.appId}_${plan.planId}`,
+            name: `${app.label} ${plan.label}`,
+            provider: app.provider,
+            monthly_usd: plan.usd,
+            harnesses: app.harnesses.slice(),
+            active: true,
+          });
+        }
+      }
+      await saveSubscriptionPlans(current);
+    }
+
+    async function saveAppCustomPlan(appId) {
+      const app = SUBSCRIPTION_APP_CATALOG.find((a) => a.appId === appId);
+      if (!app) return;
+      const usdVal = Number(document.getElementById(`sub-custom-usd-${appId}`)?.value || 0);
+      if (!(usdVal > 0)) return showToast('Enter a monthly amount > $0');
+      const current = ((universalBundle?.spend || {}).subscriptions || []).filter((s) => {
+        const sid = String(s.id || '');
+        const prov = String(s.provider || '').toLowerCase();
+        return !(sid === app.appId || sid.startsWith(`${app.appId}_`) || prov === app.provider);
+      });
+      current.push({
+        id: `${app.appId}_custom`,
+        name: `${app.label} Custom`,
+        provider: app.provider,
+        monthly_usd: usdVal,
+        harnesses: app.harnesses.slice(),
+        active: true,
+      });
+      await saveSubscriptionPlans(current);
+    }
+
+    async function saveSubscriptionPlans(plans) {
+      const res = await fetchJson('/api/finops/subscriptions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subscriptions: plans, window: activeSpendWindow }),
+      });
+      if (res && res.subscriptions) {
+        if (universalBundle && universalBundle.spend) {
+          universalBundle.spend.subscriptions = res.subscriptions;
+        }
+        renderSubscriptionsModal(res.subscriptions);
+        fetchUniversalBundle({ force: true });
+        showToast('Subscriptions updated');
+      }
+    }
+
+    async function addCustomSubscription() {
+      const name = (document.getElementById('sub-new-name')?.value || '').trim();
+      if (!name) return showToast('Enter an app & plan name');
+      const provider = (document.getElementById('sub-new-provider')?.value || 'other').trim().toLowerCase();
+      const monthlyUsd = Number(document.getElementById('sub-new-usd')?.value || 0);
+      const harnessesRaw = (document.getElementById('sub-new-harnesses')?.value || '').trim();
+      const harnesses = harnessesRaw ? harnessesRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+      const current = ((universalBundle?.spend || {}).subscriptions || []).slice();
+      current.push({ name, provider, monthly_usd: monthlyUsd, harnesses, active: true });
+      await saveSubscriptionPlans(current);
+      if (document.getElementById('sub-new-name')) document.getElementById('sub-new-name').value = '';
+      if (document.getElementById('sub-new-usd')) document.getElementById('sub-new-usd').value = '';
+      document.getElementById('subs-custom-form')?.classList.add('hidden');
+    }
+
+    async function toggleSubscriptionActive(id, nextActive) {
+      const current = ((universalBundle?.spend || {}).subscriptions || []).map((s) => (
+        s.id === id ? { ...s, active: nextActive } : s
+      ));
+      await saveSubscriptionPlans(current);
+    }
+
+    async function removeSubscriptionPlan(id) {
+      const current = ((universalBundle?.spend || {}).subscriptions || []).filter((s) => s.id !== id);
+      await saveSubscriptionPlans(current);
+    }
+
+    async function fetchProvidersStatus() {
+      try {
+        const res = await fetchJson('/api/finops/providers');
+        if (res && res.providers) renderProvidersConnectors(res.providers);
+      } catch (_) {}
+    }
+
+    function renderProvidersConnectors(providersObj) {
+      const map = providersObj || {};
+      const entries = Object.values(map);
+      const configuredCount = entries.filter((p) => p.configured).length;
+      setText('coach-providers-summary', `${configuredCount} configured`);
+
+      const container = document.getElementById('provider-connectors-list');
+      if (!container) return;
+      if (!entries.length) {
+        container.innerHTML = `<div class="empty-state mono">No provider connectors available.</div>`;
+        return;
+      }
+      container.innerHTML = entries.map((p) => {
+        const prov = escapeHtml(p.provider);
+        const badge = p.configured
+          ? `<span class="pill good mono">${escapeHtml(p.storage === 'keychain' ? 'Keychain' : '0600 File')} · ${escapeHtml(p.masked_key || '***')}</span>`
+          : `<span class="pill mono">Not configured</span>`;
+        const syncNote = p.last_synced_at
+          ? `Synced ${escapeHtml(String(p.last_synced_at).slice(0, 16))} (${Number(p.bucket_count || 0)} buckets)`
+          : (p.last_error ? `Error: ${escapeHtml(p.last_error)}` : 'Read-only usage endpoint');
+        return `
+          <div style="display:flex; flex-direction:column; gap:6px; padding:8px 10px; background:var(--surface-subtle); border:1px solid var(--border); border-radius:8px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+              <span style="font-weight:600; text-transform:capitalize;">${prov}</span>
+              ${badge}
+            </div>
+            <div class="mono" style="font-size:10.5px; color:var(--text-muted);">${syncNote}</div>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <input id="prov-key-${prov}" class="input-sm mono" style="flex:1; min-width:160px;" type="password" placeholder="Paste read-only ${prov} usage key">
+              <button type="button" class="btn btn-primary" onclick="saveProviderKey('${prov}')">Save Key</button>
+              <button type="button" class="btn" onclick="syncSingleProvider('${prov}')">Sync</button>
+              ${p.configured ? `<button type="button" class="btn" onclick="removeProviderKey('${prov}')">Remove</button>` : ''}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function saveProviderKey(provider) {
+      const inp = document.getElementById(`prov-key-${provider}`);
+      const key = (inp?.value || '').trim();
+      if (!key) return showToast(`Paste a ${provider} key first`);
+      try {
+        const res = await fetchJson('/api/finops/providers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider, api_key: key, action: 'set' }),
+        });
+        if (inp) inp.value = '';
+        if (res && res.providers) renderProvidersConnectors(res.providers);
+        showToast(`${provider} key saved safely`);
+      } catch (_) {
+        showToast(`Failed to save ${provider} key`);
+      }
+    }
+
+    async function removeProviderKey(provider) {
+      try {
+        const res = await fetchJson('/api/finops/providers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider, action: 'remove' }),
+        });
+        if (res && res.providers) renderProvidersConnectors(res.providers);
+        fetchUniversalBundle({ force: true });
+        showToast(`${provider} key removed`);
+      } catch (_) {
+        showToast(`Failed to remove ${provider} key`);
+      }
+    }
+
+    async function syncSingleProvider(provider) {
+      try {
+        const res = await fetchJson('/api/finops/providers', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ provider, action: 'sync' }),
+        }, 15000);
+        if (res && res.providers) renderProvidersConnectors(res.providers);
+        fetchUniversalBundle({ force: true });
+        showToast(`Synced ${provider} usage`);
+      } catch (_) {
+        showToast(`Sync failed for ${provider}`);
+      }
+    }
+
+    async function syncAllProviders() {
+      const btn = document.getElementById('btn-sync-providers');
+      if (btn) { btn.disabled = true; btn.textContent = 'Syncing...'; }
+      try {
+        await fetchUniversalBundle({ force: true, sync: true });
+        showToast('Provider usage synced');
+      } catch (_) {
+        showToast('Provider sync failed');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Sync Usage APIs'; }
+      }
+    }
+
+    function renderUniversalBundle(bundle) {
+      if (!bundle) return;
+      const spend = bundle.spend || {};
+      const cond = bundle.conditioning || {};
+      const day0 = bundle.day0_lift || {};
+      const missed = bundle.missed_pro_savings || {};
+      const checkins = bundle.checkins || {};
+
+      renderHeroSpendAndSavings(spend, checkins, cond);
+      renderDay0LiftUI(day0);
+      renderMissedProUI(missed);
+      renderConditioningUI(cond);
+      renderSpendFanChart((spend.timeseries || {}).daily || [], bundle.origin_baseline);
+      renderDay0TrendChart((spend.timeseries || {}).daily || [], bundle.origin_baseline);
+      renderBreakdowns(spend);
+      renderShareableReceipt(bundle);
+      renderSubscriptionsModal(spend.subscriptions || []);
+      renderProvidersConnectors(((spend.providers || {}).connectors) || {});
+      if (activeBicameralSlice !== 'ops') {
+        renderBicameralSplitView();
+      }
+    }
+
+    /* ================= VITALS, THREAD CONTEXT & HEADER ================= */
+    function updateVitalsUI(data) {
+      if (!data) return;
+
+      if (data.chip) {
+        const ram = data.ram_total_gb ? `${data.ram_total_gb} GB` : '';
+        setText('header-chip', ram ? `${data.chip} · ${ram}` : data.chip);
+      }
+
+      if (data.recovery_score !== undefined) {
+        const score = Math.round(data.recovery_score);
+        const el = document.getElementById('header-readiness-val');
+        if (el) {
+          el.textContent = `${score}%`;
+          el.className = `header-stat-val ${score >= 85 ? 'good' : (score >= 65 ? 'warn' : 'bad')}`;
+        }
+      }
+
+      if (data.ram_free_gb !== undefined) {
+        setText('stat-ram-free', `${data.ram_free_gb} GB`);
+      }
+
+      if (data.ram_used_pct !== undefined && data.ram_used_gb !== undefined && data.ram_total_gb !== undefined) {
+        setText('vitals-ram-primary', `${data.ram_used_pct}% RAM`);
+        setText('vitals-ram-sub', `${data.ram_used_gb} / ${data.ram_total_gb} GB used · ${data.swap_used_gb ?? 0} GB swap`);
+      }
+
+      if (data.thermal_state) {
+        const el = document.getElementById('vitals-thermal');
+        if (el) {
+          el.textContent = data.thermal_state;
+          el.className = `kv-val mono ${data.thermal_state === 'NOMINAL' ? 'good' : 'warn'}`;
+        }
+      }
+
+      if (data.battery_state !== undefined || data.low_power_mode !== undefined) {
+        const pwr = data.low_power_mode
+          ? `Low Power (${data.battery_pct ?? 100}%)`
+          : `${data.battery_state || 'AC'} (${data.battery_pct ?? 100}%)`;
+        setText('vitals-power', pwr);
+      }
+
+      if (data.vascular_perfusion) {
+        const vp = data.vascular_perfusion;
+        const gb = Number(vp.reclaimable_ram_gb || 0).toFixed(1);
+        const count = Array.isArray(vp.evictable_processes) ? vp.evictable_processes.length : 0;
+        setText('vitals-reclaimable', count > 0 ? `${gb} GB (${count} idle)` : `${gb} GB`);
+      }
+
+      if (Array.isArray(data.recent_history)) {
+        renderStrainCurvesChart(data.recent_history);
+      }
+
+      if (data.finops_pulse) {
+        applyFinopsPulseFromVitals(data.finops_pulse);
+      }
+
+      /* Blood-Brain Barrier & Live Split */
+      const bbb = data.context_shield || data.immune_scorecard || data.bbb_telemetry;
+      if (bbb && bbb.bicameral_comparison) {
+        updateBicameralUI(bbb.bicameral_comparison);
+      }
+    }
+
+    async function triggerSweepPass() {
+      const btn = document.getElementById('btn-sweep');
+      if (btn) { btn.disabled = true; btn.textContent = 'Freeing...'; }
+      try {
+        const res = await fetch('/api/sweep', { method: 'POST' });
+        const data = await res.json();
+        const gb = Number(data.reclaimed_ram_gb || 0).toFixed(1);
+        showToast(gb > 0 ? `Freed ${gb} GB idle model RAM` : 'No idle model RAM to free');
+        fetchFallbackVitals();
+      } catch (_) {
+        showToast('RAM sweep failed');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Free Idle RAM'; }
+      }
+    }
+
+    /* ================= HEAVIEST THREADS (24H) ================= */
+    let threadViewMode = 'bars';
+
+    function setThreadView(mode) {
+      threadViewMode = mode === 'bubbles' ? 'bubbles' : 'bars';
+      document.getElementById('btn-view-bars')?.classList.toggle('active', threadViewMode === 'bars');
+      document.getElementById('btn-view-bubbles')?.classList.toggle('active', threadViewMode === 'bubbles');
+      document.getElementById('top-threads-list')?.classList.toggle('hidden', threadViewMode !== 'bars');
+      document.getElementById('top-threads-bubbles')?.classList.toggle('hidden', threadViewMode !== 'bubbles');
+    }
+
+    function getCsiTone(tier, csi) {
+      const t = String(tier || '').toUpperCase();
+      if (t === 'RED' || csi >= 1.0) return { cls: 'bad', bar: '#DC2626', tint: 'rgba(220, 38, 38, 0.10)' };
+      if (t === 'YELLOW' || t === 'AMBER' || csi >= 0.45) return { cls: 'warn', bar: '#D97706', tint: 'rgba(217, 119, 6, 0.10)' };
+      return { cls: 'good', bar: '#16A34A', tint: 'rgba(22, 163, 74, 0.10)' };
+    }
+
+    async function fetchTopThreads(opts = {}) {
+      if (opts.periodic && document.hidden) return;
+      if (inFlight.convs) return;
+      inFlight.convs = true;
+      const sort = document.getElementById('conv-sort-select')?.value || 'csi';
+      const includeFlushed = document.getElementById('conv-include-flushed')?.checked ? 'true' : 'false';
+      const url = `/api/active-conversations?sort=${encodeURIComponent(sort)}&fade_window_hours=24&include_flushed=${includeFlushed}`;
+      try {
+        const data = await fetchJson(url);
+        renderTopThreads(data);
+      } catch (_) {
+      } finally {
+        inFlight.convs = false;
+      }
+    }
+
+    function fmtAge(hours) {
+      const h = Number(hours || 0);
+      if (h < 1 / 60) return 'just now';
+      if (h < 1) return `${Math.round(h * 60)}m`;
+      return `${h.toFixed(1)}h`;
+    }
+
+    function renderTopThreads(data) {
+      const list = Array.isArray(data?.conversations) ? data.conversations : [];
+      const total = data?.summary?.total ?? list.length;
+      setText('conv-count-note', `${total} active`);
+
+      const container = document.getElementById('top-threads-list');
+      const bubblesEl = document.getElementById('top-threads-bubbles');
+      if (!container || !bubblesEl) return;
+
+      if (!list.length) {
+        const empty = `<div class="empty-state mono">No active threads in 24h.</div>`;
+        container.innerHTML = empty;
+        bubblesEl.innerHTML = empty;
+        return;
+      }
+
+      container.innerHTML = list.slice(0, 10).map((c) => {
+        const csi = Number(c.csi || 0);
+        const tone = getCsiTone(c.health_tier, csi);
+        const pct = Math.max(3, Math.min(100, (csi / 1.25) * 100));
+        const opacity = Number.isFinite(Number(c.opacity)) ? Number(c.opacity).toFixed(2) : '1';
+        const safeId = escapeHtml(c.conv_id);
+        const safeTitle = escapeHtml(c.title || c.short_id || String(c.conv_id || '').slice(0, 8));
+        const steps = Number(c.steps || 0);
+        const kb = Number(c.full_size_kb || 0).toFixed(0);
+        const age = fmtAge(c.age_hours);
+
+        return `
+          <div class="thread-row" style="opacity:${opacity};" title="${safeTitle} (${steps} steps)">
+            <div class="thread-top">
+              <span class="thread-name">${safeTitle}</span>
+              <div class="thread-right">
+                <span class="thread-meta mono">${age} · ${steps} steps · ${kb} KB</span>
+                <span class="thread-csi mono ${tone.cls}">${csi.toFixed(2)}</span>
+              </div>
+            </div>
+            <div class="thread-bar-track">
+              <div class="thread-bar-fill" style="width:${pct.toFixed(1)}%;background:${tone.bar};"></div>
+              <div class="thread-bar-tick" style="left:36%;" title="0.45 Yellow"></div>
+              <div class="thread-bar-tick" style="left:80%;" title="1.00 Red"></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      bubblesEl.innerHTML = list.slice(0, 16).map((c) => {
+        const csi = Number(c.csi || 0);
+        const tone = getCsiTone(c.health_tier, csi);
+        const sizeNorm = Math.min(1, Math.max(csi / 1.25, Math.min(1, Number(c.full_size_kb || 0) / 1000) * 0.65));
+        const diameter = Math.round(52 + sizeNorm * 56);
+        const opacity = Number.isFinite(Number(c.opacity)) ? Number(c.opacity).toFixed(2) : '1';
+        const grayPct = Math.round((Number(c.grayscale) || 0) * 100);
+        const safeId = escapeHtml(c.conv_id);
+        const safeShort = escapeHtml(c.short_id || String(c.conv_id || '').slice(0, 6));
+        const safeTitle = escapeHtml(c.title || safeShort);
+        const steps = Number(c.steps || 0);
+        const kb = Number(c.full_size_kb || 0).toFixed(0);
+
+        return `
+          <div
+            class="thread-bubble mono"
+            title="${safeTitle} · CSI ${csi.toFixed(2)} · ${steps} steps · ${kb} KB"
+            style="width:${diameter}px;height:${diameter}px;opacity:${opacity};filter:grayscale(${grayPct}%);border-color:${tone.bar};background:${tone.tint};cursor:default;"
+          >
+            <span style="font-size:${diameter > 78 ? '12.5px' : '11px'};font-weight:700;color:${tone.bar};line-height:1.1;">${csi.toFixed(2)}</span>
+            <span style="font-size:9px;color:var(--text-muted);max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeTitle}</span>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function openConversation(convId) {
+      if (!convId) return;
+      try {
+        const res = await fetch(`/api/conversations/${encodeURIComponent(convId)}/open`, { method: 'POST' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast(`Opened ${convId.slice(0, 8)}`);
+      } catch (_) {
+        showToast(`Could not open ${convId.slice(0, 8)}`);
+      }
+    }
+
+    /* ================= BICAMERAL TIERS (LOCAL VS CLOUD) ================= */
+    let activeBicameralSlice = 'ops';
+    let lastBicameralComp = null;
+
+    function setBicameralSliceMode(mode) {
+      if (!['ops', 'cost', 'tokens', 'turns'].includes(mode)) return;
+      activeBicameralSlice = mode;
+      const sel = document.getElementById('bicameral-slice-select');
+      if (sel && sel.value !== mode) sel.value = mode;
+      renderBicameralSplitView();
+    }
+
+    function renderBicameralPieSlices(slices) {
+      const svg = document.getElementById('bicameral-pie-svg');
+      if (!svg) return;
+
+      const cx = 80, cy = 80, r = 72;
+      const total = slices.reduce((sum, s) => sum + Math.max(0, Number(s.pct || 0)), 0);
+      if (total <= 0) {
+        svg.innerHTML = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="#E5E7EB"><title>No observed data yet</title></circle>`;
+        return;
+      }
+
+      const fmtTip = (s) => `${s.label}: ${s.pct}%${s.valText && s.valText !== '--' ? ` (${s.valText})` : ''}`;
+
+      const active = slices.filter((s) => Number(s.pct || 0) > 0);
+      if (active.length === 1) {
+        const only = active[0];
+        svg.innerHTML = `
+          <circle id="${only.id}" class="pie-slice" cx="${cx}" cy="${cy}" r="${r}" fill="${only.color}">
+            <title>${escapeHtml(fmtTip(only))}</title>
+          </circle>
+          <text x="${cx}" y="${cy + 4}" text-anchor="middle" fill="#FFFFFF" font-size="12" font-weight="700" font-family="JetBrains Mono, monospace" pointer-events="none">${escapeHtml(String(only.pct))}%</text>
+          <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(17, 24, 39, 0.06)" stroke-width="1" pointer-events="none"></circle>
+        `;
+        return;
+      }
+
+      const startBase = -Math.PI / 2;
+      let angle = startBase;
+      const paths = [];
+      const labels = [];
+
+      active.forEach((s, idx) => {
+        const frac = s.pct / total;
+        const sweep = frac * Math.PI * 2;
+        const startAngle = angle;
+        const endAngle = idx === active.length - 1 ? startBase + Math.PI * 2 : angle + sweep;
+        const x1 = cx + r * Math.cos(startAngle);
+        const y1 = cy + r * Math.sin(startAngle);
+        const x2 = cx + r * Math.cos(endAngle);
+        const y2 = cy + r * Math.sin(endAngle);
+        const largeArc = endAngle - startAngle > Math.PI ? 1 : 0;
+        const d = `M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`;
+
+        paths.push(
+          `<path id="${s.id}" class="pie-slice" d="${d}" fill="${s.color}" stroke="#FFFFFF" stroke-width="1.75" stroke-linejoin="round"><title>${escapeHtml(fmtTip(s))}</title></path>`
+        );
+
+        if (frac >= 0.10) {
+          const midAngle = (startAngle + endAngle) / 2;
+          const labelR = frac >= 0.35 ? 44 : 47;
+          const lx = cx + labelR * Math.cos(midAngle);
+          const ly = cy + labelR * Math.sin(midAngle) + 3.5;
+          const fontSize = frac >= 0.35 ? 11 : 10;
+          labels.push(
+            `<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" fill="#FFFFFF" font-size="${fontSize}" font-weight="700" font-family="JetBrains Mono, monospace" pointer-events="none">${escapeHtml(String(s.pct))}%</text>`
+          );
+        }
+
+        angle = endAngle;
+      });
+
+      svg.innerHTML = `
+        ${paths.join('')}
+        ${labels.join('')}
+        <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(17, 24, 39, 0.06)" stroke-width="1" pointer-events="none"></circle>
+      `;
+    }
+
+    function applyBicameralRows(cfg) {
+      setText('bc-desc-col-header', cfg.descHeader || 'Engine');
+      setText('bc-metric-col-header', cfg.metricHeader || 'Ops');
+      setText('bicameral-observed-bar-label', cfg.summaryLabel || '--');
+
+      const rows = cfg.rows || [];
+      const keys = ['l1', 'l2', 'l3'];
+      const colors = ['#16A34A', '#0284C7', '#7C3AED'];
+      const slices = rows.map((r, i) => {
+        const k = keys[i];
+        setText(`bc-${k}-chip`, r.chip);
+        setText(`bc-${k}-name`, r.name);
+        setText(`bc-${k}-engine`, r.desc);
+        setText(`bc-${k}-ops`, r.valText);
+        setText(`bc-${k}-share`, r.hasData ? `${r.pct}%` : '--%');
+        return {
+          id: `bicameral-slice-${k}`,
+          label: `${r.chip} · ${r.name}`,
+          pct: r.hasData ? r.pct : 0,
+          valText: r.valText,
+          color: colors[i],
+        };
+      });
+
+      renderBicameralPieSlices(slices);
+    }
+
+    function renderBicameralSplitView() {
+      const mode = activeBicameralSlice;
+      const spend = (universalBundle && universalBundle.spend) || {};
+      const comp = lastBicameralComp || {};
+      const tiers = comp.tiers || {};
+      const l1Eng = (tiers.layer1_local_metal || {}).engine_short || 'Metal AST (<5ms) + Local MLX';
+      const l2Eng = (tiers.layer2_ephemeral_subagent || {}).engine_short || 'Ephemeral Subagent (flash / inherit)';
+      const l3Eng = (tiers.layer3_frontier_main || {}).engine_short || 'Frontier Main Thread';
+
+      if (mode === 'ops') {
+        const obs = comp.observed_split || {};
+        const hasLiveOps = Boolean(obs.is_live) || Number(obs.total_ops || 0) > 0;
+        const l1Pct = hasLiveOps ? Number(obs.l1_local_pct || 0) : 0;
+        const l2Pct = hasLiveOps ? Number(obs.l2_subagent_pct || 0) : 0;
+        const l3Pct = hasLiveOps ? Number(obs.l3_cloud_pct || 0) : 0;
+        const fmtOps = (val) => (hasLiveOps ? Number(val || 0).toLocaleString() : '--');
+
+        applyBicameralRows({
+          descHeader: 'Engine',
+          metricHeader: 'Ops',
+          summaryLabel: hasLiveOps ? (obs.formatted || `${l1Pct}% L1 · ${l2Pct}% L2 · ${l3Pct}% L3`) : 'No observed ops yet',
+          rows: [
+            { chip: 'L1', name: 'Local Metal', desc: l1Eng, valText: fmtOps(obs.local_ops), pct: l1Pct, hasData: hasLiveOps },
+            { chip: 'L2', name: 'Subagents', desc: l2Eng, valText: fmtOps(obs.subagent_ops), pct: l2Pct, hasData: hasLiveOps },
+            { chip: 'L3', name: 'Main Cloud', desc: l3Eng, valText: fmtOps(obs.cloud_ops), pct: l3Pct, hasData: hasLiveOps },
+          ],
+        });
+        return;
+      }
+
+      if (mode === 'cost') {
+        const dm = spend.dual_metric || {};
+        const localUsd = Math.max(0, Number(dm.local_metal_value_usd || 0));
+        const totalApiUsd = Math.max(0, Number(dm.api_equiv_usd || 0));
+        const cloudUsd = Math.max(0, totalApiUsd - localUsd);
+        const tot = localUsd + cloudUsd;
+        const hasData = tot > 0;
+        const p1 = hasData ? Math.round((localUsd / tot) * 100) : 0;
+        const p3 = hasData ? Math.max(0, 100 - p1) : 0;
+
+        applyBicameralRows({
+          descHeader: 'Engine',
+          metricHeader: 'Value ($)',
+          summaryLabel: hasData ? `${fmtUsd(localUsd)} Local (${p1}%) · ${fmtUsd(cloudUsd)} Cloud (${p3}%)` : 'Loading spend data…',
+          rows: [
+            { chip: 'L1', name: 'Local Metal', desc: l1Eng, valText: hasData ? fmtUsd(localUsd) : '--', pct: p1, hasData },
+            { chip: 'L2', name: 'Subagents', desc: `${l2Eng} (incl. in Cloud)`, valText: '—', pct: 0, hasData: false },
+            { chip: 'L3', name: 'Main Cloud', desc: l3Eng, valText: hasData ? fmtUsd(cloudUsd) : '--', pct: p3, hasData },
+          ],
+        });
+        return;
+      }
+
+      if (mode === 'tokens') {
+        const cb = spend.core_vs_bloat || {};
+        const localTok = Math.max(0, Number(cb.local_offload_tokens || 0));
+        const cloudTok = Math.max(0, Number(cb.core_tokens || 0) + Number(cb.bloat_tokens || 0));
+        const tot = localTok + cloudTok;
+        const hasData = tot > 0;
+        const p1 = hasData ? Math.round((localTok / tot) * 100) : 0;
+        const p3 = hasData ? Math.max(0, 100 - p1) : 0;
+
+        applyBicameralRows({
+          descHeader: 'Engine',
+          metricHeader: 'Tokens',
+          summaryLabel: hasData ? `${fmtCompact(localTok)} Local (${p1}%) · ${fmtCompact(cloudTok)} Cloud (${p3}%)` : 'Loading token volume…',
+          rows: [
+            { chip: 'L1', name: 'Local Metal', desc: l1Eng, valText: hasData ? fmtCompact(localTok) : '--', pct: p1, hasData },
+            { chip: 'L2', name: 'Subagents', desc: `${l2Eng} (incl. in Cloud)`, valText: '—', pct: 0, hasData: false },
+            { chip: 'L3', name: 'Main Cloud', desc: l3Eng, valText: hasData ? fmtCompact(cloudTok) : '--', pct: p3, hasData },
+          ],
+        });
+        return;
+      }
+
+      if (mode === 'turns') {
+        const byAgent = spend.by_agent || {};
+        let localTurns = 0;
+        let cloudTurns = 0;
+        Object.entries(byAgent).forEach(([key, ag]) => {
+          const t = Number((ag && ag.turns) || 0);
+          if (key === 'local_metal' || key === 'body_proxy') {
+            localTurns += t;
+          } else {
+            cloudTurns += t;
+          }
+        });
+        const tot = localTurns + cloudTurns;
+        const hasData = tot > 0;
+        const p1 = hasData ? Math.round((localTurns / tot) * 100) : 0;
+        const p3 = hasData ? Math.max(0, 100 - p1) : 0;
+
+        applyBicameralRows({
+          descHeader: 'Engine',
+          metricHeader: 'Turns',
+          summaryLabel: hasData ? `${localTurns.toLocaleString()} Local (${p1}%) · ${cloudTurns.toLocaleString()} Cloud (${p3}%)` : 'Loading turn counts…',
+          rows: [
+            { chip: 'L1', name: 'Local Metal', desc: l1Eng, valText: hasData ? localTurns.toLocaleString() : '--', pct: p1, hasData },
+            { chip: 'L2', name: 'Subagents', desc: `${l2Eng} (incl. in Cloud)`, valText: '—', pct: 0, hasData: false },
+            { chip: 'L3', name: 'Main Cloud', desc: l3Eng, valText: hasData ? cloudTurns.toLocaleString() : '--', pct: p3, hasData },
+          ],
+        });
+      }
+    }
+
+    function updateBicameralUI(comp) {
+      if (!comp) return;
+      lastBicameralComp = comp;
+      if (activeBicameralSlice === 'ops') {
+        renderBicameralSplitView();
+      }
+    }
+
+    async function fetchBicameralComparison(opts = {}) {
+      if (opts.periodic && document.hidden) return;
+      if (inFlight.bicameral) return;
+      inFlight.bicameral = true;
+      try {
+        const data = await fetchJson('/api/bicameral-comparison');
+        if (data) updateBicameralUI(data);
+      } catch (_) {
+      } finally {
+        inFlight.bicameral = false;
+      }
+    }
+
+    /* ================= COACH & SAVINGS ================= */
+    async function fetchCoachData(opts = {}) {
+      if (opts.periodic && document.hidden) return;
+      if (inFlight.coach) return;
+      if (coachSwrTimer) {
+        clearTimeout(coachSwrTimer);
+        coachSwrTimer = null;
+      }
+      inFlight.coach = true;
+      try {
+        const rep = await fetchJson('/api/coach?mode=auto');
+        if (rep) {
+          updateCoachUI(rep);
+          if ((rep.refreshing || rep.status === 'degraded') && coachSwrRetries < 2) {
+            coachSwrRetries += 1;
+            setLoadingSignal('coach-swr', true, 'Refreshing…');
+            coachSwrTimer = setTimeout(() => {
+              coachSwrTimer = null;
+              fetchCoachData({ periodic: true });
+            }, 4000);
+          } else {
+            coachSwrRetries = 0;
+            setLoadingSignal('coach-swr', false);
+          }
+        }
+      } catch (_) {
+        setLoadingSignal('coach-swr', false);
+      } finally {
+        inFlight.coach = false;
+      }
+    }
+
+    function updateCoachUI(rep) {
+      const actions = Array.isArray(rep.coach_actions) ? rep.coach_actions : [];
+      const cov = Array.isArray(rep.harness_coverage) ? rep.harness_coverage : [];
+      const isPending = Boolean(rep.refreshing || rep.status === 'degraded');
+
+      setText('coach-mode-note', isPending && !actions.length ? 'Scanning…' : `${actions.length} action${actions.length === 1 ? '' : 's'}`);
+      setText('harness-count-note', isPending && !cov.length ? 'Scanning…' : `${cov.length} detected`);
+
+      const covTbody = document.getElementById('harness-coverage-tbody');
+      if (covTbody) {
+        if (!cov.length) {
+          covTbody.innerHTML = `<tr><td colspan="4" class="empty-state">${isPending ? 'Scanning harnesses…' : 'No harnesses detected yet.'}</td></tr>`;
+        } else {
+          covTbody.innerHTML = cov.slice(0, 8).map((r) => {
+            const st = r.hook_status || 'unwired';
+            const cls = st === 'shielded' ? 'good' : (st === 'cloud_unhookable' ? 'warn' : '');
+            return `
+              <tr>
+                <td style="font-weight:600;color:var(--text);">${escapeHtml(r.label || r.harness)}</td>
+                <td class="num">${Number(r.threads || 0)}</td>
+                <td class="num good">$${Number(r.shield_usd_saved || 0).toFixed(2)}</td>
+                <td class="${cls}">${escapeHtml(r.hook_label || st)}</td>
+              </tr>
+            `;
+          }).join('');
+        }
+      }
+
+      const listEl = document.getElementById('coach-actions-list');
+      if (!listEl) return;
+
+      if (!actions.length) {
+        listEl.innerHTML = `<div class="empty-state good">All checks look clean.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = actions.slice(0, 3).map((a) => {
+        const cmd = escapeHtml(a.command || '');
+        return `
+          <div class="action-item">
+            <div class="action-head">
+              <div class="action-title">${escapeHtml(a.title || '')}</div>
+              <div class="action-impact mono">${escapeHtml(a.impact_tag || '')}</div>
+            </div>
+            <div class="action-why">${escapeHtml(a.why || '')}</div>
+            ${cmd ? `
+              <div class="action-cmd-row">
+                <code class="action-cmd mono">${cmd}</code>
+                <button type="button" class="btn" data-cmd="${cmd}" onclick="copyCmd(this)">Copy</button>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function fetchHygieneAudit(opts = {}) {
+      if (opts.periodic && document.hidden) return;
+      if (inFlight.hygiene) return;
+      inFlight.hygiene = true;
+      try {
+        const qs = opts.refresh ? '?days=7&refresh=1' : '?days=7';
+        const rep = await fetchJson(`/api/hygiene${qs}`);
+        updateHygieneUI(rep);
+      } catch (_) {
+        const badge = document.getElementById('hygiene-score-badge');
+        if (badge) {
+          badge.textContent = 'Offline';
+          badge.className = 'pill warn mono';
+        }
+        setText('hygiene-checks-summary', 'Telemetry offline');
+        const listEl = document.getElementById('hygiene-levers-list');
+        if (listEl) {
+          listEl.innerHTML = `<div class="empty-state mono">Hygiene telemetry offline — run <code>body hygiene</code> in your terminal.</div>`;
+        }
+      } finally {
+        inFlight.hygiene = false;
+      }
+    }
+
+    function updateHygieneUI(rep) {
+      if (!rep || rep.status === 'degraded') {
+        const badge = document.getElementById('hygiene-score-badge');
+        if (badge) {
+          badge.textContent = 'Degraded';
+          badge.className = 'pill warn mono';
+        }
+        setText('hygiene-checks-summary', 'Audit unavailable');
+        const listEl = document.getElementById('hygiene-levers-list');
+        if (listEl) {
+          listEl.innerHTML = `<div class="empty-state mono">Hygiene audit unavailable — run <code>body hygiene --fix</code> locally.</div>`;
+        }
+        return;
+      }
+
+      const score = Math.max(0, Math.min(100, Number(rep.hygiene_score ?? 100)));
+      const grade = String(rep.grade || (score >= 90 ? 'A' : (score >= 75 ? 'B' : (score >= 60 ? 'C' : 'D'))));
+      const total = Number(rep.checks_total ?? 6);
+      const warned = Number(rep.checks_warn ?? rep.flagged_checks ?? 0);
+      const passed = Number(rep.checks_passed ?? Math.max(0, total - warned));
+      const badge = document.getElementById('hygiene-score-badge');
+      if (badge) {
+        badge.textContent = `${score} / 100 · Grade ${grade}`;
+        badge.className = `pill mono ${score >= 90 ? 'good' : (score >= 70 ? 'warn' : 'bad')}`;
+      }
+      setText('hygiene-checks-summary', `${passed}/${total} passed · ${warned} warned`);
+
+      const recs = Array.isArray(rep.recommendations) ? rep.recommendations : [];
+      const listEl = document.getElementById('hygiene-levers-list');
+      if (!listEl) return;
+      if (!recs.length) {
+        listEl.innerHTML = `<div class="empty-state good mono">All ${total} local hygiene checks passed — no optimization levers flagged.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = recs.slice(0, 5).map((r) => {
+        const pri = String(r.priority || 'medium').toUpperCase();
+        const priCls = pri === 'HIGH' ? 'bad' : (pri === 'MEDIUM' ? 'warn' : 'blue');
+        const cmd = escapeHtml(r.command || '');
+        return `
+          <div class="action-item">
+            <div class="action-head">
+              <div class="action-title">${escapeHtml(r.title || '')}</div>
+              <span class="pill ${priCls} mono">${escapeHtml(pri)}</span>
+            </div>
+            <div class="action-why">${escapeHtml(r.impact || r.detail || '')}</div>
+            ${cmd ? `
+              <div class="action-cmd-row">
+                <code class="action-cmd mono">${cmd}</code>
+                <button type="button" class="btn btn-xs" data-cmd="${cmd}" onclick="copyCmd(this)">Copy</button>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    function copyCmd(btn) {
+      const cmd = btn.getAttribute('data-cmd') || '';
+      if (!cmd || !navigator.clipboard) return;
+      navigator.clipboard.writeText(cmd).then(() => {
+        const orig = btn.textContent;
+        btn.textContent = 'Copied';
+        setTimeout(() => { btn.textContent = orig; }, 1200);
+      }).catch(() => {});
+    }
+
+    /* ================= WEBSOCKET & POLLING ================= */
+    function setOffline(visible) {
+      const el = document.getElementById('ws-offline-banner');
+      if (el) el.classList.toggle('visible', Boolean(visible));
+    }
+
+    function cleanupWebSocket() {
+      if (!socket) return;
+      try {
+        socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+        if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+          socket.close();
+        }
+      } catch (_) {}
+      socket = null;
+    }
+
+    function scheduleWsReconnect() {
+      if (wsReconnectTimer) return;
+      const delay = wsBackoffMs;
+      wsBackoffMs = Math.min(WS_BACKOFF_MAX_MS, Math.round(wsBackoffMs * 1.6));
+      wsReconnectTimer = setTimeout(() => {
+        wsReconnectTimer = null;
+        if (!document.hidden) initWebSocket(false);
+      }, delay);
+    }
+
+    function initWebSocket(manualRetry = false) {
+      if (wsReconnectTimer) {
+        clearTimeout(wsReconnectTimer);
+        wsReconnectTimer = null;
+      }
+      if (manualRetry) wsBackoffMs = WS_BACKOFF_MIN_MS;
+      cleanupWebSocket();
+
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const url = `${protocol}//${wsHost}/ws`;
+      try {
+        const ws = new WebSocket(url);
+        socket = ws;
+
+        ws.onopen = () => {
+          if (socket !== ws) return;
+          wsBackoffMs = WS_BACKOFF_MIN_MS;
+          setOffline(false);
+        };
+
+        ws.onmessage = (event) => {
+          if (socket !== ws) return;
+          try {
+            const msg = JSON.parse(event.data);
+            if (msg.type === 'vitals' && msg.data) {
+              updateVitalsUI(msg.data);
+            } else if (msg.type === 'flush_complete') {
+              fetchTopThreads();
+              fetchUniversalBundle({ force: true });
+            } else if (msg.type === 'sweep_complete') {
+              fetchFallbackVitals();
+            }
+          } catch (_) {}
+        };
+
+        ws.onclose = () => {
+          if (socket !== ws) return;
+          cleanupWebSocket();
+          setOffline(true);
+          scheduleWsReconnect();
+        };
+
+        ws.onerror = () => {
+          if (socket !== ws) return;
+          setOffline(true);
+          fetchFallbackVitals();
+        };
+      } catch (_) {
+        cleanupWebSocket();
+        setOffline(true);
+        fetchFallbackVitals();
+        scheduleWsReconnect();
+      }
+    }
+
+    async function fetchFallbackVitals(opts = {}) {
+      if (opts.periodic && document.hidden) return;
+      if (opts.periodic && socket && socket.readyState === WebSocket.OPEN) return;
+      if (inFlight.vitals) return;
+      inFlight.vitals = true;
+      try {
+        const data = await fetchJson('/api/vitals');
+        if (data && data.hardware) updateVitalsUI(data.hardware);
+      } catch (_) {
+      } finally {
+        inFlight.vitals = false;
+      }
+    }
+
+    window.addEventListener('hashchange', applyDeepLinkFromUrl);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        if (!socket || socket.readyState === WebSocket.CLOSED) initWebSocket(true);
+        fetchFallbackVitals();
+        fetchTopThreads();
+        fetchBicameralComparison();
+        fetchHygieneAudit();
+        fetchUniversalBundle();
+      }
+    });
+
+    /* ================= BOOT ================= */
+    applyDeepLinkFromUrl();
+    setSpendWindow(activeSpendWindow);
+    initWebSocket(false);
+    fetchFallbackVitals();
+    fetchTopThreads();
+    fetchBicameralComparison();
+    fetchCoachData();
+    fetchHygieneAudit();
+
+    setInterval(() => fetchFallbackVitals({ periodic: true }), 10000);
+    setInterval(() => fetchTopThreads({ periodic: true }), 15000);
+    setInterval(() => fetchBicameralComparison({ periodic: true }), 30000);
+    setInterval(() => fetchCoachData({ periodic: true }), 60000);
+    setInterval(() => fetchHygieneAudit({ periodic: true }), 60000);
+    setInterval(() => fetchUniversalBundle({ periodic: true }), 45000);
+  </script>
+</body>
+</html>
