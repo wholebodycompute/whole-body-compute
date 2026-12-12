@@ -31,14 +31,14 @@ WBC_EYES_TEAM_ID = "Y25SHBA3P5"
 WBC_APP_NAME = "Whole Body Compute.app"
 WBC_APP_EXECUTABLE_NAME = "WholeBodyCompute"
 WBC_EYES_BUNDLE_ID = "com.wholebodycompute.app"
-WBC_EYES_APP_VERSION = "0.1.19"
+WBC_EYES_APP_VERSION = "0.1.20"
 WBC_EYES_RELEASE_ZIP_URL = (
     f"https://github.com/wholebodycompute/whole-body-compute/releases/download/"
     f"v{WBC_EYES_APP_VERSION}/Whole-Body-Compute-{WBC_EYES_APP_VERSION}.zip"
 )
 # Populate with the 64-char SHA-256 printed by:
 #   ./scripts/build_wbc_eyes_app.sh --notarize --install
-WBC_EYES_PINNED_SHA256 = "834cbfd095c83bedfeacf79951bc7952f1f9c96c8f9964f499682cfab46df70a"
+WBC_EYES_PINNED_SHA256 = "4b7110b9ea31ab936c079421ecd3f75f93bcc5c7e93a053e6403dc601c5beff0"
 _FORBIDDEN_EYES_ENTITLEMENTS: Tuple[str, ...] = (
     "com.apple.security.cs.disable-library-validation",
     "com.apple.security.cs.allow-dyld-environment-variables",
@@ -863,12 +863,38 @@ def _default_daemon_path_env() -> str:
     return ":".join(parts)
 
 
+_MACHO_MAGICS: Tuple[bytes, ...] = (
+    b"\xcf\xfa\xed\xfe",  # MH_MAGIC_64
+    b"\xfe\xed\xfa\xcf",  # MH_CIGAM_64
+    b"\xca\xfe\xba\xbe",  # FAT_MAGIC
+    b"\xbe\xba\xfe\xca",  # FAT_CIGAM
+)
+
+
+def _wbc_app_supports_supervise_daemon(wbc_app_executable: str) -> bool:
+    """Return False if `wbc_app_executable` is a Mach-O binary lacking `--supervise-daemon`."""
+    try:
+        path = Path(wbc_app_executable)
+        if not path.is_file():
+            return True
+        with path.open("rb") as fh:
+            header = fh.read(4)
+            if header not in _MACHO_MAGICS:
+                return True
+            data = header + fh.read()
+        return b"--supervise-daemon" in data
+    except OSError:
+        return True
+
+
 def _supervise_daemon_program_args(
     program_args: List[str],
     wbc_app_executable: Optional[str],
 ) -> List[str]:
     """Wrap Python daemon `ProgramArguments` under `WholeBodyCompute --supervise-daemon` when available."""
     if not wbc_app_executable or not program_args:
+        return program_args
+    if not _wbc_app_supports_supervise_daemon(wbc_app_executable):
         return program_args
     return [wbc_app_executable, "--supervise-daemon", *program_args]
 

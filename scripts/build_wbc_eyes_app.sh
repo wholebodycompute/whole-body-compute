@@ -141,7 +141,13 @@ if [[ "${NATIVE_ONLY}" -eq 1 ]]; then
     BIN_SRC="$(swift build -c release --show-bin-path)/${EXEC_NAME}"
 else
     swift build -c release --arch arm64 --arch x86_64 --product "${EXEC_NAME}"
-    BIN_SRC="${SWIFT_PKG_DIR}/.build/apple/Products/Release/${EXEC_NAME}"
+    BIN_SRC="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/${EXEC_NAME}"
+    if [[ ! -f "${BIN_SRC}" ]]; then
+        BIN_SRC="${SWIFT_PKG_DIR}/.build/out/Products/Release/${EXEC_NAME}"
+    fi
+    if [[ ! -f "${BIN_SRC}" ]]; then
+        BIN_SRC="${SWIFT_PKG_DIR}/.build/apple/Products/Release/${EXEC_NAME}"
+    fi
     if [[ ! -f "${BIN_SRC}" ]]; then
         BIN_SRC="$(swift build -c release --show-bin-path)/${EXEC_NAME}"
     fi
@@ -291,6 +297,16 @@ fi
 
 # Strict verification of signature, Hardened Runtime flag (0x10000), and Library Validation ON
 codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
+if ! python3 -c 'import pathlib, sys; sys.exit(0 if b"--supervise-daemon" in pathlib.Path(sys.argv[1]).read_bytes() else 1)' "${MACOS_DIR}/${EXEC_NAME}"; then
+    echo "Error: Packaged ${EXEC_NAME} is missing --supervise-daemon support (stale binary?)" >&2
+    exit 1
+fi
+if [[ "${ADHOC_SIGN}" -eq 0 ]]; then
+    if ! "${MACOS_DIR}/${EXEC_NAME}" --supervise-daemon /usr/bin/true; then
+        echo "Error: Packaged ${EXEC_NAME} failed --supervise-daemon runtime smoke check" >&2
+        exit 1
+    fi
+fi
 CODESIGN_DV="$(codesign -dv --verbose=4 "${APP_BUNDLE}" 2>&1)"
 if ! echo "${CODESIGN_DV}" | grep -q "runtime"; then
     echo "Error: Hardened Runtime flag ('runtime') missing from signed bundle!" >&2
