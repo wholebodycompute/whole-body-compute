@@ -1,3 +1,4 @@
+# ruff: noqa: BLE001, RUF046, S110, S112, SIM102
 """
 SpinalReflexGate: Clean-Room Online Teacher-Distillation Gate for Whole Body Compute.
 
@@ -45,6 +46,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from whole_body_compute.core.env import (
+    wbc_bool_env,
+    wbc_env,
+    wbc_int_env,
+    wbc_is_testing,
+    wbc_path_env,
+    wbc_str_env,
+)
+from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 
 
@@ -205,6 +215,9 @@ SOFT_GATE_CV_THRESHOLDS: dict[str, float] = {
     "monolith_read_recon_gate": 0.89,
     "local_edit_test_promotion": 0.89,
 }
+
+STDOUT_SHADOW_AUDIT_INTERVAL = 4
+SURGICAL_POST_SCOUT_MAX_LINES = 160
 
 _REFLEX_SHADOW_TASK_MAP: dict[str, str] = {
     "read_autoslice_window": "reflex_read_pinpoint",
@@ -686,24 +699,15 @@ class SpinalReflexGate:
         self.read_only = read_only
 
         self._lock = threading.RLock()
-        if read_only and self.db_path != ":memory:":
-            uri_path = Path(self.db_path).resolve().as_uri()
-            self._conn = sqlite3.connect(
-                f"{uri_path}?mode=ro",
-                uri=True,
-                timeout=SQLITE_BUSY_TIMEOUT_MS / 1000.0,
-                check_same_thread=False,
-                isolation_level=None,
-            )
-        else:
-            self._conn = sqlite3.connect(
-                self.db_path,
-                timeout=SQLITE_BUSY_TIMEOUT_MS / 1000.0,
-                check_same_thread=False,
-                isolation_level=None,
-            )
-        self._conn.row_factory = sqlite3.Row
-        self._conn.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MS};")
+        self._conn = connect_sqlite(
+            self.db_path,
+            readonly=bool(read_only and self.db_path != ":memory:"),
+            busy_timeout_ms=SQLITE_BUSY_TIMEOUT_MS,
+            row_factory=sqlite3.Row,
+            check_same_thread=False,
+            isolation_level=None,
+            persistent=True,
+        )
         self._weights_cache: dict[tuple[str, str], tuple[np.ndarray, float, str, float, int]] = {}
         self._retrain_bg_lock = threading.Lock()
         self._retrain_in_flight_keys: set[tuple[str, str]] = set()
@@ -777,6 +781,7 @@ class SpinalReflexGate:
                             and "session_id" in stdout_cols
                             and "gate_id" in scout_cols
                             and "session_id" in scout_cols
+                            and "bounded_reads" in scout_cols
                         ):
                             return
                         cur.execute("BEGIN IMMEDIATE")
@@ -821,6 +826,11 @@ class SpinalReflexGate:
                                     "CREATE INDEX IF NOT EXISTS idx_pending_scouts_session "
                                     "ON pending_scouts(session_id, gate_id, target_path, created_at);"
                                 )
+                            if "bounded_reads" not in scout_cols_now:
+                                cur.execute(
+                                    "ALTER TABLE pending_scouts "
+                                    "ADD COLUMN bounded_reads INTEGER NOT NULL DEFAULT 0"
+                                )
                             cur.execute("COMMIT")
                             return
                         except BaseException:
@@ -858,6 +868,7 @@ class SpinalReflexGate:
                                 feature_blob BLOB NOT NULL,
                                 predicted_local INTEGER NOT NULL DEFAULT 0,
                                 turns_elapsed INTEGER NOT NULL DEFAULT 0,
+                                bounded_reads INTEGER NOT NULL DEFAULT 0,
                                 created_at REAL NOT NULL
                             );
                         """)
@@ -884,6 +895,7 @@ class SpinalReflexGate:
                                 feature_blob BLOB NOT NULL,
                                 predicted_local INTEGER NOT NULL DEFAULT 0,
                                 turns_elapsed INTEGER NOT NULL DEFAULT 0,
+                                bounded_reads INTEGER NOT NULL DEFAULT 0,
                                 created_at REAL NOT NULL
                             );
                         """)
@@ -1031,7 +1043,10 @@ class SpinalReflexGate:
                         return_metrics=False,
                     )
                 try:
-                    from whole_body_compute.local.dot_memory import MemoryStore, get_dot_store
+                    from whole_body_compute.local.dot_memory import (
+                        MemoryStore,
+                        get_dot_store,
+                    )
 
                     dot_path = item.get("dot_db_path")
                     store = MemoryStore(db_path=Path(str(dot_path))) if dot_path is not None else get_dot_store()
@@ -1083,7 +1098,7 @@ class SpinalReflexGate:
         async_dispatch: bool = False,
     ) -> None:
         """Mirror resolved 2-turn bounce outcomes into `shadow_ledger` (~0ms caller overhead)."""
-        if not events or os.environ.get("WBC_ROUTER_SHADOW") != "1":
+        if not events or not wbc_bool_env("WBC_ROUTER_SHADOW"):
             return
 
         def _run() -> None:
@@ -1296,7 +1311,7 @@ class SpinalReflexGate:
                 (g_id, r_key),
             )
             row = cur.fetchone()
-            if row is not None:
+            if row is not None and str(row["state"]) == STATE_GRADUATED:
                 misses = int(row["consecutive_misses"])
                 if not actual_local_ok:
                     misses += 1
@@ -1873,7 +1888,7 @@ class SpinalReflexGate:
             return
         try:
             db_parent = Path(self.db_path).parent
-            run_dir = Path(os.environ.get("WBC_RUN_DIR") or (db_parent / "run"))
+            run_dir = wbc_path_env("WBC_RUN_DIR", expanduser=False) or (db_parent / "run")
             sentinel = run_dir / "pending_reflex_scout"
             if pending_basenames:
                 run_dir.mkdir(parents=True, exist_ok=True)
@@ -1980,6 +1995,65 @@ class SpinalReflexGate:
             self._sync_pending_scout_sentinel([Path(str(r[0])).name for r in rem_rows if r[0]])
         return decision
 
+    @staticmethod
+    def _is_surgical_bounded_read(
+        *,
+        start_line: int | None = None,
+        end_line: int | None = None,
+        line_span: int | None = None,
+        is_bounded: bool | None = None,
+        limit: int | None = None,
+        tool_args: dict[str, Any] | None = None,
+    ) -> bool:
+        """Return True iff the follow-up read has explicit bounds spanning <=160 lines."""
+        s_val = start_line
+        e_val = end_line
+        lim_val = limit
+        if isinstance(tool_args, dict):
+            if s_val is None:
+                for k in ("StartLine", "start_line", "start_line_one_indexed"):
+                    if tool_args.get(k) is not None:
+                        s_val = tool_args.get(k)
+                        break
+            if e_val is None:
+                for k in ("EndLine", "end_line", "end_line_one_indexed_inclusive"):
+                    if tool_args.get(k) is not None:
+                        e_val = tool_args.get(k)
+                        break
+            if (s_val is None or e_val is None) and isinstance(tool_args.get("view_range"), (list, tuple)):
+                vr = tool_args.get("view_range")
+                if len(vr) == 2:
+                    s_val, e_val = vr[0], vr[1]
+            if lim_val is None and tool_args.get("limit") is not None:
+                lim_val = tool_args.get("limit")
+
+        span: int | None = None
+        if line_span is not None:
+            try:
+                span = int(line_span)
+            except (TypeError, ValueError):
+                span = None
+        elif s_val is not None and e_val is not None:
+            try:
+                s_int = int(s_val)
+                e_int = int(e_val)
+                span = (e_int - s_int + 1) if e_int >= s_int >= 1 else None
+            except (TypeError, ValueError):
+                span = None
+        elif lim_val is not None:
+            try:
+                lim_int = int(lim_val)
+                span = lim_int if lim_int > 0 else None
+            except (TypeError, ValueError):
+                span = None
+
+        bounded = bool(is_bounded) if is_bounded is not None else (span is not None and span > 0)
+        if not bounded:
+            return False
+        if span is not None:
+            return 1 <= span <= SURGICAL_POST_SCOUT_MAX_LINES
+        return True
+
     def observe_tool_turn(
         self,
         is_raw_read: bool,
@@ -1989,12 +2063,22 @@ class SpinalReflexGate:
         max_age_seconds: float = 120.0,
         async_retrain: bool = False,
         session_id: str = "",
+        start_line: int | None = None,
+        end_line: int | None = None,
+        line_span: int | None = None,
+        is_bounded: bool | None = None,
+        limit: int | None = None,
+        is_edit: bool = False,
+        tool_args: dict[str, Any] | None = None,
     ) -> int:
         """
         Called on PreToolUse to turn the agent's next tool action into a free teacher label.
         When `session_id` is supplied, only advances and resolves rows belonging to that session
         (or legacy unscoped rows `session_id = ''`), preventing concurrent workers from falsely
         expiring each other's pending observations.
+        For `recon_scout_sufficiency`, a single surgical bounded follow-up read (`<=160` lines)
+        does not immediately count as a `false_local` miss; only unbounded/oversized (`>160`L)
+        reads or `>=2` follow-up reads without an edit count as `false_local`.
         Returns the number of pending scout/autoslice observations resolved on this turn.
         """
         if self.read_only:
@@ -2009,10 +2093,22 @@ class SpinalReflexGate:
                 return 0
 
             real_path = os.path.realpath(target_path) if target_path else ""
+            is_surgical_read = (
+                self._is_surgical_bounded_read(
+                    start_line=start_line,
+                    end_line=end_line,
+                    line_span=line_span,
+                    is_bounded=is_bounded,
+                    limit=limit,
+                    tool_args=tool_args,
+                )
+                if (is_raw_read and real_path)
+                else False
+            )
             now = time.time()
 
-            def _resolve_scout_tx() -> tuple[list[tuple[np.ndarray, bool, str, str, bool]], set[tuple[str, str]]]:
-                events: list[tuple[np.ndarray, bool, str, str, bool]] = []
+            def _resolve_scout_tx() -> tuple[list[tuple[np.ndarray, bool, str, str, bool | None]], set[tuple[str, str]]]:
+                events: list[tuple[np.ndarray, bool, str, str, bool | None]] = []
                 gates_repos_to_bg_retrain: set[tuple[str, str]] = set()
                 cur = self._conn.cursor()
 
@@ -2020,7 +2116,7 @@ class SpinalReflexGate:
                 sess_where = " AND (session_id = ? OR session_id = '')" if sess_key else ""
                 sess_params: tuple[object, ...] = (sess_key,) if sess_key else ()
 
-                if is_raw_read and real_path:
+                if is_edit and not is_raw_read and real_path:
                     if g_filter is not None:
                         cur.execute(
                             "SELECT pending_id, gate_id, repo_key, feature_blob, predicted_local "
@@ -2033,19 +2129,71 @@ class SpinalReflexGate:
                             f"FROM pending_scouts WHERE target_path = ?{sess_where}",
                             (real_path, *sess_params),
                         )
-                    matched = cur.fetchall()
-                    if matched:
-                        ids = [int(r["pending_id"]) for r in matched]
+                    edit_matched = [
+                        r
+                        for r in cur.fetchall()
+                        if str(r["gate_id"] or "recon_scout_sufficiency").split("@", 1)[0] == "recon_scout_sufficiency"
+                    ]
+                    if edit_matched:
+                        ids = [int(r["pending_id"]) for r in edit_matched]
                         cur.execute(
                             f"DELETE FROM pending_scouts WHERE pending_id IN ({','.join('?' * len(ids))})",
                             ids,
                         )
-                        for r in matched:
+                        for r in edit_matched:
                             feat = np.frombuffer(r["feature_blob"], dtype=np.float32).copy()
                             row_gid = str(r["gate_id"] or "recon_scout_sufficiency")
                             p_raw = r["predicted_local"]
                             p_loc = None if (p_raw is None or int(p_raw) < 0) else bool(p_raw)
-                            events.append((feat, False, row_gid, str(r["repo_key"]), p_loc))
+                            events.append((feat, True, row_gid, str(r["repo_key"]), p_loc))
+
+                if is_raw_read and real_path:
+                    if g_filter is not None:
+                        cur.execute(
+                            "SELECT pending_id, gate_id, repo_key, feature_blob, predicted_local, bounded_reads "
+                            f"FROM pending_scouts WHERE gate_id = ? AND target_path = ?{sess_where}",
+                            (g_filter, real_path, *sess_params),
+                        )
+                    else:
+                        cur.execute(
+                            "SELECT pending_id, gate_id, repo_key, feature_blob, predicted_local, bounded_reads "
+                            f"FROM pending_scouts WHERE target_path = ?{sess_where}",
+                            (real_path, *sess_params),
+                        )
+                    matched = cur.fetchall()
+                    if matched:
+                        surgical_first_ids: list[int] = []
+                        fail_rows: list[sqlite3.Row] = []
+                        for r in matched:
+                            row_gid = str(r["gate_id"] or "recon_scout_sufficiency")
+                            base_gid = row_gid.split("@", 1)[0]
+                            prior_bounded = int(r["bounded_reads"] or 0)
+                            if (
+                                base_gid == "recon_scout_sufficiency"
+                                and is_surgical_read
+                                and prior_bounded == 0
+                            ):
+                                surgical_first_ids.append(int(r["pending_id"]))
+                            else:
+                                fail_rows.append(r)
+                        if surgical_first_ids:
+                            cur.execute(
+                                f"UPDATE pending_scouts SET bounded_reads = bounded_reads + 1 "
+                                f"WHERE pending_id IN ({','.join('?' * len(surgical_first_ids))})",
+                                surgical_first_ids,
+                            )
+                        if fail_rows:
+                            ids = [int(r["pending_id"]) for r in fail_rows]
+                            cur.execute(
+                                f"DELETE FROM pending_scouts WHERE pending_id IN ({','.join('?' * len(ids))})",
+                                ids,
+                            )
+                            for r in fail_rows:
+                                feat = np.frombuffer(r["feature_blob"], dtype=np.float32).copy()
+                                row_gid = str(r["gate_id"] or "recon_scout_sufficiency")
+                                p_raw = r["predicted_local"]
+                                p_loc = None if (p_raw is None or int(p_raw) < 0) else bool(p_raw)
+                                events.append((feat, False, row_gid, str(r["repo_key"]), p_loc))
 
                 if g_filter is not None:
                     cur.execute(
@@ -2112,7 +2260,7 @@ class SpinalReflexGate:
             rem_rows = self._conn.execute("SELECT DISTINCT target_path FROM pending_scouts").fetchall()
             self._sync_pending_scout_sentinel([Path(str(r[0])).name for r in rem_rows if r[0]])
 
-        if resolved_events and os.environ.get("WBC_ROUTER_SHADOW") == "1":
+        if resolved_events and wbc_bool_env("WBC_ROUTER_SHADOW"):
             self._dispatch_bounce_shadow_mirror(
                 [
                     (row_gid, actual_ok, feat, r_key)
@@ -2166,7 +2314,21 @@ class SpinalReflexGate:
 
         if cmd_sig and not self.read_only and decision.reason != "graduated_escalate":
             blob = np.asarray(features, dtype=np.float32).tobytes()
-            pred_int = 1 if decision.use_local else 0
+            if decision.state == STATE_GRADUATED:
+                pred_int = 1 if decision.use_local else 0
+            else:
+                with self._lock:
+                    shadow_model = self._load_model_state(g_id, r_key)
+                    if shadow_model is None and r_key != "__global__":
+                        shadow_model = self._load_model_state(g_id, "__global__")
+                if shadow_model is not None:
+                    w_sh, b_sh, _st_sh = shadow_model
+                    feat_arr = np.asarray(features, dtype=np.float32).ravel()
+                    shadow_prob = _scalar_sigmoid(float(np.dot(w_sh, feat_arr)) + b_sh)
+                    shadow_local = shadow_prob >= 0.5
+                else:
+                    shadow_local = True
+                pred_int = -1 if shadow_local else -2
             now = time.time()
 
             def _insert_pending_stdout() -> None:
@@ -2249,8 +2411,8 @@ class SpinalReflexGate:
             requested_blob_id = extract_airlock_blob_id(command) if is_shell_tool else ""
             now = time.time()
 
-            def _resolve_tx() -> tuple[list[tuple[np.ndarray, bool, str, bool]], set[str]]:
-                events: list[tuple[np.ndarray, bool, str, bool]] = []
+            def _resolve_tx() -> tuple[list[tuple[np.ndarray, bool, str, bool | None, bool]], set[str]]:
+                raw_events: list[tuple[np.ndarray, bool, str, int]] = []
                 cur = self._conn.cursor()
                 matched: list[sqlite3.Row] = []
                 sess_where = " AND (session_id = ? OR session_id = '')" if sess_key else ""
@@ -2285,7 +2447,7 @@ class SpinalReflexGate:
                     )
                     for r in deduped:
                         feat = np.frombuffer(r["feature_blob"], dtype=np.float32).copy()
-                        events.append((feat, False, str(r["repo_key"]), bool(r["predicted_local"])))
+                        raw_events.append((feat, False, str(r["repo_key"]), int(r["predicted_local"])))
 
                 if sess_key:
                     cur.execute(
@@ -2314,21 +2476,44 @@ class SpinalReflexGate:
                     )
                     for r in expired:
                         feat = np.frombuffer(r["feature_blob"], dtype=np.float32).copy()
-                        events.append((feat, True, str(r["repo_key"]), bool(r["predicted_local"])))
+                        raw_events.append((feat, True, str(r["repo_key"]), int(r["predicted_local"])))
+
+                events: list[tuple[np.ndarray, bool, str, bool | None, bool]] = []
+                if raw_events:
+                    seq_by_repo: dict[str, int] = {}
+                    for feat, actual_ok, r_key, raw_pred in raw_events:
+                        if raw_pred >= 0:
+                            events.append((feat, actual_ok, r_key, bool(raw_pred), False))
+                            continue
+                        shadow_pred = raw_pred == -1
+                        if r_key not in seq_by_repo:
+                            cur.execute(
+                                "SELECT COUNT(*) FROM reflex_samples WHERE gate_id = ? AND repo_key = ?",
+                                (g_id, r_key),
+                            )
+                            seq_by_repo[r_key] = int(cur.fetchone()[0])
+                        seq_by_repo[r_key] += 1
+                        seq_num = seq_by_repo[r_key]
+                        is_spot_check = (seq_num % STDOUT_SHADOW_AUDIT_INTERVAL) == 0
+                        is_local_miss = bool(shadow_pred and not actual_ok)
+                        if is_spot_check or is_local_miss:
+                            events.append((feat, actual_ok, r_key, shadow_pred, True))
+                        else:
+                            events.append((feat, actual_ok, r_key, None, False))
 
                 repos_to_bg: set[str] = set()
                 if async_retrain and self.db_path != ":memory:":
-                    for feat, actual_ok, r_key, pred_local in events:
+                    for feat, actual_ok, r_key, pred_local, is_audit_ev in events:
                         tripped = self._insert_sample_and_update_guard_in_tx(
                             cur=cur,
                             g_id=g_id,
                             r_key=r_key,
                             feat_bytes=feat.tobytes(),
                             label_int=1 if actual_ok else 0,
-                            pred_int=1 if pred_local else 0,
+                            pred_int=None if pred_local is None else (1 if pred_local else 0),
                             predicted_local=pred_local,
                             actual_local_ok=actual_ok,
-                            is_audit=False,
+                            is_audit=is_audit_ev,
                             now=now,
                         )
                         if not tripped:
@@ -2337,11 +2522,11 @@ class SpinalReflexGate:
 
             resolved_events, bg_repos = self._run_write_tx(_resolve_tx)
 
-        if resolved_events and os.environ.get("WBC_ROUTER_SHADOW") == "1":
+        if resolved_events and wbc_bool_env("WBC_ROUTER_SHADOW"):
             self._dispatch_bounce_shadow_mirror(
                 [
                     (g_id, actual_ok, feat, r_key)
-                    for feat, actual_ok, r_key, _pred_local in resolved_events
+                    for feat, actual_ok, r_key, _pred_local, _is_audit in resolved_events
                 ],
                 async_dispatch=bool(async_retrain and self.db_path != ":memory:"),
             )
@@ -2351,16 +2536,16 @@ class SpinalReflexGate:
                 self._schedule_background_retrain(g_id, r_key)
             return len(resolved_events)
 
-        for feat, actual_ok, r_key, pred_local in resolved_events:
+        for feat, actual_ok, r_key, pred_local, is_audit_ev in resolved_events:
             self._record_outcome_internal(
                 g_id=g_id,
                 r_key=r_key,
                 feat_bytes=feat.tobytes(),
                 label_int=1 if actual_ok else 0,
-                pred_int=1 if pred_local else 0,
+                pred_int=None if pred_local is None else (1 if pred_local else 0),
                 predicted_local=pred_local,
                 actual_local_ok=actual_ok,
-                is_audit=False,
+                is_audit=is_audit_ev,
                 retrain=True,
                 async_retrain=False,
                 return_metrics=False,
@@ -2578,14 +2763,11 @@ def record_foveal_hands_chain_observation(
     if ev_type not in FOVEAL_HANDS_CHAIN_EVENT_TYPES:
         return False
 
-    in_test = bool(
-        os.environ.get("WBC_TESTING") == "1"
-        or os.environ.get("PYTEST_CURRENT_TEST")
-    )
+    in_test = wbc_is_testing(include_pytest=True)
     if (
         in_test
-        and os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") != "1"
-        and "WBC_DATA_DIR" not in os.environ
+        and not wbc_bool_env("WBC_ENABLE_REFLEX_GATE_IN_TESTS")
+        and wbc_env("WBC_DATA_DIR", strip=True) is None
     ):
         return False
 
@@ -2724,9 +2906,9 @@ def _is_port_9379_available(
     in-process memoization + atomic disk TTL cache (`<wbc_data_dir>/.port_9379_health.json`)
     so short-lived hook subprocesses avoid redundant TCP connects.
     """
-    if os.environ.get("VOICEFI_MOCK_MLX_OFFLINE") == "1":
+    if wbc_bool_env("WBC_MOCK_MLX_OFFLINE"):
         return False
-    if os.environ.get("VOICEFI_MOCK_MLX_ONLINE") == "1":
+    if wbc_bool_env("WBC_MOCK_MLX_ONLINE"):
         return True
 
     port_int = int(port)
@@ -2984,7 +3166,7 @@ def run_idle_edit_shadow_eval(
     via `apply_search_replace` + `ast.parse` + `SecGate` (never mutating disk), and logs to
     `shadow_ledger` (`tool_single_file_diff` + `single_file_edit_offload`).
     """
-    if os.environ.get("WBC_ROUTER_SHADOW") != "1":
+    if not wbc_bool_env("WBC_ROUTER_SHADOW"):
         return None
     if not file_path or not pre_code:
         return None
@@ -3056,9 +3238,7 @@ def run_idle_edit_shadow_eval(
             with urllib.request.urlopen(req, timeout=float(timeout_s)) as resp:
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 status_code = getattr(resp, "status", 200)
-                if is_infra_error(status_code=status_code) or status_code == 429 or status_code >= 500:
-                    infra_skipped = True
-                elif status_code != 200:
+                if is_infra_error(status_code=status_code) or status_code == 429 or status_code >= 500 or status_code != 200:
                     infra_skipped = True
                 else:
                     body = json.loads(resp.read().decode("utf-8", errors="replace"))
@@ -3155,8 +3335,8 @@ def run_idle_edit_shadow_eval(
             and record_reflex_gate
             and (
                 not os.environ.get("PYTEST_CURRENT_TEST")
-                or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
-                or "WBC_DATA_DIR" in os.environ
+                or wbc_bool_env("WBC_ENABLE_REFLEX_GATE_IN_TESTS")
+                or wbc_env("WBC_DATA_DIR", strip=True) is not None
             )
         ):
             try:
@@ -3223,7 +3403,7 @@ def dispatch_idle_edit_shadow_eval(
     Non-blocking low-priority background dispatcher for idle `PostToolUse` `edit_file` shadow evals.
     Performs `<0.1ms` pre-checks before spawning a daemon thread.
     """
-    if os.environ.get("WBC_ROUTER_SHADOW") == "0":
+    if not wbc_bool_env("WBC_ROUTER_SHADOW", default=True):
         return False
     if not file_path or not pre_code:
         return False
@@ -3307,7 +3487,9 @@ def get_reflex_gate_status_summary(
     """
     shadow_evals: dict[str, object] = {"exists": False, "total_evaluations": 0, "gates": {}}
     try:
-        from whole_body_compute.local.dot_memory import get_shadow_evaluation_summary_readonly
+        from whole_body_compute.local.dot_memory import (
+            get_shadow_evaluation_summary_readonly,
+        )
 
         resolved_dot = Path(dot_db_path) if dot_db_path is not None else None
         shadow_evals = get_shadow_evaluation_summary_readonly(db_path=resolved_dot)
@@ -3495,9 +3677,9 @@ def record_context_snowball_outcome(
     `mitigated=False` means root context bloat continued without mitigation.
     """
     can_observe = bool(
-        (not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("WBC_TESTING") != "1")
-        or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
-        or "WBC_DATA_DIR" in os.environ
+        (not wbc_is_testing(include_pytest=True))
+        or wbc_bool_env("WBC_ENABLE_REFLEX_GATE_IN_TESTS")
+        or wbc_env("WBC_DATA_DIR", strip=True) is not None
     )
     if not can_observe:
         return False
@@ -3557,9 +3739,9 @@ def evaluate_context_snowball_guard(
         observe_teacher
         and eligible
         and (
-            (not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("WBC_TESTING") != "1")
-            or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
-            or "WBC_DATA_DIR" in os.environ
+            (not wbc_is_testing(include_pytest=True))
+            or wbc_bool_env("WBC_ENABLE_REFLEX_GATE_IN_TESTS")
+            or wbc_env("WBC_DATA_DIR", strip=True) is not None
         )
     )
     if can_observe:
@@ -3643,9 +3825,9 @@ def evaluate_monolith_read_recon_gate(
         observe_teacher
         and eligible
         and (
-            (not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("WBC_TESTING") != "1")
-            or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
-            or "WBC_DATA_DIR" in os.environ
+            (not wbc_is_testing(include_pytest=True))
+            or wbc_bool_env("WBC_ENABLE_REFLEX_GATE_IN_TESTS")
+            or wbc_env("WBC_DATA_DIR", strip=True) is not None
         )
     )
     if can_observe:
@@ -3725,9 +3907,9 @@ def evaluate_local_edit_test_promotion_gate(
     _can_record_shadow = bool(
         record_shadow
         and (
-            (not os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("WBC_TESTING") != "1")
-            or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
-            or "WBC_DATA_DIR" in os.environ
+            (not wbc_is_testing(include_pytest=True))
+            or wbc_bool_env("WBC_ENABLE_REFLEX_GATE_IN_TESTS")
+            or wbc_env("WBC_DATA_DIR", strip=True) is not None
         )
     )
 
@@ -4045,14 +4227,14 @@ def _resolve_session_state_entry(
     if streak_file is not None:
         sf_path = Path(streak_file)
     else:
-        env_streak = os.environ.get("VOICEFI_BBB_STREAK_PATH") or os.environ.get("WBC_BBB_STREAK_PATH")
-        if env_streak:
-            sf_path = Path(env_streak)
+        env_streak = wbc_path_env("WBC_BBB_STREAK_PATH", expanduser=False)
+        if env_streak is not None:
+            sf_path = env_streak
         else:
-            env_audit = os.environ.get("VOICEFI_IMMUNE_AUDIT_PATH") or os.environ.get("WBC_IMMUNE_AUDIT_PATH")
-            if env_audit:
-                sf_path = Path(env_audit).parent / "vifi_bbb_streak.json"
-            elif os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("VOICEFI_STRICT_TEST_HOOK") == "1":
+            env_audit = wbc_path_env("WBC_IMMUNE_AUDIT_PATH", expanduser=False)
+            if env_audit is not None:
+                sf_path = env_audit.parent / "vifi_bbb_streak.json"
+            elif os.environ.get("PYTEST_CURRENT_TEST") or wbc_bool_env("WBC_STRICT_TEST_HOOK"):
                 sf_path = Path("/tmp/vifi_bbb_streak.json")
             else:
                 sf_path = get_wbc_data_dir() / "bbb_streak_state.json"
@@ -4063,7 +4245,7 @@ def _resolve_session_state_entry(
 
     resolved_conv = (
         conv_id
-        or os.environ.get("WBC_CONVERSATION_ID")
+        or wbc_str_env("WBC_CONVERSATION_ID")
         or os.environ.get("AGY_CONVERSATION_ID")
         or ""
     ).strip()
@@ -4192,12 +4374,9 @@ def build_structural_signals(
     if turn_depth is not None:
         resolved_turn_depth = max(0, int(turn_depth))
     else:
-        env_step = os.environ.get("WBC_STEP_IDX")
+        env_step = wbc_env("WBC_STEP_IDX", strip=True)
         if env_step is not None:
-            try:
-                resolved_turn_depth = max(0, int(env_step))
-            except ValueError:
-                resolved_turn_depth = 0
+            resolved_turn_depth = max(0, wbc_int_env("WBC_STEP_IDX", default=0))
         elif c_state:
             reads_map = c_state.get("reads") if isinstance(c_state.get("reads"), dict) else {}
             edits_map = c_state.get("edits") if isinstance(c_state.get("edits"), dict) else {}
@@ -4310,7 +4489,7 @@ def embed_for_reflex_gate_with_backend(
                 ane = get_ane_embedder()
                 if (
                     getattr(ane, "_init_done", False)
-                    or os.environ.get("WBC_ALLOW_COLD_ANE_EMBED") == "1"
+                    or wbc_bool_env("WBC_ALLOW_COLD_ANE_EMBED")
                     or prefer_semantic is True
                 ) and ane.is_available():
                     ane_v = ane.embed(safe_text)
@@ -4751,8 +4930,7 @@ def build_reflex_stats_report(db_path: Path | None = None) -> dict[str, object]:
     if not target_db.is_file():
         return {"db_path": str(target_db), "exists": False, "gates": [], "summary": {}}
 
-    conn = sqlite3.connect(str(target_db), timeout=5.0)
-    try:
+    with connect_sqlite(target_db, readonly=True, busy_timeout_ms=5000) as conn:
         models_rows = conn.execute(
             """
             SELECT gate_id, repo_key, state, sample_count, cv_accuracy, false_local_rate, consecutive_misses, updated_at
@@ -4771,8 +4949,6 @@ def build_reflex_stats_report(db_path: Path | None = None) -> dict[str, object]:
 
         pending_scouts = int(conn.execute("SELECT COUNT(*) FROM pending_scouts").fetchone()[0])
         pending_stdout = int(conn.execute("SELECT COUNT(*) FROM pending_stdout_compactions").fetchone()[0])
-    finally:
-        conn.close()
 
     by_gate: dict[str, list[tuple[int, int, float]]] = {}
     for gid, lbl, is_aud, ts in sample_rows:
@@ -4874,7 +5050,7 @@ def format_reflex_stats_table(report: dict[str, object]) -> str:
         live_str = f"{g['live_samples']} ({g['bootstrap_samples']})"
         lines.append(
             f"{str(g['gate_id'])[:31]:<32} "
-            f"{str(g['state']):<10} "
+            f"{g['state']!s:<10} "
             f"{str(g['best_scope'])[:17]:<18} "
             f"{live_str:<13} "
             f"{int(g['live_retries']):<8} "

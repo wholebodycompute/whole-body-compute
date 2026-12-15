@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from whole_body_compute.core.env import wbc_is_headless, wbc_is_testing
 from whole_body_compute.stt.local_ears import (
     LocalEarsEngine,
     PTTSession,
@@ -173,13 +174,7 @@ def _broker_ears_type_diff(backspaces: int, text: str) -> Optional[bool]:
 
 
 def _is_headless_env() -> bool:
-    return bool(
-        os.environ.get("WBC_HEADLESS") == "1"
-        or os.environ.get("WBC_TESTING") == "1"
-        or os.environ.get("VOICEFI_HEADLESS") == "1"
-        or os.environ.get("VOICEFI_TESTING") == "1"
-        or "PYTEST_CURRENT_TEST" in os.environ
-    )
+    return wbc_is_headless() or wbc_is_testing(include_pytest=True)
 
 
 def broker_ears_highlight(

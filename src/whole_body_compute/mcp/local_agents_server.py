@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from whole_body_compute import __version__
+from whole_body_compute.core.env import wbc_path_env, wbc_str_env
 from whole_body_compute.local.engine import resolve_litert_cache_dir
 from whole_body_compute.local.run_events import (
     _sanitize_text,
@@ -43,6 +44,21 @@ from whole_body_compute.local.supervisor import ThermalSupervisor
 SERVER_NAME = "whole-body-compute-local-agents"
 RESOURCE_URI = "ui://wbc/local-agents.html"
 RESOURCE_MIME_TYPE = "text/html;profile=mcp-app"
+
+
+def _resolve_mcp_shield_session() -> tuple[str | None, str | None]:
+    """Resolve the active IDE conversation for MCP local_scout shield attribution."""
+    if os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CURSOR_TRACE_ID"):
+        return None, None
+    try:
+        from whole_body_compute.shield import detect_active_session_id
+
+        resolved_sid = str(detect_active_session_id(bot_name="antigravity") or "").strip()
+        if resolved_sid and resolved_sid not in ("default-session", "cli-standalone"):
+            return "antigravity", resolved_sid
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        logging.getLogger(__name__).debug("mcp shield session lookup skipped: %s", exc)
+    return None, None
 
 RESOURCE_META: dict[str, Any] = {
     "ui": {
@@ -58,6 +74,8 @@ RESOURCE_META: dict[str, Any] = {
 
 MAX_OPEN_PAYLOAD_BYTES = 60 * 1024  # strictly < 64 KB
 MAX_SCOUT_PAYLOAD_BYTES = 60 * 1024  # strictly < 64 KB
+MAX_INLINE_SLICE_CHARS = 10_000
+MAX_INLINE_SLICE_LINES = 220
 MAX_APP_PAYLOAD_BYTES = 120 * 1024  # strictly < 128 KB
 HTTP_PROBE_TIMEOUT_S = 0.35
 SCOUT_VALID_BUDGETS = ("auto", "compact", "standard", "deep")
@@ -160,6 +178,24 @@ TOOLS: list[dict[str, Any]] = [
                     "description": "Optional explicit maximum output token budget override (~4 chars/token).",
                     "minimum": 100,
                     "maximum": 16000,
+                },
+                "localize_cmd": {
+                    "type": "string",
+                    "description": (
+                        "Failing pytest target, python command, or shell command to run "
+                        "Spectrum-Based Fault Localization (SBFL) on ($0.00)."
+                    ),
+                },
+                "pass_cmd": {
+                    "oneOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}},
+                    ],
+                    "description": "Optional passing baseline command(s) for non-pytest SBFL localization.",
+                },
+                "top_k": {
+                    "type": "integer",
+                    "description": "Maximum ranked suspicious symbols to slice for localize_cmd (default: 6).",
                 },
             },
             "required": [],
@@ -334,11 +370,9 @@ class LocalAgentsMCPServer:
         ]
 
     def _resolve_ui_html_path(self) -> Path:
-        env_html = os.environ.get("WBC_LOCAL_AGENTS_APP_HTML", "").strip()
-        if env_html:
-            candidate = Path(env_html).expanduser()
-            if candidate.is_file():
-                return candidate
+        candidate = wbc_path_env("WBC_LOCAL_AGENTS_APP_HTML")
+        if candidate is not None and candidate.is_file():
+            return candidate
         if self.html_path is not None and self.html_path.is_file():
             return self.html_path
         return DEFAULT_UI_HTML_PATH
@@ -681,11 +715,11 @@ class LocalAgentsMCPServer:
         for client_root in self._client_roots:
             _add_dir(client_root)
 
-        env_ws = os.environ.get("WBC_WORKSPACE_ROOT", "").strip()
+        env_ws = wbc_str_env("WBC_WORKSPACE_ROOT")
         if env_ws:
             _add_dir(env_ws)
 
-        env_extra = os.environ.get("WBC_MCP_ALLOWED_ROOTS", "").strip()
+        env_extra = wbc_str_env("WBC_MCP_ALLOWED_ROOTS")
         if env_extra:
             for item in env_extra.split(os.pathsep):
                 item = item.strip()
@@ -697,7 +731,7 @@ class LocalAgentsMCPServer:
             cwd = Path.cwd().resolve()
         except (OSError, RuntimeError):
             cwd = None
-        env_repo = os.environ.get("WBC_REPO_ROOT", "").strip()
+        env_repo = wbc_str_env("WBC_REPO_ROOT")
 
         if cwd is not None and ".gemini/config/plugins" not in cwd.as_posix() and cwd != Path("/"):
             _add_dir(cwd)
@@ -826,11 +860,12 @@ class LocalAgentsMCPServer:
         structured: dict[str, Any],
         *,
         max_bytes: int = MAX_SCOUT_PAYLOAD_BYTES,
+        is_error: bool = False,
     ) -> dict[str, Any]:
         sanitized_text = _sanitize_text(text_output)
         sanitized_struct = _sanitize_value(structured)
         result = {
-            "isError": False,
+            "isError": is_error,
             "content": [{"type": "text", "text": sanitized_text}],
             "structuredContent": sanitized_struct,
         }
@@ -841,7 +876,7 @@ class LocalAgentsMCPServer:
         suffix = "\n... [truncated to stay < 64 KB MCP payload cap]"
         overhead = _json_byte_size(
             {
-                "isError": False,
+                "isError": is_error,
                 "content": [{"type": "text", "text": suffix}],
                 "structuredContent": sanitized_struct,
             }
@@ -873,6 +908,7 @@ class LocalAgentsMCPServer:
             slices = [raw_slices.strip()]
 
         raw_target = str(args.get("target") or "").strip()
+        localize_cmd = str(args.get("localize_cmd") or "").strip()
         query = str(args.get("query") or "").strip() or DEFAULT_SCOUT_QUERY
         raw_budget = str(args.get("budget") or "auto").strip().lower()
         budget = raw_budget if raw_budget in SCOUT_VALID_BUDGETS else "auto"
@@ -888,6 +924,42 @@ class LocalAgentsMCPServer:
                     "structuredContent": {"error": "invalid_max_tokens"},
                 }
 
+        if localize_cmd:
+            raw_pass = args.get("pass_cmd")
+            pass_cmd: str | list[str] | None = None
+            if isinstance(raw_pass, (list, tuple)):
+                parsed_pass = [str(item).strip() for item in raw_pass if str(item).strip()]
+                pass_cmd = parsed_pass or None
+            elif isinstance(raw_pass, str) and raw_pass.strip():
+                pass_cmd = raw_pass.strip()
+
+            raw_top_k = args.get("top_k")
+            try:
+                top_k = max(1, min(20, int(raw_top_k))) if raw_top_k is not None else 6
+            except (TypeError, ValueError):
+                top_k = 6
+
+            if raw_target:
+                resolved_target, err_code, err_msg = self._validate_scout_path(raw_target)
+                if err_code or resolved_target is None:
+                    return {
+                        "isError": True,
+                        "content": [{"type": "text", "text": err_msg or "Invalid target path."}],
+                        "structuredContent": {"error": err_code or "invalid_path"},
+                    }
+                resolved_root = resolved_target if resolved_target.is_dir() else resolved_target.parent
+            else:
+                resolved_root = Path.cwd().resolve()
+
+            return self._tool_local_scout_localize(
+                localize_cmd=localize_cmd,
+                pass_cmd=pass_cmd,
+                resolved_root=resolved_root,
+                top_k=top_k,
+                budget=budget,
+                max_tokens=max_tokens,
+            )
+
         if slices:
             return self._tool_local_scout_slices(slices, max_tokens=max_tokens)
 
@@ -897,14 +969,17 @@ class LocalAgentsMCPServer:
                 "content": [
                     {
                         "type": "text",
-                        "text": "Missing required argument: provide either `target` or `slices`.",
+                        "text": "Missing required argument: provide `target`, `slices`, or `localize_cmd`.",
                     }
                 ],
                 "structuredContent": {"error": "missing_target_or_slices"},
             }
 
         docker_tmp_root: Path | None = None
-        from whole_body_compute.local.docker_scout import is_docker_uri, stage_docker_target
+        from whole_body_compute.local.docker_scout import (
+            is_docker_uri,
+            stage_docker_target,
+        )
 
         if is_docker_uri(raw_target):
             resolved_target, docker_tmp_root, err_code, err_msg = stage_docker_target(raw_target)
@@ -965,6 +1040,7 @@ class LocalAgentsMCPServer:
                     try:
                         from whole_body_compute.shield import record_shield_event
 
+                        mcp_bot, mcp_sid = _resolve_mcp_shield_session()
                         record_shield_event(
                             event_type="scout_path_cache_served",
                             target=str(resolved_target),
@@ -972,6 +1048,8 @@ class LocalAgentsMCPServer:
                             compressed_tokens_est=out_tok,
                             tokens_saved=saved_tok,
                             latency_ms=latency_ms,
+                            bot_name=mcp_bot,
+                            session_id=mcp_sid,
                             model_name=base_model,
                             action_mode="mcp_path_cache_hit",
                         )
@@ -1067,7 +1145,10 @@ class LocalAgentsMCPServer:
         roots = self._get_allowed_scout_roots()
         base_root = roots[0] if roots else Path.cwd().resolve()
 
-        from whole_body_compute.local.docker_scout import is_docker_uri, stage_docker_target
+        from whole_body_compute.local.docker_scout import (
+            is_docker_uri,
+            stage_docker_target,
+        )
 
         validated_specs: list[str] = []
         unique_files: dict[Path, Path] = {}
@@ -1118,8 +1199,18 @@ class LocalAgentsMCPServer:
 
             from whole_body_compute.local.symbols import extract_batch_symbol_slices
 
+            eff_char_cap = (
+                min(MAX_INLINE_SLICE_CHARS, max(400, max_tokens * 4))
+                if max_tokens is not None
+                else MAX_INLINE_SLICE_CHARS
+            )
             t0 = time.perf_counter()
-            res = extract_batch_symbol_slices(validated_specs, root_dir=base_root)
+            res = extract_batch_symbol_slices(
+                validated_specs,
+                root_dir=base_root,
+                max_total_chars=eff_char_cap,
+                max_total_lines=MAX_INLINE_SLICE_LINES,
+            )
             slice_dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
@@ -1134,12 +1225,11 @@ class LocalAgentsMCPServer:
                 shutil.rmtree(tmp_root, ignore_errors=True)
 
         formatted = str(res.get("formatted", "") or "")
-        truncated = False
-        if max_tokens is not None:
-            char_cap = max(400, max_tokens * 4)
-            if len(formatted) > char_cap:
-                formatted = formatted[:char_cap] + "\n... [truncated to max_tokens budget]"
-                truncated = True
+        truncated = bool(res.get("truncated", False))
+        if len(formatted) > eff_char_cap:
+            note = "\n... [truncated to inline budget]"
+            formatted = formatted[: max(0, eff_char_cap - len(note))].rstrip() + note
+            truncated = True
 
         out_tok = max(1, len(formatted) // 4) if formatted else 0
         raw_tok = max(out_tok, raw_file_tok)
@@ -1179,6 +1269,7 @@ class LocalAgentsMCPServer:
             try:
                 from whole_body_compute.shield import record_shield_event
 
+                mcp_bot, mcp_sid = _resolve_mcp_shield_session()
                 shield_target = str(slices[0]) if len(slices) == 1 else ",".join(slices)[:120]
                 record_shield_event(
                     event_type="ast_slice_gate",
@@ -1188,6 +1279,8 @@ class LocalAgentsMCPServer:
                     tokens_saved=saved_tok,
                     secrets_blocked=0,
                     latency_ms=float(slice_dur_ms),
+                    bot_name=mcp_bot,
+                    session_id=mcp_sid,
                     action_mode="mcp_batch_slice",
                 )
             except (OSError, RuntimeError, ValueError, TypeError) as exc:
@@ -1230,6 +1323,192 @@ class LocalAgentsMCPServer:
             formatted,
             structured,
             max_bytes=MAX_SCOUT_PAYLOAD_BYTES,
+        )
+
+    def _tool_local_scout_localize(
+        self,
+        *,
+        localize_cmd: str,
+        pass_cmd: str | list[str] | None,
+        resolved_root: Path,
+        top_k: int,
+        budget: str = "auto",
+        max_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        """Run zero-cost SBFL localization + batch AST symbol slicing."""
+        t0 = time.perf_counter()
+
+        try:
+            from whole_body_compute.local.scout import scout_localize  # type: ignore[attr-defined]
+        except ImportError:
+            scout_localize = None
+
+        report_dict: dict[str, Any] = {}
+        slice_entries: dict[str, Any] = {}
+        formatted = ""
+        raw_tok = 0
+        out_tok = 0
+        saved_tok = 0
+        sav_pct = 0.0
+        used_scout_localize = False
+        sbfl_exception_err = ""
+
+        if callable(scout_localize):
+            try:
+                loc_out = scout_localize(
+                    localize_cmd,
+                    pass_cmd=pass_cmd,
+                    repo_root=resolved_root,
+                    top_k=top_k,
+                    budget=budget,
+                    max_tokens=max_tokens,
+                )
+                if isinstance(loc_out, dict):
+                    if loc_out.get("status") == "error" or loc_out.get("error"):
+                        sbfl_exception_err = str(
+                            loc_out.get("error")
+                            or loc_out.get("reason")
+                            or "SBFL localization failed."
+                        ).strip()
+                        used_scout_localize = True
+                    else:
+                        raw_report = loc_out.get("report")
+                        if isinstance(raw_report, dict):
+                            report_dict = raw_report
+                        elif hasattr(raw_report, "to_dict"):
+                            report_dict = raw_report.to_dict()
+                        raw_slices = loc_out.get("slices")
+                        if isinstance(raw_slices, dict):
+                            slice_entries = raw_slices
+                        elif isinstance(loc_out.get("slice_result"), dict):
+                            maybe_s = loc_out["slice_result"].get("slices")
+                            if isinstance(maybe_s, dict):
+                                slice_entries = maybe_s
+                        formatted = str(loc_out.get("formatted") or loc_out.get("text") or "")
+                        raw_tok = int(loc_out.get("raw_full_tokens") or 0)
+                        out_tok = int(loc_out.get("emitted_tokens") or 0)
+                        saved_tok = int(loc_out.get("tokens_saved") or 0)
+                        sav_pct = float(loc_out.get("savings_pct") or 0.0)
+                        used_scout_localize = bool(
+                            report_dict or loc_out.get("status") == "skipped"
+                        )
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger("whole_body_compute.mcp.local_agents_server").debug(
+                    "scout_localize fallback to direct run_sbfl: %s", exc
+                )
+                report_dict = {}
+                formatted = ""
+
+        if not used_scout_localize:
+            try:
+                from whole_body_compute.local.sbfl import run_sbfl
+                from whole_body_compute.local.symbols import extract_batch_symbol_slices
+
+                report = run_sbfl(
+                    localize_cmd,
+                    pass_cmd=pass_cmd,
+                    repo_root=resolved_root,
+                    top_k=top_k,
+                )
+                report_dict = report.to_dict()
+                slice_res: dict[str, Any] = {}
+                if report.slice_specs:
+                    slice_res = extract_batch_symbol_slices(
+                        report.slice_specs,
+                        root_dir=resolved_root,
+                    )
+                raw_slices = slice_res.get("slices")
+                if isinstance(raw_slices, dict):
+                    slice_entries = raw_slices
+                header = report.format_header()
+                slice_text = str(slice_res.get("formatted", "") or "").strip()
+                formatted = f"{header}\n\n{slice_text}" if slice_text else header
+            except Exception as exc:  # noqa: BLE001
+                sbfl_exception_err = f"{type(exc).__name__}: {exc}"
+                report_dict = {}
+                slice_entries = {}
+                formatted = ""
+
+        suspects = report_dict.get("suspects", [])
+        if not isinstance(suspects, list):
+            suspects = []
+        error_summary = str(report_dict.get("error_summary") or "").strip()
+        timed_out = bool(report_dict.get("timed_out", False))
+
+        if sbfl_exception_err or (not suspects and (error_summary or timed_out)):
+            loc_status = "sbfl_error"
+            err_msg = sbfl_exception_err or error_summary or "SBFL localization timed out."
+            is_error = True
+            formatted = f"SBFL localization error for `{localize_cmd}`: {err_msg}"
+        elif not suspects:
+            loc_status = "sbfl_empty"
+            err_msg = ""
+            is_error = False
+            if not formatted.strip():
+                formatted = f"No SBFL suspects captured for `{localize_cmd}`."
+        else:
+            loc_status = "ok"
+            err_msg = ""
+            is_error = False
+
+        truncated = False
+        if max_tokens is not None:
+            char_cap = max(400, max_tokens * 4)
+            if len(formatted) > char_cap:
+                formatted = formatted[:char_cap] + "\n... [truncated to max_tokens budget]"
+                truncated = True
+
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        compact_slices: list[dict[str, Any]] = []
+        for spec_key, info in slice_entries.items():
+            if not isinstance(info, dict):
+                continue
+            compact_slices.append(
+                {
+                    "spec": spec_key,
+                    "status": info.get("status"),
+                    "type": info.get("type"),
+                    "symbol": info.get("symbol"),
+                    "start_line": info.get("start_line"),
+                    "end_line": info.get("end_line"),
+                    "line_count": info.get("line_count"),
+                    "reason": info.get("reason"),
+                }
+            )
+
+        if not out_tok and formatted:
+            out_tok = max(1, len(formatted) // 4)
+        sbfl_mode = str(report_dict.get("mode") or "")
+        structured = {
+            "mode": "localize",
+            "status": loc_status,
+            "sbfl_mode": sbfl_mode,
+            "repo_root": str(resolved_root),
+            "localize_cmd": str(report_dict.get("localize_cmd") or localize_cmd),
+            "pass_cmd": report_dict.get("pass_cmd"),
+            "error": err_msg,
+            "total_failing": int(report_dict.get("total_failing") or 0),
+            "total_passing": int(report_dict.get("total_passing") or 0),
+            "elapsed_ms": report_dict.get("elapsed_ms", latency_ms),
+            "latency_ms": latency_ms,
+            "suspects": suspects,
+            "slice_specs": report_dict.get("slice_specs", []),
+            "slices": compact_slices,
+            "error_summary": error_summary,
+            "timed_out": timed_out,
+            "model_name": f"deterministic-sbfl [{sbfl_mode or 'sbfl'}]",
+            "is_local": True,
+            "input_tokens_est": raw_tok,
+            "output_tokens": out_tok,
+            "tokens_saved": saved_tok,
+            "savings_pct": sav_pct,
+            "truncated": truncated,
+        }
+        return self._fit_scout_payload(
+            formatted,
+            structured,
+            max_bytes=MAX_SCOUT_PAYLOAD_BYTES,
+            is_error=is_error,
         )
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1349,6 +1628,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--ledger", default=None, help="Optional router_telemetry_ledger.json path")
     parser.add_argument("--html", default=None, help="Optional UI HTML bundle override")
     args = parser.parse_args(list(argv) if argv is not None else None)
+    try:
+        cwd_posix = Path.cwd().resolve().as_posix()
+        if "/.gemini/config/plugins/" in cwd_posix:
+            safe_dir = Path.home() / ".whole_body_compute"
+            safe_dir.mkdir(parents=True, exist_ok=True)
+            os.chdir(safe_dir)
+    except OSError:
+        pass
     server = LocalAgentsMCPServer(
         runs_log_path=args.runs_log,
         shadow_log_path=args.shadow_log,

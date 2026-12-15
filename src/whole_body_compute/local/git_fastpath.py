@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from whole_body_compute.core.env import wbc_bool_env, wbc_str_env
 from whole_body_compute.local.shadow_ledger import (
     is_external_models_drive_mounted,
     is_infra_error,
@@ -130,7 +131,7 @@ def resolve_session_id(session_id: str | None = None) -> str:
     """Resolve active agent/conversation session identifier."""
     return (
         session_id
-        or os.environ.get("WBC_SESSION_ID")
+        or wbc_str_env("WBC_SESSION_ID", strip=False)
         or os.environ.get("AGY_CONVERSATION_ID")
         or os.environ.get("CONVERSATION_ID")
         or "default"
@@ -193,7 +194,7 @@ def record_file_touch(
     parent_sid = (
         parent_session_id
         if parent_session_id is not None
-        else (os.environ.get("WBC_PARENT_CONV_ID") or os.environ.get("AGY_PARENT_CONVERSATION_ID"))
+        else (wbc_str_env("WBC_PARENT_CONV_ID") or os.environ.get("AGY_PARENT_CONVERSATION_ID"))
     )
     parent_sid = str(parent_sid).strip() if parent_sid else ""
     if isinstance(paths, (str, Path)):
@@ -402,8 +403,7 @@ def carry_session_edits(
             else _estimate_session_context_tokens(old_sid)
         )
         flush_bot = (
-            (os.environ.get("WBC_BOT") or os.environ.get("WBC_HARNESS") or os.environ.get("WBC_BOT_NAME") or "").strip()
-            or None
+            wbc_str_env("WBC_BOT") or wbc_str_env("WBC_HARNESS") or wbc_str_env("WBC_BOT_NAME") or None
         )
         if not flush_bot and (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or os.environ.get("AGY_CONVERSATION_ID")):
             flush_bot = "antigravity"
@@ -992,7 +992,7 @@ def synthesize_commit_message(
         file_names = ", ".join(Path(p).name for p in target_paths[:3])
         cold_msg = f"{prefix}({scope}): update {file_names}"
 
-    if no_llm or os.environ.get("WBC_DISABLE_LOCAL_LLM"):
+    if no_llm or wbc_bool_env("WBC_DISABLE_LOCAL_LLM"):
         return cold_msg
 
     # 2. Warm Local Metal (:9379 body-coder-mlx or :9380 gemma4-26b / localbench-specialist-router)
@@ -1059,7 +1059,7 @@ def synthesize_commit_message(
             ) as exc:
                 if is_infra_error(exc=exc):
                     infra_skipped = True
-            if os.environ.get("WBC_ROUTER_SHADOW") == "1":
+            if wbc_bool_env("WBC_ROUTER_SHADOW"):
                 record_shadow_eval(
                     task_type="fast_commit",
                     engine=f"metal_{port}",
@@ -1402,7 +1402,7 @@ def run_fast_commit(
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             "conversation_id": sid,
         }
-        bot_env = (os.environ.get("WBC_BOT") or os.environ.get("WBC_HARNESS") or "").strip()
+        bot_env = wbc_str_env("WBC_BOT") or wbc_str_env("WBC_HARNESS")
         if bot_env:
             ev["bot"] = bot_env
         elif os.environ.get("ANTIGRAVITY_CONVERSATION_ID"):
@@ -1423,8 +1423,7 @@ def run_fast_commit(
             from whole_body_compute.shield import detect_bot_name, record_shield_event
 
             commit_bot = (
-                (os.environ.get("WBC_BOT") or os.environ.get("WBC_HARNESS") or os.environ.get("WBC_BOT_NAME") or "").strip()
-                or None
+                wbc_str_env("WBC_BOT") or wbc_str_env("WBC_HARNESS") or wbc_str_env("WBC_BOT_NAME") or None
             )
             if not commit_bot and (os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or os.environ.get("AGY_CONVERSATION_ID")):
                 commit_bot = "antigravity"

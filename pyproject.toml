@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "whole-body-compute"
-version = "0.1.21"
+version = "0.1.22"
 description = "Cut agent token burn with zero accuracy loss on SWE-bench Verified. Local <3ms AST shield, Apple Silicon vision & memory runtime for Claude Code, Cursor & Antigravity."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -47,14 +47,12 @@ dependencies = [
     "pydantic>=2.0.0",
     "pyyaml>=6.0",
     "numpy>=1.24.0",
-    "requests>=2.31.0",
     "httpx>=0.27.0",
     "aiohttp>=3.9.0",
     "psutil>=5.9.0",
     "pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin'",
     "pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'",
     "pyobjc-framework-ApplicationServices>=10.0; sys_platform == 'darwin'",
-    "ruamel-yaml>=0.18",
 ]
 
 [project.urls]
@@ -75,6 +73,9 @@ polyglot = [
     "tree-sitter-kotlin>=1.0.0",
     "tree-sitter-swift>=0.0.1",
 ]
+hermes = [
+    "ruamel-yaml>=0.18",
+]
 voice = [
     "voicefi>=1.2.0",
     "sounddevice>=0.4.6",
@@ -85,6 +86,7 @@ dev = [
     "pytest-mock>=3.10.0",
     "pytest-asyncio>=0.21.0",
     "ruff>=0.1.0",
+    "ruamel-yaml>=0.18",
     "tree-sitter>=0.23.0",
     "tree-sitter-typescript>=0.23.0",
     "tree-sitter-javascript>=0.23.0",
@@ -103,6 +105,15 @@ foveal-vision-mcp = "whole_body_compute.integrations.foveal_memory:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/whole_body_compute"]
+exclude = [
+    "src/whole_body_compute/bundled/standalone_audit.py",
+]
+
+[tool.hatch.build.targets.wheel.force-include]
+"docs/body_telemetry.html" = "whole_body_compute/assets/body_telemetry.html"
+"docs/audit.py" = "whole_body_compute/bundled/standalone_audit.py"
+"bin/body-immune-hook" = "whole_body_compute/bundled/body_immune_hook.sh"
+"schemas/pal_workflow_v1.json" = "whole_body_compute/schemas/pal_workflow_v1.json"
 
 [tool.hatch.build.targets.sdist]
 include = [
@@ -117,6 +128,7 @@ include = [
     "/bin/body-immune-hook",
     "/bin/foveal-vision-mcp",
     "/docs/audit.py",
+    "/docs/body_telemetry.html",
     "/docs/hub",
     "/docs/open_core.html",
     "/docs/patents.html",
@@ -126,6 +138,8 @@ include = [
     "/scripts/begin.ps1",
     "/src/whole_body_compute",
     "/tests/test_immune_bbb.py",
+]
+exclude = [
 ]
 
 [tool.pytest.ini_options]

@@ -71,16 +71,15 @@ from AppKit import (
 )
 from PyObjCTools import AppHelper
 
+from whole_body_compute.core.env import wbc_is_headless, wbc_is_testing
+
 
 def is_headless() -> bool:
     """Return True if running in headless or automated test environment."""
     return bool(
-        os.getenv("WBC_HEADLESS") == "1"
-        or os.getenv("WBC_TESTING") == "1"
-        or os.getenv("VOICEFI_HEADLESS") == "1"
+        wbc_is_headless()
+        or wbc_is_testing(include_pytest=True)
         or os.getenv("HEADLESS") == "1"
-        or os.getenv("PYTEST_CURRENT_TEST") is not None
-        or os.getenv("VOICEFI_TESTING") == "1"
         or "pytest" in sys.modules
     )
 

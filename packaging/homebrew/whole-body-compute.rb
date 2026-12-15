@@ -1,8 +1,8 @@
 class WholeBodyCompute < Formula
   desc "Local AST context shield, vision & memory runtime for AI coding agents"
   homepage "https://wholebodycompute.com/open-core"
-  url "https://files.pythonhosted.org/packages/source/w/whole-body-compute/whole_body_compute-0.1.9.tar.gz"
-  sha256 "54f2c8de67bc4690f200c93f9917e14de683a2f13ca94b922c314320b0fc012a"
+  url "https://files.pythonhosted.org/packages/source/w/whole-body-compute/whole_body_compute-0.1.21.tar.gz"
+  sha256 "4401f2b9c7a40e84c2d3f61a6b157d9df22631b448983a5da45e1f0c2de684ee"
   license :cannot_represent
   head "https://github.com/wholebodycompute/whole-body-compute.git", branch: "main"
 

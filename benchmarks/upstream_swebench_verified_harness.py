@@ -798,7 +798,7 @@ def evaluate_sandbox(
         if patch_proc.returncode != 0:
             return False, f"test_patch apply failed: {patch_proc.stderr}"
 
-        venv_py = cache_base / f"venv_{item['short_id']}" / "bin" / "python"
+        venv_py = cache_base / item.get("reuse_venv", f"venv_{item['short_id']}") / "bin" / "python"
         env = dict(os.environ)
         src_paths = [str(eval_dir)]
         if (eval_dir / "lib").is_dir():

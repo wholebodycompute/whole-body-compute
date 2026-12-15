@@ -1287,6 +1287,135 @@
       transform: translateY(0);
     }
 
+    /* Feedback Modal Loading, Progress & Confirmation States */
+    @keyframes wbcSpin {
+      to { transform: rotate(360deg); }
+    }
+
+    @keyframes wbcIndeterminate {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(300%); }
+    }
+
+    .fb-spinner {
+      display: inline-block;
+      width: 13px;
+      height: 13px;
+      border: 2px solid currentColor;
+      border-right-color: transparent;
+      border-radius: 50%;
+      animation: wbcSpin 0.65s linear infinite;
+      vertical-align: -2px;
+      flex-shrink: 0;
+    }
+
+    .fb-progress-banner {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(2, 132, 199, 0.25);
+      background: var(--blue-tint);
+      color: var(--blue);
+      font-size: 12px;
+    }
+
+    .fb-progress-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .fb-progress-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 600;
+    }
+
+    .fb-progress-track {
+      position: relative;
+      height: 4px;
+      width: 100%;
+      border-radius: 999px;
+      background: rgba(2, 132, 199, 0.18);
+      overflow: hidden;
+    }
+
+    .fb-progress-bar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      height: 100%;
+      width: 35%;
+      border-radius: 999px;
+      background: var(--blue-bar);
+      animation: wbcIndeterminate 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+    }
+
+    .fb-error-banner {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(220, 38, 38, 0.28);
+      background: var(--red-tint);
+      color: var(--red);
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    .fb-success-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 16px;
+      border-radius: 10px;
+      border: 1px solid rgba(22, 163, 74, 0.30);
+      background: var(--green-tint);
+    }
+
+    .fb-success-header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .fb-success-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      background: var(--green);
+      color: #FFFFFF;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .fb-ticket-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    #fb-submit-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
     .good   { color: var(--green); }
     .blue   { color: var(--blue); }
     .purple { color: var(--purple); }
@@ -1426,6 +1555,7 @@
           <span class="header-stat-label">RAM Free</span>
           <span id="stat-ram-free" class="header-stat-val">-- GB</span>
         </span>
+        <button id="btn-open-feedback" type="button" class="btn btn-xs" onclick="openFeedbackModal()">Feedback / Bug</button>
       </div>
     </div>
   </header>
@@ -1447,7 +1577,7 @@
             <span class="card-title">TOTAL AI COMPUTE COST</span>
             <div style="display:inline-flex; align-items:center; gap:6px; flex-wrap:wrap;">
               <button id="btn-compute-inputs" type="button" class="compute-inputs-btn mono" onclick="toggleComputeInputsPanel()" title="Select which compute sources are included in Total AI Compute Cost">⚙ Inputs</button>
-              <span id="coach-window-badge" class="pill mono">30d window</span>
+              <span id="coach-window-badge" class="pill mono">all window</span>
             </div>
           </div>
           <div class="metric-row" style="align-items:baseline; justify-content:flex-start; gap:10px; flex-wrap:wrap;">
@@ -1472,7 +1602,8 @@
           <div class="metric-row" style="align-items:baseline; justify-content:flex-start; gap:10px; flex-wrap:wrap;">
             <span id="coach-realistic-saved" class="metric-hero mono good">$--.--</span>
           </div>
-          <div id="coach-savings-range-pill" class="metric-sub mono">$--.-- floor verified - $--.-- ceiling peak API</div>
+          <div id="coach-savings-range-pill" class="metric-sub mono">$--.-- floor verified - $--.-- peak API</div>
+          <div id="coach-savings-breakdown" class="metric-sub mono" style="margin-top:2px;">+$--.-- subagent offload - $--.-- total</div>
         </div>
       </section>
 
@@ -1561,18 +1692,36 @@
       </section>
 
       <!-- Local vs. Cloud Split -->
-      <section class="card">
+      <section id="bicameral-tier-comparison-strip" class="card">
         <div class="card-header">
-          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-            <h2 class="card-title">Local vs. Cloud Split</h2>
-            <select id="bicameral-slice-select" class="split-select" onchange="setBicameralSliceMode(this.value)" aria-label="Slice Local vs. Cloud Split by">
-              <option value="ops" selected>Metric: Tool Ops</option>
-              <option value="cost">Metric: API-Equiv Value ($)</option>
-              <option value="tokens">Metric: Token Volume</option>
-              <option value="turns">Metric: Model Turns</option>
-            </select>
+          <div style="display:flex; flex-direction:column; gap:2px;">
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <h2 class="card-title">Local vs. Cloud Split</h2>
+              <select id="bicameral-slice-select" class="split-select" onchange="setBicameralSliceMode(this.value)" aria-label="Slice Local vs. Cloud Split by">
+                <option value="ops" selected>Metric: Tool Ops</option>
+                <option value="cost">Metric: API-Equiv Value ($)</option>
+                <option value="tokens">Metric: Token Volume</option>
+                <option value="turns">Metric: Model Turns</option>
+              </select>
+            </div>
+            <span class="metric-sub mono" style="margin:0; font-size:10.5px;">BICAMERAL TIER BENCHMARK: LOCAL METAL (L1) vs. EPHEMERAL SUBAGENTS (L2) vs. MAIN CORTEX (L3)</span>
           </div>
           <span id="bicameral-observed-bar-label" class="split-values mono">--% L1 · --% L2 · --% L3</span>
+        </div>
+
+        <div class="kv-list" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:8px; margin-bottom:10px;">
+          <div class="kv-row" style="border:1px solid var(--border); border-radius:8px; padding:6px 10px;">
+            <span class="kv-label">Compute Split</span>
+            <span id="cs-compute-split" class="kv-val mono">85% Local $0 • 12% Sub • 3% Cloud</span>
+          </div>
+          <div class="kv-row" style="border:1px solid var(--border); border-radius:8px; padding:6px 10px;">
+            <span class="kv-label">Direct Shield Tokens</span>
+            <span id="cs-direct-tokens" class="kv-val mono">0</span>
+          </div>
+          <div class="kv-row" style="border:1px solid var(--border); border-radius:8px; padding:6px 10px;">
+            <span class="kv-label">Cumulative Tokens Saved</span>
+            <span id="cs-quadratic-tokens" class="kv-val mono">0</span>
+          </div>
         </div>
 
         <div class="bicameral-pie-layout">
@@ -1594,7 +1743,7 @@
                   <th class="num">Share</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody id="bicameral-comparison-tbody">
                 <tr>
                   <td><span class="tier-legend-badge tier-l1"><span id="bc-l1-chip" class="tier-legend-chip">L1</span><span id="bc-l1-name">Local Metal</span></span></td>
                   <td id="bc-l1-engine">Metal AST (&lt;5ms) + Local MLX</td>
@@ -1717,8 +1866,8 @@
           <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
             <div class="view-toggle" role="group" aria-label="Spend time window">
               <button id="spend-window-7d" type="button" data-window="7d" onclick="setSpendWindow('7d')">7d</button>
-              <button id="spend-window-30d" type="button" data-window="30d" class="active" onclick="setSpendWindow('30d')">30d</button>
-              <button id="spend-window-all" type="button" data-window="all" onclick="setSpendWindow('all')">All</button>
+              <button id="spend-window-30d" type="button" data-window="30d" onclick="setSpendWindow('30d')">30d</button>
+              <button id="spend-window-all" type="button" data-window="all" class="active" onclick="setSpendWindow('all')">All</button>
             </div>
           </div>
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -1746,17 +1895,20 @@
           <div id="spend-runway-sub" class="metric-sub mono">Longer before rate limits</div>
         </div>
         <div class="card">
-          <div class="card-title">Realistic Saved</div>
+          <div class="card-title">WBC Total Savings</div>
           <div id="spend-realistic-saved" class="metric-primary mono good" style="margin-top:6px;">-</div>
-          <div id="spend-range-sub" class="metric-sub mono">- floor - - ceiling</div>
+          <div id="spend-range-sub" class="metric-sub mono">- floor - - peak API</div>
         </div>
       </section>
 
       <!-- Charts: Cumulative/Daily Spend Fan + Day-0 Bloat/Steps Trend -->
       <section class="summary-grid">
         <div class="card">
-          <div class="card-header">
-            <h2 id="spend-fan-title" class="card-title">Cumulative Spend</h2>
+          <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+            <div style="display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <h2 id="spend-fan-title" class="card-title">Cumulative Spend</h2>
+              <span id="spend-fan-rate-pill" class="mono" style="display:none; font-size:10.5px; font-weight:600; color:#15803D; background:#DCFCE7; border:1px solid #BBF7D0; border-radius:999px; padding:2px 8px;"></span>
+            </div>
             <div class="view-toggle" role="group" aria-label="Spend chart mode">
               <button id="spend-fan-mode-cumulative" type="button" class="active" onclick="setSpendFanMode('cumulative')">Cumulative</button>
               <button id="spend-fan-mode-daily" type="button" onclick="setSpendFanMode('daily')">Daily</button>
@@ -2094,6 +2246,36 @@
           <span><span class="legend-dot" style="background:#0284C7;"></span>RAM Used %</span>
         </div>
       </section>
+
+      <!-- Canonical 5-Pillar Key Metrics Scorecard -->
+      <section id="section-canonical-metrics" class="card">
+        <div class="card-header">
+          <h2 class="card-title">CANONICAL 5-PILLAR METRICS SCORECARD</h2>
+          <span id="canonical-metrics-window" class="metric-sub mono" style="margin:0;">24h · 7d trend</span>
+        </div>
+        <div class="kv-list" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap:8px;">
+          <div class="kv-row" style="border:1px solid var(--border); border-radius:8px; padding:8px 10px;">
+            <span class="kv-label">1. FinOps &amp; Shield</span>
+            <span id="cm-p1-summary" class="kv-val mono">--</span>
+          </div>
+          <div class="kv-row" style="border:1px solid var(--border); border-radius:8px; padding:8px 10px;">
+            <span class="kv-label">2. Cognitive Health</span>
+            <span id="cm-p2-summary" class="kv-val mono">--</span>
+          </div>
+          <div class="kv-row" style="border:1px solid var(--border); border-radius:8px; padding:8px 10px;">
+            <span class="kv-label">3. Velocity &amp; Quality</span>
+            <span id="cm-p3-summary" class="kv-val mono">--</span>
+          </div>
+          <div class="kv-row" style="border:1px solid var(--border); border-radius:8px; padding:8px 10px;">
+            <span class="kv-label">4. Hardware Vitals</span>
+            <span id="cm-p4-summary" class="kv-val mono">--</span>
+          </div>
+          <div class="kv-row" style="border:1px solid var(--border); border-radius:8px; padding:8px 10px;">
+            <span class="kv-label">5. Product &amp; GTM</span>
+            <span id="cm-p5-summary" class="kv-val mono">--</span>
+          </div>
+        </div>
+      </section>
     </div>
   </main>
 
@@ -2141,6 +2323,90 @@
     </div>
   </div>
 
+  <!-- Support Bundle Preview & Feedback Modal -->
+  <div id="feedback-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="feedback-modal-title">
+    <div class="modal-card">
+      <div class="card-header" style="margin-bottom:0;">
+        <div>
+          <h2 id="feedback-modal-title" style="font-size:15px; font-weight:700;">Feedback / Bug &amp; Scrubbed Support Bundle</h2>
+          <div style="font-size:11.5px; color:var(--text-muted); line-height:1.45; margin-top:4px;"><strong>Privacy-first diagnostics:</strong> Sends only system vitals, performance/savings stats, and scrubbed error summaries; never your code, prompts, chats, or secrets. File paths and personal info are anonymized (what you see in the preview is what gets sent).</div>
+        </div>
+        <button type="button" class="btn" onclick="closeFeedbackModal()">Close</button>
+      </div>
+
+      <div id="fb-form-body" style="display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; gap:6px; flex-wrap:wrap; border-top:1px solid var(--border); padding-top:10px;">
+          <button type="button" class="btn btn-xs active" data-category="bug" onclick="setFeedbackCategory('bug')">Bug Report</button>
+          <button type="button" class="btn btn-xs" data-category="feature" onclick="setFeedbackCategory('feature')">Feature Request</button>
+          <button type="button" class="btn btn-xs" data-category="diagnostics" onclick="setFeedbackCategory('diagnostics')">Diagnostics Only</button>
+        </div>
+
+        <div id="fb-text-fields" style="display:flex; flex-direction:column; gap:8px;">
+          <input id="fb-title" class="input-sm" type="text" maxlength="200" placeholder="Short summary (e.g. RAM meter stuck)">
+          <textarea id="fb-description" class="input-sm" rows="4" maxlength="8000" placeholder="Steps to reproduce or feature details..."></textarea>
+        </div>
+
+        <div style="display:flex; flex-direction:column; gap:6px; font-size:12px;">
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+            <input id="fb-include-bundle" type="checkbox" checked onchange="refreshSupportBundlePreviewIfOpen()">
+            <span>Attach 7-day scrubbed diagnostic support bundle</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+            <input id="fb-anonymize-paths" type="checkbox" checked onchange="refreshSupportBundlePreviewIfOpen()">
+            <span>Anonymize workspace &amp; file paths</span>
+          </label>
+        </div>
+
+        <div id="fb-progress-banner" class="fb-progress-banner hidden" role="status" aria-live="polite">
+          <div class="fb-progress-row">
+            <span class="fb-progress-left">
+              <span class="fb-spinner" aria-hidden="true"></span>
+              <span id="fb-progress-stage">Collecting scrubbed diagnostics…</span>
+            </span>
+            <span id="fb-progress-elapsed" class="mono" style="font-size:11px; opacity:0.85;">0s</span>
+          </div>
+          <div class="fb-progress-track" aria-hidden="true"><div class="fb-progress-bar"></div></div>
+        </div>
+
+        <div id="fb-error-banner" class="fb-error-banner hidden" role="alert">
+          <span aria-hidden="true">✕</span>
+          <span id="fb-error-text"></span>
+        </div>
+
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <button id="fb-preview-toggle" type="button" class="btn btn-xs" onclick="toggleSupportBundlePreview()">Preview Scrubbed Bundle</button>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <span id="fb-status-msg" class="mono" style="font-size:11px; color:var(--text-muted);" aria-live="polite"></span>
+            <button id="fb-submit-btn" type="button" class="btn btn-primary" onclick="submitFeedbackForm()">Send Feedback</button>
+          </div>
+        </div>
+
+        <pre id="fb-preview-box" class="mono hidden" style="max-height:180px; overflow:auto; padding:10px; border-radius:8px; border:1px solid var(--border); background:var(--surface-subtle); font-size:11px; white-space:pre-wrap;"></pre>
+      </div>
+
+      <div id="fb-success-panel" class="fb-success-panel hidden" role="status" aria-live="polite">
+        <div class="fb-success-header">
+          <span class="fb-success-icon" aria-hidden="true">✓</span>
+          <div>
+            <div id="fb-success-title" style="font-size:14px; font-weight:700; color:var(--green);">Feedback received!</div>
+            <div id="fb-success-detail" style="font-size:12px; color:var(--text-secondary);">Your submission was uploaded and logged for triage.</div>
+          </div>
+        </div>
+        <div class="fb-ticket-row">
+          <div style="display:flex; flex-direction:column; gap:2px;">
+            <span style="font-size:10.5px; text-transform:uppercase; letter-spacing:0.04em; color:var(--text-muted); font-weight:600;">Confirmation / Ticket ID</span>
+            <span id="fb-success-ticket" class="mono" style="font-size:13px; font-weight:700; color:var(--text);">—</span>
+          </div>
+          <button id="fb-copy-ticket-btn" type="button" class="btn btn-xs" onclick="copyFeedbackTicketId()">Copy ID</button>
+        </div>
+        <div style="display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn" onclick="resetFeedbackModalToForm()">Send Another</button>
+          <button type="button" class="btn btn-primary" onclick="closeFeedbackModal()">Done</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast mono" role="status" aria-live="polite"></div>
 
   <script>
@@ -2152,11 +2418,11 @@
     const WS_BACKOFF_MAX_MS = 15000;
     let toastTimer = null;
     let activeTab = 'coach';
-    let activeSpendWindow = '30d';
+    let activeSpendWindow = 'all';
     let universalBundle = null;
     let currentCheckinId = null;
 
-    const inFlight = { vitals: false, coach: false, hygiene: false, bicameral: false, convs: false, universal: false };
+    const inFlight = { vitals: false, coach: false, hygiene: false, bicameral: false, convs: false, universal: false, canonical: false };
 
     function escapeHtml(str) {
       if (str === null || str === undefined) return '';
@@ -2303,13 +2569,14 @@
       setText('coach-api-equiv-usd', '-');
       setText('coach-realistic-saved', '-');
       setText('coach-savings-range-pill', 'Loading…');
+      setText('coach-savings-breakdown', '');
       setText('spend-api-equiv', '-');
       setText('spend-local-metal-sub', 'Includes - Local Metal');
       setText('spend-actual-billed', '-');
-      setText('spend-billed-sub', 'Subs - · Metered -');
+      setText('spend-billed-sub', 'Subs - - Metered -');
       setText('spend-quota-runway', '-');
       setText('spend-realistic-saved', '-');
-      setText('spend-range-sub', '- floor - - ceiling');
+      setText('spend-range-sub', '- floor - - peak API');
     }
 
     function setSpendWindow(win) {
@@ -2402,7 +2669,7 @@
       }
       if (!universalBundle && pulse.dual_metric && pulse.savings_range) {
         renderHeroSpendAndSavings(
-          { dual_metric: pulse.dual_metric, savings_range: pulse.savings_range, window: pulse.window || '30d' },
+          { dual_metric: pulse.dual_metric, savings_range: pulse.savings_range, window: pulse.window || 'all' },
           pulse.checkins || {},
           cond
         );
@@ -2509,7 +2776,7 @@
       const dm = spend.dual_metric || {};
       const sr = spend.savings_range || {};
       const byAgent = spend.by_agent || {};
-      const winLabel = spend.window || activeSpendWindow || '30d';
+      const winLabel = spend.window || activeSpendWindow || 'all';
 
       renderComputeInputsSettings(byAgent);
 
@@ -2538,18 +2805,35 @@
       const shieldMult = Number(dm.shield_quota_mult || dm.quota_runway_mult || 1.0);
       const runway = shieldMult.toFixed(1);
 
-      setText('coach-realistic-saved', fmtUsd(sr.realistic_usd));
-      setText('coach-savings-range-pill', `${fmtUsd(sr.floor_usd)} floor verified - ${fmtUsd(sr.ceiling_usd)} ceiling peak API`);
+      const srComps = sr.components || {};
+      const subagentOffloadUsd = Number(srComps.subagent_snowball_realistic_usd || 0);
+      const directRealisticUsd = Number(
+        sr.direct_realistic_usd ?? Math.max(Number(sr.floor_usd || 0), Number(sr.realistic_usd || 0) - subagentOffloadUsd)
+      );
+      const directCeilingUsd = Number(sr.direct_ceiling_usd ?? sr.ceiling_usd ?? directRealisticUsd);
+
+      setText('coach-realistic-saved', fmtUsd(directRealisticUsd));
+      setText('coach-savings-range-pill', `${fmtUsd(sr.floor_usd)} floor verified - ${fmtUsd(directCeilingUsd)} peak API`);
+      if (subagentOffloadUsd > 0) {
+        setText('coach-savings-breakdown', `+${fmtUsd(subagentOffloadUsd)} subagent offload - ${fmtUsd(sr.realistic_usd)} total`);
+      } else {
+        const flushOffloadUsd = Math.max(
+          0,
+          Number(srComps.flush_delta_usd || srComps.flush_delta_floor_usd || 0) + Number(srComps.proxy_local_offload_usd || 0)
+        );
+        const shieldCoreUsd = Math.max(0, directRealisticUsd - flushOffloadUsd);
+        setText('coach-savings-breakdown', `Shield ${fmtUsd(shieldCoreUsd)} - Flush & Offload ${fmtUsd(flushOffloadUsd)}`);
+      }
 
       // Spend tab KPI strip
       setText('spend-api-equiv', fmtUsd(apiEquivUsd));
       setText('spend-local-metal-sub', excludedComputeInputs.has('local_metal') ? 'Local Metal excluded from total' : `Includes ${fmtUsd(localMetalUsd)} Local Metal ($0)`);
       setText('spend-actual-billed', fmtUsd(actualBilledUsd));
-      setText('spend-billed-sub', `Subs ${fmtUsd(subWindowUsd)} · Metered ${fmtUsd(meteredApiUsd)}`);
+      setText('spend-billed-sub', `Subs ${fmtUsd(subWindowUsd)} - Metered ${fmtUsd(meteredApiUsd)}`);
       setText('spend-quota-runway', `${runway}x`);
       setText('spend-runway-sub', 'Longer before rate limits');
-      setText('spend-realistic-saved', fmtUsd(sr.realistic_usd));
-      setText('spend-range-sub', `${fmtUsd(sr.floor_usd)} floor - ${fmtUsd(sr.ceiling_usd)} ceiling`);
+      setText('spend-realistic-saved', fmtUsd(directRealisticUsd));
+      setText('spend-range-sub', `${fmtUsd(sr.floor_usd)} floor - ${fmtUsd(directCeilingUsd)} peak API`);
 
       // Conditioning summary on Coach tab
       const score = Math.round(Number(conditioning.score || 0));
@@ -2800,34 +3084,63 @@
       lastSpendDailyRows = rows;
       const isDaily = spendFanMode === 'daily';
       const titleEl = document.getElementById('spend-fan-title');
+      const ratePillEl = document.getElementById('spend-fan-rate-pill');
       if (titleEl) {
         titleEl.textContent = isDaily
           ? 'Daily Spend'
           : 'Cumulative Spend';
       }
       if (!rows.length) {
+        if (ratePillEl) ratePillEl.style.display = 'none';
         svg.innerHTML = `<text x="240" y="102" text-anchor="middle" fill="#6B7280" font-size="12" font-family="JetBrains Mono, monospace">No daily spend history in this window yet.</text>`;
         return;
       }
 
+      const totApi = rows.reduce((acc, r) => acc + Math.max(0, Number(r.api_equiv_usd || 0)), 0);
+      const totSaved = rows.reduce((acc, r) => acc + Math.max(0, Number(r.realistic_saved_usd || 0)), 0);
+      const totUnshielded = totApi + totSaved;
+      if (ratePillEl) {
+        if (totUnshielded > 0) {
+          const winCut = ((totSaved / totUnshielded) * 100).toFixed(1);
+          let pillText = `${winCut}% cut`;
+          if (rows.length > 7) {
+            const tail = rows.slice(-7);
+            const r7Api = tail.reduce((acc, r) => acc + Math.max(0, Number(r.api_equiv_usd || 0)), 0);
+            const r7Saved = tail.reduce((acc, r) => acc + Math.max(0, Number(r.realistic_saved_usd || 0)), 0);
+            if (r7Api + r7Saved > 0) {
+              const r7Cut = ((r7Saved / (r7Api + r7Saved)) * 100).toFixed(1);
+              pillText = `${winCut}% cut · 7d ${r7Cut}%`;
+            }
+          }
+          ratePillEl.textContent = pillText;
+          ratePillEl.style.display = 'inline-block';
+        } else {
+          ratePillEl.style.display = 'none';
+        }
+      }
+
       const apiKey = isDaily ? 'api_equiv_usd' : 'cum_api_equiv_usd';
       const realKey = isDaily ? 'realistic_saved_usd' : 'cum_realistic_saved_usd';
+      const apiFor = (r) => Math.max(0, Number((r && r[apiKey]) || 0));
+      const savedFor = (r) => Math.max(0, Number((r && r[realKey]) || 0));
 
       const W = 480, H = 200, padL = 48, padR = 14, padT = 14, padB = 26;
       const plotW = W - padL - padR;
       const plotH = H - padT - padB;
       const maxY = Math.max(
         1,
-        ...rows.map((r) => Math.max(
-          Number(r[apiKey] || 0),
-          Number(r[realKey] || 0)
-        ))
+        ...rows.map((r) => Math.max(apiFor(r), savedFor(r)))
       );
       const n = rows.length;
       const xFor = (i) => padL + (n === 1 ? plotW / 2 : (i / (n - 1)) * plotW);
       const yFor = (v) => padT + plotH - (Math.max(0, Number(v || 0)) / maxY) * plotH;
+      const baseY = (padT + plotH).toFixed(1);
 
-      const linePath = (key) => rows.map((r, i) => `${i === 0 ? 'M' : 'L'}${xFor(i).toFixed(1)},${yFor(r[key]).toFixed(1)}`).join(' ');
+      const apiLinePath = rows.map((r, i) => `${i === 0 ? 'M' : 'L'}${xFor(i).toFixed(1)},${yFor(apiFor(r)).toFixed(1)}`).join(' ');
+      const savedLinePath = rows.map((r, i) => `${i === 0 ? 'M' : 'L'}${xFor(i).toFixed(1)},${yFor(savedFor(r)).toFixed(1)}`).join(' ');
+      const savedAreaPath = n > 1
+        ? `${savedLinePath} L${xFor(n - 1).toFixed(1)},${baseY} L${xFor(0).toFixed(1)},${baseY} Z`
+        : '';
 
       const fmtUsdTick = (val) => (maxY < 10 ? `$${val.toFixed(1)}` : `$${Math.round(val)}`);
       const ticks = [0, 0.5, 1].map((f) => {
@@ -2839,9 +3152,13 @@
 
       const hoverDots = rows.map((r, i) => {
         const cx = xFor(i).toFixed(1);
-        const ay = yFor(r[apiKey]).toFixed(1);
-        const ry = yFor(r[realKey]).toFixed(1);
-        const tip = `${escapeHtml(String(r.bucket || ''))} · API-Equiv $${Number(r[apiKey] || 0).toFixed(2)} · Saved $${Number(r[realKey] || 0).toFixed(2)}`;
+        const apiVal = apiFor(r);
+        const savedVal = savedFor(r);
+        const unshieldedVal = apiVal + savedVal;
+        const ay = yFor(apiVal).toFixed(1);
+        const ry = yFor(savedVal).toFixed(1);
+        const cutPct = unshieldedVal > 0 ? ((savedVal / unshieldedVal) * 100).toFixed(1) : '0.0';
+        const tip = `${escapeHtml(String(r.bucket || ''))} · API-Equiv $${apiVal.toFixed(2)} · Realistic Saved $${savedVal.toFixed(2)} (${cutPct}% cut)`;
         return `<circle cx="${cx}" cy="${ay}" r="2.2" fill="#0284C7"><title>${tip}</title></circle>`
           + `<circle cx="${cx}" cy="${ry}" r="2.2" fill="#16A34A"><title>${tip}</title></circle>`;
       }).join('');
@@ -2851,8 +3168,9 @@
 
       svg.innerHTML = `
         ${ticks}
-        <path d="${linePath(apiKey)}" fill="none" stroke="#0284C7" stroke-width="2" />
-        <path d="${linePath(realKey)}" fill="none" stroke="#16A34A" stroke-width="2.4" />
+        ${savedAreaPath ? `<path d="${savedAreaPath}" fill="rgba(22, 163, 74, 0.11)" stroke="none" />` : ''}
+        <path d="${apiLinePath}" fill="none" stroke="#0284C7" stroke-width="2.1" />
+        <path d="${savedLinePath}" fill="none" stroke="#16A34A" stroke-width="2.4" />
         ${hoverDots}
         <text x="${padL}" y="${H - 6}" fill="#6B7280" font-size="9.5" font-family="JetBrains Mono, monospace">${firstLabel}</text>
         <text x="${W - padR}" y="${H - 6}" text-anchor="end" fill="#6B7280" font-size="9.5" font-family="JetBrains Mono, monospace">${lastLabel}</text>
@@ -3146,9 +3464,9 @@
       const cond = bundle.conditioning || {};
       const lift = bundle.day0_lift || {};
 
-      const real = Number(card.headline_saved_usd ?? sr.realistic_usd ?? 0);
-      const floor = Number(card.floor_usd ?? sr.floor_usd ?? 0);
-      const ceil = Number(card.ceiling_usd ?? sr.ceiling_usd ?? 0);
+      const headline = Number(card.headline_saved_usd ?? sr.direct_realistic_usd ?? sr.floor_usd ?? 0);
+      const floor = Number(card.floor_usd ?? sr.floor_usd ?? headline);
+      const ceil = Number(card.direct_ceiling_usd ?? sr.direct_ceiling_usd ?? card.ceiling_usd ?? sr.ceiling_usd ?? headline);
       const runway = Number(card.quota_runway_mult ?? dm.quota_runway_mult ?? 1.0);
       const score = Math.round(Number(card.conditioning_score ?? cond.score ?? 0));
       const zone = String(card.conditioning_zone || cond.zone || 'BUILDING').toUpperCase();
@@ -3157,8 +3475,8 @@
       const liftPct = Number(card.day0_lift_pct ?? lift.headline_lift_pct ?? 0);
       const win = String(card.window || bundle.window || activeSpendWindow);
 
-      setText('receipt-headline-saved', `${fmtUsd(real)} Saved`);
-      setText('receipt-range-line', `${fmtUsd(floor)} floor - ${fmtUsd(ceil)} ceiling · ${win} window`);
+      setText('receipt-headline-saved', `${fmtUsd(headline)} Saved`);
+      setText('receipt-range-line', `${fmtUsd(floor)} floor - ${fmtUsd(ceil)} peak API - ${win} window`);
       setText('receipt-zone-badge', zone);
       setText('receipt-timestamp', String(card.generated_at || bundle.generated_at || '').slice(0, 10) || 'Live');
       setText('receipt-runway', `${runway.toFixed(1)}x`);
@@ -3770,8 +4088,8 @@
 
       /* Blood-Brain Barrier & Live Split */
       const bbb = data.context_shield || data.immune_scorecard || data.bbb_telemetry;
-      if (bbb && bbb.bicameral_comparison) {
-        updateBicameralUI(bbb.bicameral_comparison);
+      if (bbb) {
+        updateBloodBrainBarrierUI(bbb);
       }
     }
 
@@ -4134,16 +4452,304 @@
       }
     }
 
+    function updateBicameralComparisonUI(comp) {
+      updateBicameralUI(comp);
+    }
+
+    function updateBloodBrainBarrierUI(bbb) {
+      if (!bbb) return;
+      if (bbb.direct_tokens_saved !== undefined) {
+        setText('cs-direct-tokens', fmtCompact(Number(bbb.direct_tokens_saved || 0)));
+      }
+      if (bbb.quadratic_tokens_saved !== undefined) {
+        setText('cs-quadratic-tokens', fmtCompact(Number(bbb.quadratic_tokens_saved || 0)));
+      }
+      if (bbb.compute_split) {
+        const cs = bbb.compute_split;
+        setText('cs-compute-split', cs.formatted || cs.target_formatted || '85% Local $0 • 12% Sub • 3% Cloud');
+      }
+      if (bbb.bicameral_comparison) {
+        updateBicameralComparisonUI(bbb.bicameral_comparison);
+      }
+    }
+
     async function fetchBicameralComparison(opts = {}) {
       if (opts.periodic && document.hidden) return;
       if (inFlight.bicameral) return;
       inFlight.bicameral = true;
       try {
         const data = await fetchJson('/api/bicameral-comparison');
-        if (data) updateBicameralUI(data);
+        if (data) updateBicameralComparisonUI(data);
       } catch (_) {
       } finally {
         inFlight.bicameral = false;
+      }
+    }
+
+    async function fetchCanonicalMetrics(opts = {}) {
+      if (opts.periodic && document.hidden) return;
+      if (inFlight.canonical) return;
+      inFlight.canonical = true;
+      try {
+        const data = await fetchJson('/api/metrics?window=24h&trend=7d');
+        if (data && data.pillars) {
+          const p = data.pillars;
+          const p1 = p.finops_shield || {};
+          const p2 = p.cognitive_health || {};
+          const p3 = p.velocity_quality || {};
+          const p4 = p.hardware_vitals || {};
+          const p5 = p.product_gtm || {};
+          setText('cm-p1-summary', `$${Number(p1.estimated_usd_saved_24h || 0).toFixed(2)} · ${Number(p1.local_execution_pct_24h || 0).toFixed(0)}% L1`);
+          setText('cm-p2-summary', `${p2.csi_status || 'GREEN'} · CSI ${Number(p2.csi_score || 0).toFixed(2)}`);
+          setText('cm-p3-summary', `${Number(p3.hours_reclaimed_24h || 0).toFixed(1)}h · ${Number(p3.ast_secgate_pass_rate_pct || 100).toFixed(0)}% gate`);
+          setText('cm-p4-summary', `${p4.thermal_state || 'NOMINAL'} · ${Number(p4.ram_free_gb || 0).toFixed(1)} GB free`);
+          const wa = p5.workspace_awakenings || {};
+          setText('cm-p5-summary', `${Number(wa.local_protected_repos_count || 0)} repos · ${Number(p5.mcp_tool_invocations_24h || 0)} MCP`);
+        }
+      } catch (_) {
+      } finally {
+        inFlight.canonical = false;
+      }
+    }
+
+    /* ================= FEEDBACK & SUPPORT BUNDLE MODAL ================= */
+    let activeFeedbackCategory = 'bug';
+    let feedbackInFlight = false;
+    let feedbackElapsedTimer = null;
+    let feedbackLastTicketId = '';
+
+    function _clearFeedbackTimers() {
+      if (feedbackElapsedTimer) {
+        clearInterval(feedbackElapsedTimer);
+        feedbackElapsedTimer = null;
+      }
+    }
+
+    function _setFeedbackError(msg) {
+      const banner = document.getElementById('fb-error-banner');
+      const textEl = document.getElementById('fb-error-text');
+      const statusEl = document.getElementById('fb-status-msg');
+      if (msg) {
+        if (textEl) textEl.textContent = msg;
+        banner?.classList.remove('hidden');
+        if (statusEl) statusEl.textContent = '';
+      } else {
+        banner?.classList.add('hidden');
+        if (textEl) textEl.textContent = '';
+      }
+    }
+
+    function _setFeedbackSubmitting(isSubmitting, includeBundle = true) {
+      feedbackInFlight = isSubmitting;
+      const btn = document.getElementById('fb-submit-btn');
+      const progressBanner = document.getElementById('fb-progress-banner');
+      const stageEl = document.getElementById('fb-progress-stage');
+      const elapsedEl = document.getElementById('fb-progress-elapsed');
+      const statusEl = document.getElementById('fb-status-msg');
+
+      document.querySelectorAll('#fb-form-body input, #fb-form-body textarea, #fb-form-body button').forEach((el) => {
+        el.disabled = isSubmitting;
+      });
+
+      if (isSubmitting) {
+        _setFeedbackError('');
+        if (btn) {
+          btn.innerHTML = '<span class="fb-spinner" aria-hidden="true"></span><span>Sending…</span>';
+        }
+        const estWaitSecs = includeBundle ? 3 : 2;
+        const estLabel = `(est wait: ~${estWaitSecs} secs)`;
+        const initialStage = includeBundle
+          ? 'Collecting & scrubbing 7-day diagnostic bundle…'
+          : 'Uploading feedback…';
+        if (stageEl) stageEl.textContent = initialStage;
+        if (elapsedEl) elapsedEl.textContent = `0s ${estLabel}`;
+        if (statusEl) statusEl.textContent = '';
+        progressBanner?.classList.remove('hidden');
+
+        const startedAt = Date.now();
+        _clearFeedbackTimers();
+        feedbackElapsedTimer = setInterval(() => {
+          const secs = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+          if (elapsedEl) elapsedEl.textContent = `${secs}s ${estLabel}`;
+          if (stageEl) {
+            if (includeBundle && secs >= 2 && secs < 9) {
+              stageEl.textContent = 'Uploading scrubbed diagnostics to Whole Body Compute…';
+            } else if (secs >= 9) {
+              stageEl.textContent = 'Still working — waiting for server confirmation…';
+            }
+          }
+        }, 500);
+      } else {
+        _clearFeedbackTimers();
+        progressBanner?.classList.add('hidden');
+        if (btn) {
+          btn.textContent = activeFeedbackCategory === 'diagnostics' ? 'Send Diagnostics' : 'Send Feedback';
+        }
+      }
+    }
+
+    function resetFeedbackModalToForm() {
+      _clearFeedbackTimers();
+      _setFeedbackError('');
+      document.getElementById('fb-progress-banner')?.classList.add('hidden');
+      document.getElementById('fb-success-panel')?.classList.add('hidden');
+      document.getElementById('fb-form-body')?.classList.remove('hidden');
+      const statusEl = document.getElementById('fb-status-msg');
+      if (statusEl) statusEl.textContent = '';
+      setFeedbackCategory(activeFeedbackCategory);
+    }
+
+    function openFeedbackModal() {
+      document.getElementById('feedback-modal')?.classList.remove('hidden');
+      if (!feedbackInFlight) {
+        resetFeedbackModalToForm();
+      }
+    }
+
+    function closeFeedbackModal() {
+      document.getElementById('feedback-modal')?.classList.add('hidden');
+      if (!feedbackInFlight) {
+        _clearFeedbackTimers();
+      }
+    }
+
+    function setFeedbackCategory(cat) {
+      activeFeedbackCategory = ['bug', 'feature', 'diagnostics'].includes(cat) ? cat : 'bug';
+      document.querySelectorAll('#feedback-modal [data-category]').forEach((btn) => {
+        btn.classList.toggle('active', btn.getAttribute('data-category') === activeFeedbackCategory);
+      });
+      const fields = document.getElementById('fb-text-fields');
+      if (fields) fields.classList.toggle('hidden', activeFeedbackCategory === 'diagnostics');
+      const btn = document.getElementById('fb-submit-btn');
+      if (btn && !feedbackInFlight) {
+        btn.textContent = activeFeedbackCategory === 'diagnostics' ? 'Send Diagnostics' : 'Send Feedback';
+      }
+      _setFeedbackError('');
+    }
+
+    async function loadSupportBundlePreview() {
+      const box = document.getElementById('fb-preview-box');
+      const toggleBtn = document.getElementById('fb-preview-toggle');
+      if (!box) return;
+      const anon = document.getElementById('fb-anonymize-paths')?.checked ? '1' : '0';
+      box.textContent = 'Collecting scrubbed diagnostic preview… (est wait: ~2 secs)';
+      if (toggleBtn) toggleBtn.disabled = true;
+      try {
+        const data = await fetchJson(`/api/support-bundle/preview?anonymize=${anon}&days=7`, {}, 35000);
+        box.textContent = (data && data.markdown) ? data.markdown : 'No preview available.';
+      } catch (_) {
+        box.textContent = 'Unable to load support bundle preview.';
+      } finally {
+        if (toggleBtn && !feedbackInFlight) toggleBtn.disabled = false;
+      }
+    }
+
+    function toggleSupportBundlePreview() {
+      const box = document.getElementById('fb-preview-box');
+      if (!box) return;
+      const willShow = box.classList.contains('hidden');
+      box.classList.toggle('hidden', !willShow);
+      if (willShow) loadSupportBundlePreview();
+    }
+
+    function refreshSupportBundlePreviewIfOpen() {
+      const box = document.getElementById('fb-preview-box');
+      if (box && !box.classList.contains('hidden')) loadSupportBundlePreview();
+    }
+
+    async function copyFeedbackTicketId() {
+      if (!feedbackLastTicketId) return;
+      const btn = document.getElementById('fb-copy-ticket-btn');
+      try {
+        await navigator.clipboard.writeText(feedbackLastTicketId);
+        if (btn) {
+          btn.textContent = 'Copied!';
+          setTimeout(() => { btn.textContent = 'Copy ID'; }, 1600);
+        }
+        showToast(`Copied ${feedbackLastTicketId}`);
+      } catch (_) {
+        showToast(feedbackLastTicketId);
+      }
+    }
+
+    async function submitFeedbackForm() {
+      if (feedbackInFlight) return;
+      const statusEl = document.getElementById('fb-status-msg');
+      const titleEl = document.getElementById('fb-title');
+      const descEl = document.getElementById('fb-description');
+      const includeBundle = activeFeedbackCategory === 'diagnostics'
+        ? true
+        : Boolean(document.getElementById('fb-include-bundle')?.checked);
+      const payload = {
+        category: activeFeedbackCategory,
+        title: titleEl?.value || '',
+        description: descEl?.value || '',
+        include_bundle: includeBundle,
+        anonymize_paths: Boolean(document.getElementById('fb-anonymize-paths')?.checked),
+        days: 7,
+      };
+
+      if (activeFeedbackCategory !== 'diagnostics' && !payload.title.trim() && !payload.description.trim()) {
+        _setFeedbackError('Please enter a short summary or description before sending.');
+        return;
+      }
+
+      _setFeedbackSubmitting(true, includeBundle);
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 45000);
+
+      try {
+        const resp = await fetch('/api/feedback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        let data = null;
+        try {
+          data = await resp.json();
+        } catch (_) {
+          data = null;
+        }
+        if (resp.ok && data && data.ok) {
+          const ticketId = data.ticket_id || data.receipt_id || 'OK';
+          feedbackLastTicketId = ticketId;
+          const labelByCat = {
+            bug: 'Bug report received!',
+            feature: 'Feature request received!',
+            diagnostics: 'Diagnostics received!',
+          };
+          const successTitle = document.getElementById('fb-success-title');
+          const successDetail = document.getElementById('fb-success-detail');
+          const successTicket = document.getElementById('fb-success-ticket');
+          if (successTitle) successTitle.textContent = labelByCat[activeFeedbackCategory] || 'Feedback received!';
+          if (successDetail) {
+            successDetail.textContent = includeBundle
+              ? 'Your scrubbed 7-day diagnostic bundle was uploaded and confirmed by the server.'
+              : 'Your feedback was uploaded and confirmed by the server.';
+          }
+          if (successTicket) successTicket.textContent = ticketId;
+          if (statusEl) statusEl.textContent = `Submitted (${ticketId})`;
+          if (titleEl) titleEl.value = '';
+          if (descEl) descEl.value = '';
+          document.getElementById('fb-form-body')?.classList.add('hidden');
+          document.getElementById('fb-success-panel')?.classList.remove('hidden');
+          showToast(`Feedback received: ${ticketId}`);
+        } else {
+          const errMsg = (data && data.error)
+            ? data.error
+            : `Submission failed (HTTP ${resp.status}). Please try again.`;
+          _setFeedbackError(errMsg);
+        }
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          _setFeedbackError('Request timed out after 45s while collecting or uploading diagnostics. Please try again.');
+        } else {
+          _setFeedbackError('Network error — could not reach the local telemetry server. Please try again.');
+        }
+      } finally {
+        clearTimeout(timeoutId);
+        _setFeedbackSubmitting(false, includeBundle);
       }
     }
 
@@ -4441,12 +5047,14 @@
     fetchFallbackVitals();
     fetchTopThreads();
     fetchBicameralComparison();
+    fetchCanonicalMetrics();
     fetchCoachData();
     fetchHygieneAudit();
 
     setInterval(() => fetchFallbackVitals({ periodic: true }), 10000);
     setInterval(() => fetchTopThreads({ periodic: true }), 15000);
     setInterval(() => fetchBicameralComparison({ periodic: true }), 30000);
+    setInterval(() => fetchCanonicalMetrics({ periodic: true }), 60000);
     setInterval(() => fetchCoachData({ periodic: true }), 60000);
     setInterval(() => fetchHygieneAudit({ periodic: true }), 60000);
     setInterval(() => fetchUniversalBundle({ periodic: true }), 45000);

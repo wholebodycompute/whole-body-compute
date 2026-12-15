@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
+from whole_body_compute.core.env import wbc_str_env
+
 
 # Physical tool ceiling envelopes per host harness
 HARNESS_ENVELOPES: Dict[str, Dict[str, int]] = {
@@ -891,9 +893,8 @@ def get_fast_thermal_state(payload: Optional[Dict[str, Any]] = None) -> str:
             return p_therm.strip().upper()
 
     env_therm = (
-        os.environ.get("WBC_THERMAL_STATE")
-        or os.environ.get("WBC_MOCK_THERMAL_STATE")
-        or os.environ.get("VOICEFI_MOCK_THERMAL_STATE")
+        wbc_str_env("WBC_THERMAL_STATE")
+        or wbc_str_env("WBC_MOCK_THERMAL_STATE")
     )
     if env_therm:
         return env_therm.strip().upper()

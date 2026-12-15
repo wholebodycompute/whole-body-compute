@@ -4,12 +4,47 @@ Discovers local Obsidian vaults, installs the VoiceFi plugin bundle,
 and enables it automatically in community-plugins.json.
 """
 
+import contextlib
 import json
+import os
+import secrets
 import shutil
 import subprocess
 import webbrowser
 from pathlib import Path
 from typing import List, Dict, Optional, Any
+
+PLUGIN_ID = "wbc-memory"
+LEGACY_PLUGIN_ID = "voicefi"
+PLUGIN_NAME = "Whole Body Compute Memory"
+
+
+def get_or_create_obsidian_bridge_token() -> str:
+    """Return the persistent 32-byte hex bridge token at `<wbc_data_dir>/obsidian_bridge_token` (0600)."""
+    from whole_body_compute.procedural_telemetry import get_wbc_data_dir
+
+    data_dir = get_wbc_data_dir()
+    data_dir.mkdir(parents=True, exist_ok=True)
+    token_path = data_dir / "obsidian_bridge_token"
+    if token_path.is_file():
+        try:
+            existing = token_path.read_text(encoding="utf-8").strip()
+            if existing and len(existing) >= 32:
+                with contextlib.suppress(OSError):
+                    os.chmod(token_path, 0o600)
+                return existing
+        except OSError:
+            pass
+
+    token = secrets.token_hex(32)
+    fd = os.open(str(token_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, (token + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    with contextlib.suppress(OSError):
+        os.chmod(token_path, 0o600)
+    return token
 
 
 def get_obsidian_config_path() -> Path:
@@ -131,7 +166,8 @@ def get_plugin_assets_dir() -> Optional[Path]:
 
 def install_plugin_to_vault(vault_path: Path, assets_dir: Optional[Path] = None) -> bool:
     """
-    Install and automatically enable the VoiceFi plugin in an Obsidian vault.
+    Install and automatically enable the Whole Body Compute Memory plugin (`wbc-memory`)
+    in an Obsidian vault, and configure its local bridge `data.json` (0600).
     """
     vault = Path(vault_path).expanduser().resolve()
     if not vault.is_dir():
@@ -140,11 +176,11 @@ def install_plugin_to_vault(vault_path: Path, assets_dir: Optional[Path] = None)
     obsidian_dir = vault / ".obsidian"
     obsidian_dir.mkdir(parents=True, exist_ok=True)
 
-    plugins_dir = obsidian_dir / "plugins" / "voicefi"
+    plugins_dir = obsidian_dir / "plugins" / PLUGIN_ID
     plugins_dir.mkdir(parents=True, exist_ok=True)
 
-    source_dir = assets_dir or get_plugin_assets_dir()
-    if not source_dir:
+    source_dir = Path(assets_dir).expanduser().resolve() if assets_dir else get_plugin_assets_dir()
+    if not source_dir or not (source_dir / "manifest.json").is_file() or not (source_dir / "main.js").is_file():
         raise FileNotFoundError(
             "Could not locate compiled obsidian-plugin assets (manifest.json, main.js). "
             "Please run 'npm run build' inside the obsidian-plugin directory."
@@ -158,21 +194,21 @@ def install_plugin_to_vault(vault_path: Path, assets_dir: Optional[Path] = None)
 
     # Automatically enable in community-plugins.json
     community_json = obsidian_dir / "community-plugins.json"
-    enabled_plugins = []
+    enabled_plugins: List[str] = []
     if community_json.is_file():
         try:
             with open(community_json, "r", encoding="utf-8") as f:
-                enabled_plugins = json.load(f)
-            if not isinstance(enabled_plugins, list):
-                enabled_plugins = []
+                loaded = json.load(f)
+            if isinstance(loaded, list):
+                enabled_plugins = [str(p) for p in loaded]
         except Exception:
             enabled_plugins = []
 
-    plugin_id = "voicefi-obsidian"
+    plugin_id = PLUGIN_ID
     try:
         with open(plugins_dir / "manifest.json", "r", encoding="utf-8") as f:
             manifest_data = json.load(f)
-            plugin_id = manifest_data.get("id", plugin_id)
+            plugin_id = str(manifest_data.get("id") or PLUGIN_ID)
     except Exception:
         pass
 
@@ -181,14 +217,45 @@ def install_plugin_to_vault(vault_path: Path, assets_dir: Optional[Path] = None)
         with open(community_json, "w", encoding="utf-8") as f:
             json.dump(enabled_plugins, f, indent=2)
 
+    # Write/merge data.json with local bridge configuration (0600)
+    token = get_or_create_obsidian_bridge_token()
+    default_data: Dict[str, Any] = {
+        "apiBaseUrl": "http://127.0.0.1:9383",
+        "bridgeToken": token,
+        "mirrorFolder": "WBC Memory",
+        "autoIngest": True,
+        "autoProject": True,
+    }
+    data_json_path = plugins_dir / "data.json"
+    existing_data: Dict[str, Any] = {}
+    if data_json_path.is_file():
+        try:
+            loaded_data = json.loads(data_json_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_data, dict):
+                existing_data = loaded_data
+        except Exception:
+            existing_data = {}
+
+    merged_data = {**default_data, **existing_data, "bridgeToken": token}
+    fd = os.open(str(data_json_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, (json.dumps(merged_data, indent=2) + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    with contextlib.suppress(OSError):
+        os.chmod(data_json_path, 0o600)
+
     return True
 
 
 def is_plugin_installed(vault_path: Path) -> bool:
-    """Check if the VoiceFi plugin is installed in the given vault."""
+    """Check if the Whole Body Compute Memory plugin (or legacy voicefi plugin) is installed in the given vault."""
     vp = Path(vault_path).expanduser().resolve()
-    plugin_dir = vp / ".obsidian" / "plugins" / "voicefi"
-    return (plugin_dir / "manifest.json").is_file() and (plugin_dir / "main.js").is_file()
+    for folder_name in (PLUGIN_ID, LEGACY_PLUGIN_ID):
+        plugin_dir = vp / ".obsidian" / "plugins" / folder_name
+        if (plugin_dir / "manifest.json").is_file() and (plugin_dir / "main.js").is_file():
+            return True
+    return False
 
 
 import datetime

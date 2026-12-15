@@ -39,6 +39,8 @@ class ProxyConfig:
     chore_router: bool = False
     community_daily_cache_cap: int = 250
     default_route: str = ""
+    prefix_stabilization: bool = True
+    tool_aging_max_turns: int = 6
     claude_cli_bin: str = "claude"
     claude_cli_max_concurrent: int = 2
     claude_cli_max_concurrency: int | None = None

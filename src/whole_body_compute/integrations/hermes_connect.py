@@ -45,6 +45,7 @@ except ImportError:  # pragma: no cover - fallback when ruamel.yaml is unavailab
     _RuamelYAML = None  # type: ignore[assignment]
     _RuamelYAMLError = yaml.YAMLError  # type: ignore[assignment]
 
+from whole_body_compute.core.env import wbc_is_testing, wbc_path_env
 from whole_body_compute.integrations.hermes_observer import is_local_route
 
 _IMPORT_HOME = Path.home()
@@ -65,9 +66,9 @@ def resolve_run_dir(run_dir: Path | str | None = None) -> Path:
     """Resolve `~/.whole_body_compute/run` (supports `WBC_RUN_DIR` for tests)."""
     if run_dir is not None:
         return Path(run_dir).expanduser()
-    env_dir = os.environ.get("WBC_RUN_DIR", "").strip()
-    if env_dir:
-        return Path(env_dir).expanduser()
+    env_dir = wbc_path_env("WBC_RUN_DIR")
+    if env_dir is not None:
+        return env_dir
     return Path.home() / ".whole_body_compute" / "run"
 
 
@@ -111,17 +112,14 @@ def resolve_launch_agents_dir(launch_agents_dir: Path | str | None = None) -> Pa
     """Resolve macOS LaunchAgents directory (supports `WBC_LAUNCH_AGENTS_DIR` for tests)."""
     if launch_agents_dir is not None:
         return Path(launch_agents_dir).expanduser()
-    env_dir = os.environ.get("WBC_LAUNCH_AGENTS_DIR", "").strip()
-    if env_dir:
-        return Path(env_dir).expanduser()
+    env_dir = wbc_path_env("WBC_LAUNCH_AGENTS_DIR")
+    if env_dir is not None:
+        return env_dir
     return Path.home() / "Library" / "LaunchAgents"
 
 
 def _in_test_env() -> bool:
-    return bool(
-        os.environ.get("PYTEST_CURRENT_TEST")
-        or os.environ.get("WBC_TESTING") in ("1", "true", "yes")
-    )
+    return wbc_is_testing(include_pytest=True)
 
 
 def discover_hermes_configs(hermes_home: Path | str | None = None) -> list[dict[str, Any]]:

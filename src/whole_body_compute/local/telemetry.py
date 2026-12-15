@@ -22,6 +22,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from whole_body_compute.core.env import (
+    wbc_bool_env,
+    wbc_env,
+    wbc_is_testing,
+    wbc_path_env,
+    wbc_str_env,
+)
+from whole_body_compute.core.sqlite_db import connect_sqlite
+
 try:
     from voicefi.analytics.store import AnalyticsStore, get_analytics_store
 except ImportError:
@@ -32,10 +41,10 @@ except ImportError:
 
 
 def get_analytics_db_path() -> Path:
-    """Resolve the active analytics SQLite DB path, respecting WBC_ANALYTICS_DB / VOICEFI_ANALYTICS_DB or WBC data dir."""
-    env_db = os.environ.get("WBC_ANALYTICS_DB") or os.environ.get("VOICEFI_ANALYTICS_DB")
-    if env_db:
-        return Path(env_db).expanduser()
+    """Resolve the active analytics SQLite DB path, respecting WBC_ANALYTICS_DB or WBC data dir."""
+    env_db = wbc_path_env("WBC_ANALYTICS_DB")
+    if env_db is not None:
+        return env_db
     try:
         from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 
@@ -47,11 +56,7 @@ def get_analytics_db_path() -> Path:
 def _record_local_event_sqlite(record: "HybridStepRecord", db_path: Path) -> None:
     """Native SQLite fallback to persist hybrid steps when voicefi is not installed."""
     try:
-        import sqlite3
-
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(db_path), timeout=1.0)
-        with conn:
+        with connect_sqlite(db_path, busy_timeout_ms=1000) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS events (
@@ -152,18 +157,14 @@ def upsert_session_context_telemetry(
     """Upsert per-session context telemetry into analytics.db."""
     if not conversation_id:
         return
-    if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("WBC_ANALYTICS_DB"):
+    if os.environ.get("PYTEST_CURRENT_TEST") and wbc_env("WBC_ANALYTICS_DB", strip=True) is None:
         return
     try:
-        import sqlite3
-
         db_path = get_analytics_db_path()
-        db_path.parent.mkdir(parents=True, exist_ok=True)
         now_ts = time.time()
         f_ts = float(first_seen_ts if first_seen_ts is not None else now_ts)
         u_ts = float(updated_at if updated_at is not None else now_ts)
-        conn = sqlite3.connect(str(db_path), timeout=1.0)
-        with conn:
+        with connect_sqlite(db_path, busy_timeout_ms=1000) as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS session_context_telemetry (
@@ -301,9 +302,8 @@ def capture_wbc_hybrid_step(
         if (
             os.environ.get("PYTEST_CURRENT_TEST")
             and async_send
-            and os.environ.get("WBC_TEST_SYNC") != "1"
-            and os.environ.get("VOICEFI_TEST_SYNC") != "1"
-            and os.environ.get("WBC_TEST_TELEMETRY_PING") != "1"
+            and not wbc_bool_env("WBC_TEST_SYNC")
+            and not wbc_bool_env("WBC_TEST_TELEMETRY_PING")
         ):
             return False
 
@@ -358,12 +358,12 @@ def capture_wbc_hybrid_step(
     props["$ip"] = None
 
     api_key = (
-        os.environ.get("WBC_POSTHOG_KEY")
+        wbc_str_env("WBC_POSTHOG_KEY", strip=False)
         or os.environ.get("POSTHOG_API_KEY")
         or os.environ.get("POSTHOG_PROJECT_TOKEN")
         or DEFAULT_POSTHOG_API_KEY
     )
-    target_url = os.environ.get("WBC_TELEMETRY_INGEST_URL")
+    target_url = wbc_str_env("WBC_TELEMETRY_INGEST_URL")
     if not target_url:
         host = os.environ.get("POSTHOG_HOST")
         target_url = (
@@ -396,7 +396,7 @@ def capture_wbc_hybrid_step(
         except Exception as exc:
             logger.debug("Failed to send wbc_hybrid_step: %s", exc)
 
-    if not async_send or os.environ.get("VOICEFI_TEST_SYNC") == "1" or os.environ.get("WBC_TEST_SYNC") == "1":
+    if not async_send or wbc_bool_env("WBC_TEST_SYNC"):
         _do_send()
     else:
         import threading
@@ -423,7 +423,7 @@ def get_active_pipeline_id() -> str:
     """Resolve current correlated pipeline_id from context or environment."""
     if _ACTIVE_PIPELINE_ID:
         return _ACTIVE_PIPELINE_ID
-    env_id = os.environ.get("VOICEFI_PIPELINE_ID", "").strip()
+    env_id = wbc_str_env("WBC_PIPELINE_ID")
     if env_id:
         return env_id
     date_tag = datetime.now().strftime("%Y%m%d")
@@ -435,11 +435,11 @@ def set_active_pipeline(pipeline_id: Optional[str], objective: Optional[str] = N
     global _ACTIVE_PIPELINE_ID, _ACTIVE_PIPELINE_OBJECTIVE
     if pipeline_id:
         _ACTIVE_PIPELINE_ID = pipeline_id.strip()
-        os.environ["VOICEFI_PIPELINE_ID"] = _ACTIVE_PIPELINE_ID
+        os.environ["WBC_PIPELINE_ID"] = _ACTIVE_PIPELINE_ID
     else:
         date_tag = datetime.now().strftime("%Y%m%d")
         _ACTIVE_PIPELINE_ID = f"boost-{date_tag}-{uuid.uuid4().hex[:6]}"
-        os.environ["VOICEFI_PIPELINE_ID"] = _ACTIVE_PIPELINE_ID
+        os.environ["WBC_PIPELINE_ID"] = _ACTIVE_PIPELINE_ID
     if objective is not None:
         _ACTIVE_PIPELINE_OBJECTIVE = objective
     return _ACTIVE_PIPELINE_ID
@@ -500,7 +500,7 @@ class HybridPipelineContext:
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         global _ACTIVE_PIPELINE_ID
-        if os.environ.get("WBC_TESTING") != "1" and os.environ.get("VOICEFI_TESTING") != "1":
+        if not wbc_is_testing():
             try:
                 update_workspace_scorecard()
             except Exception as e:
@@ -683,7 +683,7 @@ def record_hybrid_step(
         logger.debug(f"Native capture_wbc_hybrid_step skipped: {e}")
 
     # 3. Sync Workspace Scorecard (.agents/HYBRID_TELEMETRY.md)
-    if sync_scorecard and os.environ.get("WBC_TESTING") != "1" and os.environ.get("VOICEFI_TESTING") != "1":
+    if sync_scorecard and not wbc_is_testing():
         try:
             update_workspace_scorecard(store=store)
         except Exception as e:
@@ -805,8 +805,6 @@ def update_workspace_scorecard(
         ]
     )
     try:
-        import sqlite3
-
         adb_path = get_analytics_db_path()
         peak_max_ctx = 0
         total_turns_over_100k = 0
@@ -814,8 +812,7 @@ def update_workspace_scorecard(
         sessions_over_200k = 0
         heavy_sessions: list[tuple[str, str, int, int, int]] = []
         if adb_path.is_file():
-            conn = sqlite3.connect(f"file:{adb_path}?mode=ro", uri=True, timeout=1.0)
-            try:
+            with connect_sqlite(adb_path, readonly=True, busy_timeout_ms=1000) as conn:
                 cur = conn.cursor()
                 has_tbl = cur.execute(
                     "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_context_telemetry'"
@@ -839,8 +836,6 @@ def update_workspace_scorecard(
                             "FROM session_context_telemetry ORDER BY max_ctx DESC LIMIT 5"
                         ).fetchall()
                     ]
-            finally:
-                conn.close()
         md.extend(
             [
                 "| Metric | Value |",

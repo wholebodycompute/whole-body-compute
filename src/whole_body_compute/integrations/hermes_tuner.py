@@ -22,9 +22,10 @@ import re
 import sqlite3
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 import yaml
+
+from whole_body_compute.core.sqlite_db import connect_sqlite
 
 BUCKET_SPECS: tuple[tuple[str, int, int | None], ...] = (
     ("<35K", 0, 35_000),
@@ -75,12 +76,12 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
 
 def _open_readonly_sqlite(db_path: Path, timeout: float = 0.5) -> sqlite3.Connection:
     """Open a SQLite database strictly read-only without blocking Hermes."""
-    uri = f"file:{quote(str(db_path))}?mode=ro"
-    con = sqlite3.connect(uri, uri=True, timeout=timeout)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA query_only = ON")
-    con.execute("PRAGMA busy_timeout = 500")
-    return con
+    return connect_sqlite(
+        db_path,
+        readonly=True,
+        busy_timeout_ms=max(1, int(timeout * 1000)),
+        row_factory=sqlite3.Row,
+    )
 
 
 def _discover_profile_dirs(

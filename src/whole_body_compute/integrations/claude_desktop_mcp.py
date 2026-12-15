@@ -24,6 +24,8 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from whole_body_compute import __version__
+from whole_body_compute.core.env import wbc_bool_env, wbc_path_env
+from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.redaction import REDACTION_PLACEHOLDER, redact_secrets
 from whole_body_compute.shield import (
     get_proxy_client_summary,
@@ -31,9 +33,11 @@ from whole_body_compute.shield import (
     record_shield_event,
 )
 
-DEFAULT_CLIENT_MEMORY_DB = Path(
-    os.environ.get("WBC_CLIENT_MEMORY_DB") or "~/.whole_body_compute/client_memory.sqlite"
-).expanduser()
+_DEFAULT_CLIENT_MEMORY_FALLBACK = Path("~/.whole_body_compute/client_memory.sqlite").expanduser()
+DEFAULT_CLIENT_MEMORY_DB = (
+    wbc_path_env("WBC_CLIENT_MEMORY_DB", default=_DEFAULT_CLIENT_MEMORY_FALLBACK)
+    or _DEFAULT_CLIENT_MEMORY_FALLBACK
+)
 
 _SKIP_DIRS = frozenset(
     {
@@ -301,16 +305,11 @@ class _ClientMemoryStore:
         self._fts_enabled: bool | None = None
 
     def _connect(self) -> sqlite3.Connection:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA busy_timeout=5000;")
-        except sqlite3.Error:
-            # In-memory or read-only WAL pragma failures are non-fatal
-            return conn
-        return conn
+        return connect_sqlite(
+            self.db_path,
+            busy_timeout_ms=10000,
+            row_factory=sqlite3.Row,
+        )
 
     def ensure_schema(self) -> None:
         conn = self._connect()
@@ -656,8 +655,8 @@ class ClaudeDesktopBouncerServer:
         capsule = _truncate(capsule, _MAX_CAPSULE_CHARS)
 
         copied = False
-        is_headless = os.environ.get("WBC_HEADLESS") == "1"
-        is_testing = os.environ.get("WBC_TESTING") == "1"
+        is_headless = wbc_bool_env("WBC_HEADLESS", legacy_name="")
+        is_testing = wbc_bool_env("WBC_TESTING", legacy_name="")
         if not is_headless and not is_testing and sys.platform == "darwin":
             pbcopy = shutil.which("pbcopy")
             if pbcopy:

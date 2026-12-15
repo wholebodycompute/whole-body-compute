@@ -24,6 +24,7 @@ from ApplicationServices import (
 )
 import Quartz
 
+from whole_body_compute.core.env import wbc_bool_env
 from whole_body_compute.integrations.pal_workflow import (
     ActionType,
     ClickTarget,
@@ -1146,7 +1147,7 @@ def resolve_train_tap_binary() -> Optional[Path]:
 
     if sys.platform != "darwin":
         return None
-    if os.environ.get("WBC_HEADLESS") == "1" or os.environ.get("WBC_TESTING") == "1":
+    if wbc_bool_env("WBC_HEADLESS", legacy_name="") or wbc_bool_env("WBC_TESTING", legacy_name=""):
         return None
     try:
         from whole_body_compute.daemon import resolve_wbc_eyes_app_executable

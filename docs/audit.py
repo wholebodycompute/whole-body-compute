@@ -134,6 +134,10 @@ def _resolve_model_rates(
         for k in ("haiku", "flash", "gpt-4o-mini", "gpt-4.1-mini", "gpt-5-mini", "o3-mini", "o4-mini")
     ):
         return 1.00, 5.00, True
+    if "gpt-6-luna" in m or "gpt-6.2-luna" in m:
+        return 1.25, 10.00, True
+    if "gpt-6" in m or "codex-auto-review" in m:
+        return 2.50, 15.00, True
     if "gemini-2.5-pro" in m:
         return 1.25, 10.00, True
     if any(k in m for k in ("gemini-3", "gemini 3", "gemini-pro")):
@@ -3379,6 +3383,9 @@ def scan_codex_harness(
             fresh_usd = cache_usd = out_usd = 0.0
             prev_tot_tuple: Optional[Tuple[int, int, int, int]] = None
             model_usage_map: Dict[str, Dict[str, Any]] = {}
+            d_turns = d_in_tot = d_cr_tot = d_out_tot = d_matched = 0
+            d_fresh_usd = d_cache_usd = d_out_usd = 0.0
+            d_model_usage_map: Dict[str, Dict[str, Any]] = {}
             codex_ln_idx = 0
             with open(jpath, "r", encoding="utf-8", errors="ignore") as fh:
                 for line in fh:
@@ -3404,18 +3411,29 @@ def scan_codex_harness(
                     )
                     if ev_ts > last_event_ts:
                         last_event_ts = ev_ts
+                    ts_obj = pay_obj.get("thread_settings") if isinstance(pay_obj.get("thread_settings"), dict) else {}
+                    rs_obj = pay_obj.get("reasoning") if isinstance(pay_obj.get("reasoning"), dict) else {}
                     raw_model = str(
                         pay_obj.get("model")
+                        or ts_obj.get("model")
                         or msg_obj.get("model")
                         or obj.get("model")
                         or ""
                     ).strip()
+                    eff_lvl = str(
+                        pay_obj.get("effort")
+                        or rs_obj.get("effort")
+                        or obj.get("effort")
+                        or ""
+                    ).strip().lower()
                     if raw_model and raw_model != "<synthetic>":
-                        eff_lvl = str(pay_obj.get("effort") or obj.get("effort") or "").strip().lower()
                         if eff_lvl in ("low", "medium", "high", "xhigh") and eff_lvl not in raw_model.lower():
                             active_model = f"{raw_model} ({eff_lvl.capitalize()})"
                         else:
                             active_model = raw_model
+                    elif eff_lvl in ("low", "medium", "high", "xhigh") and active_model:
+                        base_m = re.sub(r"\s*\((?:Low|Medium|High|Xhigh)\)$", "", active_model)
+                        active_model = f"{base_m} ({eff_lvl.capitalize()})"
                     role = str(
                         obj.get("role")
                         or msg_obj.get("role")
@@ -3488,29 +3506,31 @@ def scan_codex_harness(
                                 )
                         continue
                     elif isinstance(direct_u, dict) and ("input_tokens" in direct_u or "output_tokens" in direct_u):
+                        # Codex emits both `token_count` and `token_usage_record` for the same turn;
+                        # buffer `direct_u` and use it ONLY as a fallback when no `token_count` events exist.
                         raw_in = int(direct_u.get("input_tokens") or 0)
                         in_det = direct_u.get("input_token_details") if isinstance(direct_u.get("input_token_details"), dict) else {}
                         d_cr = int(direct_u.get("cached_input_tokens") or in_det.get("cached_tokens") or 0)
                         fresh_in = max(0, raw_in - d_cr) if raw_in >= d_cr else raw_in
                         d_out = int(direct_u.get("output_tokens") or 0)
-                        m_turns += 1
-                        m_in += fresh_in
-                        m_cr += d_cr
-                        m_out += d_out
+                        d_turns += 1
+                        d_in_tot += fresh_in
+                        d_cr_tot += d_cr
+                        d_out_tot += d_out
                         tin_p, tout_p, matched = _resolve_model_rates(
                             active_model, in_price_per_m, out_price_per_m, explicit_price_override
                         )
                         if matched:
-                            m_matched += 1
+                            d_matched += 1
                         t_fresh = (fresh_in / 1_000_000.0) * tin_p
                         t_cache = (d_cr / 1_000_000.0) * (tin_p * 0.10)
                         t_out_u = (d_out / 1_000_000.0) * tout_p
-                        fresh_usd += t_fresh
-                        cache_usd += t_cache
-                        out_usd += t_out_u
+                        d_fresh_usd += t_fresh
+                        d_cache_usd += t_cache
+                        d_out_usd += t_out_u
                         if active_model:
                             _record_turn_model_usage(
-                                model_usage_map,
+                                d_model_usage_map,
                                 active_model,
                                 turns=1,
                                 billed_input_tokens=fresh_in,
@@ -3570,7 +3590,24 @@ def scan_codex_harness(
             if skip_codex_bench:
                 _bump_excluded_stat(excluded_stats, "codex", 1)
                 continue
+            if m_turns == 0 and d_turns > 0:
+                m_turns = d_turns
+                m_in = d_in_tot
+                m_cr = d_cr_tot
+                m_out = d_out_tot
+                m_matched = d_matched
+                fresh_usd = d_fresh_usd
+                cache_usd = d_cache_usd
+                out_usd = d_out_usd
+                model_usage_map = d_model_usage_map
             if not step_tuples and m_turns == 0:
+                continue
+            if m_turns == 0 and not any(is_p for is_p, _, _ in step_tuples):
+                # Failed/rejected prompt retries (e.g. out-of-credits `token_count: info=null`)
+                # completed 0 API turns and 0 assistant responses: exclude from spend & day0_lift.
+                if isinstance(excluded_stats, dict):
+                    excluded_stats["_failed_retries"] = int(excluded_stats.get("_failed_retries", 0)) + 1
+                    excluded_stats["_codex_failed_retries"] = int(excluded_stats.get("_codex_failed_retries", 0)) + 1
                 continue
             if not step_tuples and m_turns > 0:
                 step_tuples = [(True, max(64, conv_bytes // max(1, m_turns)), False) for _ in range(m_turns)]
@@ -4611,6 +4648,602 @@ def scan_grok_bot_harness(
             records.append(rec)
         except (OSError, ValueError, TypeError, KeyError):
             continue
+
+    records.extend(
+        _scan_grok_cli_headless_records(
+            grok_dir=grok_dir,
+            window_seconds=window_seconds,
+            now=now,
+            in_price_per_m=in_price_per_m,
+            out_price_per_m=out_price_per_m,
+            explicit_price_override=explicit_price_override,
+            include_benchmarks=eff_inc_bench,
+            excluded_stats=excluded_stats,
+        )
+    )
+    return records
+
+
+def _resolve_grok_agent_host_session_roots(grok_dir: Any | None = None) -> list[Path]:
+    """Resolve candidate `~/.grok/agent-host/sessions` directories."""
+    roots: list[Path] = []
+    if grok_dir is not None:
+        raw_inputs = list(grok_dir) if isinstance(grok_dir, (list, tuple)) else [grok_dir]
+        for item in raw_inputs:
+            if not item:
+                continue
+            p = Path(item).expanduser()
+            roots.extend(
+                [
+                    p / "agent-host" / "sessions",
+                    p / ".grok" / "agent-host" / "sessions",
+                    p,
+                ]
+            )
+        return roots
+
+    env_cli = os.environ.get("GROK_CLI_DIRS") or os.environ.get("GROK_CLI_DIR") or ""
+    if env_cli.strip():
+        for chunk in re.split(r"[:,]", env_cli):
+            c = chunk.strip()
+            if c:
+                p = Path(c).expanduser()
+                roots.extend([p / "agent-host" / "sessions", p])
+
+    for h in _iter_candidate_user_homes():
+        roots.append(h / ".grok" / "agent-host" / "sessions")
+    return roots
+
+
+def _load_grok_agent_host_sessions(grok_dir: Any | None = None) -> dict[str, dict[str, Any]]:
+    """Read lightweight sidecar metadata from `~/.grok/agent-host/sessions/<uuid>/`."""
+    sessions: dict[str, dict[str, Any]] = {}
+    seen_roots: set[str] = set()
+    for root in _resolve_grok_agent_host_session_roots(grok_dir):
+        if not root.exists() or not root.is_dir():
+            continue
+        rp = os.path.realpath(root)
+        if rp in seen_roots:
+            continue
+        seen_roots.add(rp)
+        try:
+            entries = sorted(root.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for sdir in entries:
+            if not sdir.is_dir():
+                continue
+            meta_p = sdir / "meta.json"
+            tally_p = sdir / "grok-session-tally"
+            if not meta_p.is_file() and not tally_p.is_file():
+                continue
+            try:
+                meta: dict[str, Any] = {}
+                if meta_p.is_file():
+                    raw_m = meta_p.read_text(encoding="utf-8", errors="ignore").strip()
+                    if raw_m.startswith("{"):
+                        parsed_m = json.loads(raw_m)
+                        if isinstance(parsed_m, dict):
+                            meta = parsed_m
+                sid = str(meta.get("sessionId") or sdir.name).strip()
+                if not sid or sid in sessions:
+                    continue
+
+                created_ms = int(meta.get("createdAtMs") or 0)
+                updated_ms = int(meta.get("updatedAtMs") or 0)
+                duration_sec = round(max(0.0, (updated_ms - created_ms) / 1000.0), 1) if (created_ms > 0 and updated_ms >= created_ms) else 0.0
+                mtime = (updated_ms / 1000.0) if updated_ms > 0 else os.path.getmtime(meta_p if meta_p.is_file() else tally_p)
+
+                model_raw = ""
+                model_p = sdir / "grok-session-model"
+                if model_p.is_file():
+                    model_raw = model_p.read_text(encoding="utf-8", errors="ignore").strip().splitlines()[0].strip() if model_p.stat().st_size > 0 else ""
+
+                effort_raw = ""
+                effort_p = sdir / "grok-session-effort"
+                if effort_p.is_file() and effort_p.stat().st_size > 0:
+                    eff_lines = [ln.strip() for ln in effort_p.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+                    if eff_lines:
+                        effort_raw = eff_lines[-1].lower()
+                        if not model_raw and len(eff_lines) >= 2:
+                            model_raw = eff_lines[0]
+
+                tool_calls = 0
+                compactions = 0
+                if tally_p.is_file() and tally_p.stat().st_size > 0:
+                    raw_t = tally_p.read_text(encoding="utf-8", errors="ignore").strip()
+                    if raw_t.startswith("{"):
+                        tally = json.loads(raw_t)
+                        if isinstance(tally, dict):
+                            tool_calls = max(0, int(tally.get("toolCalls") or 0))
+                            compactions = max(0, int(tally.get("compactions") or 0))
+
+                ws_list = meta.get("workspacePaths") if isinstance(meta.get("workspacePaths"), list) else []
+                workspace = str(ws_list[0]).strip() if ws_list else ""
+                title = str(meta.get("title") or "").strip()
+                is_headless = (sdir / "grok-headless").exists()
+                sqlite_p = sdir / "session.sqlite"
+                sqlite_bytes = sqlite_p.stat().st_size if sqlite_p.is_file() else 0
+
+                sessions[sid] = {
+                    "session_id": sid,
+                    "title": title,
+                    "workspace": workspace,
+                    "model": model_raw or "grok-4.7",
+                    "reasoning_effort": effort_raw,
+                    "tool_calls": tool_calls,
+                    "compactions": compactions,
+                    "duration_sec": duration_sec,
+                    "mtime": mtime,
+                    "is_headless": is_headless,
+                    "sqlite_bytes": sqlite_bytes,
+                    "path": sdir,
+                    "root": root,
+                }
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+    return sessions
+
+
+def _load_grok_ai_code_yield(grok_dir: Any | None = None) -> tuple[bool, dict[str, dict[str, int]]]:
+    """Read per-session AI code hash yield from `~/.grok/ai-tracking/ai-code-tracking.db`."""
+    db_candidates: list[Path] = []
+    if grok_dir is not None:
+        raw_inputs = list(grok_dir) if isinstance(grok_dir, (list, tuple)) else [grok_dir]
+        for item in raw_inputs:
+            if not item:
+                continue
+            p = Path(item).expanduser()
+            db_candidates.extend(
+                [
+                    p / "ai-tracking" / "ai-code-tracking.db",
+                    p / ".grok" / "ai-tracking" / "ai-code-tracking.db",
+                ]
+            )
+    else:
+        for h in _iter_candidate_user_homes():
+            db_candidates.append(h / ".grok" / "ai-tracking" / "ai-code-tracking.db")
+
+    yield_map: dict[str, dict[str, int]] = {}
+    found_db = False
+    seen_dbs: set[str] = set()
+    for db_path in db_candidates:
+        if not db_path.is_file():
+            continue
+        rp = os.path.realpath(db_path)
+        if rp in seen_dbs:
+            continue
+        seen_dbs.add(rp)
+        found_db = True
+        conn = None
+        try:
+            conn = sqlite3.connect(f"file:{rp}?mode=ro", uri=True, timeout=1.5)
+            cur = conn.execute(
+                "SELECT conversationId, COUNT(*) AS code_hashes, COUNT(DISTINCT fileName) AS files_touched "
+                "FROM ai_code_hashes "
+                "WHERE conversationId IS NOT NULL AND conversationId != '' "
+                "GROUP BY conversationId"
+            )
+            for row in cur.fetchall():
+                cid = str(row[0] or "").strip()
+                if not cid:
+                    continue
+                prev = yield_map.get(cid)
+                hashes_n = max(0, int(row[1] or 0))
+                files_n = max(0, int(row[2] or 0))
+                if prev is None:
+                    yield_map[cid] = {"code_hashes": hashes_n, "files_touched": files_n}
+                else:
+                    prev["code_hashes"] += hashes_n
+                    prev["files_touched"] = max(prev["files_touched"], files_n)
+        except (sqlite3.Error, OSError, ValueError, TypeError):
+            continue
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    return found_db, yield_map
+
+
+def _resolve_grok_cli_roots(grok_dir: Any | None = None) -> list[Path]:
+    """Resolve candidate directories containing headless Grok CLI `--output-format json` logs."""
+    roots: list[Path] = []
+    if grok_dir is not None:
+        raw_inputs = list(grok_dir) if isinstance(grok_dir, (list, tuple)) else [grok_dir]
+        for item in raw_inputs:
+            if not item:
+                continue
+            p = Path(item).expanduser()
+            roots.extend([p, p / ".grok" / "sessions", p / "jobs"])
+        return roots
+
+    env_cli = os.environ.get("GROK_CLI_DIRS") or os.environ.get("GROK_CLI_DIR") or ""
+    if env_cli.strip():
+        for chunk in re.split(r"[:,]", env_cli):
+            c = chunk.strip()
+            if c:
+                roots.append(Path(c).expanduser())
+
+    for h in _iter_candidate_user_homes():
+        roots.extend(
+            [
+                h / ".grok" / "sessions",
+                h / "work" / "claude-runs" / "backlog" / "jobs",
+                h / ".whole_body_compute" / "grok_runs",
+            ]
+        )
+    return roots
+
+
+def _scan_grok_cli_headless_records(
+    grok_dir: Any | None = None,
+    window_seconds: float = 0.0,
+    now: float = 0.0,
+    in_price_per_m: float = 5.0,
+    out_price_per_m: float = 25.0,
+    explicit_price_override: bool = False,
+    include_benchmarks: bool = False,
+    excluded_stats: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
+    """Ingest headless Grok CLI `--output-format json` outputs (`*.grok.raw`, `~/.grok/sessions/*.json`)."""
+    records: list[dict[str, Any]] = []
+    if now <= 0.0:
+        now = time.time()
+
+    seen_dirs: set[str] = set()
+    seen_ids: set[str] = set()
+    candidate_files: list[tuple[Path, Path]] = []
+    agent_host_map = _load_grok_agent_host_sessions(grok_dir)
+    has_ai_tracking_db, yield_map = _load_grok_ai_code_yield(grok_dir)
+
+    for root in _resolve_grok_cli_roots(grok_dir):
+        if not root.exists() or not root.is_dir():
+            continue
+        rp_dir = os.path.realpath(root)
+        if rp_dir in seen_dirs:
+            continue
+        seen_dirs.add(rp_dir)
+        for pattern in ("*.grok.raw", "*.grok.json"):
+            for fp in sorted(root.glob(pattern)):
+                if fp.is_file():
+                    candidate_files.append((fp, root))
+        if root.name in ("sessions", "grok_runs"):
+            for fp in sorted(root.glob("*.json")):
+                if fp.is_file():
+                    candidate_files.append((fp, root))
+
+    # Bound to most recent 500 headless runs to keep audits fast on large fleets
+    try:
+        candidate_files.sort(key=lambda pair: os.path.getmtime(pair[0]), reverse=True)
+    except OSError:
+        pass
+
+    for fpath, p_root in candidate_files[:500]:
+        try:
+            if not include_benchmarks and _is_rel_transcript_benchmark(fpath, p_root):
+                _bump_excluded_stat(excluded_stats, "grok_bot", 1)
+                continue
+            fsize = os.path.getsize(fpath)
+            if fsize <= 2 or fsize > 32 * 1024 * 1024:
+                continue
+            mtime = os.path.getmtime(fpath)
+            if window_seconds > 0 and (now - mtime) > window_seconds:
+                continue
+
+            raw_txt = fpath.read_text(encoding="utf-8", errors="ignore").strip()
+            if not raw_txt or not raw_txt.startswith("{"):
+                continue
+            payload = json.loads(raw_txt)
+            if not isinstance(payload, dict):
+                continue
+
+            model_usage_raw = payload.get("modelUsage")
+            usage_raw = payload.get("usage")
+            if not isinstance(model_usage_raw, dict) and not isinstance(usage_raw, dict):
+                continue
+
+            sess_id = str(payload.get("sessionId") or payload.get("requestId") or "").strip()
+            dedup_key = sess_id or os.path.realpath(fpath)
+            if dedup_key in seen_ids:
+                continue
+
+            num_turns = max(0, int(payload.get("num_turns") or 0))
+            model_usage_map: dict[str, dict[str, Any]] = {}
+            total_fresh = 0
+            total_cache_read = 0
+            total_cache_write = 0
+            total_out = 0
+            total_calls = 0
+            total_fresh_usd = 0.0
+            total_cache_usd = 0.0
+            total_out_usd = 0.0
+            primary_model_raw = ""
+            primary_model_tokens = -1
+            matched_turns = 0
+
+            entries_to_price: list[tuple[str, dict[str, Any]]] = []
+            if isinstance(model_usage_raw, dict) and model_usage_raw:
+                for m_k, m_v in model_usage_raw.items():
+                    if isinstance(m_v, dict):
+                        entries_to_price.append((str(m_k), m_v))
+            elif isinstance(usage_raw, dict):
+                entries_to_price.append((str(payload.get("model") or "grok-4.7"), usage_raw))
+
+            for m_name, mu in entries_to_price:
+                f_in = max(0, int(mu.get("inputTokens") or mu.get("input_tokens") or 0))
+                c_rd = max(0, int(mu.get("cacheReadInputTokens") or mu.get("cache_read_input_tokens") or 0))
+                c_wr = max(0, int(mu.get("cacheCreationInputTokens") or mu.get("cache_creation_input_tokens") or 0))
+                o_tk = max(0, int(mu.get("outputTokens") or mu.get("output_tokens") or 0))
+                calls = max(0, int(mu.get("modelCalls") or mu.get("calls") or 0))
+                if (f_in + c_rd + c_wr + o_tk) <= 0:
+                    continue
+
+                in_p, out_p, is_known = _resolve_model_rates(
+                    m_name,
+                    in_price_per_m,
+                    out_price_per_m,
+                    explicit_override=explicit_price_override,
+                )
+                f_usd = (f_in / 1_000_000.0) * in_p
+                c_usd = ((c_rd / 1_000_000.0) * (in_p * 0.10)) + ((c_wr / 1_000_000.0) * (in_p * 1.25))
+                o_usd = (o_tk / 1_000_000.0) * out_p
+
+                turns_for_m = max(1, calls or num_turns)
+                _record_turn_model_usage(
+                    model_usage_map,
+                    m_name,
+                    turns=turns_for_m,
+                    billed_input_tokens=f_in + c_rd + c_wr,
+                    output_tokens=o_tk,
+                    fresh_usd=f_usd,
+                    cache_usd=c_usd,
+                    output_usd=o_usd,
+                )
+                total_fresh += f_in
+                total_cache_read += c_rd
+                total_cache_write += c_wr
+                total_out += o_tk
+                total_calls += calls
+                total_fresh_usd += f_usd
+                total_cache_usd += c_usd
+                total_out_usd += o_usd
+                if is_known:
+                    matched_turns += turns_for_m
+                if (f_in + c_rd + c_wr + o_tk) > primary_model_tokens:
+                    primary_model_tokens = f_in + c_rd + c_wr + o_tk
+                    primary_model_raw = m_name
+
+            total_billed_in = total_fresh + total_cache_read + total_cache_write
+            if (total_billed_in + total_out) <= 0:
+                continue
+
+            seen_ids.add(dedup_key)
+            ah = agent_host_map.get(sess_id) if sess_id else None
+            yld = yield_map.get(sess_id) if sess_id else None
+            ah_effort = (ah or {}).get("reasoning_effort") or ""
+            ah_tool_calls = int((ah or {}).get("tool_calls") or 0)
+            ah_compactions = int((ah or {}).get("compactions") or 0)
+            ah_duration_sec = float((ah or {}).get("duration_sec") or 0.0)
+            ah_workspace = str((ah or {}).get("workspace") or "")
+            ah_title = str((ah or {}).get("title") or "")
+            ai_code_hashes = int((yld or {}).get("code_hashes") or 0)
+            ai_files_touched = int((yld or {}).get("files_touched") or 0)
+
+            eff_turns = max(1, num_turns or total_calls)
+            total_usd = round(total_fresh_usd + total_cache_usd + total_out_usd, 6)
+            stem = fpath.name
+            for suf in (".json.grok.raw", ".grok.raw", ".grok.json", ".json"):
+                if stem.endswith(suf):
+                    stem = stem[: -len(suf)]
+                    break
+            title = _clean_session_title(f"Grok CLI: {stem}")
+            conv_id = f"grok_cli:{sess_id or stem}"
+            full_kb = round(fsize / 1024.0, 1)
+            avg_ctx_per_turn = total_billed_in / max(1, eff_turns)
+            bloat_tok = int(max(0.0, (avg_ctx_per_turn - 120_000.0) * eff_turns)) if eff_turns >= 12 else 0
+            csi_val = round(max(eff_turns / 120.0, full_kb / 1800.0), 3)
+            if ah_compactions >= 1:
+                csi_val = round(max(csi_val, 0.85 + 0.15 * min(ah_compactions, 3)), 3)
+            health_tier = "RED" if csi_val >= 1.0 else ("YELLOW" if csi_val >= 0.70 else "GREEN")
+            norm_m = _canonicalize_model_profile(primary_model_raw) if primary_model_raw else None
+            primary_label = (norm_m or {}).get("label") or primary_model_raw or "xAI Grok 4"
+            zero_yield_run = bool(
+                has_ai_tracking_db
+                and total_usd >= 0.25
+                and ai_code_hashes == 0
+                and max(ah_tool_calls, eff_turns) >= 5
+            )
+
+            records.append(
+                {
+                    "short_id": (sess_id or stem)[:8],
+                    "conv_id": conv_id,
+                    "harness": "grok_bot",
+                    "steps": eff_turns,
+                    "planner_turns": eff_turns,
+                    "truncated_steps": 0,
+                    "transcript_kb": full_kb,
+                    "actual_cumulative_input_tokens": total_billed_in,
+                    "fresh_input_tokens": total_fresh,
+                    "cache_read_tokens": total_cache_read,
+                    "cache_write_tokens": total_cache_write,
+                    "output_tokens": total_out,
+                    "wasted_bloat_tokens": bloat_tok,
+                    "quadratic_post_saturation_tokens": bloat_tok,
+                    "unfiltered_tool_bloat_tokens": 0,
+                    "shell_dump_bloat_tokens": 0,
+                    "monster_read_bloat_tokens": 0,
+                    "estimated_spend_usd": total_usd,
+                    "exact_api_spend_usd": total_usd,
+                    "_fresh_input_usd": round(total_fresh_usd, 6),
+                    "_cache_read_usd": round(total_cache_usd, 6),
+                    "_output_usd": round(total_out_usd, 6),
+                    "mtime": mtime,
+                    "top_tool": "grok_cli_headless",
+                    "first_prompt": title,
+                    "_local_title": title,
+                    "session_title": ah_title,
+                    "_model_usage": model_usage_map,
+                    "primary_model": primary_label,
+                    "reasoning_effort": ah_effort,
+                    "tool_calls": ah_tool_calls,
+                    "compactions": ah_compactions,
+                    "duration_sec": ah_duration_sec,
+                    "workspace": ah_workspace,
+                    "ai_code_hashes": ai_code_hashes,
+                    "ai_files_touched": ai_files_touched,
+                    "zero_yield_run": zero_yield_run,
+                    "model_matched_turns": matched_turns,
+                    "csi": csi_val,
+                    "health_tier": health_tier,
+                    "avoidable_bloat_kb": round(bloat_tok * 4.0 / 1024.0, 1),
+                    "headless_cli": True,
+                }
+            )
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+
+    # Universal native Grok CLI fallback: ingest ~/.grok/agent-host/sessions/<uuid>/
+    # runs that do not have a corresponding *.grok.raw / *.grok.json dump.
+    if agent_host_map and len(records) < 500:
+        remaining_budget = 500 - len(records)
+        unmatched_sessions = sorted(
+            (ah for sid, ah in agent_host_map.items() if sid not in seen_ids),
+            key=lambda item: float(item.get("mtime") or 0.0),
+            reverse=True,
+        )
+        for ah in unmatched_sessions[:remaining_budget]:
+            try:
+                sid = str(ah.get("session_id") or "").strip()
+                if not sid or sid in seen_ids:
+                    continue
+                mtime = float(ah.get("mtime") or 0.0)
+                if window_seconds > 0 and mtime > 0 and (now - mtime) > window_seconds:
+                    continue
+                s_path = ah.get("path")
+                s_root = ah.get("root")
+                if (
+                    not include_benchmarks
+                    and isinstance(s_path, Path)
+                    and isinstance(s_root, Path)
+                    and _is_rel_transcript_benchmark(s_path, s_root)
+                ):
+                    _bump_excluded_stat(excluded_stats, "grok_bot", 1)
+                    continue
+
+                ah_tool_calls = int(ah.get("tool_calls") or 0)
+                ah_compactions = int(ah.get("compactions") or 0)
+                ah_duration_sec = float(ah.get("duration_sec") or 0.0)
+                sqlite_bytes = int(ah.get("sqlite_bytes") or 0)
+                if ah_tool_calls <= 0 and ah_compactions <= 0 and ah_duration_sec < 5.0 and sqlite_bytes < 16384:
+                    continue
+
+                seen_ids.add(sid)
+                m_name = str(ah.get("model") or "grok-4.7").strip() or "grok-4.7"
+                ah_effort = str(ah.get("reasoning_effort") or "")
+                ah_workspace = str(ah.get("workspace") or "")
+                ah_title = str(ah.get("title") or "").strip()
+                yld = yield_map.get(sid)
+                ai_code_hashes = int((yld or {}).get("code_hashes") or 0)
+                ai_files_touched = int((yld or {}).get("files_touched") or 0)
+
+                est_turns = max(1, ah_tool_calls if ah_tool_calls > 0 else max(1, int(ah_duration_sec // 12)))
+                by_tools = max(4_000, ah_tool_calls * 35_000) if ah_tool_calls > 0 else 12_000
+                est_billed_in = min(by_tools, max(4_000, int(sqlite_bytes * 1.2))) if sqlite_bytes > 0 else by_tools
+                est_fresh = max(1_000, int(est_billed_in * 0.12))
+                est_cache_read = max(0, est_billed_in - est_fresh)
+                est_out = max(400, est_turns * 350)
+
+                in_p, out_p, is_known = _resolve_model_rates(
+                    m_name,
+                    in_price_per_m,
+                    out_price_per_m,
+                    explicit_override=explicit_price_override,
+                )
+                f_usd = (est_fresh / 1_000_000.0) * in_p
+                c_usd = (est_cache_read / 1_000_000.0) * (in_p * 0.10)
+                o_usd = (est_out / 1_000_000.0) * out_p
+                est_usd = round(f_usd + c_usd + o_usd, 6)
+
+                model_usage_map_ah: dict[str, dict[str, Any]] = {}
+                _record_turn_model_usage(
+                    model_usage_map_ah,
+                    m_name,
+                    turns=est_turns,
+                    billed_input_tokens=est_billed_in,
+                    output_tokens=est_out,
+                    fresh_usd=f_usd,
+                    cache_usd=c_usd,
+                    output_usd=o_usd,
+                )
+
+                title = _clean_session_title(f"Grok CLI: {ah_title or sid[:8]}")
+                full_kb = round(sqlite_bytes / 1024.0, 1)
+                csi_val = round(max(est_turns / 120.0, full_kb / 1800.0), 3)
+                if ah_compactions >= 1:
+                    csi_val = round(max(csi_val, 0.85 + 0.15 * min(ah_compactions, 3)), 3)
+                health_tier = "RED" if csi_val >= 1.0 else ("YELLOW" if csi_val >= 0.70 else "GREEN")
+                norm_m = _canonicalize_model_profile(m_name) if m_name else None
+                primary_label = (norm_m or {}).get("label") or m_name or "xAI Grok 4"
+                zero_yield_run = bool(
+                    has_ai_tracking_db
+                    and est_usd >= 0.25
+                    and ai_code_hashes == 0
+                    and ah_tool_calls >= 5
+                )
+
+                records.append(
+                    {
+                        "short_id": sid[:8],
+                        "conv_id": f"grok_cli:{sid}",
+                        "harness": "grok_bot",
+                        "steps": est_turns,
+                        "planner_turns": est_turns,
+                        "truncated_steps": 0,
+                        "transcript_kb": full_kb,
+                        "actual_cumulative_input_tokens": est_billed_in,
+                        "fresh_input_tokens": est_fresh,
+                        "cache_read_tokens": est_cache_read,
+                        "cache_write_tokens": 0,
+                        "output_tokens": est_out,
+                        "wasted_bloat_tokens": 0,
+                        "quadratic_post_saturation_tokens": 0,
+                        "unfiltered_tool_bloat_tokens": 0,
+                        "shell_dump_bloat_tokens": 0,
+                        "monster_read_bloat_tokens": 0,
+                        "estimated_spend_usd": est_usd,
+                        "exact_api_spend_usd": None,
+                        "spend_estimated": True,
+                        "_fresh_input_usd": round(f_usd, 6),
+                        "_cache_read_usd": round(c_usd, 6),
+                        "_output_usd": round(o_usd, 6),
+                        "mtime": mtime,
+                        "top_tool": "grok_agent_host",
+                        "first_prompt": title,
+                        "_local_title": title,
+                        "session_title": ah_title,
+                        "_model_usage": model_usage_map_ah,
+                        "primary_model": primary_label,
+                        "reasoning_effort": ah_effort,
+                        "tool_calls": ah_tool_calls,
+                        "compactions": ah_compactions,
+                        "duration_sec": ah_duration_sec,
+                        "workspace": ah_workspace,
+                        "ai_code_hashes": ai_code_hashes,
+                        "ai_files_touched": ai_files_touched,
+                        "zero_yield_run": zero_yield_run,
+                        "model_matched_turns": est_turns if is_known else 0,
+                        "csi": csi_val,
+                        "health_tier": health_tier,
+                        "avoidable_bloat_kb": 0.0,
+                        "headless_cli": bool(ah.get("is_headless")),
+                    }
+                )
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+
     return records
 
 

@@ -176,13 +176,12 @@ except objc.nosuchclass_error:
 
 def is_headless() -> bool:
     """Return True if running in headless / testing mode where screen popups must be suppressed."""
+    from whole_body_compute.core.env import wbc_is_headless, wbc_is_testing
+
     return bool(
-        os.getenv("WBC_HEADLESS") == "1"
-        or os.getenv("WBC_TESTING") == "1"
-        or os.getenv("VOICEFI_HEADLESS") == "1"
+        wbc_is_headless()
+        or wbc_is_testing(include_pytest=True)
         or os.getenv("HEADLESS") == "1"
-        or os.getenv("PYTEST_CURRENT_TEST") is not None
-        or os.getenv("VOICEFI_TESTING") == "1"
         or "pytest" in sys.modules
     )
 
@@ -963,13 +962,13 @@ class UnifiedDynamicIslandHUD:
             target_cid = conv_id or cid
             if target_cid:
                 try:
-                    import sqlite3
+                    from whole_body_compute.core.sqlite_db import connect_sqlite
 
                     db_path = (
                         Path.home() / ".gemini" / "antigravity" / "conversation_summaries.db"
                     )
                     if db_path.is_file():
-                        with sqlite3.connect(str(db_path), timeout=0.35) as conn:
+                        with connect_sqlite(db_path, readonly=True, busy_timeout_ms=350) as conn:
                             cur = conn.cursor()
                             cur.execute(
                                 "SELECT title FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",

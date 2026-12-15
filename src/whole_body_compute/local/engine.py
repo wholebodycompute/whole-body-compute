@@ -15,6 +15,8 @@ import asyncio
 from pathlib import Path
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple, Union
 
+from whole_body_compute.core.env import wbc_bool_env, wbc_path_env, wbc_str_env
+
 logger = logging.getLogger("whole_body_compute.local.engine")
 
 _ENGINE_CACHE: Dict[Tuple[str, str], Any] = {}
@@ -75,8 +77,7 @@ def resolve_litert_cache_dir(preferred_path: Optional[str] = None) -> str:
 
     raw_pref = (
         preferred_path
-        or os.environ.get("WBC_LITERT_CACHE_DIR")
-        or "~/.litert-lm/cache"
+        or wbc_str_env("WBC_LITERT_CACHE_DIR", default="~/.litert-lm/cache")
     )
     primary = os.path.expanduser(raw_pref)
 
@@ -429,14 +430,12 @@ def list_all_local_models() -> List[Dict[str, Any]]:
 
     # 1. Check Direct-on-Metal MLX fused Body-Coder / VoiceFi-Coder weights
     internal_body = Path.home() / ".whole_body_compute" / "models" / "body-coder-mlx" / "model.safetensors"
-    mlx_fused = Path(
-        os.environ.get(
-            "WBC_FUSED_MODEL_WEIGHTS",
-            str(internal_body)
-            if internal_body.is_file()
-            else str(Path.home() / "Projects" / "Local Models" / "distillation" / "fused_model" / "model.safetensors"),
-        )
+    default_fused = (
+        internal_body
+        if internal_body.is_file()
+        else (Path.home() / "Projects" / "Local Models" / "distillation" / "fused_model" / "model.safetensors")
     )
+    mlx_fused = wbc_path_env("WBC_FUSED_MODEL_WEIGHTS", default=default_fused, expanduser=False) or default_fused
     if mlx_fused.is_file():
         sz = mlx_fused.stat().st_size
         for alias_name in ("body-coder-mlx", "voicefi-coder-mlx"):
@@ -1637,8 +1636,8 @@ def prewarm_local_models() -> None:
 
     # 0. If local Metal GPU bridge (:9379 voicefi-coder-mlx) is already active,
     # skip duplicate Ollama GGUF warming to preserve ~4.35 GB of Unified RAM,
-    # unless explicitly requested via VOICEFI_PREWARM_OLLAMA=1.
-    if is_mlx_running(port=9379) and os.environ.get("VOICEFI_PREWARM_OLLAMA") != "1":
+    # unless explicitly requested via WBC_PREWARM_OLLAMA=1.
+    if is_mlx_running(port=9379) and not wbc_bool_env("WBC_PREWARM_OLLAMA"):
         logger.info("Local Metal GPU server on :9379 is online; skipping redundant Ollama prewarm.")
         return
 

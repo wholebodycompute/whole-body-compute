@@ -19,8 +19,9 @@ import socket
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Dict, Iterator
+from typing import Any
 
 import pytest
 
@@ -63,10 +64,41 @@ def wbc_eyes_bundle(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return app_bundle
 
 
+@pytest.fixture(scope="module")
+def wbc_eyes_runnable_exe(
+    wbc_eyes_bundle: Path,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> Path:
+    """Create an ad-hoc runnable copy whose embedded `Sparkle.framework` can be mapped by dyld in headless tests."""
+    run_dir = tmp_path_factory.mktemp("wbc_eyes_run")
+    run_bundle = run_dir / "Whole Body Compute.app"
+    subprocess.run(["ditto", str(wbc_eyes_bundle), str(run_bundle)], check=True, capture_output=True)
+    sparkle_fw = run_bundle / "Contents" / "Frameworks" / "Sparkle.framework"
+    if sparkle_fw.is_dir():
+        sparkle_dylib = sparkle_fw / "Versions" / "B" / "Sparkle"
+        if sparkle_dylib.is_file():
+            subprocess.run(["codesign", "--force", "-s", "-", str(sparkle_dylib)], check=True, capture_output=True)
+        subprocess.run(["codesign", "--force", "--deep", "-s", "-", str(sparkle_fw)], check=True, capture_output=True)
+    subprocess.run(
+        [
+            "codesign",
+            "--force",
+            "--identifier",
+            "com.wholebodycompute.app",
+            "-s",
+            "-",
+            str(run_bundle),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    return run_bundle / "Contents" / "MacOS" / "WholeBodyCompute"
+
+
 def _start_headless_eyes_daemon(
     exe_path: Path,
     sock_path: Path,
-    extra_env: Dict[str, str] | None = None,
+    extra_env: dict[str, str] | None = None,
 ) -> subprocess.Popen[str]:
     env = os.environ.copy()
     env["WBC_EYES_HEADLESS"] = "1"
@@ -97,7 +129,7 @@ def _start_headless_eyes_daemon(
 
 @pytest.fixture()
 def running_eyes_socket(
-    wbc_eyes_bundle: Path,
+    wbc_eyes_runnable_exe: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[Path]:
     """Launch isolated headless `WBCEyes` server on a short `/tmp` AF_UNIX socket."""
@@ -105,12 +137,18 @@ def running_eyes_socket(
     sock_dir = Path(f"/tmp/wbceyes_{os.getpid()}_{int(time.time() * 1000) % 1000000}")
     sock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     sock_path = sock_dir / "foveal.sock"
-    exe_path = wbc_eyes_bundle / "Contents" / "MacOS" / "WholeBodyCompute"
 
-    proc = _start_headless_eyes_daemon(exe_path, sock_path)
+    proc = _start_headless_eyes_daemon(wbc_eyes_runnable_exe, sock_path)
     monkeypatch.setenv("WBC_FOVEAL_SOCKET_PATH", str(sock_path))
-    monkeypatch.delenv("VOICEFI_MOCK_FOVEAL", raising=False)
-    monkeypatch.delenv("VOICEFI_MOCK_FRONT_APP", raising=False)
+    for var in (
+        "WBC_MOCK_FOVEAL",
+        "VOICEFI_MOCK_FOVEAL",
+        "WBC_MOCK_FRONT_APP",
+        "VOICEFI_MOCK_FRONT_APP",
+        "WBC_HEADLESS",
+        "VOICEFI_HEADLESS",
+    ):
+        monkeypatch.delenv(var, raising=False)
     try:
         yield sock_path
     finally:
@@ -124,7 +162,7 @@ def running_eyes_socket(
         sock_dir.rmdir()
 
 
-def _send_raw_unix(sock_path: Path, payload: Dict[str, Any]) -> Dict[str, Any]:
+def _send_raw_unix(sock_path: Path, payload: dict[str, Any]) -> dict[str, Any]:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(2.0)
         s.connect(str(sock_path))
@@ -184,7 +222,7 @@ def test_socket_permissions_and_caller_authentication(running_eyes_socket: Path)
     spoof_pid = os.getpid() + 999
     ts_str = f"{time.time():.3f}"
     nonce = "abcdef0123456789abcdef0123456789"
-    req_spoof: Dict[str, Any] = {"app_name": "Finder"}
+    req_spoof: dict[str, Any] = {"app_name": "Finder"}
     op_bind = _compute_foveal_op_bind(req_spoof)
     mac = hmac.new(secret, f"wbc-foveal-v1:{spoof_pid}:{ts_str}:{nonce}:{op_bind}".encode(), hashlib.sha256).hexdigest()
     req_spoof["_auth"] = {"v": 1, "pid": spoof_pid, "ts": ts_str, "nonce": nonce, "op_bind": op_bind, "hmac": mac}
@@ -234,15 +272,16 @@ def test_socket_permissions_and_caller_authentication(running_eyes_socket: Path)
     assert hl_hide["visible"] is False
 
 
-def test_seccode_signing_identifier_allowlist_blocks_unlisted_caller(wbc_eyes_bundle: Path) -> None:
+def test_seccode_signing_identifier_allowlist_blocks_unlisted_caller(
+    wbc_eyes_runnable_exe: Path,
+) -> None:
     """Verify optional `SecCodeCopyGuestWithAttributes` identifier allowlist rejects non-matching peers."""
     sock_dir = Path(f"/tmp/wbceyes_sec_{os.getpid()}_{int(time.time() * 1000) % 1000000}")
     sock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     sock_path = sock_dir / "foveal.sock"
-    exe_path = wbc_eyes_bundle / "Contents" / "MacOS" / "WholeBodyCompute"
 
     proc = _start_headless_eyes_daemon(
-        exe_path,
+        wbc_eyes_runnable_exe,
         sock_path,
         extra_env={"WBC_EYES_ALLOWED_IDENTIFIERS": "com.wholebodycompute.nonexistent-signed-client"},
     )

@@ -28,6 +28,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from whole_body_compute.core.env import wbc_env
 from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 
 _INITIAL_BRIDGE_CRUMBS_FILE = get_wbc_data_dir() / "agent_bridge_crumbs.json"
@@ -52,7 +53,7 @@ def _resolve_conv_titles_file(titles_file: Optional[Path] = None) -> Path:
     if DEFAULT_CONV_TITLES_FILE != _INITIAL_CONV_TITLES_FILE:
         return DEFAULT_CONV_TITLES_FILE
     primary = get_wbc_data_dir() / "conv_titles.json"
-    if not primary.is_file() and "WBC_DATA_DIR" not in os.environ:
+    if not primary.is_file() and wbc_env("WBC_DATA_DIR", strip=True) is None:
         legacy = Path.home() / ".voicefi" / "conv_titles.json"
         if legacy.is_file():
             return legacy
@@ -65,7 +66,7 @@ def _resolve_session_cookie_file(cookie_file: Optional[Path] = None) -> Path:
     if DEFAULT_SESSION_COOKIE_FILE != _INITIAL_SESSION_COOKIE_FILE:
         return DEFAULT_SESSION_COOKIE_FILE
     primary = get_wbc_data_dir() / "active_session.json"
-    if not primary.is_file() and "WBC_DATA_DIR" not in os.environ:
+    if not primary.is_file() and wbc_env("WBC_DATA_DIR", strip=True) is None:
         legacy = Path.home() / ".voicefi" / "active_session.json"
         if legacy.is_file():
             return legacy

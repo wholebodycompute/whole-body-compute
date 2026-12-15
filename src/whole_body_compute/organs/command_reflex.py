@@ -41,6 +41,8 @@ from pathlib import Path
 from typing import Any
 
 from whole_body_compute._lazy_regex import lazy_compile
+from whole_body_compute.core.env import wbc_bool_env, wbc_data_dir, wbc_str_env
+from whole_body_compute.core.sqlite_db import connect_sqlite
 
 VALID_REFLEX_MODES = ("hybrid", "guided", "off")
 
@@ -183,14 +185,7 @@ _USER_NAMED_BODY_RE = lazy_compile(
 
 
 def _get_wbc_data_dir() -> Path:
-    env_dir = os.environ.get("WBC_DATA_DIR", "").strip()
-    if env_dir:
-        return Path(os.path.expanduser(env_dir))
-    home = Path.home()
-    wbc_dir = home / ".whole_body_compute"
-    if wbc_dir.exists() or not (home / ".voicefi").exists():
-        return wbc_dir
-    return home / ".voicefi"
+    return wbc_data_dir(legacy_fallback=True)
 
 
 def resolve_command_reflex_mode() -> str:
@@ -201,7 +196,7 @@ def resolve_command_reflex_mode() -> str:
       - `'guided'`: Never terminates early; emits 1-line `PreInvocation` directives + `PreToolUse` git rewrite.
       - `'off'`: Disables command reflexes.
     """
-    env_mode = os.environ.get("WBC_COMMAND_REFLEX_MODE", "").strip().lower()
+    env_mode = wbc_str_env("WBC_COMMAND_REFLEX_MODE").lower()
     if env_mode in VALID_REFLEX_MODES:
         return env_mode
 
@@ -412,9 +407,9 @@ def _record_reflex_telemetry(
 def _can_run_spinal_short_circuit(payload: dict[str, Any] | None, mode: str) -> bool:
     if mode != "hybrid":
         return False
-    if os.environ.get("WBC_ENABLE_SPINAL_SHORT_CIRCUIT") == "1":
+    if wbc_bool_env("WBC_ENABLE_SPINAL_SHORT_CIRCUIT"):
         return True
-    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("VOICEFI_STRICT_TEST_HOOK") == "1":
+    if os.environ.get("PYTEST_CURRENT_TEST") or wbc_bool_env("WBC_STRICT_TEST_HOOK"):
         # In unit tests, only execute live git commits when explicitly testing spinal short-circuit
         return False
     # Claude Code UserPromptSubmit does not use Antigravity's terminationBehavior+user_markdown contract
@@ -1154,8 +1149,8 @@ def rewrite_git_commit_to_body_commit(
 
     # Do not rewrite synthetic unit-test git repo setup commands unless explicitly enabled
     if (
-        (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("VOICEFI_STRICT_TEST_HOOK") == "1")
-        and os.environ.get("WBC_INTERCEPT_GIT_COMMIT") != "1"
+        (os.environ.get("PYTEST_CURRENT_TEST") or wbc_bool_env("WBC_STRICT_TEST_HOOK"))
+        and not wbc_bool_env("WBC_INTERCEPT_GIT_COMMIT")
     ):
         return None
 
@@ -1841,9 +1836,12 @@ def get_command_reflex_telemetry_breakdown(
     if not resolved_db.is_file():
         return out
     with contextlib.suppress(sqlite3.Error, OSError, ValueError, TypeError):
-        conn = sqlite3.connect(str(resolved_db), timeout=5.0)
-        conn.row_factory = sqlite3.Row
-        try:
+        with connect_sqlite(
+            resolved_db,
+            readonly=True,
+            busy_timeout_ms=5000,
+            row_factory=sqlite3.Row,
+        ) as conn:
             rows = conn.execute(
                 """
                 SELECT
@@ -1859,8 +1857,6 @@ def get_command_reflex_telemetry_breakdown(
                 ORDER BY timestamp ASC, id ASC;
                 """
             ).fetchall()
-        finally:
-            conn.close()
 
         reflex_last_ts: dict[tuple[str, str, str], float] = {}
         reflex_bucket_hwm: dict[tuple[str, str, str], int] = {}

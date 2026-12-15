@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
+from whole_body_compute.core.env import wbc_bool_env, wbc_is_headless, wbc_is_mock_audio
+
 logger = logging.getLogger("whole_body_compute.integrations.tactile")
 
 _SNAP_CACHE_LOCK = threading.Lock()
@@ -412,10 +414,7 @@ class TactileSensor:
     @classmethod
     def _get_active_surface_info(cls) -> Tuple[str, str, str]:
         """Return (app_name, window_title, focused_element_label) via PyObjC or fallback."""
-        if os.environ.get("VOICEFI_MOCK_TACTILE") == "1" or (
-            os.environ.get("VOICEFI_MOCK_AUDIO") == "1"
-            and (os.environ.get("WBC_HEADLESS") == "1" or os.environ.get("VOICEFI_HEADLESS") == "1")
-        ):
+        if wbc_bool_env("WBC_MOCK_TACTILE") or (wbc_is_mock_audio() and wbc_is_headless()):
             return ("Mock App", "Mock Window", "AXTextArea [Message input]")
 
         try:

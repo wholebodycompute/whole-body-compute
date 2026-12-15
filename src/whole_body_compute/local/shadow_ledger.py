@@ -28,6 +28,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from whole_body_compute.core.env import wbc_bool_env, wbc_path_env, wbc_str_env
+from whole_body_compute.core.sqlite_db import connect_sqlite
+
 logger = logging.getLogger("whole_body_compute.local.shadow_ledger")
 
 _THOUGHT_BLOCK_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -80,7 +83,7 @@ def _chmod_0600(path: Path) -> None:
 
 def is_external_models_drive_mounted() -> bool:
     """Return True if the external `/Volumes/Local Models` drive is mounted and not simulated unplugged."""
-    if os.environ.get("WBC_SIMULATE_UNPLUGGED") == "1":
+    if wbc_bool_env("WBC_SIMULATE_UNPLUGGED"):
         return False
     return Path("/Volumes/Local Models").exists()
 
@@ -104,14 +107,14 @@ def _resolve_telemetry_paths(
     shadow_log_path: Path | None = None,
 ) -> tuple[Path, Path]:
     """Resolve JSONL shadow log and atomic telemetry ledger paths safely."""
-    env_shadow = os.environ.get("WBC_ROUTER_SHADOW_LOG", "").strip()
-    env_ledger = os.environ.get("WBC_ROUTER_TELEMETRY_LEDGER", "").strip()
+    env_shadow = wbc_path_env("WBC_ROUTER_SHADOW_LOG")
+    env_ledger = wbc_path_env("WBC_ROUTER_TELEMETRY_LEDGER")
 
     if shadow_log_path is not None:
         resolved_shadow = Path(shadow_log_path).expanduser()
         shadow_overridden = True
-    elif env_shadow:
-        resolved_shadow = Path(env_shadow).expanduser()
+    elif env_shadow is not None:
+        resolved_shadow = env_shadow
         shadow_overridden = True
     else:
         resolved_shadow = (
@@ -119,8 +122,8 @@ def _resolve_telemetry_paths(
         )
         shadow_overridden = False
 
-    if env_ledger:
-        resolved_ledger = Path(env_ledger).expanduser()
+    if env_ledger is not None:
+        resolved_ledger = env_ledger
     elif shadow_overridden:
         resolved_ledger = resolved_shadow.parent / "router_telemetry_ledger.json"
     else:
@@ -201,7 +204,7 @@ def _parse_epoch_ts(val: Any) -> float:
 
 def get_telemetry_epoch_ts(ledger: dict[str, Any] | None = None) -> float:
     """Resolve active telemetry epoch cutoff (`WBC_TELEMETRY_EPOCH_TS` env overrides ledger metadata)."""
-    env_raw = os.environ.get("WBC_TELEMETRY_EPOCH_TS", "").strip()
+    env_raw = wbc_str_env("WBC_TELEMETRY_EPOCH_TS")
     if env_raw:
         env_ts = _parse_epoch_ts(env_raw)
         if env_ts > 0.0:
@@ -540,9 +543,7 @@ def quarantine_pre_epoch_shadow_telemetry(
         resolved_dot.is_file()
         and not (os.environ.get("PYTEST_CURRENT_TEST") and _is_inside_live_wbc_dir(resolved_dot))
     ):
-        import sqlite3
-
-        conn = sqlite3.connect(str(resolved_dot), timeout=5.0)
+        conn = connect_sqlite(resolved_dot, busy_timeout_ms=5000)
         try:
             cur = conn.cursor()
             tbl = cur.execute(
@@ -600,7 +601,7 @@ def resolve_endpoint_tier(
     if endpoint_tier and str(endpoint_tier).strip():
         return str(endpoint_tier).strip()
     combined = f"{engine} {model}".lower()
-    if "inferssd_8080" in combined or "8080" in combined or "inferssd" in combined or "qwen3.8" in combined:
+    if "inferssd_8080" in combined or "8080" in combined or "inferssd" in combined or "qwen3.8" in combined or "qwen4" in combined:
         return "inferssd_8080"
     if "gemma_9380" in combined or "9380" in combined or "gemma4" in combined or "specialist_router" in combined:
         return "gemma_9380"

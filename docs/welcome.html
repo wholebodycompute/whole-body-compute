@@ -341,7 +341,7 @@
       <a
         id="dmgDownloadBtn"
         class="btn-download"
-        href="https://github.com/wholebodycompute/whole-body-compute/releases/latest/download/Whole-Body-Compute.dmg"
+        href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.21/Whole-Body-Compute-0.1.21.dmg"
         onclick="trackWelcomeDmg()"
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -354,7 +354,7 @@
       <div id="dmgClipNote" class="clip-note">✓ Pro license key copied to clipboard - the app will detect it automatically on launch.</div>
 
       <div class="install-hints">
-        <div class="hint-pill"><strong>1. Open</strong>Double-click <code>Whole-Body-Compute.dmg</code></div>
+        <div class="hint-pill"><strong>1. Open</strong>Double-click <code>Whole-Body-Compute-0.1.21.dmg</code></div>
         <div class="hint-pill"><strong>2. Drag</strong>Drop the app into <strong>Applications</strong></div>
         <div class="hint-pill"><strong>3. Launch</strong>Open it from Applications or Spotlight</div>
       </div>
@@ -557,7 +557,7 @@
     function trackWelcomeDmg() {
       emitWelcomeEvent("wbc_dmg_download_clicked", {
         surface: "polar_welcome_page",
-        artifact: "Whole-Body-Compute.dmg"
+        artifact: "Whole-Body-Compute-0.1.21.dmg"
       });
       const raw = (document.getElementById("polarKeyInput").value || "").trim();
       if (raw && navigator.clipboard && navigator.clipboard.writeText) {

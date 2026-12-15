@@ -26,6 +26,8 @@ from typing import Any, Optional
 import httpx
 from aiohttp import web
 
+from whole_body_compute.core.env import wbc_bool_env, wbc_is_testing, wbc_str_env
+from whole_body_compute.core.local_http import make_aiohttp_loopback_middleware
 from whole_body_compute.license import LicenseManager
 from whole_body_compute.organs.immune_hygiene import (
     auto_heal_em_dash,
@@ -36,6 +38,10 @@ from whole_body_compute.proxy import chore_router as _chore_router_mod
 from whole_body_compute.proxy.cache_injector import (
     inject_anthropic_ephemeral_cache,
     prepare_openai_request,
+)
+from whole_body_compute.proxy.prefix_stabilizer import (
+    compact_aged_tool_outputs,
+    stabilize_prompt_prefix,
 )
 from whole_body_compute.proxy.pricing import (
     DEFAULT_FRONTIER_SONNET,
@@ -138,8 +144,8 @@ _DEFAULT_LOCAL_ENDPOINTS: tuple[str, ...] = _resolve_default_local_endpoints()
 
 def _check_local_specialist_warm() -> bool:
     """Check whether local MLX (:9379) or Ollama (:11434) is warm without probing :9380/:9381."""
-    if os.environ.get("WBC_TESTING") == "1" or os.environ.get("PYTEST_CURRENT_TEST"):
-        return os.environ.get("WBC_MOCK_SCOUT_WARM") == "1"
+    if wbc_is_testing(include_pytest=True):
+        return wbc_bool_env("WBC_MOCK_SCOUT_WARM")
     for url in ("http://127.0.0.1:9379/health", "http://127.0.0.1:11434/api/tags"):
         try:
             req = urllib.request.Request(url)
@@ -631,7 +637,17 @@ def create_proxy_app(
 ) -> web.Application:
     """Create and configure the `aiohttp.web.Application` for `body proxy`."""
     cfg = config or ProxyConfig()
-    app = web.Application()
+    extra_hosts: list[str] = []
+    if cfg.host and cfg.host.strip() not in ("", "0.0.0.0", "::"):
+        extra_hosts.append(cfg.host.strip())
+    env_allowed_hosts = wbc_str_env("WBC_PROXY_ALLOWED_HOSTS")
+    if env_allowed_hosts:
+        extra_hosts.extend(h.strip() for h in env_allowed_hosts.split(",") if h.strip())
+    loopback_mw = make_aiohttp_loopback_middleware(
+        extra_allowed_hosts=extra_hosts,
+        check_sec_fetch_site=True,
+    )
+    app = web.Application(middlewares=[loopback_mw])
     app[_CFG_KEY] = cfg
     app[_DB_PATH_KEY] = db_path
     app[_LOCAL_ENDPOINTS_KEY] = local_endpoints
@@ -953,6 +969,15 @@ def create_proxy_app(
                     routed_model = _XAI_FAST_CHORE_MODEL
                     payload["model"] = routed_model
                     route_mode = "chore_grok_fast"
+
+            # 3.5 Universal Prompt-Cache Prefix Stabilization & Post-Breakpoint Tool Aging
+            if cfg.prefix_stabilization:
+                payload, _ = stabilize_prompt_prefix(payload, enabled=True)
+                payload, _, _ = compact_aged_tool_outputs(
+                    payload,
+                    max_turn_age=cfg.tool_aging_max_turns,
+                    enabled=True,
+                )
 
             # 4. Cache injection & Community 250/day fail-open metering
             if eff_provider == "anthropic":

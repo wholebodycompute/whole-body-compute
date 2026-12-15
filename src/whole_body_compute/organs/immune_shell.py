@@ -11,6 +11,9 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from whole_body_compute._lazy_regex import lazy_compile
+from whole_body_compute.core.env import wbc_bool_env
+
 READ_TOOL_NAMES = ("read_file", "view_file", "Read", "NotebookRead", "beforeReadFile", "pre_read_code")
 WRITE_EDIT_TOOL_NAMES = ("edit_file", "write_file", "Edit", "MultiEdit", "Write", "NotebookEdit")
 SHELL_TOOL_NAMES = ("run_command", "Bash", "execute_command", "developer__shell")
@@ -700,7 +703,7 @@ _DOCKER_EXEC_BOOL_FLAGS = frozenset(
     {"-d", "--detach", "-i", "--interactive", "-t", "--tty", "--privileged"}
 )
 _CONTAINER_SHELL_BINS = frozenset({"bash", "sh", "/bin/bash", "/bin/sh", "zsh", "/bin/zsh"})
-_HOST_BOUNDING_PIPE_RE = re.compile(
+_HOST_BOUNDING_PIPE_RE = lazy_compile(
     r"\|\s*(?:head|tail|wc|grep|rg|sed|awk|cut)\b",
     re.IGNORECASE,
 )
@@ -809,7 +812,7 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
     raw_cmd = cmd_line.strip()
     is_strict_test = bool(  # [direct-edit]
         os.environ.get("PYTEST_CURRENT_TEST")
-        or os.environ.get("VOICEFI_STRICT_TEST_HOOK") == "1"
+        or wbc_bool_env("WBC_STRICT_TEST_HOOK")
     )
 
     # Blood-Brain Barrier Container Unwrapper: inspect inner commands of `docker exec`
@@ -1842,7 +1845,7 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
     return {"blocked": False, "healed_command": raw_cmd}
 
 
-_CI_POLL_GH_RE = re.compile(
+_CI_POLL_GH_RE = lazy_compile(
     r"(?:^|[;&|]\s*|\s)(?:[^\s/]+/)*gh\s+(pr\s+checks|run\s+(?:view|list|watch))\b(.*)$",
     re.IGNORECASE,
 )

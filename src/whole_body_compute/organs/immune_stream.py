@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import sys
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.organs.immune_scorecard import (
     _extract_event_bot,
     _normalize_bot_filter,
@@ -72,7 +72,7 @@ def _resolve_conversation_title(
     target_db = db_path or _default_conv_db_path()
     if target_db.is_file():
         try:
-            with sqlite3.connect(f"file:{target_db}?mode=ro", uri=True, timeout=0.15) as conn:
+            with connect_sqlite(target_db, readonly=True, busy_timeout_ms=150) as conn:
                 row = conn.execute(
                     "SELECT title FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
                     (cid,),

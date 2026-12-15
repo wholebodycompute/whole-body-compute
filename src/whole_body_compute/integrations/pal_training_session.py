@@ -24,6 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from whole_body_compute.core.env import wbc_path_env
 from whole_body_compute.integrations.pal_harness import PalCommandResult, PalHarness
 from whole_body_compute.integrations.pal_trainer import (
     PalTeachRecorder,
@@ -53,9 +54,9 @@ def get_training_pid_path(data_dir: Path | None = None) -> Path:
 
 def get_ears_paused_path(data_dir: Path | None = None) -> Path:
     """Resolve the `ears.paused` hardware kill-switch marker path."""
-    explicit = os.environ.get("WBC_EARS_PAUSED_PATH", "").strip()
-    if explicit:
-        return Path(explicit).expanduser()
+    explicit = wbc_path_env("WBC_EARS_PAUSED_PATH")
+    if explicit is not None:
+        return explicit
     base = Path(data_dir) if data_dir is not None else get_wbc_data_dir()
     return base / "ears.paused"
 

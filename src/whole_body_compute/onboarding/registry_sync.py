@@ -1,0 +1,238 @@
+"""Deterministic <5ms zero-LLM Registry Sync & Auto-Archive for `.agents/` docs."""
+
+from __future__ import annotations
+
+import os
+import re
+import tempfile
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+_H2_RE = re.compile(r"^##[ \t]+(.+)$", re.MULTILINE)
+_H3_RE = re.compile(r"^###[ \t]+(.+?)[ \t]*$", re.MULTILINE)
+_H4_RE = re.compile(r"^####[ \t]+(.+)$", re.MULTILINE)
+_STATUS_RE = re.compile(r"^-[ \t]+\*\*Current Status\*\*[ \t]*:[ \t]*(.+)$", re.MULTILINE)
+_DATE_RE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
+_REF_RE = re.compile(r"\b(main@[0-9a-f]{7,12}|v\d+\.\d+\.\d+)\b")
+_RM_RES = (re.compile(r"\[roadmap:[ \t]*([^\]]+)\]", re.IGNORECASE), re.compile(r"^(?:-[ \t]+\*\*)?roadmap_ids(?:\*\*)?[ \t]*:[ \t]*\[([^\]]*)\]", re.MULTILINE))
+_LR_RES = (re.compile(r"\[launch:[ \t]*([^\]]+)\]", re.IGNORECASE), re.compile(r"^(?:-[ \t]+\*\*)?launch_ids(?:\*\*)?[ \t]*:[ \t]*\[([^\]]*)\]", re.MULTILINE))
+_COUNT_RE = re.compile(r"^(completed_milestones_count:[ \t]*)(\d+)", re.MULTILINE)
+_CHECKBOX_RE = re.compile(r"(?m)^([ \t]*(?:[-*]|\d+\.))[ \t]+\[[ xX]\][ \t]+")
+_SHIPPED_CMDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("body connect", ("integrations/pilot_agents_connect.py", "cli/commands/connect_hygiene.py")),
+    ("body skills vault", ("skills_vault.py", "domain/skills_vault.py")),
+    ("body proxy", ("proxy/server.py",)),
+    ("body lower", ("lower.py", "domain/lower.py")),
+    ("body doctor --export", ("onboarding/doctor.py", "cli/commands/connect_hygiene.py")),
+    ("body hygiene --fix", ("finops/hygiene_audit.py",)),
+)
+
+
+def _atomic_write_text(path: Path, content: str) -> None:
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError(f"Refusing to write through symlink: {path}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = (path.stat().st_mode & 0o777) if path.exists() else 0o644
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        if path.is_symlink():
+            raise ValueError(f"Refusing to replace symlink target: {path}")
+        os.replace(tmp_path, path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _extract_ids(text: str, patterns: tuple[re.Pattern[str], ...]) -> list[str]:
+    return list(dict.fromkeys(
+        tok for rx in patterns for m in rx.finditer(text)
+        for tok in (p.strip().strip("\"'`") for p in m.group(1).split(",")) if tok
+    ))
+
+
+def parse_pipeline_sections(text: str) -> tuple[str, list[dict[str, Any]]]:
+    """Split ACTIVE_PIPELINES.md into `(preamble, parsed_sections)`."""
+    matches = list(_H3_RE.finditer(text or ""))
+    if not matches:
+        return text or "", []
+    preamble, sections = text[: matches[0].start()].rstrip(), []
+    for i, m in enumerate(matches):
+        block = re.sub(r"\n+---[ \t]*\n*$", "", text[m.start() : (matches[i + 1].start() if i + 1 < len(matches) else len(text))].strip())
+        heading, st_m = m.group(1).strip(), _STATUS_RE.search(block)
+        status = st_m.group(1).strip().strip("`") if st_m else ""
+        date_m, ref_m = _DATE_RE.search(heading) or _DATE_RE.search(status), _REF_RE.search(heading) or _REF_RE.search(status)
+        sections.append({"heading": heading, "raw": block, "status": status, "is_completed": status.upper().startswith("COMPLETED"), "date": date_m.group(1) if date_m else "", "ref": ref_m.group(1) if ref_m else "", "roadmap_ids": _extract_ids(block, _RM_RES), "launch_ids": _extract_ids(block, _LR_RES)})
+    return preamble, sections
+
+
+def _split_h2(text: str) -> list[tuple[str, str]]:
+    h2s = list(_H2_RE.finditer(text))
+    if not h2s:
+        return [("", text)]
+    return [("", text[: h2s[0].start()])] + [
+        (m.group(1).strip(), text[m.start() : (h2s[i + 1].start() if i + 1 < len(h2s) else len(text))])
+        for i, m in enumerate(h2s)
+    ]
+
+
+def _stamp_roadmap(text: str, links: dict[str, tuple[str, str]]) -> tuple[str, list[str], list[str]]:
+    if not links:
+        return text, [], []
+    stamped, moved, shipped, updated = [], [], [], []
+    for h2_t, h2_b in _split_h2(text):
+        is_hi, h3s = ("High Priority" in h2_t or "Next Up" in h2_t), list(_H3_RE.finditer(h2_b))
+        if not h3s:
+            updated.append((h2_t, h2_b))
+            continue
+        out = [h2_b[: h3s[0].start()]]
+        for i, m in enumerate(h3s):
+            card = h2_b[m.start() : (h3s[i + 1].start() if i + 1 < len(h3s) else len(h2_b))]
+            id_m = re.match(r"^([A-Za-z0-9._-]+)\.[ \t]", m.group(1).strip())
+            rid = id_m.group(1) if id_m else ""
+            if rid in links:
+                ref, date_s = links[rid]
+                hline, sep, rest = card.partition("\n")
+                if "✅ Shipped" not in hline:
+                    hline = f"{hline.rstrip()} *(✅ Shipped {ref} · {date_s})*" if ref else f"{hline.rstrip()} *(✅ Shipped · {date_s})*"
+                    stamped.append(rid)
+                card = hline + sep + _CHECKBOX_RE.sub(r"\1 ", rest)
+                if is_hi:
+                    shipped.append(card.strip())
+                    moved.append(rid)
+                    continue
+            out.append(card)
+        updated.append((h2_t, "".join(out)))
+    if shipped:
+        idx_s, joined = next((i for i, (t, _) in enumerate(updated) if "Recently Shipped" in t), None), "\n\n".join(shipped) + "\n\n"
+        if idx_s is not None:
+            updated[idx_s] = (updated[idx_s][0], updated[idx_s][1].rstrip() + "\n\n" + joined)
+        else:
+            updated.insert(next((i + 1 for i, (t, _) in enumerate(updated) if "High Priority" in t), len(updated)), ("✅ Recently Shipped", "## ✅ Recently Shipped\n\n" + joined + "---\n\n"))
+    return "".join(b for _, b in updated), stamped, moved
+
+
+def _stamp_launch_roadmap(text: str, links: dict[str, str]) -> tuple[str, list[str]]:
+    h4s = list(_H4_RE.finditer(text))
+    if not links or not h4s:
+        return text, []
+    stamped, parts = [], [text[: h4s[0].start()]]
+    for i, m in enumerate(h4s):
+        card = text[m.start() : (h4s[i + 1].start() if i + 1 < len(h4s) else len(text))]
+        id_m = re.search(r"\*\*ID:\*\*[ \t]*`?([A-Za-z0-9._-]+)`?", card)
+        if id_m and id_m.group(1) in links and "Shipped / Benchmarked" not in card:
+            lid, dec = id_m.group(1), f"- **Decision:** `[x] Shipped / Benchmarked ({links[id_m.group(1)]})`"
+            card = re.sub(r"^- \*\*Decision:\*\*.*$", dec, card, count=1, flags=re.MULTILINE) if re.search(r"^- \*\*Decision:\*\*.*$", card, re.MULTILINE) else (card.rstrip() + "\n" + dec + "\n\n")
+            stamped.append(lid)
+        parts.append(card)
+    return "".join(parts), stamped
+
+
+def _should_archive(sec: dict[str, Any], cutoff: datetime, lines: int, max_l: int, idx: int, max_r: int) -> bool:
+    if not sec["is_completed"]:
+        return False
+    try:
+        if not sec["date"] or datetime.strptime(sec["date"], "%Y-%m-%d").replace(tzinfo=timezone.utc) <= cutoff:
+            return True
+    except ValueError:
+        return True
+    return lines > max_l or idx >= max_r
+
+
+def audit_registry_hygiene(repo_dir: Path | str | None = None, *, now: datetime | None = None) -> dict[str, Any]:
+    """Read-only stale-roadmap & registry hygiene audit (<5ms, 0 LLM calls)."""
+    root = Path(repo_dir).expanduser() if repo_dir is not None else Path.cwd()
+    ad = root / ".agents"
+    ap_p, rm_p, lr_p = ad / "ACTIVE_PIPELINES.md", ad / "ROADMAP.md", ad / "LAUNCH_ROADMAP.md"
+    if not ad.is_dir() or not any(p.is_file() for p in (ap_p, rm_p, lr_p)):
+        return {"checked": False, "flagged": False, "issues": [], "active_pipelines_lines": 0, "oversized_active_pipelines": False, "unarchived_completed": [], "unstamped_roadmap_ids": [], "unstamped_launch_ids": [], "stale_next_up_items": []}
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=48)
+    ap_t, rm_t, lr_t = (p.read_text(encoding="utf-8", errors="ignore") if p.is_file() else "" for p in (ap_p, rm_p, lr_p))
+    ap_lines, (_, secs) = len(ap_t.splitlines()), parse_pipeline_sections(ap_t)
+    unarch = [s["heading"] for i, s in enumerate(secs) if _should_archive(s, cutoff, ap_lines, 120, i, 3)]
+    un_rm, un_lr, stale = [], [], []
+    for s in (x for x in secs if x["is_completed"]):
+        for rid in s["roadmap_ids"]:
+            m = re.search(rf"^###[ \t]+{re.escape(rid)}\.[ \t].*$", rm_t, re.MULTILINE)
+            if m and "✅ Shipped" not in m.group(0) and rid not in un_rm:
+                un_rm.append(rid)
+        for lid in s["launch_ids"]:
+            m = re.search(rf"####[^\n]*\n(?:(?!^####).)*?\*\*ID:\*\*[ \t]*`?{re.escape(lid)}`?(?:(?!^####).)*", lr_t, re.MULTILINE | re.DOTALL)
+            if m and "Shipped / Benchmarked" not in m.group(0) and lid not in un_lr:
+                un_lr.append(lid)
+    src_pkg = root / "src" / "whole_body_compute"
+    if src_pkg.is_dir() and rm_t:
+        for h2_t, h2_b in _split_h2(rm_t):
+            if "High Priority" in h2_t or "Next Up" in h2_t:
+                h3s = list(_H3_RE.finditer(h2_b))
+                for i, m in enumerate(h3s):
+                    card = h2_b[m.start() : (h3s[i + 1].start() if i + 1 < len(h3s) else len(h2_b))]
+                    if "✅ Shipped" not in m.group(1):
+                        for cmd, rps in _SHIPPED_CMDS:
+                            if cmd in card and any((src_pkg / rp).is_file() for rp in rps):
+                                stale.append({"heading": m.group(1).strip(), "command": cmd})
+                                break
+    issues = [x for x in (
+        f"ACTIVE_PIPELINES.md is {ap_lines}L (>180L cap)" if ap_lines > 180 else "",
+        f"{len(unarch)} unarchived COMPLETED pipeline(s)" if unarch else "",
+        f"Unstamped ROADMAP.md IDs: {', '.join(un_rm)}" if un_rm else "",
+        f"Unstamped LAUNCH_ROADMAP.md IDs: {', '.join(un_lr)}" if un_lr else "",
+        f"{len(stale)} Next Up item(s) reference shipped CLI commands" if stale else "",
+    ) if x]
+    return {"checked": True, "flagged": bool(issues), "active_pipelines_lines": ap_lines, "oversized_active_pipelines": ap_lines > 180, "unarchived_completed": unarch, "unstamped_roadmap_ids": un_rm, "unstamped_launch_ids": un_lr, "stale_next_up_items": stale, "issues": issues}
+
+
+def reconcile_workspace_registries(
+    repo_dir: Path | str | None = None, *, dry_run: bool = False, now: datetime | None = None,
+    max_active_lines: int = 120, archive_after_hours: int = 48, max_recent_pipelines: int = 3,
+) -> dict[str, Any]:
+    """Atomically sync ACTIVE_PIPELINES -> ROADMAP / LAUNCH_ROADMAP & roll archive."""
+    t0, root = time.perf_counter(), Path(repo_dir).expanduser() if repo_dir is not None else Path.cwd()
+    ad = root / ".agents"
+    ap_p, rm_p, lr_p, ar_p = ad / "ACTIVE_PIPELINES.md", ad / "ROADMAP.md", ad / "LAUNCH_ROADMAP.md", ad / "PIPELINES_ARCHIVE.md"
+    if not ap_p.is_file():
+        return {"ok": True, "changed": False, "dry_run": dry_run, "skipped": True, "files_written": [], "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2)}
+    now_dt = now or datetime.now(timezone.utc)
+    today_s, cutoff, ap_t = now_dt.strftime("%Y-%m-%d"), now_dt - timedelta(hours=archive_after_hours), ap_p.read_text(encoding="utf-8")
+    ap_before, (pre, secs) = len(ap_t.splitlines()), parse_pipeline_sections(ap_t)
+    rm_links = {rid: (s["ref"], s["date"] or today_s) for s in secs if s["is_completed"] for rid in s["roadmap_ids"]}
+    lr_links = {lid: (s["date"] or today_s) for s in secs if s["is_completed"] for lid in s["launch_ids"]}
+    written, st_rm, mv_rm, st_lr = [], [], [], []
+    if rm_p.is_file() and rm_links:
+        rm_old = rm_p.read_text(encoding="utf-8")
+        rm_new, st_rm, mv_rm = _stamp_roadmap(rm_old, rm_links)
+        if rm_new != rm_old:
+            written.append(str(rm_p))
+            if not dry_run:
+                _atomic_write_text(rm_p, rm_new)
+    if lr_p.is_file() and lr_links:
+        lr_old = lr_p.read_text(encoding="utf-8")
+        lr_new, st_lr = _stamp_launch_roadmap(lr_old, lr_links)
+        if lr_new != lr_old:
+            written.append(str(lr_p))
+            if not dry_run:
+                _atomic_write_text(lr_p, lr_new)
+    kept = [s for i, s in enumerate(secs) if not _should_archive(s, cutoff, ap_before, max_active_lines, i, max_recent_pipelines)]
+    to_arch = [s for i, s in enumerate(secs) if _should_archive(s, cutoff, ap_before, max_active_lines, i, max_recent_pipelines)]
+    arch_heads, ap_after = [], ap_before
+    if to_arch:
+        ar_old = ar_p.read_text(encoding="utf-8") if ar_p.is_file() else "# 📦 Archived Workspace Pipelines\n\n"
+        ar_pre, ar_ex = parse_pipeline_sections(ar_old)
+        seen = {s["heading"].strip().lower() for s in ar_ex}
+        all_ar, arch_heads = [s for s in to_arch if s["heading"].strip().lower() not in seen] + ar_ex, [s["heading"] for s in to_arch]
+        ar_new = ar_pre.rstrip() + "\n\n" + "\n\n---\n\n".join(s["raw"] for s in all_ar) + "\n"
+        tot_x = len(re.findall(r"(?m)^[ \t]*(?:[-*]|\d+\.)[ \t]+\[[xX]\]", "\n".join(s["raw"] for s in kept + all_ar)))
+        new_pre = _COUNT_RE.sub(lambda m: f"{m.group(1)}{max(int(m.group(2)), tot_x)}", pre, count=1)
+        ap_new = new_pre.rstrip() + ("\n\n" + "\n\n---\n\n".join(s["raw"] for s in kept) if kept else "") + "\n"
+        for p, old, new in ((ar_p, ar_old, ar_new), (ap_p, ap_t, ap_new)):
+            if new != old:
+                if not dry_run:
+                    _atomic_write_text(p, new)
+                written.append(str(p))
+        ap_after = len(ap_new.splitlines())
+    return {"ok": True, "changed": bool(written), "dry_run": dry_run, "skipped": False, "stamped_roadmap_ids": st_rm, "moved_roadmap_ids": mv_rm, "stamped_launch_ids": st_lr, "archived_headings": arch_heads, "active_lines_before": ap_before, "active_lines_after": ap_after, "files_written": written, "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2)}

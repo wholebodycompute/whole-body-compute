@@ -52,8 +52,9 @@ _ensure_numpy_site_packages()
 
 import numpy as np
 
-from whole_body_compute.redaction import redact_secrets
+from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.local.supervisor import default_supervisor
+from whole_body_compute.redaction import redact_secrets
 
 logger = logging.getLogger("whole_body_compute.local.embed")
 
@@ -271,8 +272,12 @@ class LocalGroundingStore:
     def __init__(self, db_path: str = ":memory:", embed_engine: Optional[EmbeddingEngine] = None):
         self.db_path = db_path
         self.engine = embed_engine or EmbeddingEngine()
-        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
+        self.conn = connect_sqlite(
+            self.db_path,
+            row_factory=sqlite3.Row,
+            check_same_thread=False,
+            persistent=True,
+        )
         self._init_db()
 
     def _init_db(self) -> None:

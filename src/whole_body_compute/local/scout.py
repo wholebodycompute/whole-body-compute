@@ -25,6 +25,13 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
+from whole_body_compute.core.env import (
+    wbc_bool_env,
+    wbc_env,
+    wbc_float_env,
+    wbc_is_testing,
+)
+from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.local.engine import LocalModelEngine, is_litert_available
 from whole_body_compute.local.shadow_ledger import (
     is_external_models_drive_mounted,
@@ -319,15 +326,7 @@ def _clear_daemon_circuit_breaker(model_id: str) -> None:
 
 def _connect_scout_db(db_path: Path, timeout: float = 10.0) -> sqlite3.Connection:
     """Connect to SQLite with WAL mode and robust busy timeout for concurrent dogpiling."""
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), timeout=timeout)
-    try:
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA busy_timeout=10000;")
-    except Exception:
-        pass
-    return conn
+    return connect_sqlite(db_path, busy_timeout_ms=max(1, int(timeout * 1000)))
 
 
 _DEFAULT_SCOUT_QUERY_SCOPES = frozenset({
@@ -433,7 +432,7 @@ def get_fresh_file_digest(
             db_p = get_default_shield_db_path()
         if not db_p.is_file() or db_p.stat().st_size <= 0:
             return None
-        with sqlite3.connect(f"{db_p.resolve().as_uri()}?mode=ro", uri=True, timeout=0.5) as conn:
+        with connect_sqlite(db_p, readonly=True, busy_timeout_ms=500) as conn:
             row = conn.execute(
                 """
                 SELECT cache_key, findings, model_name, input_tokens_est, output_tokens,
@@ -508,6 +507,7 @@ class ReconScout:
         self,
         target_path: Union[str, Path],
         max_bytes: int = 500_000,
+        query: str = "",
     ) -> tuple[str, int, bool]:
         """Read target file content safely up to max_bytes (reading head+tail if file exceeds max_bytes)."""
         expanded_str = os.path.expanduser(str(target_path))
@@ -570,9 +570,10 @@ class ReconScout:
                 "site-packages",
             }
             truncated = False
+            scanned_files: list[Path] = []
             for root, dirs, files in os.walk(path):
-                dirs[:] = [d for d in dirs if d not in ignore_dirs and not d.startswith(".")]
-                for file in files:
+                dirs[:] = sorted(d for d in dirs if d not in ignore_dirs and not d.startswith("."))
+                for file in sorted(files):
                     if file.startswith(".") or file.endswith(
                         (
                             ".pyc",
@@ -593,15 +594,71 @@ class ReconScout:
                         sz = fp.stat().st_size
                         total_size += sz
                         file_count += 1
-                        content_parts.append(f" - {fp.relative_to(path)} ({sz} bytes)")
-                        if file_count >= 60:
+                        if file_count <= 60:
+                            content_parts.append(f" - {fp.relative_to(path)} ({sz} bytes)")
+                        elif not truncated:
                             truncated = True
-                            break
+                            content_parts.append(" ... [listing capped at 60 files for fast local context]")
+                        if sz <= 512_000 and len(scanned_files) < 250:
+                            scanned_files.append(fp)
                     except Exception:
                         pass
-                if truncated:
-                    content_parts.append(" ... [listing capped at 60 files for fast local context]")
+                if len(scanned_files) >= 250 and file_count > 60:
                     break
+
+            _dir_stopwords = {
+                "the", "and", "for", "with", "this", "that", "from", "into", "where", "what",
+                "which", "when", "how", "does", "are", "was", "were", "have", "has", "not",
+                "summarize", "key", "structure", "findings", "files", "code", "file", "about",
+            }
+            q_terms = [
+                t for t in re.findall(r"[a-z0-9_]{3,}", (query or "").lower())
+                if t not in _dir_stopwords
+            ][:8]
+            if scanned_files:
+                scored_hits: list[tuple[int, str, list[str]]] = []
+                text_exts = {
+                    ".py", ".ts", ".tsx", ".js", ".jsx", ".md", ".json",
+                    ".yaml", ".yml", ".toml", ".sh", ".swift", ".rs", ".go",
+                }
+                for fp in scanned_files:
+                    if fp.suffix.lower() not in text_exts:
+                        continue
+                    try:
+                        rel_str = str(fp.relative_to(path))
+                        txt = fp.read_text(encoding="utf-8", errors="replace")
+                    except Exception:
+                        continue
+                    rel_low = rel_str.lower()
+                    score = sum(3 for qt in q_terms if qt in rel_low) if q_terms else 0
+                    matched_lines: list[str] = []
+                    sym_lines: list[str] = []
+                    for lno, ln in enumerate(txt.splitlines()[:1200], 1):
+                        s = ln.strip()
+                        if not s:
+                            continue
+                        if q_terms:
+                            s_low = s.lower()
+                            hit_cnt = sum(1 for qt in q_terms if qt in s_low)
+                            if hit_cnt > 0:
+                                score += hit_cnt
+                                if len(matched_lines) < 4:
+                                    matched_lines.append(f"    L{lno}: {s[:140]}")
+                        if len(sym_lines) < 4 and re.match(r"^(?:async\s+)?(?:def|class|function|export\s+(?:function|class))\s+\w+", s):
+                            sym_lines.append(f"    L{lno}: {s[:100]}")
+                    if score > 0 or (not q_terms and sym_lines):
+                        snippets = matched_lines if matched_lines else sym_lines[:3]
+                        scored_hits.append((score, rel_str, snippets))
+                if scored_hits:
+                    scored_hits.sort(key=lambda item: (-item[0], item[1]))
+                    content_parts.append("\n[Directory Symbol & Keyword Hits]:")
+                    hit_chars = 0
+                    for _sc, rel_str, snippets in scored_hits[:12]:
+                        block = f"  * {rel_str}\n" + "\n".join(snippets)
+                        if hit_chars + len(block) > 12_000:
+                            break
+                        content_parts.append(block)
+                        hit_chars += len(block)
             return "\n".join(content_parts), total_size, truncated
         else:
             raise ValueError(f"Unsupported path type: {path}")
@@ -651,7 +708,7 @@ class ReconScout:
                 pass
 
         sym_memories: Dict[str, List[str]] = {}
-        if not os.environ.get("PYTEST_CURRENT_TEST") or "WBC_DATA_DIR" in os.environ:
+        if not os.environ.get("PYTEST_CURRENT_TEST") or wbc_env("WBC_DATA_DIR", strip=True) is not None:
             try:
                 from whole_body_compute.local.dot_memory import get_dot_store
 
@@ -987,6 +1044,157 @@ class ReconScout:
             return False
         return not _LOG_AIRLOCK_ERROR_QUERY_RE.search(query or "")
 
+    @staticmethod
+    def _build_jsonl_digest(
+        content: str,
+        target_path: str,
+        *,
+        max_chars: int = 10_000,
+    ) -> str:
+        """Extract a deterministic structured summary from a .jsonl or transcript.jsonl file."""
+        lines = content.splitlines()
+        total_lines = len(lines)
+        parsed_count = 0
+        user_requests: list[str] = []
+        assistant_replies: list[str] = []
+        errors: list[str] = []
+        tool_counts: dict[str, int] = {}
+
+        def _clip(text: str, limit: int = 240) -> str:
+            one_line = " ".join(str(text or "").split())
+            if len(one_line) <= limit:
+                return one_line
+            return one_line[: max(20, limit - 3)].rstrip() + "..."
+
+        def _extract_text(obj: Any) -> str:
+            if isinstance(obj, str):
+                return obj
+            if isinstance(obj, list):
+                parts: list[str] = []
+                for item in obj:
+                    if isinstance(item, str):
+                        parts.append(item)
+                    elif isinstance(item, dict):
+                        if isinstance(item.get("text"), str):
+                            parts.append(item["text"])
+                        elif isinstance(item.get("content"), str):
+                            parts.append(item["content"])
+                return "\n".join(p for p in parts if p)
+            if isinstance(obj, dict):
+                if isinstance(obj.get("text"), str):
+                    return obj["text"]
+                if "content" in obj:
+                    return _extract_text(obj["content"])
+                if "parts" in obj:
+                    return _extract_text(obj["parts"])
+            return ""
+
+        def _record_tool(name: Any) -> None:
+            tname = str(name or "").strip()
+            if tname:
+                tool_counts[tname] = tool_counts.get(tname, 0) + 1
+
+        for idx, raw_ln in enumerate(lines):
+            stripped = raw_ln.strip()
+            if not stripped:
+                continue
+            try:
+                rec = json.loads(stripped)
+            except Exception:
+                low = stripped.lower()
+                if "error" in low or "traceback" in low or "exception" in low:
+                    errors.append(f"L{idx + 1}: {_clip(stripped, 220)}")
+                continue
+
+            if not isinstance(rec, dict):
+                continue
+            parsed_count += 1
+
+            # Extract tool calls across common schemas (Antigravity, Claude Code, OpenAI, MCP)
+            for tc_key in ("tool_calls", "toolCalls", "calls"):
+                tc_val = rec.get(tc_key)
+                if isinstance(tc_val, list):
+                    for tc in tc_val:
+                        if isinstance(tc, dict):
+                            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                            _record_tool(tc.get("name") or tc.get("toolName") or fn.get("name"))
+            if rec.get("type") in ("tool_use", "tool_call", "function_call") or rec.get("tool_name") or rec.get("toolName"):
+                _record_tool(rec.get("tool_name") or rec.get("toolName") or rec.get("name"))
+
+            msg = rec.get("message") if isinstance(rec.get("message"), dict) else rec
+            parts = msg.get("parts") if isinstance(msg.get("parts"), list) else rec.get("parts")
+            if isinstance(parts, list):
+                for part in parts:
+                    if isinstance(part, dict):
+                        fc = part.get("functionCall") or part.get("function_call")
+                        if isinstance(fc, dict):
+                            _record_tool(fc.get("name"))
+            content_blocks = msg.get("content") if isinstance(msg.get("content"), list) else None
+            if isinstance(content_blocks, list):
+                for blk in content_blocks:
+                    if isinstance(blk, dict) and blk.get("type") == "tool_use":
+                        _record_tool(blk.get("name"))
+
+            role = str(
+                msg.get("role")
+                or rec.get("role")
+                or rec.get("type")
+                or rec.get("author")
+                or rec.get("speaker")
+                or ""
+            ).strip().lower()
+            text_val = _extract_text(msg) or _extract_text(rec.get("text") or rec.get("user_request") or "")
+            if role in ("user", "human") or rec.get("user_request"):
+                req_txt = _clip(rec.get("user_request") or text_val, 240)
+                if req_txt:
+                    user_requests.append(f"L{idx + 1}: {req_txt}")
+            elif role in ("assistant", "model"):
+                rep_txt = _clip(text_val, 360)
+                if rep_txt:
+                    assistant_replies.append(f"L{idx + 1}: {rep_txt}")
+
+            err_val = rec.get("error") or rec.get("exception")
+            is_err = bool(err_val) or bool(rec.get("isError") or rec.get("is_error")) or str(rec.get("status") or "").lower() == "error" or str(rec.get("level") or "").upper() in ("ERROR", "CRITICAL", "FATAL")
+            if is_err:
+                err_txt = _clip(err_val if isinstance(err_val, str) else (text_val or json.dumps(rec, ensure_ascii=False)), 220)
+                if err_txt:
+                    errors.append(f"L{idx + 1}: {err_txt}")
+
+        sections: list[str] = [
+            f"### JSONL Transcript Digest: `{Path(target_path).name}` ({total_lines} lines, {parsed_count} JSON records)"
+        ]
+        if tool_counts:
+            top_tools = sorted(tool_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:15]
+            sections.append(
+                "#### Tool Counts\n" + "\n".join(f"- `{name}`: {cnt}" for name, cnt in top_tools)
+            )
+        if user_requests:
+            kept_reqs = user_requests if len(user_requests) <= 8 else (user_requests[:3] + ["..."] + user_requests[-4:])
+            sections.append(
+                f"#### User Requests ({len(user_requests)})\n" + "\n".join(f"- {r}" for r in kept_reqs)
+            )
+        if assistant_replies:
+            kept_reps = assistant_replies[-3:]
+            sections.append(
+                f"#### Final Replies ({len(assistant_replies)} total, showing last {len(kept_reps)})\n"
+                + "\n".join(f"- {r}" for r in kept_reps)
+            )
+        if errors:
+            kept_errs = errors[-10:]
+            sections.append(
+                f"#### Errors ({len(errors)} total, showing last {len(kept_errs)})\n"
+                + "\n".join(f"- {e}" for e in kept_errs)
+            )
+        if len(sections) == 1:
+            tail_preview = [f"L{i + 1}: {_clip(ln, 200)}" for i, ln in enumerate(lines[-8:]) if ln.strip()]
+            if tail_preview:
+                sections.append("#### Recent Records\n" + "\n".join(f"- {t}" for t in tail_preview))
+
+        digest = "\n\n".join(sections)
+        if max_chars > 0 and len(digest) > max_chars:
+            digest = digest[: max(0, max_chars - 24)].rstrip() + "\n... [digest truncated]"
+        return digest
+
     def _select_jsonl_semantic_chunks(
         self,
         content: str,
@@ -1287,10 +1495,7 @@ class ReconScout:
 
     @staticmethod
     def _swap_bypass_threshold_gb() -> float:
-        try:
-            return max(1.0, float(os.environ.get("WBC_SCOUT_SWAP_BYPASS_GB", "8.0")))
-        except ValueError:
-            return 8.0
+        return max(1.0, wbc_float_env("WBC_SCOUT_SWAP_BYPASS_GB", default=8.0))
 
     def _is_swap_pressured(self, health: Any) -> bool:
         """Return True when swap pressure would cause local LLM weights to thrash (>10s latency)."""
@@ -1321,12 +1526,12 @@ class ReconScout:
         """Read health from check_health() (if present/mocked) or ThermalSupervisor.get_telemetry()."""
         chk = getattr(default_supervisor, "check_health", None)
         if callable(chk):
-            if os.environ.get("WBC_TESTING") == "1" and getattr(chk, "__qualname__", "") == "ThermalSupervisor.check_health":
+            if wbc_is_testing() and getattr(chk, "__qualname__", "") == "ThermalSupervisor.check_health":
                 return None
             return chk()
         get_telem = getattr(default_supervisor, "get_telemetry", None)
         if callable(get_telem):
-            if os.environ.get("WBC_TESTING") == "1" and getattr(get_telem, "__qualname__", "") == "ThermalSupervisor.get_telemetry":
+            if wbc_is_testing() and getattr(get_telem, "__qualname__", "") == "ThermalSupervisor.get_telemetry":
                 return None
             return get_telem()
         return None
@@ -1461,7 +1666,7 @@ class ReconScout:
             if is_external_models_drive_mounted()
             else "localbench-specialist-router"
         )
-        live_prose_opt_in = os.environ.get("WBC_SCOUT_PROSE_ROUTER") == "1" and prose_or_log
+        live_prose_opt_in = wbc_bool_env("WBC_SCOUT_PROSE_ROUTER") and prose_or_log
         if live_prose_opt_in:
             daemons = [
                 ("localbench-specialist-router", 9380, "http://127.0.0.1:9380/v1/chat/completions", timeout_9380, max_toks),
@@ -1483,7 +1688,7 @@ class ReconScout:
                 continue
             if not slab_staged_attempted:
                 slab_staged_attempted = True
-                if len(prompt.encode("utf-8", errors="replace")) > 32768 and os.environ.get("WBC_DISABLE_ZERO_COPY_SLAB") != "1":
+                if len(prompt.encode("utf-8", errors="replace")) > 32768 and not wbc_bool_env("WBC_DISABLE_ZERO_COPY_SLAB"):
                     try:
                         from whole_body_compute.local.metal_accel import stage_context_in_shared_slab
 
@@ -1831,7 +2036,7 @@ class ReconScout:
             except Exception:
                 pass
             try:
-                is_speculative_bg = os.environ.get("WBC_SPECULATIVE_PRESCOUT") == "1"
+                is_speculative_bg = wbc_bool_env("WBC_SPECULATIVE_PRESCOUT")
                 if (
                     record_shield
                     and not is_speculative_bg
@@ -1866,12 +2071,12 @@ class ReconScout:
             try:
                 if (
                     record_shield
-                    and not os.environ.get("WBC_SPECULATIVE_PRESCOUT") == "1"
+                    and not wbc_bool_env("WBC_SPECULATIVE_PRESCOUT")
                     and effective_error is None
                     and (
                         not os.environ.get("PYTEST_CURRENT_TEST")
-                        or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
-                        or "WBC_DATA_DIR" in os.environ
+                        or wbc_bool_env("WBC_ENABLE_REFLEX_GATE_IN_TESTS")
+                        or wbc_env("WBC_DATA_DIR", strip=True) is not None
                     )
                 ):
                     from whole_body_compute.local.reflex_gate import (
@@ -1910,7 +2115,7 @@ class ReconScout:
         read_start = time.perf_counter()
         try:
             raw_content, file_size, truncated = self.read_target_content(
-                target_path, max_bytes=max_bytes
+                target_path, max_bytes=max_bytes, query=query
             )
             read_latency_ms = round((time.perf_counter() - read_start) * 1000.0, 3)
         except FileNotFoundError:
@@ -1968,7 +2173,7 @@ class ReconScout:
             and raw_input_tokens <= 400
             and target_suffix in {".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".env", ".csv", ".txt", ".md"}
             and not self._is_log_or_trace(raw_content, str(target_path))
-            and os.environ.get("WBC_DISABLE_TINY_SCOUT_BYPASS") != "1"
+            and not wbc_bool_env("WBC_DISABLE_TINY_SCOUT_BYPASS")
         ):
             duration = time.perf_counter() - start_time
             compact_body = f"### Direct File Pass-Through (`{Path(str(target_path)).name}`, {raw_input_tokens} tok)\n```\n{raw_content.strip()}\n```"
@@ -2006,7 +2211,7 @@ class ReconScout:
             try:
                 db_p = get_default_shield_db_path()
                 if db_p.is_file() and db_p.stat().st_size > 0:
-                    with sqlite3.connect(f"{db_p.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0) as conn:
+                    with connect_sqlite(db_p, readonly=True, busy_timeout_ms=1000) as conn:
                         row = conn.execute(
                             """
                             SELECT findings, model_name, input_tokens_est, output_tokens, tokens_saved, savings_pct, is_local 
@@ -2133,6 +2338,42 @@ class ReconScout:
                     pass
             return _record_and_return(result)
 
+        # Deterministic JSONL / Transcript Digest: return structured summary (user requests,
+        # final replies, errors, tool counts) without feeding raw JSONL lines to the LLM.
+        target_name_low = Path(str(target_path)).name.lower()
+        is_jsonl_target = Path(str(target_path)).suffix.lower() == ".jsonl"
+        is_transcript_name = "transcript" in target_name_low
+        if (
+            raw_content.strip()
+            and is_jsonl_target
+            and (is_transcript_name or not _skip_jsonl_log_airlock)
+        ):
+            jsonl_digest = self._build_jsonl_digest(
+                raw_content,
+                str(target_path),
+                max_chars=min(resolved_max_chars, 10_000),
+            )
+            output_tokens = estimate_tokens(jsonl_digest)
+            tokens_saved = max(0, raw_input_tokens - output_tokens)
+            savings_pct = round((tokens_saved / max(1, raw_input_tokens)) * 100, 1)
+            duration = time.perf_counter() - start_time
+            return _cache_and_record(
+                ScoutResult(
+                    target=str(target_path),
+                    query=query,
+                    findings=jsonl_digest,
+                    input_tokens_est=raw_input_tokens,
+                    output_tokens=output_tokens,
+                    tokens_saved=tokens_saved,
+                    savings_pct=savings_pct,
+                    duration_seconds=round(duration, 4),
+                    model_name="deterministic-jsonl-digest [sub-5ms]",
+                    is_local=True,
+                    read_latency_ms=read_latency_ms,
+                    ingress_mode="airlock_jsonl_digest",
+                )
+            )
+
         # Deterministic Airlock chunk selection (eliminates Donut-Hole middle truncation)
         selected_content, chunk_truncated, selected_markers = self.select_deterministic_chunks(
             raw_content,
@@ -2206,8 +2447,8 @@ class ReconScout:
 
             if (
                 not os.environ.get("PYTEST_CURRENT_TEST")
-                or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
-                or "WBC_DATA_DIR" in os.environ
+                or wbc_bool_env("WBC_ENABLE_REFLEX_GATE_IN_TESTS")
+                or wbc_env("WBC_DATA_DIR", strip=True) is not None
             ) and (get_wbc_data_dir() / "reflex_gates.sqlite").is_file():
                 from whole_body_compute.local.reflex_gate import (
                     get_default_reflex_gate,
@@ -2278,8 +2519,8 @@ class ReconScout:
         if (
             is_default_structural_scan
             and target_suffix in _structured_code_exts
-            and os.environ.get("WBC_SCOUT_FORCE_LLM") != "1"
-            and os.environ.get("WBC_SCOUT_FORCE_OLLAMA") != "1"
+            and not wbc_bool_env("WBC_SCOUT_FORCE_LLM")
+            and not wbc_bool_env("WBC_SCOUT_FORCE_OLLAMA")
         ):
             if selected_content:
                 ast_header = (
@@ -2326,9 +2567,9 @@ class ReconScout:
         )
         if (
             not _any_metal_daemon_warm
-            and os.environ.get("WBC_SCOUT_SYNTHESIZE") != "1"
-            and os.environ.get("WBC_SCOUT_FORCE_LLM") != "1"
-            and os.environ.get("WBC_SCOUT_FORCE_OLLAMA") != "1"
+            and not wbc_bool_env("WBC_SCOUT_SYNTHESIZE")
+            and not wbc_bool_env("WBC_SCOUT_FORCE_LLM")
+            and not wbc_bool_env("WBC_SCOUT_FORCE_OLLAMA")
             and os.environ.get("PYTEST_CURRENT_TEST") is None
             and raw_content.strip()
         ):
@@ -2436,7 +2677,7 @@ class ReconScout:
             ".json", ".yaml", ".yml", ".toml", ".sql", ".sh",
         }
         if (
-            os.environ.get("WBC_SCOUT_FORCE_OLLAMA") != "1"
+            not wbc_bool_env("WBC_SCOUT_FORCE_OLLAMA")
             and (raw_input_tokens <= 600 or target_suffix in _structured_code_exts)
         ):
             if selected_content:
@@ -2820,7 +3061,7 @@ class ReconScout:
             return {"prewarmed": False, "reason": "thermally_throttled"}
 
         if warm_ollama is None:
-            warm_ollama = os.environ.get("WBC_PREWARM_OLLAMA") == "1"
+            warm_ollama = wbc_bool_env("WBC_PREWARM_OLLAMA")
 
         def _do_prewarm() -> Dict[str, Any]:
             results: Dict[str, Any] = {"metal_daemons": {}, "ollama": {}}
@@ -3020,7 +3261,7 @@ def speculative_prescout(target_path: Union[str, Path], query: Optional[str] = N
                 raw_text = resolved.read_bytes()[:500_000].decode("utf-8", errors="replace")
                 q_key = _build_scout_cache_key(raw_text, q_str, resolved_budget, resolved_max_chars)
                 def_key = _build_scout_cache_key(raw_text, "::default", resolved_budget, resolved_max_chars)
-                with sqlite3.connect(f"{db_p.resolve().as_uri()}?mode=ro", uri=True, timeout=1.0) as conn:
+                with connect_sqlite(db_p, readonly=True, busy_timeout_ms=1000) as conn:
                     row = conn.execute(
                         "SELECT 1 FROM scout_digest_cache WHERE cache_key = ? OR cache_key = ? LIMIT 1;",
                         (def_key, q_key),
@@ -3031,7 +3272,7 @@ def speculative_prescout(target_path: Union[str, Path], query: Optional[str] = N
             pass
 
         # If running under pytest or subprocesses disabled, run via daemon thread
-        is_test = "PYTEST_CURRENT_TEST" in os.environ or os.environ.get("WBC_DISABLE_SPECULATIVE_SUBPROCESS") == "1"
+        is_test = "PYTEST_CURRENT_TEST" in os.environ or wbc_bool_env("WBC_DISABLE_SPECULATIVE_SUBPROCESS")
         if is_test:
             import threading
 
@@ -3336,6 +3577,209 @@ def scout_slices(
             shutil.rmtree(tmp_rt, ignore_errors=True)
 
 
+def scout_localize(
+    localize_cmd: str,
+    *,
+    pass_cmd: str | list[str] | None = None,
+    repo_root: str | Path | None = None,
+    top_k: int = 6,
+    max_passing: int = 8,
+    timeout_sec: float = 15.0,
+    budget: str = "auto",
+    max_tokens: int | None = None,
+    include_tests: bool = False,
+) -> dict[str, Any]:
+    """Run zero-cost SBFL localization and bundle top-K AST slices within budget."""
+    if os.environ.get("WBC_SBFL_ACTIVE", "").strip().lower() in ("1", "true", "yes"):
+        return {
+            "status": "skipped",
+            "reason": "WBC_SBFL_ACTIVE=1 recursive guard",
+            "report": None,
+            "formatted": "⏭️ SBFL localization skipped (WBC_SBFL_ACTIVE=1 recursive guard).",
+            "slices": {},
+            "raw_full_tokens": 0,
+            "emitted_tokens": 0,
+            "tokens_saved": 0,
+            "savings_pct": 0.0,
+        }
+
+    from whole_body_compute.local.sbfl import run_sbfl
+    from whole_body_compute.local.symbols import (
+        extract_batch_symbol_slices,
+        fence_language_for_path,
+    )
+
+    resolved_root = Path(repo_root or Path.cwd()).resolve()
+    prev_sbfl_active = os.environ.get("WBC_SBFL_ACTIVE")
+    os.environ["WBC_SBFL_ACTIVE"] = "1"
+    try:
+        report = run_sbfl(
+            localize_cmd,
+            pass_cmd=pass_cmd,
+            repo_root=resolved_root,
+            top_k=top_k,
+            max_passing=max_passing,
+            timeout_sec=timeout_sec,
+            include_tests=include_tests,
+        )
+    finally:
+        if prev_sbfl_active is None:
+            os.environ.pop("WBC_SBFL_ACTIVE", None)
+        else:
+            os.environ["WBC_SBFL_ACTIVE"] = prev_sbfl_active
+
+    batch_result = (
+        extract_batch_symbol_slices(report.slice_specs, root_dir=resolved_root)
+        if report.slice_specs
+        else {"count": 0, "total_lines": 0, "slices": {}, "formatted": ""}
+    )
+    slices_map = batch_result.get("slices")
+    if not isinstance(slices_map, dict):
+        slices_map = {}
+
+    budget_key = (budget or "auto").strip().lower()
+    budget_map = {"compact": 1200, "standard": 2500, "deep": 4500, "auto": 2500}
+    token_ceiling = (
+        max(1, int(max_tokens))
+        if max_tokens is not None
+        else budget_map.get(budget_key, 2500)
+    )
+    char_ceiling = token_ceiling * 4
+    footer_reserve = 96
+
+    parts: list[str] = [report.format_header()]
+    if report.error_summary:
+        parts.append(f"Failure: {report.error_summary}")
+    parts.append("---")
+    used_chars = sum(len(p) for p in parts) + max(0, len(parts) - 1)
+
+    if not report.suspects:
+        parts.append("\n(No executed user-project suspect symbols captured.)")
+    else:
+        emitted_suspects = report.suspects[:2] if report.confidence == "low" else report.suspects
+        for idx, suspect in enumerate(emitted_suspects):
+            info = slices_map.get(suspect.slice_spec)
+            fpath = (resolved_root / suspect.file_path).resolve() if suspect.file_path else None
+            fence_lang = fence_language_for_path(fpath) if fpath else "python"
+            fence_lang = fence_lang or "python"
+
+            if isinstance(info, dict) and info.get("status") == "ok":
+                content = str(info.get("content") or "")
+                s_line = int(info.get("start_line") or suspect.start_line or 1)
+                e_line = int(info.get("end_line") or suspect.end_line or s_line)
+                block_header = f"#### #{suspect.rank} `{suspect.symbol_id}` (L{s_line}-L{e_line})"
+            elif fpath is not None and fpath.is_file() and suspect.start_line > 0:
+                try:
+                    file_lines = fpath.read_text(encoding="utf-8", errors="replace").splitlines()
+                    s_line = max(1, suspect.start_line)
+                    e_line = min(len(file_lines), max(s_line, suspect.end_line), s_line + 119)
+                    content = "\n".join(file_lines[s_line - 1 : e_line])
+                    block_header = f"#### #{suspect.rank} `{suspect.symbol_id}` (L{s_line}-L{e_line})"
+                except OSError:
+                    content = ""
+                    block_header = f"#### #{suspect.rank} `{suspect.symbol_id}`"
+            else:
+                reason = info.get("reason", "unavailable") if isinstance(info, dict) else "unavailable"
+                fence_lang = "text"
+                content = f"# Slice unavailable: {reason}"
+                block_header = f"#### #{suspect.rank} `{suspect.symbol_id}`"
+
+            block = f"\n{block_header}\n```{fence_lang}\n{content}\n```"
+            avail = char_ceiling - used_chars - footer_reserve
+            if avail >= len(block) + 1:
+                parts.append(block)
+                used_chars += len(block) + 1
+                continue
+
+            overhead = len(block_header) + len(fence_lang) + 42
+            if avail > overhead:
+                keep_chars = avail - overhead
+                clipped = content[:keep_chars]
+                if "\n" in clipped:
+                    clipped = clipped.rsplit("\n", 1)[0]
+                parts.append(
+                    f"\n{block_header}\n```{fence_lang}\n{clipped}\n... [truncated for {budget_key} budget]\n```"
+                )
+            else:
+                omitted = len(emitted_suspects) - idx
+                note = f"\n... [{omitted} lower-ranked suspect slice(s) omitted for {budget_key} budget]"
+                if used_chars + len(note) + footer_reserve <= char_ceiling:
+                    parts.append(note)
+            break
+
+    raw_full_tokens = 0
+    seen_files: set[Path] = set()
+    for suspect in report.suspects:
+        if not suspect.file_path:
+            continue
+        fpath = (resolved_root / suspect.file_path).resolve()
+        if fpath in seen_files or not fpath.is_file():
+            continue
+        seen_files.add(fpath)
+        try:
+            raw_full_tokens += len(fpath.read_text(encoding="utf-8", errors="replace")) // 4
+        except OSError as exc:
+            logger.debug("scout_localize raw_full_tokens read failed: %s", exc)
+
+    body_text = "\n".join(parts)
+    est_emitted = max(1, len(body_text) // 4)
+    est_saved = max(0, raw_full_tokens - est_emitted)
+    est_pct = round((est_saved / raw_full_tokens) * 100.0, 1) if raw_full_tokens > 0 else 0.0
+    footer = f"[Shield Savings: {est_emitted:,} vs {raw_full_tokens:,} full-file tokens ({est_pct:.1f}% saved)]"
+    emitted_tokens = max(1, (len(body_text) + 1 + len(footer)) // 4)
+    tokens_saved = max(0, raw_full_tokens - emitted_tokens)
+    savings_pct = round((tokens_saved / raw_full_tokens) * 100.0, 1) if raw_full_tokens > 0 else 0.0
+    footer = f"[Shield Savings: {emitted_tokens:,} vs {raw_full_tokens:,} full-file tokens ({savings_pct:.1f}% saved)]"
+    formatted = f"{body_text}\n{footer}"
+
+    dur_ms = max(1.0, float(report.elapsed_ms))
+    try:
+        from whole_body_compute.local.telemetry import record_hybrid_step
+
+        record_hybrid_step(
+            stage="local_scout",
+            model_name="deterministic-sbfl-spectrum",
+            is_local=True,
+            duration_ms=int(dur_ms),
+            input_tokens=raw_full_tokens,
+            output_tokens=emitted_tokens,
+            tokens_saved=tokens_saved,
+            savings_pct=savings_pct,
+            ingress_latency_ms=dur_ms,
+            success=bool(report.suspects),
+            target=localize_cmd[:120],
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("scout_localize telemetry skipped: %s", exc)
+    if report.suspects and raw_full_tokens > 0:
+        try:
+            from whole_body_compute.shield import record_shield_event
+
+            record_shield_event(
+                event_type="ast_slice_gate",
+                target=localize_cmd[:160],
+                raw_tokens_est=raw_full_tokens,
+                compressed_tokens_est=emitted_tokens,
+                tokens_saved=tokens_saved,
+                secrets_blocked=0,
+                latency_ms=dur_ms,
+                action_mode="cli_sbfl_localize",
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("scout_localize shield ledger skipped: %s", exc)
+
+    return {
+        "status": "ok",
+        "report": report.to_dict(),
+        "formatted": formatted,
+        "slices": batch_result.get("slices", []),
+        "raw_full_tokens": raw_full_tokens,
+        "emitted_tokens": emitted_tokens,
+        "tokens_saved": tokens_saved,
+        "savings_pct": savings_pct,
+    }
+
+
 def scout_json_log(
     target_path: Union[str, Path],
     *,
@@ -3595,6 +4039,32 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Multi-file batch AST symbol slices (e.g. file.py:SymbolName file.py:10-50)",
     )
     parser.add_argument(
+        "--localize",
+        dest="localize_cmd",
+        default=None,
+        help="Failing test or reproducer command for zero-cost SBFL localization",
+    )
+    parser.add_argument(
+        "--pass-cmd",
+        dest="pass_cmds",
+        action="append",
+        default=[],
+        help="Optional passing baseline command for SBFL spectrum contrast (repeatable)",
+    )
+    parser.add_argument(
+        "--top",
+        dest="top_k",
+        type=int,
+        default=6,
+        help="Maximum ranked SBFL suspect slices to emit (default: 6)",
+    )
+    parser.add_argument(
+        "--repo-root",
+        dest="repo_root",
+        default=None,
+        help="Repository root directory for SBFL localization (default: cwd)",
+    )
+    parser.add_argument(
         "--query",
         "-q",
         type=str,
@@ -3627,6 +4097,24 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Deterministic structured JSON/JSONL/log digest (keys, counts, top errors, head/tail) without invoking LLM",
     )
     args = parser.parse_args(argv)
+
+    if args.localize_cmd:
+        pass_arg: str | list[str] | None = None
+        if args.pass_cmds:
+            pass_arg = args.pass_cmds[0] if len(args.pass_cmds) == 1 else list(args.pass_cmds)
+        res = scout_localize(
+            args.localize_cmd,
+            pass_cmd=pass_arg,
+            repo_root=args.repo_root,
+            top_k=args.top_k,
+            budget=args.budget,
+            max_tokens=args.max_tokens,
+        )
+        if args.json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(res.get("formatted", ""))
+        return 0
 
     if args.slices:
         t0_slice = time.perf_counter()

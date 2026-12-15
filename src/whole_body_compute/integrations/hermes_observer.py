@@ -31,8 +31,10 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import urlparse
 
+from whole_body_compute.core.env import wbc_bool_env, wbc_path_env
+from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.harness_digest import (
     HarnessDigest,
     classify_file_hog,
@@ -95,12 +97,12 @@ def _resolve_wbc_run_dir(wbc_run_dir: Path | None = None) -> Path:
     """Resolve the WBC run directory dynamically from arg, env vars, or DEFAULT_WBC_RUN_DIR."""
     if wbc_run_dir is not None:
         return Path(wbc_run_dir).expanduser()
-    env_run = os.environ.get("WBC_RUN_DIR", "").strip()
-    if env_run:
-        return Path(env_run).expanduser()
-    env_data = os.environ.get("WBC_DATA_DIR", "").strip()
-    if env_data:
-        return Path(env_data).expanduser() / "run"
+    env_run = wbc_path_env("WBC_RUN_DIR")
+    if env_run is not None:
+        return env_run
+    env_data = wbc_path_env("WBC_DATA_DIR")
+    if env_data is not None:
+        return env_data / "run"
     if DEFAULT_WBC_RUN_DIR != _IMPORT_HOME / ".whole_body_compute" / "run":
         return Path(DEFAULT_WBC_RUN_DIR).expanduser()
     return Path.home() / ".whole_body_compute" / "run"
@@ -317,12 +319,12 @@ def _scrub_source(source: Any) -> str | None:
 def _resolve_wbc_run_dir(wbc_run_dir: Path | None = None) -> Path:
     if wbc_run_dir is not None:
         return Path(wbc_run_dir).expanduser()
-    env_run = os.environ.get("WBC_RUN_DIR", "").strip()
-    if env_run:
-        return Path(env_run).expanduser()
-    env_data = os.environ.get("WBC_DATA_DIR", "").strip()
-    if env_data:
-        return Path(env_data).expanduser() / "run"
+    env_run = wbc_path_env("WBC_RUN_DIR")
+    if env_run is not None:
+        return env_run
+    env_data = wbc_path_env("WBC_DATA_DIR")
+    if env_data is not None:
+        return env_data / "run"
     if DEFAULT_WBC_RUN_DIR != _IMPORT_HOME / ".whole_body_compute" / "run":
         return Path(DEFAULT_WBC_RUN_DIR).expanduser()
     return Path.home() / ".whole_body_compute" / "run"
@@ -760,11 +762,12 @@ def parse_profile_routing_config(config_path: Path) -> dict[str, Any]:
 
 def _open_readonly_sqlite(db_path: Path) -> sqlite3.Connection:
     """Open SQLite strictly read-only via URI so Hermes is never blocked."""
-    encoded = quote(str(db_path.resolve()), safe="/:")
-    uri = f"file:{encoded}?mode=ro"
-    con = sqlite3.connect(uri, uri=True, timeout=0.5)
-    con.row_factory = sqlite3.Row
-    return con
+    return connect_sqlite(
+        db_path,
+        readonly=True,
+        busy_timeout_ms=500,
+        row_factory=sqlite3.Row,
+    )
 
 
 def _table_columns(con: sqlite3.Connection, table: str) -> set[str]:
@@ -1864,7 +1867,7 @@ def collect_hermes_snapshot(
     # Emit Tier 1 zero-PII HarnessDigest (fail-open, 6h throttled, never blocks)
     if persist and not (
         os.environ.get("PYTEST_CURRENT_TEST")
-        and os.environ.get("WBC_TEST_TELEMETRY_PING") != "1"
+        and not wbc_bool_env("WBC_TEST_TELEMETRY_PING")
     ):
         try:
             from whole_body_compute.procedural_telemetry import emit_harness_digest

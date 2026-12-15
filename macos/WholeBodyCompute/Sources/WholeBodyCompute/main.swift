@@ -168,6 +168,10 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
 
 // MARK: - Entrypoint
 
+// Ignore SIGPIPE process-wide so peer disconnects on foveal.sock or closed stdio pipes
+// return EPIPE instead of killing the menu-bar app with signal -13.
+signal(SIGPIPE, SIG_IGN)
+
 let args = CommandLine.arguments
 if args.contains("--supervise-daemon") {
     DaemonSupervisor.runCLI(arguments: args)

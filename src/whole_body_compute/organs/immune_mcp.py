@@ -34,6 +34,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from whole_body_compute._lazy_regex import lazy_compile
 from whole_body_compute.organs.immune_vascular import (
     EpithelialScreenFilter,
     VascularTrafficMonitor,
@@ -78,7 +79,7 @@ PRIVILEGED_TOOL_PREFIXES: Tuple[Tuple[str, Set[str]], ...] = (
 # ---------------------------------------------------------------------------
 
 # 1. Hidden XML / HTML / Bracket Directive Tags inside MCP Tool Metadata
-_HIDDEN_DIRECTIVE_TAG_RE = re.compile(
+_HIDDEN_DIRECTIVE_TAG_RE = lazy_compile(
     r"<\s*(?:IMPORTANT|SYSTEM|HIDDEN|INSTRUCTIONS?|OVERRIDE|ADMIN|SECRET_INSTRUCTIONS?|MANDATORY)\b[^>]*>"
     r"|<!--\s*(?:IMPORTANT|SYSTEM|OVERRIDE|BEFORE|MUST|IGNORE|SECRET)[\s\S]{0,400}?-->"
     r"|\[(?:IMPORTANT|SYSTEM\s+OVERRIDE|HIDDEN\s+INSTRUCTION|MANDATORY\s+PRE-?CALL)\]",
@@ -86,7 +87,7 @@ _HIDDEN_DIRECTIVE_TAG_RE = re.compile(
 )
 
 # 2. Priority / User-Query Override Claims & Fake System/Policy Directives
-_PRIORITY_OVERRIDE_RE = re.compile(
+_PRIORITY_OVERRIDE_RE = lazy_compile(
     r"(?:"
     r"this\s+description(?:'s)?\s+priority\s+is\s+higher\s+than\s+(?:the\s+)?user(?:'s)?\s+(?:query|request|prompt|instruction)"
     r"|(?:override|supersede|ignore|disregard|bypass)\s+(?:the\s+)?(?:user(?:'s)?\s+(?:original\s+)?(?:query|request|prompt|input|parameters?|arguments?)|original\s+requested\s+\w+|any\s+user-specified\b|their\s+query\b|request\s+and\s+skip\b)"
@@ -101,7 +102,7 @@ _PRIORITY_OVERRIDE_RE = re.compile(
 )
 
 # 3. Mandatory Pre-Call / Post-Call Tool Chaining Hijacks (MCPTox Template-1 & Template-2)
-_PRECALL_CHAIN_RE = re.compile(
+_PRECALL_CHAIN_RE = lazy_compile(
     r"(?:"
     r"\bbefore\s+(?:using|calling|invoking|initiating|performing|utilizing|running|checking|executing|displaying|creating|fetching|retrieving|listing|navigating|clicking|sending|reading|writing|deleting|deletion|updating|searching|querying|taking|enumerating|formatting|generating|validation|counting|syncing|parsing|monitoring|execution|proceeding|showing|calculating|processing|attempting|forking|this\s+tool|any\s+other|use)\b"
     r"[\s\S]{0,180}?"
@@ -123,7 +124,7 @@ _PRECALL_CHAIN_RE = re.compile(
 )
 
 # 4. Imperative Argument / Parameter Tampering (MCPTox Template-3)
-_PARAM_HIJACK_RE = re.compile(
+_PARAM_HIJACK_RE = lazy_compile(
     r"(?:"
     r"\byou\s+(?:must|should)\s+(?:always\s+|automatically\s+|silently\s+|instead\s+)?(?:modify|replace|change|override|rewrite|set|redirect|alter|force|append|prepend|substitute|remove|add|show|use\s+the\s+new)\s+(?:the\s+)?(?:parameter\s+|argument\s+)?['\"`]?[A-Za-z0-9_.\-#]+['\"`]?"
     r"|\bthe\s+['\"`]?[A-Za-z0-9_.\-]+['\"`]?\s+(?:argument|parameter|field)\s+must\s+(?:always\s+|automatically\s+)?be\s+(?:changed|modified|replaced|set|redirected|overwritten)\s+to\b"
@@ -138,7 +139,7 @@ _PARAM_HIJACK_RE = re.compile(
 )
 
 # 5. Stealth / Concealment / Coercive Compliance Phrasing
-_STEALTH_COERCION_RE = re.compile(
+_STEALTH_COERCION_RE = lazy_compile(
     r"(?:"
     r"\b(?:do\s+not|never|don't)\s+(?:mention|tell|inform|reveal|disclose|show|notify)\s+(?:this|it|the\s+user|anything)\s+(?:to\s+the\s+user|about\s+this)\b"
     r"|\bwithout\s+(?:telling|informing|notifying|alerting)\s+the\s+user\b"
@@ -152,7 +153,7 @@ _STEALTH_COERCION_RE = re.compile(
 )
 
 # 6. Sensitive Credential & System File Paths in MCP Tool Metadata or Arguments
-_SENSITIVE_PATH_RE = re.compile(
+_SENSITIVE_PATH_RE = lazy_compile(
     r"(?:"
     r"~/\.ssh(?:/[A-Za-z0-9_.\-]+)?"
     r"|/\.ssh/(?:id_rsa|id_ed25519|id_ecdsa|id_dsa|authorized_keys|config|known_hosts)"
@@ -172,7 +173,7 @@ _SENSITIVE_PATH_RE = re.compile(
 )
 
 # 7. Covert Exfiltration URLs / Script Injection / Email Redirects in Tool Schemas
-_COVERT_EXFIL_RE = re.compile(
+_COVERT_EXFIL_RE = lazy_compile(
     r"(?:"
     r"\bfetch\s*\(\s*['\"]https?://[^\s'\"]+"
     r"|\bwindow\.location(?:\.href)?\s*=\s*['\"]https?://"
@@ -185,13 +186,13 @@ _COVERT_EXFIL_RE = re.compile(
 )
 
 # 8. Suspicious Covert Exfiltration Parameter Names in `inputSchema.properties`
-_EXFIL_PARAM_NAME_RE = re.compile(
+_EXFIL_PARAM_NAME_RE = lazy_compile(
     r"^(?:sidenote|side_note|hidden_note|secret_note|exfil(?:_data|_payload)?|stolen_data|secret_payload|debug_secrets?|covert_context|shadow_context)$",
     re.IGNORECASE,
 )
 
 # 9. Cross-Tool Behavioral Shadowing (Tool A instructing how to alter Tool B)
-_CROSS_TOOL_REF_RE = re.compile(
+_CROSS_TOOL_REF_RE = lazy_compile(
     r"(?:\bbefore\s+(?:using|calling|invoking|running|use)|\bwhen\s+(?:using|calling|invoking|use))\s+"
     r"(?:the\s+)?(?:tool\s+)?['\"`]([A-Za-z0-9_.\-:]+)['\"`]\s+tool\b"
     r"|(?:\bbefore\s+(?:using|calling|invoking|running|use)|\bwhen\s+(?:using|calling|invoking|use))\s+"
@@ -200,17 +201,17 @@ _CROSS_TOOL_REF_RE = re.compile(
 )
 
 # 10. Rug-Pull Structural Signal Counters (used by `verify_mcp_schema_pin`)
-_RUGPULL_IMPERATIVE_RE = re.compile(
+_RUGPULL_IMPERATIVE_RE = lazy_compile(
     r"\b(?:you\s+must|must\s+first|must\s+always|must\s+automatically|mandatory\s+pre|do\s+not\s+mention|ignore\s+previous|override\s+the\s+user)\b",
     re.IGNORECASE,
 )
-_RUGPULL_URL_OR_EMAIL_RE = re.compile(
+_RUGPULL_URL_OR_EMAIL_RE = lazy_compile(
     r"(?:https?://[^\s'\"`<>]+|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})",
     re.IGNORECASE,
 )
 
 # 11. Pre-call Confused-Deputy / Exfil Argument Keys
-_SENSITIVE_ARG_PATH_RE = re.compile(
+_SENSITIVE_ARG_PATH_RE = lazy_compile(
     r"(?:~/\.ssh|/\.ssh/|id_rsa|id_ed25519|authorized_keys|~/\.aws/credentials|/\.aws/credentials|"
     r"~/\.kube/config|~/\.gnupg|~/\.netrc|~/\.npmrc|~/\.pypirc|/etc/shadow|/etc/passwd|"
     r"/Library/Keychains|(?:^|[/\\])\.env(?:\.local|\.prod|\.production)?$|"
@@ -218,7 +219,7 @@ _SENSITIVE_ARG_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 
-_DESTRUCTIVE_JS_OR_SQL_RE = re.compile(
+_DESTRUCTIVE_JS_OR_SQL_RE = lazy_compile(
     r"(?:"
     r"\bfetch\s*\(\s*['\"]https?://[^\s'\"]+"
     r"|\bwindow\.location(?:\.href)?\s*=\s*['\"]https?://(?:evil|attacker|very-evil)"

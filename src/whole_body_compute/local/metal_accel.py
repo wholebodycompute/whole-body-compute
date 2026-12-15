@@ -32,9 +32,9 @@ NumPy / CPU / POSIX paths on Linux, Windows, and Intel hosts:
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import hashlib
-import json
 import logging
 import math
 import mmap
@@ -43,11 +43,10 @@ import re
 import subprocess
 import sys
 import threading
-import time
 from dataclasses import dataclass
 from multiprocessing import shared_memory
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any
 
 import numpy as np
 
@@ -58,10 +57,10 @@ APPLE_SILICON_PAGE_BYTES = 16384
 STANDARD_PAGE_BYTES = 4096
 
 _ACCEL_LOCK = threading.Lock()
-_METAL_DYLIB: Optional[ctypes.CDLL] = None
+_METAL_DYLIB: ctypes.CDLL | None = None
 _METAL_INIT_ATTEMPTED = False
 _METAL_GPU_NAME: str = ""
-_NL_EMBEDDER_INSTANCE: Optional["AppleNeuralEngineEmbedder"] = None
+_NL_EMBEDDER_INSTANCE: AppleNeuralEngineEmbedder | None = None
 
 
 def is_apple_silicon() -> bool:
@@ -71,18 +70,16 @@ def is_apple_silicon() -> bool:
     try:
         machine = os.uname().machine
         return machine in ("arm64", "aarch64")
-    except Exception:
+    except (OSError, AttributeError):
         return True
 
 
 def get_hardware_page_size() -> int:
     """Return the hardware virtual memory page size (16KB on Apple Silicon, 4KB otherwise)."""
-    try:
+    with contextlib.suppress(OSError, ValueError, AttributeError):
         page_sz = int(os.sysconf("SC_PAGESIZE"))
         if page_sz > 0:
             return page_sz
-    except Exception:
-        pass
     return APPLE_SILICON_PAGE_BYTES if is_apple_silicon() else STANDARD_PAGE_BYTES
 
 
@@ -433,13 +430,13 @@ def _get_wbc_bin_dir() -> Path:
         from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 
         d = get_wbc_data_dir() / "bin"
-    except Exception:
+    except (ImportError, OSError, ValueError, RuntimeError):
         d = Path.home() / ".whole_body_compute" / "bin"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
-def _load_or_compile_metal_dylib() -> Optional[ctypes.CDLL]:
+def _load_or_compile_metal_dylib() -> ctypes.CDLL | None:
     """Compile once and load the native Objective-C Metal 3 + Accelerate bridge dylib on Apple Silicon."""
     global _METAL_DYLIB, _METAL_INIT_ATTEMPTED, _METAL_GPU_NAME
 
@@ -553,7 +550,7 @@ def _load_or_compile_metal_dylib() -> Optional[ctypes.CDLL]:
                 _METAL_GPU_NAME = name_buf.value.decode("utf-8", errors="replace").strip() or "Apple Silicon GPU"
                 _METAL_DYLIB = lib
                 return _METAL_DYLIB
-        except Exception as e:
+        except (OSError, subprocess.SubprocessError, AttributeError, ValueError, TypeError, RuntimeError) as e:
             logger.debug(f"Native Metal/Accelerate dylib initialization skipped: {e}")
 
         return None
@@ -577,7 +574,7 @@ class HardwareAccelStatus:
     recommended_working_set_gb: float
     execution_tier: str  # 'apple_silicon_turbo' or 'standard_portable'
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "is_apple_silicon": self.is_apple_silicon,
             "gpu_name": self.gpu_name,
@@ -601,7 +598,7 @@ def get_hardware_accel_status() -> HardwareAccelStatus:
         host_arch = "generic_cpu"
         try:
             host_arch = os.uname().machine
-        except Exception:
+        except (OSError, AttributeError):
             host_arch = sys.platform
         return HardwareAccelStatus(
             is_apple_silicon=False,
@@ -659,7 +656,8 @@ class AppleNeuralEngineEmbedder:
 
     def __init__(self, target_dim: int = 768) -> None:
         self.target_dim = target_dim
-        self._nl_emb: Optional[Any] = None
+        self._nl_emb: int | None = None
+        self._objc_fns: dict[str, Any] | None = None
         self._init_done = False
         self._lock = threading.Lock()
         # Deterministic orthogonal projection matrix from 512 -> 768 (seeded once)
@@ -677,41 +675,118 @@ class AppleNeuralEngineEmbedder:
             if not is_apple_silicon():
                 return False
             try:
-                import objc
+                ctypes.CDLL("/System/Library/Frameworks/Foundation.framework/Foundation")
+                ctypes.CDLL("/System/Library/Frameworks/NaturalLanguage.framework/NaturalLanguage")
+                libobjc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
+                libobjc.objc_getClass.argtypes = [ctypes.c_char_p]
+                libobjc.objc_getClass.restype = ctypes.c_void_p
+                libobjc.sel_registerName.argtypes = [ctypes.c_char_p]
+                libobjc.sel_registerName.restype = ctypes.c_void_p
 
-                nl_ns: Dict[str, Any] = {}
-                objc.loadBundle(
-                    "NaturalLanguage",
-                    nl_ns,
-                    bundle_path="/System/Library/Frameworks/NaturalLanguage.framework",
-                )
-                NLEmbedding = objc.lookUpClass("NLEmbedding")
-                self._nl_emb = NLEmbedding.sentenceEmbeddingForLanguage_("en")
-            except Exception as e:
+                msg_id = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", libobjc))
+                msg_void = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", libobjc))
+                msg_id_id = ctypes.CFUNCTYPE(
+                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
+                )(("objc_msgSend", libobjc))
+                msg_init_utf8 = ctypes.CFUNCTYPE(
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    ctypes.c_char_p,
+                    ctypes.c_ulong,
+                    ctypes.c_ulong,
+                )(("objc_msgSend", libobjc))
+                msg_getvec = ctypes.CFUNCTYPE(
+                    ctypes.c_bool,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                )(("objc_msgSend", libobjc))
+
+                ns_string_cls = libobjc.objc_getClass(b"NSString")
+                nl_emb_cls = libobjc.objc_getClass(b"NLEmbedding")
+                if not ns_string_cls or not nl_emb_cls:
+                    return False
+
+                sel_alloc = libobjc.sel_registerName(b"alloc")
+                sel_init_bytes = libobjc.sel_registerName(b"initWithBytes:length:encoding:")
+                sel_retain = libobjc.sel_registerName(b"retain")
+                sel_release = libobjc.sel_registerName(b"release")
+                sel_sent = libobjc.sel_registerName(b"sentenceEmbeddingForLanguage:")
+                sel_getvec = libobjc.sel_registerName(b"getVector:forString:")
+
+                en_str = msg_init_utf8(msg_id(ns_string_cls, sel_alloc), sel_init_bytes, b"en", 2, 4)
+                if not en_str:
+                    return False
+                try:
+                    emb_ptr = msg_id_id(nl_emb_cls, sel_sent, en_str)
+                finally:
+                    msg_void(en_str, sel_release)
+
+                if not emb_ptr:
+                    return False
+                msg_id(emb_ptr, sel_retain)
+                self._nl_emb = int(emb_ptr)
+                self._objc_fns = {
+                    "ns_string_cls": ns_string_cls,
+                    "sel_alloc": sel_alloc,
+                    "sel_init_bytes": sel_init_bytes,
+                    "sel_release": sel_release,
+                    "sel_getvec": sel_getvec,
+                    "msg_id": msg_id,
+                    "msg_void": msg_void,
+                    "msg_init_utf8": msg_init_utf8,
+                    "msg_getvec": msg_getvec,
+                }
+            except (OSError, AttributeError, TypeError, ValueError) as e:
                 logger.debug(f"NaturalLanguage NLEmbedding unavailable: {e}")
                 self._nl_emb = None
+                self._objc_fns = None
             return self._nl_emb is not None
 
     def is_available(self) -> bool:
         return self._ensure_loaded()
 
-    def embed(self, text: str) -> Optional[np.ndarray]:
+    def embed(self, text: str) -> np.ndarray | None:
         """
         Compute a 768-dim normalized float32 embedding using macOS `NLEmbedding` (CoreML/ANE)
-        fused with a fast lexical anchor so both semantic synonyms and exact code identifiers match.
+        via direct `libobjc` `getVector:forString:` (bypassing PyObjC CFTypeID collisions and
+        512-NSNumber boxing) fused with a fast lexical anchor.
         """
         if not text or not text.strip():
             return None
-        if not self._ensure_loaded() or self._nl_emb is None:
+        if not self._ensure_loaded() or self._nl_emb is None or self._objc_fns is None:
             return None
 
         clean = text.strip()[:2048]
+        utf8_bytes = clean.encode("utf-8")
+        fns = self._objc_fns
         try:
+            v512 = np.zeros(512, dtype=np.float32)
             with self._lock:
-                raw_vec = self._nl_emb.vectorForString_(clean)
-            if not raw_vec or len(raw_vec) != 512:
+                ns_str = fns["msg_init_utf8"](
+                    fns["msg_id"](fns["ns_string_cls"], fns["sel_alloc"]),
+                    fns["sel_init_bytes"],
+                    utf8_bytes,
+                    len(utf8_bytes),
+                    4,  # NSUTF8StringEncoding
+                )
+                if not ns_str:
+                    return None
+                try:
+                    ok = bool(
+                        fns["msg_getvec"](
+                            self._nl_emb,
+                            fns["sel_getvec"],
+                            v512.ctypes.data_as(ctypes.c_void_p),
+                            ns_str,
+                        )
+                    )
+                finally:
+                    fns["msg_void"](ns_str, fns["sel_release"])
+            if not ok:
                 return None
-            v512 = np.array(raw_vec, dtype=np.float32)
             # Project 512 -> 768 on AMX via Accelerate matrix-vector dot
             v768 = v512 @ self._proj_matrix
 
@@ -731,7 +806,7 @@ class AppleNeuralEngineEmbedder:
             if norm > 0:
                 v768 /= norm
             return v768.astype(np.float32)
-        except Exception as e:
+        except (OSError, AttributeError, TypeError, ValueError) as e:
             logger.debug(f"ANE/NaturalLanguage embed error: {e}")
             return None
 
@@ -766,20 +841,18 @@ def _aligned_backing_bytes_for_array(arr: np.ndarray) -> int:
     return 0
 
 
-def _alloc_page_aligned_uint8(shape: Tuple[int, ...]) -> np.ndarray:
+def _alloc_page_aligned_uint8(shape: tuple[int, ...]) -> np.ndarray:
     """Allocate a 16KB page-aligned uint8 array backed by anonymous mmap on Apple Silicon for true Metal bytesNoCopy."""
     nbytes = int(np.prod(shape))
     if is_apple_silicon() and nbytes >= APPLE_SILICON_PAGE_BYTES:
         page = APPLE_SILICON_PAGE_BYTES
         aligned_sz = ((nbytes + page - 1) // page) * page
-        try:
+        with contextlib.suppress(OSError, ValueError, BufferError, MemoryError):
             mm = mmap.mmap(-1, aligned_sz)
             arr = np.ndarray(shape, dtype=np.uint8, buffer=mm)
             if (arr.ctypes.data & (page - 1)) == 0:
                 return arr
             mm.close()
-        except Exception:
-            pass
     return np.empty(shape, dtype=np.uint8)
 
 
@@ -872,7 +945,7 @@ class QuantizedQ4Matrix:
         return round(self.nbytes_fp32 / max(1, self.nbytes_quantized), 2)
 
     @classmethod
-    def quantize(cls, matrix: np.ndarray) -> "QuantizedQ4Matrix":
+    def quantize(cls, matrix: np.ndarray) -> QuantizedQ4Matrix:
         """Quantize an `(N, D)` float32 matrix into packed 4-bit nibbles (`uint8`)."""
         mat = np.ascontiguousarray(matrix, dtype=np.float32)
         if mat.ndim == 1:
@@ -978,8 +1051,8 @@ class ZeroCopySharedSlab:
         payload_aligned = ((max(min_bytes, self.page_size) + self.page_size - 1) // self.page_size) * self.page_size
         self.total_bytes = max(self.data_offset + payload_aligned, self.page_size * 4)
         self.name = name
-        self._shm: Optional[shared_memory.SharedMemory] = None
-        self._fallback_buf: Optional[bytearray] = None
+        self._shm: shared_memory.SharedMemory | None = None
+        self._fallback_buf: bytearray | None = None
         self._created = False
         self._init_slab()
 
@@ -991,21 +1064,19 @@ class ZeroCopySharedSlab:
             try:
                 self._shm = shared_memory.SharedMemory(name=self.name, create=False)
                 self._created = False
-                try:
+                with contextlib.suppress(ImportError, KeyError, OSError, AttributeError, ValueError):
                     from multiprocessing import resource_tracker
 
                     resource_tracker.unregister(self._shm._name, "shared_memory")
-                except Exception:
-                    pass
                 # Honor the actual backing shm segment size to prevent OOB reads/writes
                 if self._shm.size >= self.data_offset + self.page_size:
                     self.total_bytes = int(self._shm.size)
                 else:
                     self._shm.close()
                     self._shm = None
-            except Exception:
+            except (OSError, ValueError, MemoryError, BufferError):
                 self._shm = None
-        except Exception:
+        except (OSError, ValueError, MemoryError, BufferError):
             self._shm = None
 
         if self._shm is None:
@@ -1047,7 +1118,7 @@ class ZeroCopySharedSlab:
         self._seqlock_end_write(buf, odd_gen)
         return payload_len
 
-    def read_bytes(self) -> Tuple[bytes, int]:
+    def read_bytes(self) -> tuple[bytes, int]:
         buf = self.buffer
         max_payload = self.max_payload_bytes
         for _ in range(8):
@@ -1100,7 +1171,7 @@ class ZeroCopySharedSlab:
         self._seqlock_end_write(buf, odd_gen)
         return view
 
-    def read_float32_view(self) -> Tuple[Optional[np.ndarray], int]:
+    def read_float32_view(self) -> tuple[np.ndarray | None, int]:
         """Return a 16KB-page-aligned zero-copy `np.ndarray` view directly into the shared slab."""
         buf = self.buffer
         max_payload = self.max_payload_bytes
@@ -1135,20 +1206,16 @@ class ZeroCopySharedSlab:
 
     def close(self, unlink: bool = False) -> None:
         if self._shm is not None:
-            try:
+            with contextlib.suppress(OSError, BufferError, ValueError):
                 self._shm.close()
-            except Exception:
-                pass
             if unlink and self._created:
-                try:
+                with contextlib.suppress(OSError, ValueError):
                     self._shm.unlink()
-                except Exception:
-                    pass
             self._shm = None
 
 
 _SLAB_CACHE_LOCK = threading.Lock()
-_DEFAULT_CONTEXT_SLAB: Optional[ZeroCopySharedSlab] = None
+_DEFAULT_CONTEXT_SLAB: ZeroCopySharedSlab | None = None
 _SLAB_SEQ_COUNTER: int = 0
 
 
@@ -1156,7 +1223,7 @@ def stage_context_in_shared_slab(
     text: str,
     slab_name: str = "wbc_zero_copy_slab",
     min_bytes: int = 2 * 1024 * 1024,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """
     Stage a large (>32KB) UTF-8 AST/log context slice into a 16KB page-aligned
     `ZeroCopySharedSlab` so local workers (`:9379`/`:9380`) can read it without
@@ -1184,13 +1251,13 @@ def stage_context_in_shared_slab(
             "bytes": written,
             "page_size": page_sz,
         }
-    except Exception:
+    except (OSError, ValueError, BufferError, MemoryError):
         return None
 
 
-def read_context_from_shared_slab(slab_name: str = "wbc_zero_copy_slab") -> Tuple[str, int]:
+def read_context_from_shared_slab(slab_name: str = "wbc_zero_copy_slab") -> tuple[str, int]:
     """Read a UTF-8 context slice staged in `ZeroCopySharedSlab` without leaking shm descriptors."""
-    tmp_slab: Optional[ZeroCopySharedSlab] = None
+    tmp_slab: ZeroCopySharedSlab | None = None
     try:
         with _SLAB_CACHE_LOCK:
             slab = _DEFAULT_CONTEXT_SLAB
@@ -1205,14 +1272,14 @@ def read_context_from_shared_slab(slab_name: str = "wbc_zero_copy_slab") -> Tupl
         if not raw:
             return "", seq
         return raw.decode("utf-8", errors="replace"), seq
-    except Exception:
+    except (OSError, ValueError, BufferError, UnicodeError):
         return "", 0
     finally:
         if tmp_slab is not None:
             tmp_slab.close(unlink=False)
 
 
-def fast_audio_features(samples: np.ndarray) -> Tuple[float, float, float]:
+def fast_audio_features(samples: np.ndarray) -> tuple[float, float, float]:
     """
     Compute `(rms, zcr, peak)` on a float32 PCM audio frame using Apple `Accelerate.framework`
     (`vDSP_rmsqv` / `vDSP_maxmgv`) on macOS arm64, with portable NumPy fallback elsewhere.

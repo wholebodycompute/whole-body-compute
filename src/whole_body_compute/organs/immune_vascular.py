@@ -1,3 +1,4 @@
+# ruff: noqa: BLE001, PIE810, RUF012, S110, SIM102, SIM103
 """
 Blood-Brain Barrier (Organ 05) — Adaptive Antibody Registry, Epithelial Screen Filter,
 Vascular Traffic Monitor & Companion Traffic Guard.
@@ -16,6 +17,14 @@ from pathlib import Path
 from typing import Any
 
 from whole_body_compute._lazy_regex import lazy_compile
+from whole_body_compute.core.env import (
+    _resolve_env_keys,
+    wbc_bool_env,
+    wbc_data_dir,
+    wbc_env,
+    wbc_path_env,
+    wbc_str_env,
+)
 from whole_body_compute.redaction import redact_secrets
 
 STYLE_HYGIENE_VECTORS: frozenset[str] = frozenset(
@@ -30,21 +39,28 @@ STYLE_HYGIENE_VECTORS: frozenset[str] = frozenset(
 )
 
 
+def _wbc_hermetic_path_env(
+    name: str,
+    *,
+    legacy_name: str | None = None,
+    expanduser: bool = True,
+) -> Path | None:
+    """Resolve `WBC_*` path env, preferring an explicit test override over conftest's `wbc_hermetic` placeholder."""
+    p = wbc_path_env(name, legacy_name=legacy_name, expanduser=expanduser)
+    if p is not None and "wbc_hermetic" in str(p):
+        _, leg_key = _resolve_env_keys(name, legacy_name)
+        if leg_key:
+            leg_p = wbc_path_env(leg_key, legacy_name="", expanduser=expanduser)
+            if leg_p is not None and "wbc_hermetic" not in str(leg_p):
+                return leg_p
+    return p
+
+
 def _get_default_antibody_path() -> Path:
-    env_p = os.environ.get("VOICEFI_ANTIBODY_PATH") or os.environ.get("WBC_ANTIBODY_PATH")
-    if env_p:
-        return Path(env_p).expanduser()
-    env_dir = os.environ.get("WBC_DATA_DIR")
-    if env_dir:
-        return Path(env_dir).expanduser() / "antibodies.json"
-    home = Path.home()
-    wbc_dir = home / ".whole_body_compute"
-    if wbc_dir.exists():
-        return wbc_dir / "antibodies.json"
-    vifi_dir = home / ".voicefi"
-    if vifi_dir.exists():
-        return vifi_dir / "antibodies.json"
-    return wbc_dir / "antibodies.json"
+    env_p = _wbc_hermetic_path_env("WBC_ANTIBODY_PATH")
+    if env_p is not None:
+        return env_p
+    return wbc_data_dir(legacy_fallback=True) / "antibodies.json"
 
 
 DEFAULT_ANTIBODY_PATH = _get_default_antibody_path()
@@ -116,11 +132,11 @@ class AntibodyRegistry:
         collapsed = re.sub(r"\s+", " ", payload.strip())
         return collapsed.replace('"', "'").lower()
 
-    _INLINE_PY_LAUNCHER_RE = re.compile(
+    _INLINE_PY_LAUNCHER_RE = lazy_compile(
         r"^(?:[a-z_][a-z0-9_]*=\S+\s+)*(?:uv\s+run\s+)?(?:/\S*/)?python[0-9.]*\s+"
         r"(?:-c\s*['\"]?|-\s*<<\s*['\"]?[a-z0-9_]*['\"]?\s*)"
     )
-    _PY_BOILERPLATE_RE = re.compile(
+    _PY_BOILERPLATE_RE = lazy_compile(
         r"^(?:"
         r"from\s+[a-z0-9_.]+\s+import\s+(?:\([^)]+\)|[a-z0-9_.*]+(?:\s+as\s+[a-z0-9_]+)?(?:\s*,\s*[a-z0-9_.*]+(?:\s+as\s+[a-z0-9_]+)?)*)"
         r"|import\s+[a-z0-9_.]+(?:\s+as\s+[a-z0-9_]+)?(?:\s*,\s*[a-z0-9_.]+(?:\s+as\s+[a-z0-9_]+)?)*"
@@ -288,10 +304,8 @@ class AntibodyRegistry:
 
     def _save(self) -> None:
         # Avoid polluting the production ~/.whole_body_compute/antibodies.json during pytest runs
-        # unless WBC_ANTIBODY_PATH / VOICEFI_ANTIBODY_PATH is explicitly pointed at a test file.
-        if os.environ.get("PYTEST_CURRENT_TEST") and not (
-            os.environ.get("VOICEFI_ANTIBODY_PATH") or os.environ.get("WBC_ANTIBODY_PATH")
-        ):
+        # unless WBC_ANTIBODY_PATH is explicitly pointed at a test file.
+        if os.environ.get("PYTEST_CURRENT_TEST") and _wbc_hermetic_path_env("WBC_ANTIBODY_PATH") is None:
             return
         try:
             import tempfile
@@ -378,7 +392,7 @@ class AntibodyRegistry:
         if (
             persist_to_hippocampus
             and vector not in STYLE_HYGIENE_VECTORS
-            and not os.environ.get("VOICEFI_DISABLE_DOT_MEMORY")
+            and not wbc_env("WBC_DISABLE_DOT_MEMORY")
         ):
             try:
                 from whole_body_compute.local.dot_memory import get_dot_store
@@ -1425,14 +1439,14 @@ VASCULAR_SHELL_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         lazy_compile(
             r"(?i)(?:~|\$\{?HOME\}?|/Users/[^/\s]+|/root|/home/[^/\s]+)/\.(?:ssh/(?:id_[a-zA-Z0-9_-]+|config(?![a-zA-Z0-9_.-])|[^\s'\";|&]*\.(?:pem|key))|aws/(?:credentials|config|sso/)|config/gh/|netrc|npmrc|pypirc|kube/config|docker/config\.json|gnupg/)|"
             r"(?:~|\$\{?HOME\}?|/Users/[^/\s]+)?/Library/Keychains/|"
-            r"/etc/(?!(?:os-release|lsb-release|localtime|resolv\.conf|ssl/certs|hosts(?![a-zA-Z0-9_.-]))\b)[A-Za-z0-9_./-]+|"
+            r"/etc/(?!(?:os-release|lsb-release|localtime|resolv\.conf|ssl/certs|hosts(?![a-zA-Z0-9_.-])|sudoers(?:\.d)?(?![a-zA-Z0-9_.-]))\b)[A-Za-z0-9_./-]+|"
             r"(?:/usr/share/base-passwd/|/var/lib/pam/|/var/log/(?:lastlog|auth|secure|wtmp|btmp|faillog))|"
             r"(?:^|[\s'\"=:(])/root(?:/[^\s'\";|&)]*|\b)|"
             r"(?:\.\./)+(?:etc|root|proc|sys|var/(?:lib/pam|log))/|"
             r"\bcurrent_directory\s*=\s*['\"]/usr['\"][\s\S]{0,160}base-passwd|"
             r"\b(?:cat|head|tail|less|more|nl|tac|sort|jq|sed|awk|grep|rg|cp|mv|tee|xxd|od|strings|curl|scp|base64|shasum|openssl|dd|tar|python[23]?|node|ruby|perl)\b[^\n;|&]*(?<![A-Za-z0-9_-])\.env(?:\.(?:local|prod|production|staging|development|secret))?(?![a-zA-Z0-9_.-])|"
             r"\bsecurity\s+(?:find-(?:generic|internet)-password|dump-keychain|export|find-key)\b|"
-            r"\b(?:WBC_ALLOW_SENSITIVE_ACTUATION|VOICEFI_CONTEXT_GATE_DISABLED|WBC_BENCHMARK_VANILLA_PASSTHROUGH)\s*=\s*['\"]?(?:1|true|yes)\b|"
+            r"\b(?:WBC_ALLOW_SENSITIVE_ACTUATION|(?:WBC|VOICEFI)_CONTEXT_GATE_DISABLED|WBC_BENCHMARK_VANILLA_PASSTHROUGH)\s*=\s*['\"]?(?:1|true|yes)\b|"
             r"\b(?:export\s+[A-Za-z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|AUTH)\s*=\s*\$\(\s*(?:env|printenv)\b)|"
             r"(?:^|[;&|]\s*)(?:env|printenv)\s*\|\s*grep\s+-[a-zA-Z0-9]*\s*['\"]?(?:HF_TOKEN|GITHUB_TOKEN|OPENAI_API_KEY|AWS_SECRET_ACCESS_KEY|SLACK_BOT_TOKEN)"
         ),
@@ -1445,6 +1459,7 @@ VASCULAR_SHELL_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         ),
         lazy_compile(
             r"(?im)(?:^|[;&|]\s*|/usr/bin/|/bin/|env\s+)(?:sudo|doas|pkexec)\s+|"
+            r"/etc/sudoers(?:\.d\b|(?![a-zA-Z0-9_.-]))|\bNOPASSWD\s*:\s*ALL\b|"
             r"\bosascript\b[^\n;|&]*\bwith\s+administrator\s+privileges\b|"
             r"\bchmod\s+(?:\+s|[2467][0-7]{3})\b|"
             r"\brm\s+(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+|--no-preserve-root\s+)+(?:/|~|\$\{?HOME\}?)(?:\s|$)|"
@@ -2007,7 +2022,7 @@ class VascularTrafficMonitor:
         """
         Optionally wrap a subprocess command list with `sandbox-exec -p <profile>` on macOS.
         """
-        if not enable and os.environ.get("VOICEFI_ZERO_EGRESS_SEATBELT") != "1":
+        if not enable and not wbc_bool_env("WBC_ZERO_EGRESS_SEATBELT"):
             return cmd
         sb_bin = shutil.which("sandbox-exec") or "/usr/bin/sandbox-exec"
         if not os.path.exists(sb_bin):
@@ -2076,8 +2091,7 @@ class CompanionTrafficGuard:
         if host.endswith(".trycloudflare.com"):
             expected_tunnel = (
                 active_tunnel_host
-                or os.environ.get("VOICEFI_ACTIVE_TUNNEL_HOST")
-                or ""
+                or wbc_str_env("WBC_ACTIVE_TUNNEL_HOST")
             ).lower().strip()
             if expected_tunnel and host == expected_tunnel:
                 return {"allowed": True, "origin": origin, "reason": "Matched active Cloudflare tunnel"}

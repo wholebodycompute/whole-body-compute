@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from whole_body_compute._lazy_regex import lazy_compile
 from whole_body_compute.organs.immune_shell import (
     DB_RESOURCE_WEB_BROWSER_TOOL_NAMES,
     READ_TOOL_NAMES,
@@ -26,7 +27,15 @@ from whole_body_compute.organs.immune_slicers import (
     rotate_immune_audit_log,
     slice_post_tool_output_buffer,
 )
-from whole_body_compute.organs.immune_vascular import AntibodyRegistry
+from whole_body_compute.organs.immune_vascular import (
+    AntibodyRegistry,
+    _wbc_hermetic_path_env,
+)
+
+
+def _has_explicit_audit_env() -> bool:
+    p = _wbc_hermetic_path_env("WBC_IMMUNE_AUDIT_PATH", expanduser=False)
+    return p is not None and "wbc_hermetic" not in str(p)
 
 
 def compute_percentage_split(
@@ -144,7 +153,7 @@ def _get_known_subagent_conv_ids(ttl_sec: float = 30.0, sync_ttl_sec: float = 12
         return set(_SUBAGENT_IDS_CACHE.get("ids") or set())
     ids: set[str] = set()
     try:
-        import sqlite3
+        from whole_body_compute.core.sqlite_db import connect_sqlite
         from whole_body_compute.subagent_stats import get_analytics_db_path, sync_subagent_runs
 
         if (now - float(_SUBAGENT_IDS_CACHE.get("sync_ts", 0.0))) >= sync_ttl_sec:
@@ -155,12 +164,9 @@ def _get_known_subagent_conv_ids(ttl_sec: float = 30.0, sync_ttl_sec: float = 12
                 pass
         db_path = get_analytics_db_path()
         if db_path.exists():
-            conn = sqlite3.connect(str(db_path), timeout=2.0)
-            try:
+            with connect_sqlite(db_path, readonly=True, busy_timeout_ms=2000) as conn:
                 rows = conn.execute("SELECT subagent_conv_id FROM subagent_runs").fetchall()
                 ids = {str(r[0]) for r in rows if r and r[0]}
-            finally:
-                conn.close()
     except Exception:
         pass
     _SUBAGENT_IDS_CACHE["ts"] = now
@@ -191,7 +197,7 @@ def compute_bicameral_split_metrics(
 
     if subagent_conv_ids is not None:
         known_subagent_ids = set(subagent_conv_ids)
-    elif include_transcript_subagents and os.environ.get("VOICEFI_IMMUNE_AUDIT_PATH") is None:
+    elif include_transcript_subagents and not _has_explicit_audit_env():
         known_subagent_ids = _get_known_subagent_conv_ids()
     else:
         known_subagent_ids = set()
@@ -297,7 +303,7 @@ def compute_bicameral_split_metrics(
 
     # Only fall back to parsing actual PLANNER_RESPONSE tool_calls in transcripts when the
     # PreToolUse audit log did not capture subagent tool calls directly (never substring-match raw lines).
-    if include_transcript_subagents and audit_subagent_ops == 0 and os.environ.get("VOICEFI_IMMUNE_AUDIT_PATH") is None:
+    if include_transcript_subagents and audit_subagent_ops == 0 and not _has_explicit_audit_env():
         try:
             brain_dir = Path(os.path.expanduser("~/.gemini/antigravity/brain"))
             if brain_dir.is_dir():
@@ -402,9 +408,9 @@ _SLIM_KEEP_KEYS = (
     "reclaimed_sec_per_step",
 )
 _LEGACY_SHELL_TOOLS = {"run_command", "Bash", "bash", "execute_command", "run_shell_command"}
-_BODY_COMMIT_CMD_RE = re.compile(r"(?:^|[\s;&|])(?:uv\s+run\s+)?body\s+commit\b")
-_BODY_FLUSH_CMD_RE = re.compile(r"(?:^|[\s;&|])(?:uv\s+run\s+)?body\s+flush\b")
-_BODY_CMD_HELP_RE = re.compile(r"(?:^|\s)(?:--help|-h)(?:\s|$)")
+_BODY_COMMIT_CMD_RE = lazy_compile(r"(?:^|[\s;&|])(?:uv\s+run\s+)?body\s+commit\b")
+_BODY_FLUSH_CMD_RE = lazy_compile(r"(?:^|[\s;&|])(?:uv\s+run\s+)?body\s+flush\b")
+_BODY_CMD_HELP_RE = lazy_compile(r"(?:^|\s)(?:--help|-h)(?:\s|$)")
 _BODY_CMD_NON_EXEC_HEADS = {"grep", "rg", "echo", "cat"}
 
 
@@ -980,7 +986,7 @@ def get_immune_pre_post_scorecard(
         eff_sess = f"{cid_raw}#{cur_ep}" if is_catchall and cur_ep > 0 else cid_raw
 
         raw_tgt = str(e.get("target") or "").strip()
-        if not os.environ.get("VOICEFI_IMMUNE_AUDIT_PATH") and raw_tgt.replace("\\", "/").startswith(
+        if not _has_explicit_audit_env() and raw_tgt.replace("\\", "/").startswith(
             ("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/")
         ):
             continue
@@ -1515,10 +1521,10 @@ _NUDGE_ID_TO_SPEC: Dict[str, Tuple[str, int, int]] = {
     nid: (label, gross, default_tok) for nid, label, gross, default_tok in _NUDGE_META
 }
 
-_INTER_AGENT_MSG_RE = re.compile(r"^\s*(?:The following is a <SYSTEM_MESSAGE>.*?<SYSTEM_MESSAGE>\s*)?\[Message\]\s+timestamp=", re.DOTALL)
+_INTER_AGENT_MSG_RE = lazy_compile(r"^\s*(?:The following is a <SYSTEM_MESSAGE>.*?<SYSTEM_MESSAGE>\s*)?\[Message\]\s+timestamp=", re.DOTALL)
 _DENY_HOOK_PREFIX = "tool call denied by pre-tool hook:"
-_RAW_GREP_CMD_RE = re.compile(r"(?:^|[;&|\s])(grep|rg)\b")
-_TEST_CMD_RE = re.compile(r"\b(pytest|ruff|unittest|cargo\s+test|swift\s+test|go\s+test)\b")
+_RAW_GREP_CMD_RE = lazy_compile(r"(?:^|[;&|\s])(grep|rg)\b")
+_TEST_CMD_RE = lazy_compile(r"\b(pytest|ruff|unittest|cargo\s+test|swift\s+test|go\s+test)\b")
 
 
 def _strip_outer_quotes(val: Any) -> str:

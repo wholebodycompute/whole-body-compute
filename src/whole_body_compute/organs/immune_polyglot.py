@@ -2036,7 +2036,7 @@ def _strip_comments_preserving_strings(source: str, ext: str) -> Tuple[str, Opti
         + char_lit_pat
         + r"|[\{\}\(\)\[\]]"
     )
-    scanner = re.compile(token_pat)
+    scanner = lazy_compile(token_pat)
 
     delim_stack: List[Tuple[str, int]] = []
     matching_open = {"}": "{", ")": "(", "]": "["}

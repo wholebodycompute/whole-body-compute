@@ -16,6 +16,7 @@ Supports two trigger modes in `<3ms` pure Python (`0` token overhead on non-matc
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import time
@@ -24,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from whole_body_compute._lazy_regex import lazy_compile
+from whole_body_compute.core.env import wbc_bool_env, wbc_data_dir, wbc_path_env
 
 _EXPLICIT_TRIGGER_RE = lazy_compile(
     r"(?:@customer:|(?<!\w)(?:customer|client)\s*[:#]?\s+)"
@@ -52,17 +54,15 @@ class CustomerCard:
     handles: dict[str, str] = field(default_factory=dict)
     body: str = ""
     note_paths: list[Path] = field(default_factory=list)
+    onboarding_stage: str = ""
+    onboarding_completed: list[str] = field(default_factory=list)
+    onboarding_last_touch: str = ""
+    onboarding_channel: str = ""
+    onboarding_cooldown_days: int = 3
 
 
 def _get_wbc_data_dir() -> Path:
-    env_dir = os.environ.get("WBC_DATA_DIR", "").strip()
-    if env_dir:
-        return Path(os.path.expanduser(env_dir))
-    home = Path.home()
-    wbc_dir = home / ".whole_body_compute"
-    if wbc_dir.exists() or not (home / ".voicefi").exists():
-        return wbc_dir
-    return home / ".voicefi"
+    return wbc_data_dir(legacy_fallback=True)
 
 
 def _get_wbc_run_dir() -> Path:
@@ -197,6 +197,19 @@ def _load_card_file(card_path: Path, slug_fallback: str) -> CustomerCard | None:
         except OSError:
             note_paths = []
 
+    raw_completed = meta.get("onboarding_completed")
+    onboarding_completed: list[str] = []
+    if isinstance(raw_completed, list):
+        onboarding_completed = [str(s).strip() for s in raw_completed if str(s).strip()]
+    elif isinstance(raw_completed, str) and raw_completed.strip():
+        onboarding_completed = _parse_inline_list(raw_completed)
+
+    raw_cooldown = str(meta.get("onboarding_cooldown_days") or "").strip()
+    try:
+        onboarding_cooldown_days = int(raw_cooldown) if raw_cooldown else 3
+    except ValueError:
+        onboarding_cooldown_days = 3
+
     return CustomerCard(
         slug=slug,
         name=name,
@@ -209,6 +222,11 @@ def _load_card_file(card_path: Path, slug_fallback: str) -> CustomerCard | None:
         handles=handles,
         body=body,
         note_paths=note_paths,
+        onboarding_stage=str(meta.get("onboarding_stage") or "").strip(),
+        onboarding_completed=onboarding_completed,
+        onboarding_last_touch=str(meta.get("onboarding_last_touch") or "").strip(),
+        onboarding_channel=str(meta.get("onboarding_channel") or "").strip(),
+        onboarding_cooldown_days=onboarding_cooldown_days,
     )
 
 
@@ -218,9 +236,9 @@ def discover_customer_cards(repo_cwd: Path | None = None) -> list[CustomerCard]:
     `~/.whole_body_compute/customers/` (workspace overrides global on duplicate slug).
     """
     roots: list[Path] = []
-    env_dir = os.environ.get("WBC_CUSTOMERS_DIR", "").strip()
-    if env_dir:
-        roots.append(Path(os.path.expanduser(env_dir)))
+    env_dir = wbc_path_env("WBC_CUSTOMERS_DIR")
+    if env_dir is not None:
+        roots.append(env_dir)
     else:
         if repo_cwd is not None:
             roots.append(repo_cwd / ".agents" / "customers")
@@ -400,7 +418,7 @@ def mark_customer_card_read(conv_id: str, file_path: str) -> str | None:
     slug = m.group(1).strip().lower()
     use_dedup = (
         not os.environ.get("PYTEST_CURRENT_TEST")
-        or os.environ.get("WBC_TEST_CUSTOMER_DEDUP") == "1"
+        or wbc_bool_env("WBC_TEST_CUSTOMER_DEDUP")
     )
     if use_dedup:
         _claim_customer_conv_slot(conv_id, slug)
@@ -455,6 +473,69 @@ def _display_path(path: Path, repo_cwd: Path | None) -> str:
     return str(path)
 
 
+def _load_onboarding_cache_entry(slug: str) -> dict[str, Any] | None:
+    """Fail-open `<1ms` read of cached onboarding telemetry for `slug`."""
+    if not slug:
+        return None
+    env_cache = wbc_path_env("WBC_ONBOARDING_CACHE")
+    if env_cache is not None:
+        cache_path = env_cache
+    elif os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    else:
+        cache_path = _get_wbc_run_dir() / "onboarding_cache.json"
+
+    if not cache_path.is_file():
+        return None
+    try:
+        if cache_path.stat().st_size > 262_144:
+            return None
+        payload = json.loads(cache_path.read_text(encoding="utf-8", errors="ignore"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    users = payload.get("users")
+    if not isinstance(users, dict):
+        return None
+    entry = users.get(slug.lower())
+    return entry if isinstance(entry, dict) else None
+
+
+def _format_onboarding_line(card: CustomerCard) -> str:
+    """Build a compact 1-line Onboarding Status badge from CARD.md + local cache."""
+    cached = _load_onboarding_cache_entry(card.slug)
+    bits: list[str] = []
+
+    if cached:
+        st_label = str(cached.get("stage_label") or "").strip()
+        st_num = cached.get("stage")
+        status = str(cached.get("status") or "").strip()
+        if st_num is not None and st_label:
+            bits.append(f"Stage {st_num} ({st_label})")
+        elif card.onboarding_stage:
+            bits.append(card.onboarding_stage)
+        if status:
+            bits.append(f"**{status}**")
+        last_touch = str(cached.get("last_touch_at") or card.onboarding_last_touch or "").strip()
+        if last_touch:
+            bits.append(f"Last touch: {last_touch}")
+        live_summary = str(cached.get("live_summary") or "").strip()
+        if live_summary:
+            bits.append(f"Live: {live_summary}")
+    elif card.onboarding_stage or card.onboarding_last_touch:
+        if card.onboarding_stage:
+            bits.append(card.onboarding_stage)
+        if card.onboarding_last_touch:
+            bits.append(f"Last touch: {card.onboarding_last_touch}")
+        if card.onboarding_channel:
+            bits.append(f"Channel: {card.onboarding_channel}")
+
+    if not bits:
+        return ""
+    return "- Onboarding: " + " | ".join(bits)
+
+
 def format_customer_brief(card: CustomerCard, repo_cwd: Path | None = None) -> str:
     """Format a compact, high-signal Turn-0 Customer Brief (<= ~1,400 chars)."""
     lines: list[str] = [
@@ -473,6 +554,10 @@ def format_customer_brief(card: CustomerCard, repo_cwd: Path | None = None) -> s
 
     if card.contact:
         lines.append(f"- Contact: {card.contact}")
+
+    onboard_line = _format_onboarding_line(card)
+    if onboard_line:
+        lines.append(onboard_line)
 
     for hk, hv in card.handles.items():
         lines.append(f"- {hk}: {hv}")
@@ -521,7 +606,7 @@ def evaluate_preinvocation_customer_reflex(
         "tokens_saved": 0,
     }
 
-    if os.environ.get("WBC_CUSTOMER_REFLEX", "1").strip().lower() in ("0", "false", "off", "no"):
+    if not wbc_bool_env("WBC_CUSTOMER_REFLEX", default=True):
         return empty_res
 
     from whole_body_compute.organs.command_reflex import (
@@ -536,7 +621,7 @@ def evaluate_preinvocation_customer_reflex(
     p = payload if isinstance(payload, dict) else {}
     # In unit tests, only resolve repo_cwd when payload explicitly provides cwd/workspace_root
     # (or WBC_CUSTOMERS_DIR is set) so unrelated pytest runs don't load the repo's real cards.
-    if os.environ.get("PYTEST_CURRENT_TEST") and not os.environ.get("WBC_CUSTOMERS_DIR"):
+    if os.environ.get("PYTEST_CURRENT_TEST") and wbc_path_env("WBC_CUSTOMERS_DIR") is None:
         raw_cwd = p.get("cwd") or p.get("workspace_root") or p.get("workspaceRoot")
         if not raw_cwd:
             return empty_res
@@ -555,7 +640,7 @@ def evaluate_preinvocation_customer_reflex(
     conv_id = _extract_conv_id(p)
     use_dedup = (
         not os.environ.get("PYTEST_CURRENT_TEST")
-        or os.environ.get("WBC_TEST_CUSTOMER_DEDUP") == "1"
+        or wbc_bool_env("WBC_TEST_CUSTOMER_DEDUP")
     )
 
     tp_effective = (

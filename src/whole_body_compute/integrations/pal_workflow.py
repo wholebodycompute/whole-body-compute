@@ -19,6 +19,14 @@ from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 import yaml
 from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
+from whole_body_compute.core.env import (
+    wbc_bool_env,
+    wbc_env,
+    wbc_is_headless,
+    wbc_is_testing,
+    wbc_path_env,
+)
+from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.integrations.pal_harness import PalCommandResult, PalHarness
 from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 
@@ -510,9 +518,9 @@ class PalWorkflowRunner:
             path = telemetry_path
         else:
             if (
-                (os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("WBC_TESTING") == "1")
-                and not os.environ.get("WBC_DATA_DIR")
-                and not os.environ.get("WBC_USAGE_STATS_PATH")
+                wbc_is_testing(include_pytest=True)
+                and wbc_env("WBC_DATA_DIR", strip=True) is None
+                and wbc_env("WBC_USAGE_STATS_PATH", strip=True) is None
             ):
                 return
             try:
@@ -576,7 +584,7 @@ class PalWorkflowRunner:
         wf_entry["last_elapsed_s"] = round(float(elapsed_s), 2)
 
         in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
-        if (not in_pytest) or telemetry_path is not None or os.environ.get("WBC_DATA_DIR"):
+        if (not in_pytest) or telemetry_path is not None or wbc_env("WBC_DATA_DIR", strip=True) is not None:
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -606,7 +614,7 @@ class PalWorkflowRunner:
             except Exception:
                 pass
 
-        if (not in_pytest) or os.environ.get("WBC_SHIELD_DB_PATH"):
+        if (not in_pytest) or wbc_env("WBC_SHIELD_DB_PATH", strip=True) is not None:
             try:
                 from whole_body_compute.shield import record_workflow_run
 
@@ -688,7 +696,7 @@ class PalWorkflowRunner:
         has_hub_provenance = bool(
             recipe.signature or recipe.namespace or recipe.raw_signed_manifest or require_signed
         )
-        if has_hub_provenance or os.environ.get("WBC_REQUIRE_SIGNED_RECIPES") == "1":
+        if has_hub_provenance or wbc_bool_env("WBC_REQUIRE_SIGNED_RECIPES"):
             if recipe.is_runtime_mutated():
                 return PalCommandResult(
                     success=False,
@@ -734,7 +742,7 @@ class PalWorkflowRunner:
             for pre in recipe.preconditions:
                 pre_ok, pre_msg = PalStateGetters.evaluate(pre, bound_vars)
                 if not pre_ok:
-                    if os.getenv("WBC_HEADLESS") != "1" and os.getenv("VOICEFI_HEADLESS") != "1":
+                    if not wbc_is_headless():
                         cls.record_cloud_savings(
                             recipe_id=recipe_id,
                             tokens_saved=0,
@@ -755,7 +763,7 @@ class PalWorkflowRunner:
         for idx, step in enumerate(steps):
             if (time.monotonic() - start_time) > total_timeout_s:
                 cls._unwind_failure()
-                if os.getenv("WBC_HEADLESS") != "1" and os.getenv("VOICEFI_HEADLESS") != "1":
+                if not wbc_is_headless():
                     cls.record_cloud_savings(
                         recipe_id=recipe_id,
                         tokens_saved=0,
@@ -804,7 +812,7 @@ class PalWorkflowRunner:
             if not success:
                 if step.on_failure == "abort":
                     cls._unwind_failure()
-                    if os.getenv("WBC_HEADLESS") != "1" and os.getenv("VOICEFI_HEADLESS") != "1":
+                    if not wbc_is_headless():
                         cls.record_cloud_savings(
                             recipe_id=recipe_id,
                             tokens_saved=0,
@@ -833,7 +841,7 @@ class PalWorkflowRunner:
                 pc_ok, pc_msg = PalStateGetters.evaluate(pc, bound_vars)
                 if not pc_ok:
                     cls._unwind_failure()
-                    if os.getenv("WBC_HEADLESS") != "1" and os.getenv("VOICEFI_HEADLESS") != "1":
+                    if not wbc_is_headless():
                         cls.record_cloud_savings(
                             recipe_id=recipe_id,
                             tokens_saved=0,
@@ -859,7 +867,7 @@ class PalWorkflowRunner:
         tok_label = savings["tokens_saved_formatted"]
         badge = f"⚡ {elapsed_s:.1f}s · 0 tok (~{tok_label} saved)"
 
-        if os.getenv("WBC_HEADLESS") != "1" and os.getenv("VOICEFI_HEADLESS") != "1":
+        if not wbc_is_headless():
             cls.record_cloud_savings(
                 recipe_id=recipe_id,
                 tokens_saved=tokens_saved,
@@ -1673,7 +1681,7 @@ class PalWorkflowRunner:
            (body-coder-mlx :9379 -> Qwen2.5-Coder-14B :8080) guarded by the 3-Stage AST SecGate.
         2. For AXUIElement CLICK steps that drifted but retain fallback coordinates, falls back cleanly.
         """
-        if os.getenv("VOICEFI_PAL_DISABLE_SELF_HEAL") == "1":
+        if wbc_bool_env("WBC_PAL_DISABLE_SELF_HEAL"):
             return False, error_msg
 
         # Case 1: AXUIElement click drift -> coordinate fallback if present
@@ -1779,7 +1787,7 @@ class PalWorkflowRegistry:
         for global_sub in (wbc_root / "workflows", wbc_root / "recipes"):
             if global_sub.exists() and global_sub not in dirs:
                 dirs.append(global_sub)
-        if "WBC_DATA_DIR" not in os.environ:
+        if wbc_env("WBC_DATA_DIR", strip=True) is None:
             legacy_wf = Path.home() / ".voicefi" / "workflows"
             if legacy_wf.exists() and legacy_wf not in dirs:
                 dirs.append(legacy_wf)
@@ -1950,14 +1958,22 @@ class PalWorkflowRegistry:
         try:
             import sqlite3
 
-            db_path = Path(
-                os.environ.get("WBC_DOT_MEMORY_PATH")
-                or os.environ.get("VOICEFI_DOT_MEMORY_DB")
-                or str(get_wbc_data_dir() / "dot_memory.db")
-            ).expanduser()
+            default_dot_db = get_wbc_data_dir() / "dot_memory.db"
+            db_path = (
+                wbc_path_env(
+                    "WBC_DOT_MEMORY_PATH",
+                    default=default_dot_db,
+                    legacy_name="VOICEFI_DOT_MEMORY_DB",
+                )
+                or default_dot_db
+            )
             if db_path.is_file():
-                with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0) as conn:
-                    conn.row_factory = sqlite3.Row
+                with connect_sqlite(
+                    db_path,
+                    readonly=True,
+                    busy_timeout_ms=2000,
+                    row_factory=sqlite3.Row,
+                ) as conn:
                     rows = conn.execute(
                         """
                         SELECT id, category, tags, fact, salience

@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+from whole_body_compute.core.env import wbc_bool_env
+from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.organs.immune_polyglot import (
     POLYGLOT_EXTENSIONS,
     POLYGLOT_SECGATE_EXTENSIONS,
@@ -474,12 +476,9 @@ class GooseActivityWatcher:
         if not self.sessions_db.is_file():
             return 0
         try:
-            conn = sqlite3.connect(f"file:{self.sessions_db}?mode=ro", uri=True, timeout=2.0)
-            try:
+            with connect_sqlite(self.sessions_db, readonly=True, busy_timeout_ms=2000) as conn:
                 row = conn.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()
                 return int(row[0] or 0) if row else 0
-            finally:
-                conn.close()
         except Exception:
             return 0
 
@@ -490,9 +489,12 @@ class GooseActivityWatcher:
 
         events: List[Dict[str, Any]] = []
         try:
-            conn = sqlite3.connect(f"file:{self.sessions_db}?mode=ro", uri=True, timeout=2.0)
-            conn.row_factory = sqlite3.Row
-            try:
+            with connect_sqlite(
+                self.sessions_db,
+                readonly=True,
+                busy_timeout_ms=2000,
+                row_factory=sqlite3.Row,
+            ) as conn:
                 rows = conn.execute(
                     """
                     SELECT m.id, m.session_id, m.role, m.content_json, m.timestamp,
@@ -504,8 +506,6 @@ class GooseActivityWatcher:
                     """,
                     (self._last_message_id,),
                 ).fetchall()
-            finally:
-                conn.close()
         except Exception:
             return []
 
@@ -1666,9 +1666,8 @@ class APFSCoWSandbox:
 
         if run_pytest_target:
             env = dict(os.environ)
-            env["VOICEFI_MOCK_AUDIO"] = "1"
+            env["WBC_MOCK_AUDIO"] = "1"
             env["WBC_HEADLESS"] = "1"
-            env["VOICEFI_HEADLESS"] = "1"
             env["PYTHONPATH"] = str(self.sandbox_dir / "src") + os.pathsep + str(self.sandbox_dir)
             py_res = subprocess.run(
                 ["pytest", run_pytest_target, "-q"],
@@ -2030,7 +2029,7 @@ class GooseHeadlessRunner:
 
         # Phase 14.2 — Tactile Baseline (Pre-Action Snapshot)
         tactile_base = None
-        if capture_tactile and not os.environ.get("VOICEFI_DISABLE_TACTILE"):
+        if capture_tactile and not wbc_bool_env("WBC_DISABLE_TACTILE"):
             try:
                 from whole_body_compute.integrations.tactile import capture_tactile_baseline
 
@@ -2055,7 +2054,7 @@ class GooseHeadlessRunner:
         # Phase 13.1 — Dot Hippocampus Personal Preference & Habit Injection
         dot_ctx = ""
         dot_memories_count = 0
-        if inject_dot_memory and not os.environ.get("VOICEFI_DISABLE_DOT_MEMORY"):
+        if inject_dot_memory and not wbc_bool_env("WBC_DISABLE_DOT_MEMORY"):
             try:
                 from whole_body_compute.local.dot_memory import get_dot_store
 

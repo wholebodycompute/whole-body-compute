@@ -1,0 +1,375 @@
+# ruff: noqa: BLE001, S110
+"""Local Metal code implement/loop, git commit/checkpoint, and universal spend handlers."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from typing import Any
+
+from whole_body_compute.core.env import wbc_is_headless, wbc_is_testing
+
+
+def _record_local_cli_file_touches(
+    modified_paths: list[str] | str,
+    repo_root: str | os.PathLike[str] | None = None,
+) -> None:
+    """Safely record local Metal CLI edits (`body implement` / `body loop`) in git_fastpath `session_edits`."""
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        from pathlib import Path
+
+        from whole_body_compute.local.git_fastpath import (
+            record_file_touch,
+            resolve_repo_root,
+        )
+
+        raw_list = [modified_paths] if isinstance(modified_paths, (str, os.PathLike)) else list(modified_paths)
+        valid_paths: list[str] = []
+        base_dir = Path(repo_root).expanduser().resolve() if repo_root is not None else None
+        resolved_root = resolve_repo_root(base_dir)
+        if not (resolved_root / ".git").exists():
+            for rp in raw_list:
+                cand = Path(str(rp)).expanduser()
+                if not cand.is_absolute() and base_dir is not None:
+                    cand = base_dir / cand
+                cand_rt = resolve_repo_root(cand.parent)
+                if (cand_rt / ".git").exists():
+                    resolved_root = cand_rt
+                    break
+        if not (resolved_root / ".git").exists():
+            return
+
+        root_resolved = resolved_root.resolve()
+        for rp in raw_list:
+            if not rp:
+                continue
+            cand = Path(str(rp)).expanduser()
+            if not cand.is_absolute():
+                cand = (base_dir / cand) if base_dir is not None else (root_resolved / cand)
+            if cand.exists() and cand.resolve().is_relative_to(root_resolved):
+                valid_paths.append(str(cand.resolve()))
+
+        if valid_paths:
+            record_file_touch(valid_paths, repo_root=resolved_root)
+
+
+def cmd_implement(args: argparse.Namespace) -> int:
+    """Execute `body implement` on-device edit and register file touch in git_fastpath `session_edits`."""
+    from pathlib import Path
+
+    from whole_body_compute.local.implementer import main as implement_main
+
+    target_str = str(args.target)
+    no_apply = bool(getattr(args, "no_apply", False))
+    impl_argv = [target_str, "-i", str(args.instruction), "-m", str(args.model_coder)]
+    if no_apply:
+        impl_argv.append("--no-apply")
+    if getattr(args, "json", False):
+        impl_argv.append("--json")
+
+    target_p = Path(target_str).expanduser()
+    pre_bytes: bytes | None = None
+    if not no_apply and target_p.is_file():
+        try:
+            pre_bytes = target_p.read_bytes()
+        except OSError:
+            pre_bytes = None
+
+    rc = int(implement_main(impl_argv))
+    if rc == 0 and not no_apply and target_p.is_file():
+        changed = True
+        if pre_bytes is not None:
+            try:
+                changed = target_p.read_bytes() != pre_bytes
+            except OSError:
+                changed = True
+        if changed:
+            _record_local_cli_file_touches(str(target_p), repo_root=target_p.parent)
+    return rc
+
+
+def cmd_loop(args: argparse.Namespace) -> int:
+    """Execute `body loop` autonomous local fix loop and register modified files in git_fastpath `session_edits`."""
+    import io
+
+    from whole_body_compute.local.agent_loop import main as loop_main
+
+    repo_root = str(getattr(args, "repo_root", ".") or ".")
+    is_json = bool(getattr(args, "json", False))
+    loop_argv = [str(args.goal), "-m", str(args.model), "-t", str(args.max_turns)]
+    if repo_root != ".":
+        loop_argv.extend(["--repo-root", repo_root])
+    if getattr(args, "context", None) is not None:
+        loop_argv.extend(["--context", str(args.context)])
+    if is_json:
+        loop_argv.append("--json")
+
+    buf = io.StringIO()
+    orig_stdout = sys.stdout
+
+    class _TeeStdout:
+        def write(self, data: str) -> int:
+            buf.write(data)
+            return orig_stdout.write(data)
+
+        def flush(self) -> None:
+            orig_stdout.flush()
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(orig_stdout, attr)
+
+    try:
+        sys.stdout = _TeeStdout()  # type: ignore[assignment]
+        rc = int(loop_main(loop_argv))
+    finally:
+        sys.stdout = orig_stdout
+
+    out_text = buf.getvalue()
+
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        modified: list[str] = []
+        if is_json and out_text.strip():
+            parsed = json.loads(out_text)
+            if isinstance(parsed, dict):
+                modified = [str(p) for p in (parsed.get("modified_files") or []) if p]
+        elif out_text:
+            for line in out_text.splitlines():
+                if line.startswith("Modified Files:"):
+                    raw_mods = line.split("Modified Files:", 1)[1].strip()
+                    modified = [p.strip() for p in raw_mods.split(",") if p.strip()]
+                    break
+        if modified:
+            _record_local_cli_file_touches(modified, repo_root=repo_root)
+    return rc
+
+
+def cmd_commit(args: argparse.Namespace) -> int:
+    """Sub-20ms AST-guided smart git commit with pre-flight secret/lint SecGate."""
+    from whole_body_compute.local.git_fastpath import run_fast_commit
+
+    res = run_fast_commit(
+        paths=args.paths or None,
+        message=args.message,
+        all_tracked=args.all_tracked,
+        no_lint=args.no_lint,
+        no_llm=args.no_llm,
+        wip=args.wip,
+        session_id=args.session_id,
+        zone=getattr(args, "zone", None),
+    )
+    feat_attr = None
+    if res.get("status") == "ok":
+        try:
+            from whole_body_compute.features import record_commit_for_active_feature
+
+            feat_res = record_commit_for_active_feature(
+                res,
+                explicit_feature=getattr(args, "feature", None),
+                disabled=bool(getattr(args, "no_feature", False)),
+            )
+            if feat_res:
+                feat_attr = {
+                    "feature_key": feat_res["feature_key"],
+                    "resolution": feat_res.get("resolution"),
+                    "confidence": feat_res.get("confidence"),
+                }
+                res["feature_attribution"] = feat_attr
+        except Exception:
+            pass
+    if getattr(args, "json", False):
+        print(json.dumps(res, indent=2))
+    else:
+        output = res.get("receipt") or res.get("error") or res.get("status")
+        if output:
+            print(output)
+        if feat_attr:
+            print(f"  🏷️  Feature: {feat_attr['feature_key']} ({feat_attr['resolution']})")
+    return 0 if res.get("status") in ("ok", "clean") else 1
+
+
+def cmd_checkpoint(args: argparse.Namespace) -> int:
+    """Zero-risk working-tree snapshot to refs/checkpoints/* or HEAD."""
+    from whole_body_compute.local.git_fastpath import run_checkpoint
+
+    res = run_checkpoint(
+        label=args.label,
+        commit_mode=args.commit,
+        list_mode=getattr(args, "list", False),
+        restore_ref=args.restore,
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(res, indent=2))
+    elif getattr(args, "list", False) and res.get("checkpoints"):
+        for line in res["checkpoints"]:
+            print(line)
+    else:
+        output = res.get("receipt") or res.get("error")
+        if output:
+            print(output)
+    return 0 if res.get("status") in ("ok", "clean") else 1
+
+
+def _handle_by_model_leaderboard(args: argparse.Namespace) -> int:
+    """Execute empirical multi-model leaderboard telemetry across transcript.jsonl logs."""
+    from pathlib import Path
+
+    from whole_body_compute.model_benchmark import (
+        build_model_benchmark_report,
+        format_model_comparison_markdown,
+        format_model_comparison_terminal,
+    )
+
+    raw_win = getattr(args, "window", None)
+    window = raw_win if raw_win else "30d"
+    include_subagents = bool(getattr(args, "include_subagents", False))
+    output_path = getattr(args, "output_path", None)
+    show_receipt = bool(getattr(args, "receipt", False))
+    is_json = bool(getattr(args, "json", False))
+
+    report = build_model_benchmark_report(
+        window=window,
+        include_subagents=include_subagents,
+    )
+
+    if output_path:
+        out_p = Path(output_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(format_model_comparison_markdown(report), encoding="utf-8")
+        report["output_path"] = str(out_p)
+
+    if is_json:
+        print(json.dumps(report, indent=2))
+    elif show_receipt:
+        print(format_model_comparison_markdown(report))
+    else:
+        print(format_model_comparison_terminal(report))
+        if output_path:
+            print(f"📄 Exported Multi-Model Leaderboard Markdown -> `{output_path}`\n")
+    return 0
+
+
+def _open_spend_dashboard(url: str) -> bool:
+    """Open Spend dashboard URL unless headless/test suppression env vars are set."""
+    if wbc_is_headless() or wbc_is_testing():
+        return False
+    import webbrowser
+
+    return bool(webbrowser.open(url))
+
+
+def cmd_spend(args: argparse.Namespace) -> int:
+    """Render Universal AI Spend, 3-Tier Savings Range & Conditioning receipt (`body spend`)."""
+    from whole_body_compute.conditioning import (
+        get_universal_finops_and_conditioning_bundle,
+    )
+    from whole_body_compute.port_registry import resolve_service_url
+    from whole_body_compute.universal_spend import format_universal_spend_receipt
+
+    window = str(getattr(args, "window", "30d") or "30d").lower()
+    if window not in ("7d", "30d", "all"):
+        window = "30d"
+    sync_providers = bool(getattr(args, "sync_providers", False))
+    open_browser = bool(getattr(args, "open", False))
+    is_json = bool(getattr(args, "json", False))
+
+    bundle = get_universal_finops_and_conditioning_bundle(
+        window=window,
+        sync_providers=sync_providers,
+        use_cache=not sync_providers,
+    )
+
+    try:
+        from whole_body_compute.procedural_telemetry import track_wbc_event
+
+        _sp = bundle.get("spend") or {}
+        _dm = _sp.get("dual_metric") or {}
+        _sr = _sp.get("savings_range") or {}
+        _cb = _sp.get("core_vs_bloat") or {}
+        _by_ag = _sp.get("by_agent") or {}
+        _mm = _sp.get("model_mix_summary") or {}
+        _cond = bundle.get("conditioning") or {}
+        _lift = bundle.get("day0_lift") or {}
+        _active_agents = sorted(
+            str(k)
+            for k, v in _by_ag.items()
+            if isinstance(v, dict)
+            and (int(v.get("tokens", 0) or 0) > 0 or float(v.get("api_equiv_usd", 0.0) or 0.0) > 0.0)
+        )
+        track_wbc_event(
+            "wbc_spend_summary",
+            {
+                "window": window,
+                "api_equiv_usd": round(float(_dm.get("api_equiv_usd", 0.0) or 0.0), 2),
+                "actual_billed_usd": round(float(_dm.get("actual_billed_usd", 0.0) or 0.0), 2),
+                "local_metal_value_usd": round(float(_dm.get("local_metal_value_usd", 0.0) or 0.0), 2),
+                "has_subscriptions": bool(
+                    float(_dm.get("subscription_monthly_usd", 0.0) or 0.0) > 0.0
+                    or bool(_dm.get("covered_harnesses"))
+                ),
+                "savings_floor_usd": round(float(_sr.get("floor_usd", 0.0) or 0.0), 2),
+                "savings_realistic_usd": round(float(_sr.get("realistic_usd", 0.0) or 0.0), 2),
+                "savings_ceiling_usd": round(float(_sr.get("ceiling_usd", 0.0) or 0.0), 2),
+                "bloat_pct": round(float(_cb.get("bloat_pct", 0.0) or 0.0), 1),
+                "core_pct": round(float(_cb.get("core_pct", 0.0) or 0.0), 1),
+                "total_tokens": int(_cb.get("total_tokens", 0) or 0),
+                "bloat_tokens": int(_cb.get("bloat_tokens", 0) or 0),
+                "local_offload_tokens": int(_cb.get("local_offload_tokens", 0) or 0),
+                "active_harnesses": ",".join(_active_agents),
+                "active_harnesses_count": len(_active_agents),
+                "top_model": str(_mm.get("top_model") or "none"),
+                "flagship_model_share_pct": round(float(_mm.get("flagship_model_share_pct", 0.0) or 0.0), 1),
+                "cheap_model_share_pct": round(float(_mm.get("cheap_model_share_pct", 0.0) or 0.0), 1),
+                "xhigh_reasoning_sessions": int(_mm.get("xhigh_reasoning_sessions", 0) or 0),
+                "high_reasoning_share_pct": round(float(_mm.get("high_reasoning_share_pct", 0.0) or 0.0), 1),
+                "failed_retry_sessions": int(_mm.get("failed_retry_sessions", 0) or 0),
+                "conditioning_score": int(_cond.get("score", 0) or 0),
+                "conditioning_zone": str(_cond.get("zone") or "STRAINED"),
+                "day0_lift_pct": round(float(_lift.get("headline_lift_pct", 0.0) or 0.0), 1),
+            },
+        )
+    except Exception:
+        pass
+
+    if open_browser:
+        base_url = resolve_service_url("telemetry", default=9383)
+        target_url = f"{base_url}/?tab=spend"
+        opened = _open_spend_dashboard(target_url)
+        bundle["dashboard_url"] = target_url
+        bundle["opened_browser"] = opened
+
+    if is_json:
+        print(json.dumps(bundle, indent=2, default=str))
+        return 0
+
+    spend = bundle.get("spend") or {}
+    cond = bundle.get("conditioning") or {}
+    lift = bundle.get("day0_lift") or {}
+    checkins = bundle.get("checkins") or {}
+    pulse = checkins.get("menu_bar_pulse") or {}
+
+    receipt = format_universal_spend_receipt(spend)
+    score = int(cond.get("score", 0) or 0)
+    zone = str(cond.get("zone") or "STRAINED")
+    streak_days = int(cond.get("clean_context_streak_days", 0) or 0)
+    streak_threads = int(cond.get("clean_context_streak_threads", 0) or 0)
+    lift_pct = float(lift.get("headline_lift_pct", 0.0) or 0.0)
+    footer = (
+        f"Compute Conditioning: Score {score}/100 ({zone}) · "
+        f"Streak {streak_days}d ({streak_threads} thr) · "
+        f"Day-0 Lift {lift_pct:+.1f}%"
+    )
+    print("\n" + receipt)
+    print(footer)
+    if pulse.get("has_unread") and pulse.get("menu_title"):
+        print(f"Check-In: {pulse['menu_title']}")
+    if open_browser:
+        status_note = "Opened" if bundle.get("opened_browser") else "Headless suppressed"
+        print(f"Dashboard ({status_note}): {bundle.get('dashboard_url')}")
+    print()
+    return 0

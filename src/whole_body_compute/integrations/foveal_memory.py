@@ -28,9 +28,17 @@ import urllib.parse
 import urllib.request
 from collections import deque
 from dataclasses import dataclass
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+from whole_body_compute.core.env import wbc_bool_env, wbc_is_headless, wbc_path_env
+from whole_body_compute.core.local_http import (
+    LoopbackJSONRequestHandler,
+    LoopbackThreadingHTTPServer,
+    close_http_server,
+)
+from whole_body_compute.core.sqlite_db import connect_sqlite
 
 logger = logging.getLogger(__name__)
 
@@ -240,16 +248,16 @@ def get_or_create_foveal_http_token(create: bool = True) -> str:
 
 
 def _resolve_foveal_db_path(db_path: Optional[Path] = None) -> Path:
-    return Path(db_path or os.environ.get("FOVEAL_MEMORY_DB_PATH") or DEFAULT_FOVEAL_MEMORY_DB).expanduser()
+    if db_path is not None:
+        return Path(db_path).expanduser()
+    env_db = wbc_path_env("WBC_FOVEAL_MEMORY_DB_PATH", legacy_name="FOVEAL_MEMORY_DB_PATH")
+    return env_db if env_db is not None else DEFAULT_FOVEAL_MEMORY_DB.expanduser()
 
 
 def ensure_foveal_memory_db(db_path: Optional[Path] = None) -> Path:
     """Ensure `~/.whole_body/foveal_memory.sqlite` exists with full schema and indexes."""
     target = _resolve_foveal_db_path(db_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(target), timeout=5.0)
-    try:
-        conn.execute("PRAGMA journal_mode=WAL;")
+    with connect_sqlite(target, busy_timeout_ms=5000) as conn:
         conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS frames (
@@ -286,8 +294,6 @@ def ensure_foveal_memory_db(db_path: Optional[Path] = None) -> Path:
             """
         )
         conn.commit()
-    finally:
-        conn.close()
     return target
 
 
@@ -312,7 +318,7 @@ def record_foveal_ocr_snapshot(
 
     target = ensure_foveal_memory_db(db_path)
     ts = timestamp or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    conn = sqlite3.connect(str(target), timeout=5.0)
+    conn = connect_sqlite(target, busy_timeout_ms=5000)
     try:
         cur = conn.cursor()
         cur.execute(
@@ -355,7 +361,7 @@ def record_foveal_audio_transcription(
 
     target = ensure_foveal_memory_db(db_path)
     ts = timestamp or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    conn = sqlite3.connect(str(target), timeout=5.0)
+    conn = connect_sqlite(target, busy_timeout_ms=5000)
     try:
         cur = conn.cursor()
         cur.execute(
@@ -432,7 +438,7 @@ def record_companion_event(
             logger.warning("[FovealMemory] Error recording companion audio: %s", e)
 
     if record_frame:
-        conn = sqlite3.connect(str(target), timeout=5.0)
+        conn = connect_sqlite(target, busy_timeout_ms=5000)
         try:
             cur = conn.cursor()
             cur.execute(
@@ -710,8 +716,12 @@ def search_foveal_memory_sqlite(
         cutoff_dt = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=minutes_ago)
         cutoff_iso = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    conn = sqlite3.connect(str(target), timeout=5.0)
-    conn.row_factory = sqlite3.Row
+    conn = connect_sqlite(
+        target,
+        readonly=True,
+        busy_timeout_ms=5000,
+        row_factory=sqlite3.Row,
+    )
     try:
         ctype = (content_type or "all").lower()
         q_like = f"%{query.strip()}%" if query and query.strip() else "%"
@@ -994,39 +1004,23 @@ def extract_visible_errors(records: List[FovealMemoryRecord]) -> List[Dict[str, 
     return extracted
 
 
-class _FovealMemoryHTTPHandler(BaseHTTPRequestHandler):
+class _FovealMemoryHTTPHandler(LoopbackJSONRequestHandler):
     """Lightweight localhost:9382 Foveal Memory HTTP handler backed by `~/.whole_body/foveal_memory.sqlite`."""
 
     db_path: Path = DEFAULT_FOVEAL_MEMORY_DB
     auth_token: str = ""
     MAX_POST_BYTES: int = 262_144
 
-    def log_message(self, format: str, *args: Any) -> None:
-        # Suppress noisy access logs in headless daemon mode
-        return
-
     def _send_json(self, status: int, payload: Dict[str, Any]) -> None:
-        raw = json.dumps(payload).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(raw)))
-        self.end_headers()
-        self.wfile.write(raw)
+        self.send_json(status, payload)
 
     def _check_loopback_and_browser_isolation(self, require_auth: bool = True) -> bool:
         import hmac
 
-        host_hdr = (self.headers.get("Host") or "").strip().lower()
-        host_only = host_hdr.split("]")[0].lstrip("[") if host_hdr.startswith("[") else host_hdr.split(":", 1)[0]
-        if host_only not in ("127.0.0.1", "localhost", "::1"):
-            self._send_json(403, {"error": "Forbidden Host header"})
-            return False
-        if self.headers.get("Origin"):
-            self._send_json(403, {"error": "Browser cross-origin requests forbidden"})
-            return False
-        if self.headers.get("Sec-Fetch-Site", "").lower() in ("cross-site", "same-site"):
-            self._send_json(403, {"error": "Browser fetch requests forbidden"})
+        if not self.enforce_loopback_guard(
+            allow_missing_host=False,
+            check_sec_fetch_site=True,
+        ):
             return False
         if require_auth and self.auth_token:
             auth_hdr = (self.headers.get("Authorization") or "").strip()
@@ -1238,7 +1232,7 @@ def serve_local_foveal_http(
     BoundHandler.db_path = resolved_db
     BoundHandler.auth_token = get_or_create_foveal_http_token(create=True)
     try:
-        server = ThreadingHTTPServer((host, port), BoundHandler)
+        server = LoopbackThreadingHTTPServer((host, port), BoundHandler)
     except OSError as exc:
         if exc.errno != errno.EADDRINUSE:
             raise
@@ -1250,7 +1244,7 @@ def serve_local_foveal_http(
                 flush=True,
             )
             return None
-        server = ThreadingHTTPServer((host, resolved_port), BoundHandler)
+        server = LoopbackThreadingHTTPServer((host, resolved_port), BoundHandler)
 
     actual_port = int(server.server_address[1])
     if actual_port > 0:
@@ -1403,11 +1397,7 @@ def _perform_ax_action_impl(
         }
 
     # Headless / mock testing bypass
-    if (
-        os.environ.get("VOICEFI_MOCK_FOVEAL") == "1"
-        or os.environ.get("WBC_HEADLESS") == "1"
-        or os.environ.get("VOICEFI_HEADLESS") == "1"
-    ):
+    if wbc_bool_env("WBC_MOCK_FOVEAL") or wbc_is_headless():
         return {
             "success": True,
             "message": f"[MOCK] Successfully performed '{action}' on {role_clean} '{title_clean}' in {app_name}.",
@@ -1798,7 +1788,7 @@ class FovealVisionMCPServer:
 
         if (
             len(context_block) < 1200
-            and os.environ.get("WBC_FORCE_SCREEN_LLM_DIGEST") != "1"
+            and not wbc_bool_env("WBC_FORCE_SCREEN_LLM_DIGEST")
         ):
             clean_ctx = redact_secrets(context_block.strip())
             return f"Local Screen Context (Direct <1ms Pass-Through):\n{clean_ctx}"
@@ -1827,7 +1817,7 @@ class FovealVisionMCPServer:
         except Exception:
             pass
 
-        shadow_enabled = os.environ.get("WBC_ROUTER_SHADOW") == "1"
+        shadow_enabled = wbc_bool_env("WBC_ROUTER_SHADOW")
         tokens_est = max(0, len(context_block) // 4)
 
         def _record_foveal_shadow(
@@ -2193,10 +2183,34 @@ class FovealVisionMCPServer:
             context_lines = []
             for r in records:
                 t = strip_ui_chrome_from_ocr(r.text) if r.record_type == "OCR" else r.text
-                context_lines.append(f"[{r.timestamp}] {r.app_name} ({r.window_name}): {t}")
-            context_block = "\n".join(context_lines)
+                t_clean = (t or "").strip()
+                if not t_clean:
+                    continue
+                context_lines.append(f"[{r.timestamp}] {r.app_name} ({r.window_name}): {t_clean}")
+            context_block = "\n".join(context_lines).strip()
             if len(context_block) > 8000:
                 context_block = context_block[:5000] + "\n...[truncated]...\n" + context_block[-2000:]
+
+            if (not context_block) or (
+                len(context_block) < 320 and not wbc_bool_env("WBC_FORCE_SCREEN_LLM_DIGEST")
+            ):
+                if not context_block:
+                    fast_text = "No sufficient screen text captured to analyze."
+                else:
+                    from whole_body_compute.redaction import redact_secrets
+
+                    fast_text = (
+                        "Local Screen Context (Direct <1ms Pass-Through):\n"
+                        f"{redact_secrets(context_block)}"
+                    )
+                return {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": fast_text,
+                        }
+                    ]
+                }
 
             t_screen0 = time.perf_counter()
             summary = self._query_local_screen_summary(question, context_block)
@@ -2205,7 +2219,7 @@ class FovealVisionMCPServer:
 
                 raw_scr_tok = max(1, len(context_block) // 4)
                 comp_scr_tok = max(1, len(summary) // 4)
-                if raw_scr_tok > comp_scr_tok:
+                if raw_scr_tok >= 80 and (raw_scr_tok - comp_scr_tok) >= 40:
                     record_shield_event(
                         event_type="screen_local_digest",
                         target=f"ask_screen_local:{app_filter or 'all'}",
@@ -2380,8 +2394,12 @@ def import_legacy_screenpipe_db(
     existing_ocr_sigs: Set[Tuple[str, str, str]] = set()
     existing_audio_sigs: Set[Tuple[str, str]] = set()
 
-    conn_target = sqlite3.connect(str(target), timeout=10.0)
-    conn_target.row_factory = sqlite3.Row
+    conn_target = connect_sqlite(
+        target,
+        readonly=True,
+        busy_timeout_ms=10000,
+        row_factory=sqlite3.Row,
+    )
     try:
         cur_t = conn_target.cursor()
         cur_t.execute(
@@ -2404,9 +2422,13 @@ def import_legacy_screenpipe_db(
     audio_imported = 0
     redacted_count = 0
 
-    conn_source = sqlite3.connect(str(source), timeout=10.0)
-    conn_source.row_factory = sqlite3.Row
-    conn_target = sqlite3.connect(str(target), timeout=10.0)
+    conn_source = connect_sqlite(
+        source,
+        readonly=True,
+        busy_timeout_ms=10000,
+        row_factory=sqlite3.Row,
+    )
+    conn_target = connect_sqlite(target, busy_timeout_ms=10000)
     try:
         cur_s = conn_source.cursor()
         cur_t = conn_target.cursor()
@@ -2592,7 +2614,17 @@ def main() -> int:
     parser.add_argument("--serve-http", action="store_true", help="Run localhost:9382 Foveal Memory HTTP server")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host")
     parser.add_argument("--port", type=int, default=9382, help="Bind port")
-    parser.add_argument("--db-path", default=os.environ.get("FOVEAL_MEMORY_DB_PATH", str(DEFAULT_FOVEAL_MEMORY_DB)))
+    parser.add_argument(
+        "--db-path",
+        default=str(
+            wbc_path_env(
+                "WBC_FOVEAL_MEMORY_DB_PATH",
+                default=DEFAULT_FOVEAL_MEMORY_DB,
+                legacy_name="FOVEAL_MEMORY_DB_PATH",
+            )
+            or DEFAULT_FOVEAL_MEMORY_DB
+        ),
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     args = parser.parse_args()
 
@@ -2635,7 +2667,7 @@ def main() -> int:
         try:
             server.serve_forever()
         except (KeyboardInterrupt, SystemExit):
-            server.server_close()
+            close_http_server(server)
         return 0
 
     # Default to MCP stdio

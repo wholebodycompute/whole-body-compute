@@ -12,7 +12,14 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple, List, Callable, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+from whole_body_compute.core.env import (
+    wbc_is_headless,
+    wbc_is_mock_audio,
+    wbc_is_testing,
+    wbc_str_env,
+)
 
 _LIVE_ROUTE_CACHE: Dict[str, Any] = {
     "ts": 0.0,
@@ -159,12 +166,9 @@ def get_default_audio_devices() -> Tuple[Optional[Dict[str, Any]], Optional[Dict
     so hot-swapping between Headphones/AirPods and MacBook Speakers is detected immediately.
     """
     is_mock_or_test = (
-        os.getenv("VOICEFI_MOCK_AUDIO") == "1"
-        or os.getenv("WBC_HEADLESS") == "1"
-        or os.getenv("WBC_TESTING") == "1"
-        or os.getenv("VOICEFI_HEADLESS") == "1"
-        or os.getenv("VOICEFI_TESTING") == "1"
-        or bool(os.getenv("PYTEST_CURRENT_TEST"))
+        wbc_is_mock_audio()
+        or wbc_is_headless()
+        or wbc_is_testing(include_pytest=True)
     )
     in_dev: Optional[Dict[str, Any]] = None
     out_dev: Optional[Dict[str, Any]] = None
@@ -404,12 +408,9 @@ def list_audio_input_devices() -> List[str]:
 def get_current_input_device_name() -> str:
     """Get the currently selected default audio input device name."""
     is_mock_or_test = (
-        os.getenv("VOICEFI_MOCK_AUDIO") == "1"
-        or os.getenv("WBC_HEADLESS") == "1"
-        or os.getenv("WBC_TESTING") == "1"
-        or os.getenv("VOICEFI_HEADLESS") == "1"
-        or os.getenv("VOICEFI_TESTING") == "1"
-        or bool(os.getenv("PYTEST_CURRENT_TEST"))
+        wbc_is_mock_audio()
+        or wbc_is_headless()
+        or wbc_is_testing(include_pytest=True)
     )
     if not is_mock_or_test:
         in_name, _ = _query_coreaudio_default_devices_native()
@@ -566,11 +567,7 @@ class AudioRouteWatcher:
         self.last_input_name: str = ""
 
     def start(self) -> None:
-        if (
-            os.getenv("PYTEST_CURRENT_TEST")
-            or os.getenv("WBC_TESTING") == "1"
-            or os.getenv("VOICEFI_TESTING") == "1"
-        ):
+        if wbc_is_testing(include_pytest=True):
             return
         if self._thread is not None and self._thread.is_alive():
             return
@@ -723,8 +720,8 @@ def _get_known_voicefi_pids() -> Set[int]:
             pass
     for json_path in (
         "/tmp/voicefi_hud_owner.json",
-        os.environ.get("VOICEFI_RECORDING_STATUS", "/tmp/voicefi_recording.status"),
-        os.environ.get("VOICEFI_SPEAKING_STATUS", "/tmp/voicefi_speaking.status"),
+        wbc_str_env("WBC_RECORDING_STATUS", "/tmp/voicefi_recording.status"),
+        wbc_str_env("WBC_SPEAKING_STATUS", "/tmp/voicefi_speaking.status"),
     ):
         try:
             p = Path(json_path)
@@ -872,12 +869,9 @@ def get_external_mic_recording_info(
         return None
 
     if (
-        os.getenv("VOICEFI_MOCK_AUDIO") == "1"
-        or os.getenv("WBC_HEADLESS") == "1"
-        or os.getenv("WBC_TESTING") == "1"
-        or os.getenv("VOICEFI_HEADLESS") == "1"
-        or os.getenv("VOICEFI_TESTING") == "1"
-        or os.getenv("PYTEST_CURRENT_TEST")
+        wbc_is_mock_audio()
+        or wbc_is_headless()
+        or wbc_is_testing(include_pytest=True)
     ):
         return None
 

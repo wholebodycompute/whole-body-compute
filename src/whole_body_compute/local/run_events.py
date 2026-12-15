@@ -26,6 +26,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from whole_body_compute.core.env import wbc_path_env
 from whole_body_compute.local.shadow_ledger import (
     _is_inside_live_wbc_dir,
     _resolve_telemetry_paths,
@@ -50,9 +51,9 @@ def _resolve_runs_log_path(runs_log_path: Path | None = None) -> Path:
     """Resolve the backing JSONL path for local agent run lifecycle events."""
     if runs_log_path is not None:
         return Path(runs_log_path).expanduser()
-    env_path = os.environ.get("WBC_LOCAL_RUNS_LOG", "").strip()
-    if env_path:
-        return Path(env_path).expanduser()
+    env_path = wbc_path_env("WBC_LOCAL_RUNS_LOG")
+    if env_path is not None:
+        return env_path
     return Path.home() / ".whole_body_compute" / "run" / "local_agent_runs.jsonl"
 
 

@@ -34,6 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from whole_body_compute.core.env import wbc_path_env
+
 logger = logging.getLogger("whole_body_compute.local.bootstrap")
 
 from whole_body_compute.procedural_telemetry import get_wbc_data_dir
@@ -191,9 +193,9 @@ def resolve_body_coder_mlx_dir() -> Optional[Path]:
       5. `~/Projects/Local Models/distillation/fused_model`
     """
     candidates: List[Path] = []
-    env_dir = os.environ.get("WBC_FUSED_MODEL_DIR")
-    if env_dir:
-        candidates.append(Path(env_dir).expanduser())
+    env_dir = wbc_path_env("WBC_FUSED_MODEL_DIR")
+    if env_dir is not None:
+        candidates.append(env_dir)
     if getattr(sys, "frozen", False):
         base_meipass = getattr(sys, "_MEIPASS", None)
         if base_meipass:

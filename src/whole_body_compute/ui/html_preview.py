@@ -22,20 +22,28 @@ import secrets
 import socket
 import subprocess
 import sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-DEFAULT_PORT = int(os.environ.get("WBC_HTML_PREVIEW_PORT", "8788"))
+from whole_body_compute.core.env import wbc_data_dir, wbc_int_env
+from whole_body_compute.core.local_http import (
+    LoopbackThreadingHTTPServer,
+    close_http_server,
+    is_loopback_host,
+    is_loopback_origin,
+)
+
+DEFAULT_PORT = wbc_int_env("WBC_HTML_PREVIEW_PORT", 8788)
 DEFAULT_TELEMETRY_PORT = 9383
 
 
 def _resolve_telemetry_port() -> int:
-    env_val = os.environ.get("WBC_TELEMETRY_PORT", "").strip()
-    if env_val.isdigit() and 1 <= int(env_val) <= 65535:
-        return int(env_val)
+    env_port = wbc_int_env("WBC_TELEMETRY_PORT", 0)
+    if 1 <= env_port <= 65535:
+        return env_port
     if "PYTEST_CURRENT_TEST" not in os.environ:
-        ports_file = Path.home() / ".whole_body_compute" / "run" / "ports.json"
+        ports_file = wbc_data_dir() / "run" / "ports.json"
         if ports_file.is_file() and not ports_file.is_symlink():
             try:
                 raw = json.loads(ports_file.read_text(encoding="utf-8"))
@@ -304,14 +312,7 @@ def make_handler(repo_root: Path):
         return any(cand.is_relative_to(b) for b in allowed_bases)
 
     def _is_valid_loopback_host(host_hdr: str) -> bool:
-        if not host_hdr:
-            return False
-        host_only = host_hdr.strip().lower()
-        if host_only.startswith("["):
-            host_only = host_only.split("]")[0].lstrip("[")
-        elif ":" in host_only:
-            host_only = host_only.split(":", 1)[0]
-        return host_only in ("127.0.0.1", "localhost", "::1")
+        return is_loopback_host(host_hdr)
 
     def _is_valid_loopback_origin(origin_hdr: str) -> bool:
         if not origin_hdr:
@@ -322,7 +323,7 @@ def make_handler(repo_root: Path):
             return False
         if parsed_o.scheme.lower() != "http":
             return False
-        return (parsed_o.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+        return is_loopback_origin(origin_hdr)
 
     def _resolve_target(url_path: str) -> tuple[Path | None, str]:
         clean = unquote(url_path)
@@ -394,10 +395,16 @@ def make_handler(repo_root: Path):
             if not _is_valid_loopback_host(self.headers.get("Host", "")):
                 self._send_json(403, {"status": "error", "error": "Forbidden Host header"})
                 return
-            if self.path == "/__wbc_health":
-                self._send_json(200, {"status": "ok", "root": str(root)})
+            if not _is_valid_loopback_origin(self.headers.get("Origin", "")):
+                self._send_json(403, {"status": "error", "error": "Forbidden Origin header"})
+                return
+            if self.headers.get("Sec-Fetch-Site", "").strip().lower() == "cross-site":
+                self._send_json(403, {"status": "error", "error": "Cross-site browser fetch forbidden"})
                 return
             parsed = urlparse(self.path)
+            if parsed.path in {"/__wbc_health", "/health"}:
+                self._send_json(200, {"status": "ok", "service": "html_preview", "root": str(root)})
+                return
             if parsed.path.startswith("/api/"):
                 self._proxy_telemetry_api("GET")
                 return
@@ -594,9 +601,14 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Localhost port (default: 8788)")
     args = parser.parse_args()
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(args.root))
+    server = LoopbackThreadingHTTPServer(("127.0.0.1", args.port), make_handler(args.root))
     print(f"WBC HTML Preview & Live Editor listening on http://127.0.0.1:{args.port} (root={args.root})", flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        close_http_server(server)
     return 0
 
 

@@ -67,6 +67,7 @@ public final class StatusBarController: NSObject {
         self.killSwitch = killSwitch
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.statusItem.autosaveName = "com.wholebodycompute.statusitem"
+        self.statusItem.isVisible = true
         super.init()
         configureStatusButton()
         configureMenu()
@@ -301,21 +302,27 @@ public final class StatusBarController: NSObject {
     }
 
     public static func openDashboardWindow(deepLink: String? = nil) {
-        let baseURL = DashboardWindowController.resolveTelemetryDashboardURL()
-        let targetURL = Self.resolveDashboardURL(deepLink: deepLink)
+        let initialBaseURL = DashboardWindowController.resolveTelemetryDashboardURL()
         Task.detached(priority: .userInitiated) {
-            let isUp = await Self.isDashboardReachable(url: baseURL)
+            var liveBaseURL = initialBaseURL
+            let isUp = await Self.isDashboardReachable(url: liveBaseURL)
             if !isUp {
                 Self.launchDashboardServer()
-                for _ in 0..<20 {
+                for _ in 0..<40 {
                     try? await Task.sleep(nanoseconds: 150_000_000)
-                    if await Self.isDashboardReachable(url: baseURL) {
+                    // Re-read ports.json in case body hud bound a UID-stepped port on a multi-user Mac
+                    liveBaseURL = DashboardWindowController.resolveTelemetryDashboardURL()
+                    if await Self.isDashboardReachable(url: liveBaseURL) {
                         break
                     }
                 }
             }
+            let finalTargetURL = Self.resolveDashboardURL(deepLink: deepLink)
             await MainActor.run {
-                DashboardWindowController.shared.showWindow(url: targetURL)
+                DashboardWindowController.shared.onRetryRequested = {
+                    Self.openDashboardWindow(deepLink: deepLink)
+                }
+                DashboardWindowController.shared.showWindow(url: finalTargetURL)
             }
         }
     }
@@ -418,6 +425,9 @@ public final class StatusBarController: NSObject {
         let candidates = [
             devVenvBody,
             "\(homeDirectory)/.local/bin/body",
+            "\(homeDirectory)/.local/share/uv/tools/whole-body-compute/bin/body",
+            "\(homeDirectory)/.pyenv/shims/body",
+            "\(homeDirectory)/.cargo/bin/body",
             "/opt/homebrew/bin/body",
             "/usr/local/bin/body",
         ]
@@ -449,7 +459,7 @@ public final class StatusBarController: NSObject {
         return active
     }
 
-    private nonisolated static func launchBodyCommand(_ subcommandArgs: [String]) {
+    private nonisolated static func launchBodyCommand(_ subcommandArgs: [String], logFileName: String? = nil) {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let env = ProcessInfo.processInfo.environment
         let resolved = resolveBodyExecutable(environment: env, homeDirectory: home)
@@ -458,12 +468,27 @@ public final class StatusBarController: NSObject {
         proc.arguments = resolved.prefixArguments + subcommandArgs
 
         var childEnv = env
-        let extraPath = "\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+        let extraPath = "\(home)/.local/bin:\(home)/.local/share/uv/tools/whole-body-compute/bin:\(home)/.pyenv/shims:\(home)/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
         childEnv["PATH"] = extraPath + ":" + (childEnv["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
         proc.environment = childEnv
         proc.standardInput = FileHandle.nullDevice
         proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
+        if let logName = logFileName {
+            let logDir = URL(fileURLWithPath: "\(home)/.whole_body_compute/logs", isDirectory: true)
+            try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+            let logURL = logDir.appendingPathComponent(logName)
+            if !FileManager.default.fileExists(atPath: logURL.path) {
+                FileManager.default.createFile(atPath: logURL.path, contents: nil)
+            }
+            if let handle = try? FileHandle(forWritingTo: logURL) {
+                _ = try? handle.seekToEnd()
+                proc.standardError = handle
+            } else {
+                proc.standardError = FileHandle.nullDevice
+            }
+        } else {
+            proc.standardError = FileHandle.nullDevice
+        }
         try? proc.run()
     }
 
@@ -486,7 +511,7 @@ public final class StatusBarController: NSObject {
     }
 
     private nonisolated static func launchDashboardServer() {
-        launchBodyCommand(["hud"])
+        launchBodyCommand(["hud"], logFileName: "hud_launch.log")
     }
 
     @objc private func quitApp(_ sender: Any?) {

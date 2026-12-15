@@ -23,6 +23,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from whole_body_compute.core.env import wbc_bool_env, wbc_path_env
 from whole_body_compute.local.shadow_ledger import (
     _chmod_0600,
     _is_inside_live_wbc_dir,
@@ -76,9 +77,9 @@ def _resolve_transcript_path(conv_id: str) -> Path | None:
 def _resolve_seeds_jsonl_path(explicit_path: Path | None = None) -> Path:
     if explicit_path is not None:
         return Path(os.path.expanduser(str(explicit_path))).resolve()
-    env_path = os.environ.get("WBC_POST_SEEDS_LOG", "").strip()
-    if env_path:
-        return Path(os.path.expanduser(env_path)).resolve()
+    env_path = wbc_path_env("WBC_POST_SEEDS_LOG")
+    if env_path is not None:
+        return env_path.resolve()
     return get_wbc_data_dir() / "post_seeds.jsonl"
 
 
@@ -88,9 +89,9 @@ def _resolve_seeds_md_path(
 ) -> Path | None:
     if explicit_md_path is not None:
         return Path(os.path.expanduser(str(explicit_md_path))).resolve()
-    env_md = os.environ.get("WBC_POST_SEEDS_MD", "").strip()
-    if env_md:
-        return Path(os.path.expanduser(env_md)).resolve()
+    env_md = wbc_path_env("WBC_POST_SEEDS_MD")
+    if env_md is not None:
+        return env_md.resolve()
     if workspace_root:
         return Path(os.path.expanduser(str(workspace_root))).resolve() / ".agents" / "POST_SEEDS.md"
     return None
@@ -369,7 +370,7 @@ def generate_insight_post_seed(
     shadow_on = (
         bool(record_shadow)
         if record_shadow is not None
-        else (os.environ.get("WBC_ROUTER_SHADOW") == "1")
+        else wbc_bool_env("WBC_ROUTER_SHADOW")
     )
     prov = provenance if isinstance(provenance, dict) else {}
     if shadow_on:
@@ -423,11 +424,11 @@ def dispatch_post_seed_from_flush(
     Schedule (or run synchronously if `WBC_SHADOW_SYNC=1`) `insight_post_seed`
     extraction from a `body flush` capsule. Never blocks or raises.
     """
-    if os.environ.get("WBC_POST_SEEDS") == "0":
+    if not wbc_bool_env("WBC_POST_SEEDS", default=True):
         return False
     in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
-    sync_mode = (os.environ.get("WBC_SHADOW_SYNC") == "1") if sync is None else bool(sync)
-    if in_pytest and not sync_mode and os.environ.get("WBC_POST_SEEDS") != "1":
+    sync_mode = wbc_bool_env("WBC_SHADOW_SYNC") if sync is None else bool(sync)
+    if in_pytest and not sync_mode and not wbc_bool_env("WBC_POST_SEEDS", default=False):
         return False
 
     ws_root = workspace_root or getattr(capsule, "workspace_root", None)

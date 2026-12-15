@@ -37,6 +37,7 @@ from typing import Any, Dict, Literal, Optional, Tuple
 
 import numpy as np
 
+from whole_body_compute.core.env import wbc_bool_env, wbc_env
 from whole_body_compute.local.shadow_ledger import (
     is_infra_error,
     record_shadow_eval,
@@ -770,8 +771,8 @@ class OllamaLogitScorer:
         """Fast cached check for thermal health and local Metal / Ollama availability."""
         # Never make live network calls inside unit tests unless explicitly mocked/forced
         allow_in_tests = bool(
-            os.environ.get("VOICEFI_ALLOW_OLLAMA_IN_TESTS")
-            or os.environ.get("WBC_TEST_VOICE_SHADOW") == "1"
+            wbc_env("WBC_ALLOW_OLLAMA_IN_TESTS")
+            or wbc_bool_env("WBC_TEST_VOICE_SHADOW")
         )
         if os.environ.get("PYTEST_CURRENT_TEST") and not allow_in_tests:
             return False

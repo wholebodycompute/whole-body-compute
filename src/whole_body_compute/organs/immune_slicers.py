@@ -1,3 +1,4 @@
+# ruff: noqa: BLE001, ISC004, PIE810, S110, S112, SIM102, SIM103, SIM114, SIM118, UP006, UP035, UP037, UP045
 """
 Blood-Brain Barrier (Organ 05): AST SecGate, Predictive AST Slicer, Fast Log Digest, & Post-Tool Buffer Slicer.
 """
@@ -5,17 +6,19 @@ Blood-Brain Barrier (Organ 05): AST SecGate, Predictive AST Slicer, Fast Log Dig
 from __future__ import annotations
 
 import ast
-from collections import OrderedDict
 import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from whole_body_compute._lazy_regex import lazy_compile
+from whole_body_compute.core.env import wbc_bool_env, wbc_data_dir, wbc_path_env
 from whole_body_compute.organs.immune_hygiene import _get_wbc_data_dir
 from whole_body_compute.organs.immune_polyglot import (
     POLYGLOT_EXTENSIONS,
@@ -25,7 +28,10 @@ from whole_body_compute.organs.immune_polyglot import (
     format_polyglot_symbol_outline,
     run_polyglot_three_stage_secgate,
 )
-from whole_body_compute.organs.immune_vascular import AntibodyRegistry
+from whole_body_compute.organs.immune_vascular import (
+    AntibodyRegistry,
+    _wbc_hermetic_path_env,
+)
 
 PROTECTED_CONFIG_FILES = (
     ".agents/hooks.json",
@@ -679,10 +685,10 @@ def _fast_three_stage_ast_secgate(
 def _get_audit_log_path(audit_log_path: Optional[Path | str] = None) -> Path:
     if audit_log_path is not None:
         return Path(audit_log_path)
-    env_p = os.environ.get("VOICEFI_IMMUNE_AUDIT_PATH") or os.environ.get("WBC_IMMUNE_AUDIT_PATH")
-    if env_p:
-        return Path(env_p)
-    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("VOICEFI_STRICT_TEST_HOOK") == "1":
+    env_p = _wbc_hermetic_path_env("WBC_IMMUNE_AUDIT_PATH", expanduser=False)
+    if env_p is not None:
+        return env_p
+    if os.environ.get("PYTEST_CURRENT_TEST") or wbc_bool_env("WBC_STRICT_TEST_HOOK"):
         return Path("/tmp/wbc_pytest_immune_audit.jsonl")
     return _get_wbc_data_dir() / "immune_audit.jsonl"
 
@@ -1057,47 +1063,56 @@ _JS_TS_IMPORT_SPEC_RE = lazy_compile(
 _STDLIB_MODULES: frozenset[str] = frozenset(getattr(sys, "stdlib_module_names", ()))
 
 
+_IMPORT_FOOTER_CACHE_MAXSIZE = 256
+_IMPORT_FOOTER_CACHE: Dict[Tuple[Any, ...], str] = {}
+_IMPORT_FOOTER_LOCK = threading.Lock()
+_WORKSPACE_ROOTS_CACHE: Dict[Tuple[str, int], Tuple[Path, List[Path]]] = {}
+
+
 def _probe_py_module_path(base_dir: Path, parts: List[str]) -> Optional[Path]:
     """Probe `<base>/<parts>.py` or `<base>/<parts>/__init__.py` with bounded stat calls."""
+    base_str = str(base_dir)
     if not parts:
-        init_p = base_dir / "__init__.py"
-        return init_p if init_p.is_file() else None
-    target = base_dir.joinpath(*parts)
-    py_file = target.with_suffix(".py")
-    if py_file.is_file():
-        return py_file
-    pyi_file = target.with_suffix(".pyi")
-    if pyi_file.is_file():
-        return pyi_file
-    init_file = target / "__init__.py"
-    if init_file.is_file():
-        return init_file
+        init_s = os.path.join(base_str, "__init__.py")
+        return Path(init_s) if os.path.isfile(init_s) else None
+    target_s = os.path.join(base_str, *parts)
+    py_s = f"{target_s}.py"
+    if os.path.isfile(py_s):
+        return Path(py_s)
+    pyi_s = f"{target_s}.pyi"
+    if os.path.isfile(pyi_s):
+        return Path(pyi_s)
+    init_s = os.path.join(target_s, "__init__.py")
+    if os.path.isfile(init_s):
+        return Path(init_s)
     return None
 
 
 def _probe_js_ts_specifier(candidate_base: Path) -> Optional[Path]:
     """Resolve a JS/TS module path on disk including ESM `.js -> .ts/.tsx` and `/index.*`."""
-    if candidate_base.suffix in _JS_TS_IMPORT_EXTENSIONS:
-        if candidate_base.is_file():
+    cand_str = str(candidate_base)
+    suffix = candidate_base.suffix
+    if suffix in _JS_TS_IMPORT_EXTENSIONS:
+        if os.path.isfile(cand_str):
             return candidate_base
-        if candidate_base.suffix in (".js", ".jsx", ".mjs", ".cjs"):
-            stem_base = candidate_base.with_suffix("")
+        if suffix in (".js", ".jsx", ".mjs", ".cjs"):
+            stem_str = cand_str[: -len(suffix)]
             for ts_ext in (".ts", ".tsx", ".d.ts"):
-                remapped = stem_base.with_suffix(ts_ext)
-                if remapped.is_file():
-                    return remapped
+                remapped_s = f"{stem_str}{ts_ext}"
+                if os.path.isfile(remapped_s):
+                    return Path(remapped_s)
         return None
 
     for ext in _JS_TS_IMPORT_EXTENSIONS:
-        with_ext = Path(f"{candidate_base}{ext}")
-        if with_ext.is_file():
-            return with_ext
+        with_ext_s = f"{cand_str}{ext}"
+        if os.path.isfile(with_ext_s):
+            return Path(with_ext_s)
 
-    if candidate_base.is_dir():
+    if os.path.isdir(cand_str):
         for ext in _JS_TS_IMPORT_EXTENSIONS:
-            idx_p = candidate_base / f"index{ext}"
-            if idx_p.is_file():
-                return idx_p
+            idx_s = os.path.join(cand_str, f"index{ext}")
+            if os.path.isfile(idx_s):
+                return Path(idx_s)
     return None
 
 
@@ -1107,23 +1122,38 @@ def _discover_workspace_and_search_roots(resolved_file: Path) -> Tuple[Path, Lis
     to identify the workspace root and Python/TS import roots.
     """
     file_dir = resolved_file.parent
+    dir_str = str(file_dir)
+    dir_mtime_ns = 0
+    try:
+        dir_mtime_ns = os.stat(dir_str).st_mtime_ns
+    except OSError:
+        pass
+    cache_key = (dir_str, dir_mtime_ns)
+    with _IMPORT_FOOTER_LOCK:
+        cached_roots = _WORKSPACE_ROOTS_CACHE.get(cache_key)
+    if cached_roots is not None:
+        return cached_roots
+
     workspace_root = file_dir
     search_roots: List[Path] = [file_dir]
 
     cur = file_dir
     for _ in range(8):
-        if (cur / "__init__.py").is_file():
+        cur_s = str(cur)
+        if os.path.isfile(os.path.join(cur_s, "__init__.py")):
             parent_root = cur.parent
             if parent_root not in search_roots:
                 search_roots.append(parent_root)
         if any(
-            (cur / marker).exists()
+            os.path.exists(os.path.join(cur_s, marker))
             for marker in ("pyproject.toml", "tsconfig.json", "package.json", ".git", "setup.py")
         ):
             workspace_root = cur
-            src_dir = cur / "src"
-            if src_dir.is_dir() and src_dir not in search_roots:
-                search_roots.append(src_dir)
+            src_s = os.path.join(cur_s, "src")
+            if os.path.isdir(src_s):
+                src_dir = Path(src_s)
+                if src_dir not in search_roots:
+                    search_roots.append(src_dir)
             if cur not in search_roots:
                 search_roots.append(cur)
             break
@@ -1131,7 +1161,12 @@ def _discover_workspace_and_search_roots(resolved_file: Path) -> Tuple[Path, Lis
             break
         cur = cur.parent
 
-    return workspace_root, search_roots
+    result = (workspace_root, search_roots)
+    with _IMPORT_FOOTER_LOCK:
+        if len(_WORKSPACE_ROOTS_CACHE) >= _IMPORT_FOOTER_CACHE_MAXSIZE:
+            _WORKSPACE_ROOTS_CACHE.pop(next(iter(_WORKSPACE_ROOTS_CACHE)))
+        _WORKSPACE_ROOTS_CACHE[cache_key] = result
+    return result
 
 
 def _collect_top_level_py_import_nodes(tree: ast.Module) -> List[ast.AST]:
@@ -1168,15 +1203,34 @@ def _resolve_workspace_imports_footer(
     if ext != ".py" and ext not in _JS_TS_SOURCE_EXTENSIONS:
         return ""
     try:
-        if not fpath.is_file():
+        abs_self = os.path.abspath(fpath)
+        self_st = os.stat(abs_self)
+        if not stat.S_ISREG(self_st.st_mode):
             return ""
-        resolved_self = Path(os.path.abspath(fpath))
+        parent_dir_s = os.path.dirname(abs_self)
+        parent_mtime_ns = os.stat(parent_dir_s).st_mtime_ns
     except OSError:
         return ""
 
+    footer_cache_key = (
+        abs_self,
+        self_st.st_mtime_ns,
+        self_st.st_size,
+        parent_mtime_ns,
+        len(raw_text),
+        hash(raw_text),
+        max_files,
+        max_chars,
+    )
+    with _IMPORT_FOOTER_LOCK:
+        cached_footer = _IMPORT_FOOTER_CACHE.get(footer_cache_key)
+    if cached_footer is not None:
+        return cached_footer
+
+    resolved_self = Path(abs_self)
     workspace_root, search_roots = _discover_workspace_and_search_roots(resolved_self)
     resolved_targets: List[Path] = []
-    seen_targets: Set[str] = {os.path.normpath(str(resolved_self))}
+    seen_targets: Set[str] = {os.path.normpath(abs_self)}
 
     def _record(candidate: Optional[Path]) -> None:
         if candidate is None:
@@ -1200,7 +1254,7 @@ def _resolve_workspace_imports_footer(
                         parts = [p for p in alias.name.split(".") if p]
                         if not parts:
                             continue
-                        if parts[0] in _STDLIB_MODULES and not (resolved_self.parent / f"{parts[0]}.py").is_file():
+                        if parts[0] in _STDLIB_MODULES and not os.path.isfile(os.path.join(parent_dir_s, f"{parts[0]}.py")):
                             continue
                         for root in search_roots:
                             hit = _probe_py_module_path(root, parts)
@@ -1234,15 +1288,15 @@ def _resolve_workspace_imports_footer(
                             if not matched_sub and mod_hit is not None:
                                 _record(mod_hit)
                     elif mod_parts:
-                        if mod_parts[0] in _STDLIB_MODULES and not (resolved_self.parent / f"{mod_parts[0]}.py").is_file():
+                        if mod_parts[0] in _STDLIB_MODULES and not os.path.isfile(os.path.join(parent_dir_s, f"{mod_parts[0]}.py")):
                             continue
                         for root in search_roots:
                             mod_hit = _probe_py_module_path(root, mod_parts)
                             if mod_hit is not None and mod_hit.name != "__init__.py":
                                 _record(mod_hit)
                                 break
-                            pkg_dir = root.joinpath(*mod_parts)
-                            if pkg_dir.is_dir():
+                            pkg_dir_s = os.path.join(str(root), *mod_parts)
+                            if os.path.isdir(pkg_dir_s):
                                 matched_sub = False
                                 for alias in node.names[:16]:
                                     if alias.name == "*":
@@ -1276,29 +1330,35 @@ def _resolve_workspace_imports_footer(
                         break
 
     if not resolved_targets:
-        return ""
-
-    total_found = len(resolved_targets)
-    rel_labels: List[str] = []
-    running_chars = 42  # Header prefix allowance
-    for target_p in resolved_targets[: max(1, max_files)]:
-        try:
-            label = target_p.relative_to(workspace_root).as_posix()
-        except ValueError:
+        out_footer = ""
+    else:
+        total_found = len(resolved_targets)
+        rel_labels: List[str] = []
+        running_chars = 42  # Header prefix allowance
+        for target_p in resolved_targets[: max(1, max_files)]:
             try:
-                label = os.path.relpath(target_p, workspace_root).replace("\\", "/")
+                label = target_p.relative_to(workspace_root).as_posix()
             except ValueError:
-                label = target_p.name
-        next_cost = len(label) + (2 if rel_labels else 0)
-        if rel_labels and (running_chars + next_cost) > max_chars:
-            break
-        rel_labels.append(label)
-        running_chars += next_cost
+                try:
+                    label = os.path.relpath(target_p, workspace_root).replace("\\", "/")
+                except ValueError:
+                    label = target_p.name
+            next_cost = len(label) + (2 if rel_labels else 0)
+            if rel_labels and (running_chars + next_cost) > max_chars:
+                break
+            rel_labels.append(label)
+            running_chars += next_cost
 
-    omitted = total_found - len(rel_labels)
-    noun = "file" if total_found == 1 else "files"
-    suffix = f" (+{omitted} more)" if omitted > 0 else ""
-    return f"  [Resolved Workspace Imports ({total_found} {noun})]: {', '.join(rel_labels)}{suffix}"
+        omitted = total_found - len(rel_labels)
+        noun = "file" if total_found == 1 else "files"
+        suffix = f" (+{omitted} more)" if omitted > 0 else ""
+        out_footer = f"  [Resolved Workspace Imports ({total_found} {noun})]: {', '.join(rel_labels)}{suffix}"
+
+    with _IMPORT_FOOTER_LOCK:
+        if len(_IMPORT_FOOTER_CACHE) >= _IMPORT_FOOTER_CACHE_MAXSIZE:
+            _IMPORT_FOOTER_CACHE.pop(next(iter(_IMPORT_FOOTER_CACHE)))
+        _IMPORT_FOOTER_CACHE[footer_cache_key] = out_footer
+    return out_footer
 
 
 MONOLITH_OUTLINE_CACHE_MAXSIZE = 128
@@ -1392,9 +1452,8 @@ def make_monolith_cache_key(
 
 def _get_outline_slab_path(fpath: Path, st_ino: int, max_items: int) -> Optional[Path]:
     try:
-        base_dir = Path(
-            os.environ.get("WBC_RUN_DIR")
-            or (Path(os.environ.get("WBC_DATA_DIR") or (Path.home() / ".whole_body_compute")) / "run")
+        base_dir = (
+            wbc_path_env("WBC_RUN_DIR", expanduser=False) or (wbc_data_dir() / "run")
         ) / "ast_outline_slabs"
         key_digest = hashlib.sha1(f"{fpath}:{st_ino}:{max_items}".encode("utf-8", errors="replace")).hexdigest()[:20]
         return base_dir / f"{key_digest}.slab"
@@ -1734,7 +1793,7 @@ def _build_fast_file_symbol_outline(
 
     elif ext == ".json":
         lines = raw_text.splitlines()
-        key_re = re.compile(r'^\s{1,8}"([^"]+)"\s*:\s*([\{\[\"\d]|true|false|null)')
+        key_re = lazy_compile(r'^\s{1,8}"([^"]+)"\s*:\s*([\{\[\"\d]|true|false|null)')
         for idx, line in enumerate(lines, start=1):
             m = key_re.match(line)
             if m:
@@ -1854,7 +1913,7 @@ def _build_fast_file_symbol_outline(
 
     elif ext == ".sql":
         lines = raw_text.splitlines()
-        sql_re = re.compile(
+        sql_re = lazy_compile(
             r"^\s*(CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+|UNIQUE\s+)?(?:TABLE|INDEX|VIEW|FUNCTION|TRIGGER)|ALTER\s+TABLE|DROP\s+TABLE|INSERT\s+INTO|UPDATE|SELECT|WITH)\b",
             re.IGNORECASE,
         )
@@ -1867,7 +1926,7 @@ def _build_fast_file_symbol_outline(
 
     elif ext in (".yaml", ".yml"):
         lines = raw_text.splitlines()
-        yaml_re = re.compile(r"^([a-zA-Z0-9_\-]+)\s*:")
+        yaml_re = lazy_compile(r"^([a-zA-Z0-9_\-]+)\s*:")
         for idx, line in enumerate(lines, start=1):
             m = yaml_re.match(line)
             if m:
@@ -1882,7 +1941,7 @@ def _build_fast_file_symbol_outline(
 
     elif ext in (".c", ".cpp", ".h", ".hpp"):
         lines = raw_text.splitlines()
-        cst_re = re.compile(
+        cst_re = lazy_compile(
             r"^\s*(?:export\s+)?(?:default\s+)?(?:pub\s+)?(?:async\s+)?"
             r"(class|interface|type|struct|enum|trait|impl|function|fn|func|def)\s+([A-Za-z0-9_<>]+)"
         )
@@ -1896,7 +1955,7 @@ def _build_fast_file_symbol_outline(
 
     if not items:
         lines = raw_text.splitlines()
-        header_re = re.compile(
+        header_re = lazy_compile(
             r"^\s*(?:#{1,4}\s+.+|(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|struct|enum|fn|func|def)\s+[A-Za-z0-9_]+|<section\b[^>]*>|<div\s+id=[\"'][^\"']+[\"'])"
         )
         for idx, line in enumerate(lines, start=1):
@@ -2427,25 +2486,25 @@ def _extract_stack_trace_source_slices(
     Prioritizes innermost (deepest) project frames in reverse call order across
     Python, Node.js/TypeScript, Rust, and Go crash signatures.
     """
-    tb_python_pattern = re.compile(
+    tb_python_pattern = lazy_compile(
         r'File\s+["\'](?P<path>[^"\']+)["\'],\s+line\s+(?P<line>\d+)(?:,\s+in\s+(?P<func>[A-Za-z0-9_<>.]+))?'
     )
-    pytest_pattern = re.compile(
+    pytest_pattern = lazy_compile(
         r'^(?:L\d+:\s+)?(?P<path>[A-Za-z0-9_./\\-]+\.[a-zA-Z0-9_]+):(?P<line>\d+):\s+in\s+(?P<func>[A-Za-z0-9_<>.]+)'
     )
-    node_pattern = re.compile(
+    node_pattern = lazy_compile(
         r'^\s*(?:L\d+:\s+)?at\s+(?:(?P<func>[A-Za-z0-9_$.<>]+)\s+\((?P<path>[^:\n\r\t()]+):(?P<line>\d+)(?::\d+)?\)|(?P<path_anon>[^:\n\r\t()]+):(?P<line_anon>\d+)(?::\d+)?)'
     )
-    rust_pattern = re.compile(
+    rust_pattern = lazy_compile(
         r'(?:panicked at [^,]+,\s+|-->\s+|\d+:\s+)?(?P<path>[A-Za-z0-9_./\\-]+\.rs):(?P<line>\d+)(?::(?P<col>\d+))?(?:\s+-\s+(?P<func>[A-Za-z0-9_:<>]+))?'
     )
-    go_pattern = re.compile(
+    go_pattern = lazy_compile(
         r'^\s*(?:L\d+:\s+)?(?P<path>[A-Za-z0-9_./\\-]+\.go):(?P<line>\d+)(?:\s+\+0x[0-9a-fA-F]+)?'
     )
-    generic_bracket_pattern = re.compile(
+    generic_bracket_pattern = lazy_compile(
         r'[\(\[](?P<path>[A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|jsx|rs|go|c|cpp|h)):(?P<line>\d+)[\)\]]'
     )
-    generic_colon_pattern = re.compile(
+    generic_colon_pattern = lazy_compile(
         r'(?:^|\s)(?P<path>[A-Za-z0-9_./\\-]+\.(?:py|ts|tsx|js|jsx|rs|go|c|cpp|h)):(?P<line>\d+)(?::\d+)?'
     )
 

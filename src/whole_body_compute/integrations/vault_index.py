@@ -31,12 +31,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, urlparse, urlunparse
 
+from whole_body_compute.core.env import wbc_is_mock_audio, wbc_is_testing
+from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 from whole_body_compute.redaction import redact_secrets
 
 logger = logging.getLogger("whole_body_compute.integrations.vault_index")
 
-_EXCLUDED_DIRS = {".obsidian", ".trash", ".git", "node_modules", ".venv", "__pycache__"}
+_EXCLUDED_DIRS = {".obsidian", ".trash", ".git", "node_modules", ".venv", "__pycache__", "WBC Memory"}
 
 STUDIO_VAULT_PERSONAS: Dict[str, str] = {
     "christopher": "en-US-ChristopherNeural",
@@ -173,16 +175,15 @@ class VaultRAGIndex:
 
     def _get_conn(self) -> sqlite3.Connection:
         if not hasattr(self._local, "conn") or self._local.conn is None:
-            conn = sqlite3.connect(
-                str(self.db_path),
-                timeout=5.0,
+            conn = connect_sqlite(
+                self.db_path,
+                busy_timeout_ms=5000,
+                row_factory=sqlite3.Row,
                 check_same_thread=False,
                 isolation_level=None,
+                persistent=True,
             )
-            conn.row_factory = sqlite3.Row
             try:
-                conn.execute("PRAGMA journal_mode = WAL;")
-                conn.execute("PRAGMA synchronous = NORMAL;")
                 conn.execute("PRAGMA temp_store = MEMORY;")
                 conn.execute("PRAGMA mmap_size = 268435456;")  # 256MB Unified RAM mmap
             except Exception:
@@ -272,6 +273,38 @@ class VaultRAGIndex:
         if not force:
             for row in conn.execute("SELECT file_path, mtime, size_bytes FROM file_meta;"):
                 existing_meta[row["file_path"]] = (float(row["mtime"]), int(row["size_bytes"]))
+
+        # Purge stale index entries inside excluded dirs (e.g. /WBC Memory/) or deleted from disk
+        tracked_paths: set[str] = set()
+        for row in conn.execute("SELECT file_path FROM file_meta;"):
+            tracked_paths.add(str(row[0]))
+        for row in conn.execute(
+            "SELECT DISTINCT file_path FROM chunks "
+            "WHERE source_type NOT IN ('git_context', 'browser_history', 'apple_notes') "
+            "AND INSTR(file_path, '://') = 0;"
+        ):
+            tracked_paths.add(str(row[0]))
+        for row in conn.execute("SELECT DISTINCT source_path FROM vault_links;"):
+            tracked_paths.add(str(row[0]))
+
+        stale_paths = [
+            fp_str
+            for fp_str in tracked_paths
+            if any(part in _EXCLUDED_DIRS for part in Path(fp_str).parts) or not Path(fp_str).is_file()
+        ]
+        if stale_paths:
+            with conn:
+                for fp_str in stale_paths:
+                    if self._has_fts5:
+                        conn.execute(
+                            "DELETE FROM chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM chunks WHERE file_path = ?);",
+                            (fp_str,),
+                        )
+                        conn.execute("DELETE FROM chunks_fts WHERE chunk_id LIKE ?;", (f"{fp_str}:%",))
+                    conn.execute("DELETE FROM chunks WHERE file_path = ?;", (fp_str,))
+                    conn.execute("DELETE FROM vault_links WHERE source_path = ?;", (fp_str,))
+                    conn.execute("DELETE FROM file_meta WHERE file_path = ?;", (fp_str,))
+                    existing_meta.pop(fp_str, None)
 
         updated_chunks = 0
         for md_file in vault.rglob("*.md"):
@@ -490,16 +523,19 @@ class VaultRAGIndex:
                 except OSError:
                     pass
 
-            conn = sqlite3.connect(f"file:{dest_file}?mode=ro", uri=True)
-            conn.row_factory = sqlite3.Row
+            conn = connect_sqlite(dest_file, readonly=True, row_factory=sqlite3.Row)
             yield conn
         except (PermissionError, sqlite3.OperationalError, sqlite3.DatabaseError, OSError) as e:
             logger.debug(f"Failed to create/read SQLite snapshot for {db_path}: {e}")
             fallback_conn = None
             try:
                 if db_path.exists():
-                    fallback_conn = sqlite3.connect(f"file:{db_path}?mode=ro&immutable=1", uri=True)
-                    fallback_conn.row_factory = sqlite3.Row
+                    fallback_conn = connect_sqlite(
+                        db_path,
+                        readonly=True,
+                        immutable=True,
+                        row_factory=sqlite3.Row,
+                    )
             except Exception as e2:
                 logger.debug(f"Direct immutable fallback also failed for {db_path}: {e2}")
 
@@ -1162,7 +1198,7 @@ class LocalVaultSynthesizer:
         model_used = "retrieval-only"
         is_local = True
 
-        if use_local_llm and os.environ.get("WBC_TESTING") != "1" and os.environ.get("VOICEFI_TESTING") != "1":
+        if use_local_llm and not wbc_is_testing():
             spoken_answer, model_used, is_local = self._query_hybrid_model(query, chunks, mode=mode)
 
         if not spoken_answer:
@@ -1203,7 +1239,7 @@ class LocalVaultSynthesizer:
         except Exception:
             pass
 
-        if speak_aloud and os.environ.get("VOICEFI_MOCK_AUDIO") != "1":
+        if speak_aloud and not wbc_is_mock_audio():
             self._speak_persona(spoken_answer, persona=persona)
 
         return VaultRAGResponse(

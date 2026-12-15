@@ -24,6 +24,8 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from whole_body_compute.core.env import wbc_env, wbc_str_env
+
 try:
     import psutil
 
@@ -1015,11 +1017,9 @@ class ThermalSupervisor:
         t_state = (thermal_override or "").strip().upper()
         if not t_state:
             env_t = (
-                os.environ.get("WBC_THERMAL_STATE")
-                or os.environ.get("WBC_MOCK_THERMAL_STATE")
-                or os.environ.get("VOICEFI_MOCK_THERMAL_STATE")
-                or ""
-            ).strip().upper()
+                wbc_str_env("WBC_THERMAL_STATE")
+                or wbc_str_env("WBC_MOCK_THERMAL_STATE")
+            ).upper()
             if env_t:
                 t_state = env_t
             elif self._telemetry_cache is not None and (time.time() - self._telemetry_cache_ts) < 5.0:
@@ -1041,7 +1041,7 @@ class ThermalSupervisor:
         thermal_pressure = pressure_map.get(t_state, 0.0)
 
         # 2. Resolve RAM pressure without subprocesses
-        env_ram = os.environ.get("WBC_RAM_PRESSURE")
+        env_ram = wbc_env("WBC_RAM_PRESSURE", strip=True)
         if env_ram is not None:
             try:
                 ram_pressure = min(1.0, max(0.0, float(env_ram)))
@@ -1121,7 +1121,7 @@ class ThermalSupervisor:
 
         # External :8080 inferssd NVMe-streamed GGUF servers already hold their bounded
         # RSS (~15 GB) and run 17 decode threads, so allow higher trailing 1m CPU load.
-        if key.endswith(".gguf") or "inferssd" in key or "qwen3.8" in key:
+        if key.endswith(".gguf") or "inferssd" in key or "qwen3.8" in key or "qwen4" in key:
             return {
                 "min_free_ram_gb": 4.0,
                 "max_load_avg": 28.0,

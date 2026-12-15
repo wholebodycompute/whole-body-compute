@@ -17,7 +17,6 @@ Enforces Whole Body Compute's PLG Packaging:
 from __future__ import annotations
 
 import json
-import os
 import re
 import stat
 import time
@@ -27,6 +26,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import yaml
 
+from whole_body_compute.core.env import wbc_path_env
 from whole_body_compute.integrations.pal_workflow import (
     ActionType,
     PalWorkflowRecipe,
@@ -36,9 +36,9 @@ from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 
 
 def _get_default_skill_export_ledger_path() -> Path:
-    env_p = os.environ.get("WBC_SKILL_EXPORT_LEDGER_PATH")
-    if env_p:
-        return Path(env_p).expanduser()
+    env_p = wbc_path_env("WBC_SKILL_EXPORT_LEDGER_PATH")
+    if env_p is not None:
+        return env_p
     return (get_wbc_data_dir() / "skill_export_ledger.json").expanduser()
 
 

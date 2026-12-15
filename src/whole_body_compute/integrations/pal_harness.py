@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from whole_body_compute.core.env import wbc_is_testing
+
 
 @dataclass
 class PalCommandResult:
@@ -87,15 +89,9 @@ class PalHarness:
 
     @classmethod
     def _is_test_env(cls) -> bool:
-        import os
         import sys
 
-        return bool(
-            os.getenv("PYTEST_CURRENT_TEST") is not None
-            or os.getenv("WBC_TESTING") == "1"
-            or os.getenv("VOICEFI_TESTING") == "1"
-            or "pytest" in sys.modules
-        )
+        return bool(wbc_is_testing(include_pytest=True) or "pytest" in sys.modules)
 
     @classmethod
     def _proxy_training_to_daemon(

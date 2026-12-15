@@ -233,6 +233,45 @@ install_in_isolated_venv() {
   return 1
 }
 
+persist_login_path() {
+  [ -n "${HOME:-}" ] || return 0
+  _shell_base="$(basename "${SHELL:-}" 2>/dev/null || true)"
+  if [ "$OS_NAME" = "Darwin" ] || [ "$_shell_base" = "zsh" ]; then
+    _profile="$HOME/.zprofile"
+  elif [ "$_shell_base" = "bash" ] && [ -f "$HOME/.bash_profile" ]; then
+    _profile="$HOME/.bash_profile"
+  else
+    _profile="$HOME/.profile"
+  fi
+
+  _persisted=""
+  if [ -d "$HOME/.local/bin" ]; then
+    if [ ! -f "$_profile" ] || ! grep -Fq '.local/bin' "$_profile" 2>/dev/null; then
+      if {
+        printf '\n# Added by Whole Body Compute installer\n'
+        printf 'export PATH="$HOME/.local/bin:$PATH"\n'
+      } >> "$_profile" 2>/dev/null; then
+        _persisted="${_persisted:+${_persisted}, }~/.local/bin"
+      fi
+    fi
+  fi
+
+  if [ "$OS_NAME" = "Darwin" ] && [ -x "/opt/homebrew/bin/brew" ]; then
+    if [ ! -f "$_profile" ] || ! grep -Fq '/opt/homebrew/bin' "$_profile" 2>/dev/null; then
+      if {
+        printf '\n# Added by Whole Body Compute installer (Homebrew)\n'
+        printf 'eval "$(/opt/homebrew/bin/brew shellenv)"\n'
+      } >> "$_profile" 2>/dev/null; then
+        _persisted="${_persisted:+${_persisted}, }/opt/homebrew/bin"
+      fi
+    fi
+  fi
+
+  if [ -n "$_persisted" ]; then
+    step_note "Persisted ${_persisted} to ${_profile}"
+  fi
+}
+
 printf "\n${BOLD}${CYAN}Whole Body Compute - Sovereign Agent OS Awakening${RESET}\n"
 printf "════════════════════════════════════════════════════════════════════\n"
 
@@ -433,6 +472,8 @@ else
 fi
 
 # 2. Verify CLI & awaken the current workspace (`body begin`)
+persist_login_path
+
 if command -v body >/dev/null 2>&1; then
   BODY_BIN="$(command -v body)"
   BODY_VER="$("$BODY_BIN" --version 2>/dev/null | head -n 1 || true)"
@@ -442,7 +483,7 @@ if command -v body >/dev/null 2>&1; then
     step_done 90 "Verified CLI: $BODY_BIN"
   fi
   if [ "$ADDED_LOCAL_BIN" = "1" ]; then
-    step_note "Added ~/.local/bin to PATH for this session"
+    step_note 'Added ~/.local/bin to PATH for this session - run `export PATH="$HOME/.local/bin:$PATH"` or open a new terminal for chained commands'
   fi
   step_done 100 "Awakening workspace (body begin)..."
   rm -f "${INSTALL_LOG:-}" 2>/dev/null || true

@@ -4,6 +4,7 @@ Executes an on-device 2-tier cascade (Gemma 4 2B Scout -> Gemma 4 26B Coder)
 to surgically modify code and output clean unified diffs, saving >90% of cloud tokens.
 """
 
+import asyncio
 import os
 import re
 import time
@@ -16,6 +17,7 @@ from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from whole_body_compute.core.env import wbc_bool_env, wbc_float_env, wbc_int_env
 from whole_body_compute.local.engine import LocalModelEngine, is_litert_available  # noqa: F401
 from whole_body_compute.local.scout import ReconScout, estimate_tokens  # noqa: F401
 
@@ -731,6 +733,7 @@ def is_8080_served_model(model_name: Optional[str]) -> bool:
         or "Qwen3-Coder-30B-A3B" in m
         or m_low.endswith(".gguf")
         or "qwen3.8" in m_low
+        or "qwen4" in m_low
         or "inferssd" in m_low
     )
 
@@ -749,24 +752,24 @@ def build_8080_chat_payload(
         "temperature": temperature,
     }
 
-    is_gguf_8080 = model_name.lower().endswith(".gguf") or "qwen3.8" in model_name.lower()
+    is_gguf_8080 = (
+        model_name.lower().endswith(".gguf")
+        or "qwen3.8" in model_name.lower()
+        or "qwen4" in model_name.lower()
+    )
 
     if is_gguf_8080:
         req_timeout = 300
     else:
         req_timeout = 60
 
-    env_timeout = os.environ.get("WBC_8080_TIMEOUT_SEC")
-    if env_timeout:
-        try:
-            parsed_timeout = int(env_timeout)
-            req_timeout = max(30, min(600, parsed_timeout))
-        except ValueError:
-            pass
+    parsed_timeout = wbc_int_env("WBC_8080_TIMEOUT_SEC", default=-999999)
+    if parsed_timeout != -999999:
+        req_timeout = max(30, min(600, parsed_timeout))
 
     if is_gguf_8080:
         payload["chat_template_kwargs"] = {
-            "enable_thinking": os.environ.get("WBC_8080_ENABLE_THINKING") == "1"
+            "enable_thinking": wbc_bool_env("WBC_8080_ENABLE_THINKING")
         }
     else:
         try:
@@ -804,6 +807,35 @@ def _probe_8080_served_model(timeout: float = 0.08) -> Optional[str]:
     except Exception:
         return None
     return None
+
+
+def _is_8080_interactive_ready(timeout: float = 0.08) -> bool:
+    """Fast preflight check for :8080 readiness (bypasses 300s hangs when cold/unhealthy)."""
+    if wbc_bool_env("WBC_FORCE_INFERSSD_8080"):
+        return True
+    if not _is_tcp_port_open("127.0.0.1", 8080, timeout=min(timeout, 0.05)):
+        return False
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:8080/health",
+            headers={"Accept": "application/json"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore").strip()
+            if raw:
+                try:
+                    status = str(json.loads(raw).get("status") or "").strip().lower()
+                    if status in {"loading", "error", "unhealthy", "cold"}:
+                        return False
+                except ValueError:
+                    pass
+            return True
+    except urllib.error.HTTPError as exc:
+        # 503 indicates llama.cpp / inferssd model still loading; 404 means MLX server lacks /health
+        return exc.code == 404
+    except Exception:
+        return False
 
 
 def resolve_best_local_coder_endpoint(
@@ -1097,37 +1129,52 @@ async def query_model(
     }
 
     # 1a. Query :8080 server (Native MLX or inferssd SSD-streamed GGUF MoE)
+    fallback_to_warm_9379 = False
     if is_8080_served_model(model_name):
-        mlx_payload, req_timeout = build_8080_chat_payload(model_name, messages, max_tokens=max_tokens, temperature=temperature)
-        try:
-            req = urllib.request.Request(
-                MLX_8080_SERVER_URL,
-                data=json.dumps(mlx_payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                choices = data.get("choices", [])
-                if choices and "message" in choices[0]:
-                    raw_content = choices[0]["message"].get("content", "") or ""
-                    return _strip_reasoning_tags(raw_content)
-        except Exception as e:
+        if not _is_8080_interactive_ready():
             logger.debug(
-                f"HTTP :8080 server query failed for {model_name} ({e}), checking fallback."
+                f"HTTP :8080 server cold/unreachable for {model_name}; skipping to warm fallback."
             )
+            fallback_to_warm_9379 = not wbc_bool_env("WBC_FORCE_INFERSSD_8080")
+        else:
+            mlx_payload, req_timeout = build_8080_chat_payload(
+                model_name, messages, max_tokens=max_tokens, temperature=temperature
+            )
+            try:
+                req = urllib.request.Request(
+                    MLX_8080_SERVER_URL,
+                    data=json.dumps(mlx_payload).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    choices = data.get("choices", [])
+                    if choices and "message" in choices[0]:
+                        raw_content = choices[0]["message"].get("content", "") or ""
+                        return _strip_reasoning_tags(raw_content)
+            except Exception as e:
+                logger.debug(
+                    f"HTTP :8080 server query failed for {model_name} ({e}), checking fallback."
+                )
+                fallback_to_warm_9379 = not wbc_bool_env("WBC_FORCE_INFERSSD_8080")
 
     # 1b. Query dedicated warm local Metal GPU HTTP servers (9379 for body-coder-mlx / voicefi-coder-mlx & 2b, 9380 for 26b)
-    if model_name in ("body-coder-mlx", "body-coder:1.5b", "voicefi-coder-mlx", "gemma4-2b", "gemma4-26b"):
+    if (
+        model_name in ("body-coder-mlx", "body-coder:1.5b", "voicefi-coder-mlx", "gemma4-2b", "gemma4-26b")
+        or (fallback_to_warm_9379 and _is_tcp_port_open("127.0.0.1", 9379, timeout=0.05))
+    ):
+        target_model_1b = "body-coder-mlx" if fallback_to_warm_9379 else model_name
         server_url = (
             "http://127.0.0.1:9380/v1/chat/completions"
-            if model_name == "gemma4-26b"
+            if target_model_1b == "gemma4-26b"
             else "http://127.0.0.1:9379/v1/chat/completions"
         )
+        payload_1b = {**payload, "model": target_model_1b}
         try:
             req = urllib.request.Request(
                 server_url,
-                data=json.dumps(payload).encode("utf-8"),
+                data=json.dumps(payload_1b).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
@@ -1415,6 +1462,7 @@ class ReconImplementer:
         apply: bool = True,
         diff_only: bool = True,
         max_file_bytes: int = 500_000,
+        max_coder_timeout_s: Optional[float] = None,
     ) -> ImplementResult:
         """
         Execute full on-device scout -> implement -> diff workflow.
@@ -1443,6 +1491,7 @@ class ReconImplementer:
                 apply=apply,
                 diff_only=diff_only,
                 max_file_bytes=max_file_bytes,
+                max_coder_timeout_s=max_coder_timeout_s,
             )
         except Exception as exc:
             if run_id:
@@ -1501,6 +1550,7 @@ class ReconImplementer:
         apply: bool = True,
         diff_only: bool = True,
         max_file_bytes: int = 500_000,
+        max_coder_timeout_s: Optional[float] = None,
     ) -> ImplementResult:
         """Inner implementation for `implement`."""
         start_total = time.perf_counter()
@@ -1655,16 +1705,26 @@ class ReconImplementer:
         coder_output = ""
         coder_error: Optional[str] = None
 
+        eff_coder_timeout = max_coder_timeout_s
+        if eff_coder_timeout is None:
+            parsed_to = wbc_float_env("WBC_INTERACTIVE_CODER_TIMEOUT_SEC", default=0.0)
+            if parsed_to > 0:
+                eff_coder_timeout = parsed_to
+
         try:
-            coder_output = await query_model(
+            coro = query_model(
                 model_name=self.model_coder,
                 prompt=coder_prompt,
                 system_prompt=profile.get("system_prompt", self.DEFAULT_CODER_PROMPT),
                 max_tokens=3000,
             )
+            if eff_coder_timeout is not None and eff_coder_timeout > 0:
+                coder_output = await asyncio.wait_for(coro, timeout=eff_coder_timeout)
+            else:
+                coder_output = await coro
         except Exception as e:
-            coder_error = str(e)
-            logger.warning(f"[ReconImplementer] Primary coder query failed ({e})")
+            coder_error = f"Coder timeout after {eff_coder_timeout}s" if isinstance(e, asyncio.TimeoutError) else str(e)
+            logger.warning(f"[ReconImplementer] Primary coder query failed ({coder_error})")
 
         # -------------------------------------------------------------
         # Phase 3: Apply Changes & Generate Unified Diff (with Ollama Fallback)
@@ -1713,6 +1773,41 @@ class ReconImplementer:
                         coder_error = None
             except Exception as h_err:
                 logger.debug(f"[ReconImplementer] Heavy MLX fallback failed: {h_err}")
+
+        # Warm :9379 Metal fallback if :8080 coder failed/timed out in interactive mode
+        if (
+            not applied_any
+            and is_8080_served_model(active_coder_model)
+            and not wbc_bool_env("WBC_FORCE_INFERSSD_8080")
+            and _is_tcp_port_open("127.0.0.1", 9379, timeout=0.05)
+        ):
+            logger.info(
+                f"[ReconImplementer] :8080 coder '{active_coder_model}' unavailable/unapplied; "
+                "falling back to warm :9379 Metal 'body-coder-mlx'"
+            )
+            try:
+                warm_profile = resolve_harness_profile("body-coder-mlx")
+                warm_out = await query_model(
+                    model_name="body-coder-mlx",
+                    prompt=coder_prompt,
+                    system_prompt=warm_profile.get("system_prompt", self.DEFAULT_CODER_PROMPT),
+                    max_tokens=3000,
+                )
+                if warm_out:
+                    cand_content, cand_applied = _apply_search_replace_or_fallbacks(
+                        original_content,
+                        warm_out,
+                        target_line_hint=target_line_hint,
+                        instruction=instruction,
+                    )
+                    if cand_applied:
+                        updated_content = cand_content
+                        applied_any = True
+                        coder_output = warm_out
+                        active_coder_model = "body-coder-mlx"
+                        coder_error = None
+            except Exception as w_err:
+                logger.debug(f"[ReconImplementer] Warm :9379 fallback failed: {w_err}")
 
         # Fallback to available local Ollama coder models if primary endpoint
         # (:9380 or :9379) failed to produce matching SEARCH/REPLACE blocks
@@ -1885,7 +1980,7 @@ class ReconImplementer:
                         tokens_saved=saved_tok,
                         latency_ms=round(float(res.total_duration or 0.0) * 1000.0, 2),
                         bot_name="cli",
-                        model_name=str(res.model_coder or ""),
+                        model_name=None,
                         action_mode="local_metal_implement",
                     )
             except Exception:

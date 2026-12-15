@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Optional, Dict, Any, List, Tuple
 
+from whole_body_compute.core.env import wbc_bool_env, wbc_is_testing
 from whole_body_compute.local.shadow_ledger import (
     record_shadow_eval,
     strip_llm_fences_and_thoughts,
@@ -745,7 +746,7 @@ class ActiveListeningEngine:
         )
 
         # 4a. Live local Metal opt-in (:9380 -> :9379)
-        if os.environ.get("WBC_VOICE_SAFETY_LOCAL_METAL") == "1":
+        if wbc_bool_env("WBC_VOICE_SAFETY_LOCAL_METAL"):
             metal_res = _query_metal_safety_gate(text_clean, system_prompt)
             if metal_res is not None:
                 is_unsafe, reason, engine, model, latency_ms = metal_res
@@ -765,12 +766,11 @@ class ActiveListeningEngine:
         # 4b. Semantic LLM classification (Ollama / Gemma 2)
         # Disabled by default to prevent false-positive spoken interrupts and battery churn.
         # Downstream agent & WBC ImmuneGate provide execution-level protection.
-        # Set VOICEFI_ENABLE_SEMANTIC_SAFETY=1 to enable.
+        # Set WBC_ENABLE_SEMANTIC_SAFETY=1 to enable.
         live_result: tuple[bool, str] = (False, "")
-        enable_semantic_llm = os.environ.get("VOICEFI_ENABLE_SEMANTIC_SAFETY", "0") == "1"
+        enable_semantic_llm = wbc_bool_env("WBC_ENABLE_SEMANTIC_SAFETY")
         if enable_semantic_llm and not (
-            (os.environ.get("WBC_TESTING") == "1" or os.environ.get("VOICEFI_TESTING") == "1")
-            and not os.environ.get("VOICEFI_TEST_LIVE_OLLAMA")
+            wbc_is_testing() and not wbc_bool_env("WBC_TEST_LIVE_OLLAMA")
         ):
             payload = {
                 "model": "gemma2:2b",
@@ -807,13 +807,13 @@ class ActiveListeningEngine:
 
         # 4c. Shadow-only local Metal telemetry evaluation (does not alter live_result)
         if (
-            os.environ.get("WBC_VOICE_SAFETY_LOCAL_METAL") != "1"
-            and os.environ.get("WBC_ROUTER_SHADOW") == "1"
+            not wbc_bool_env("WBC_VOICE_SAFETY_LOCAL_METAL")
+            and wbc_bool_env("WBC_ROUTER_SHADOW")
         ):
             in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
             allow_shadow_in_test = (
-                os.environ.get("WBC_TEST_VOICE_SHADOW") == "1"
-                or os.environ.get("WBC_SHADOW_SYNC") == "1"
+                wbc_bool_env("WBC_TEST_VOICE_SHADOW")
+                or wbc_bool_env("WBC_SHADOW_SYNC")
             )
             if not in_pytest or allow_shadow_in_test:
                 def _run_shadow_safety() -> None:
@@ -832,7 +832,7 @@ class ActiveListeningEngine:
                             extra={"predicted_unsafe": is_unsafe, "reason": reason[:120]},
                         )
 
-                if os.environ.get("WBC_SHADOW_SYNC") == "1":
+                if wbc_bool_env("WBC_SHADOW_SYNC"):
                     _run_shadow_safety()
                 else:
                     threading.Thread(

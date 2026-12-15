@@ -1,3 +1,4 @@
+# ruff: noqa: BLE001, S110, S112, SIM115, PLW1510
 """
 Sovereign Automatic Call & Microphone Text Memory Engine (`whole_body_compute.audio.meeting_memory`).
 
@@ -16,6 +17,7 @@ raw audio files written to disk):
 from __future__ import annotations
 
 import datetime
+import difflib
 import hashlib
 import json
 import logging
@@ -23,41 +25,67 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
 
 from whole_body_compute.redaction import redact_secrets
 
 logger = logging.getLogger("whole_body_compute.audio.meeting_memory")
 
-KNOWN_CALL_APPS: Tuple[str, ...] = (
+DEDICATED_CALL_APPS: tuple[str, ...] = (
     "zoom.us",
     "zoom",
     "microsoft teams",
     "teams",
-    "slack",
     "facetime",
     "webex",
+    "slack",
     "discord",
     "tuple",
     "around",
-    "loom",
+    "whatsapp",
+    "telegram",
+    "signal",
+    "skype",
+    "dialpad",
+    "ringcentral",
+)
+
+BROWSER_APPS: tuple[str, ...] = (
     "google chrome",
     "chrome",
     "arc",
     "safari",
     "firefox",
     "brave browser",
+    "brave",
     "microsoft edge",
+    "edge",
 )
 
-BROWSER_CALL_KEYWORDS: Tuple[str, ...] = (
+KNOWN_CALL_APPS: tuple[str, ...] = DEDICATED_CALL_APPS + BROWSER_APPS
+
+NON_CALL_WINDOW_BLOCKLIST: tuple[str, ...] = (
+    "voicefi.org",
+    "wholebodycompute.com",
+    "localhost",
+    "127.0.0.1",
+    "youtube",
+    "twitch",
+    "spotify",
+    "netflix",
+)
+
+BROWSER_CALL_KEYWORDS: tuple[str, ...] = (
     "meet.google.com",
     "google meet",
     "meet - ",
@@ -66,11 +94,18 @@ BROWSER_CALL_KEYWORDS: Tuple[str, ...] = (
     "teams",
     "whereby",
     "riverside",
-    "call",
-    "meeting",
+    "webex",
+    "joyous",
+    "appointment",
+    "telehealth",
+    "cal.com",
+    "daily.co",
+    "chime",
+    "video call",
+    "phone call",
 )
 
-NON_MEETING_MIC_APPS: Tuple[str, ...] = (
+NON_MEETING_MIC_APPS: tuple[str, ...] = (
     "antigravity",
     "macos dictation",
     "dictation",
@@ -78,9 +113,45 @@ NON_MEETING_MIC_APPS: Tuple[str, ...] = (
     "superwhisper",
     "macwhisper",
     "voicefi",
+    "whole body compute",
+    "wbc",
+    "wbc-meeting-tap",
     "siri",
     "cursor",
     "windsurf",
+    "zed",
+    "xcode",
+    "visual studio",
+    "code",
+    "claude",
+    "codex",
+    "grok",
+    "python",
+    "pytest",
+    "uv",
+    "node",
+    "terminal",
+    "iterm",
+    "warp",
+    "ghostty",
+    "kitty",
+    "alacritty",
+    "corespeechd",
+    "speechrecognition",
+    "heard",
+    "ffmpeg",
+    "sox",
+    "afplay",
+    "say",
+)
+
+MEETING_PRODUCT_VOCAB: tuple[str, ...] = (
+    "Whole Body Compute",
+    "VoiceFi",
+    "Obsidian",
+    "Antigravity",
+    "Claude Code",
+    "Apple Silicon",
 )
 
 ACTION_ITEM_RE = re.compile(
@@ -101,12 +172,110 @@ _ACTION_HEDGE_RE = re.compile(
     r"\b(?:i'll|we'll)\s+(?:probably|maybe|just)?\s*(?:know|see|think|guess|wonder|try)\b",
     re.IGNORECASE,
 )
+_CALL_MECHANICS_FILLER_RE = re.compile(
+    r"\b(?:"
+    r"share\s+(?:my|your|the)\s+screen|"
+    r"see\s+(?:my|your|the)\s+screen|"
+    r"make\s+(?:it|this|that|the\s+screen|the\s+font|the\s+text|the\s+window)\s+(?:larger|bigger|smaller|louder|quieter|fullscreen)|"
+    r"can\s+you\s+hear\s+me|"
+    r"hear\s+me\s+(?:now|okay|ok)|"
+    r"you(?:'re|\s+are)\s+on\s+mute|"
+    r"let's\s+check\s+it\s+out|"
+    r"take\s+a\s+look\s+at\s+(?:my\s+screen|this\s+right\s+now)|"
+    r"zoom\s+(?:in|out)"
+    r")\b",
+    re.IGNORECASE,
+)
+_TRUNCATED_FRAGMENT_END_RE = re.compile(
+    r"\b(?:what|which|who|where|when|how|that|the|a|an|to|for|with|of|in|on|at|it)\s*[.?!]*$",
+    re.IGNORECASE,
+)
+
+_WBC_TTS_EMDASH_ALERT_RE = re.compile(
+    r"(?:^|\b)oh\s+no[,\s]+an?\s+(?:em[\s-]?dash|mdash)\b[.?!,\s\u2013\u2014-]*",
+    re.IGNORECASE,
+)
+_WBC_TTS_OH_NO_DASH_PREFIX_RE = re.compile(
+    r"^\s*oh\s+no,?\s*[\u2013\u2014-]+\s*",
+    re.IGNORECASE,
+)
+_SILENCE_BRACKET_ARTIFACT_RE = re.compile(
+    r"(?:\[(?:BLANK_AUDIO|MUSIC|APPLAUSE|SILENCE|INAUDIBLE|NOISE|LAUGHTER)\]"
+    r"|\((?:music|laughter|applause|silence|blank[\s_]audio|noise|inaudible)\))",
+    re.IGNORECASE,
+)
+_AST_TEST_CLASS_HALLUCINATION_RE = re.compile(
+    r"\b(?:and\s+)?Test[A-Z][A-Za-z0-9_]+(?:\.com)?\b"
+)
+_WHISPER_OUTRO_ARTIFACTS: tuple[str, ...] = (
+    "thank you for watching",
+    "thanks for watching",
+    "support the channel",
+    "subtitles by",
+    "amara.org",
+)
+
+
+def clean_meeting_utterance_text(text: str) -> str:
+    """
+    Strip WBC TTS immune alerts ('Oh no, an mdash?', 'Oh no –'), Whisper/Speech
+    silence artifacts ([BLANK_AUDIO], [MUSIC], YouTube outros), leaked pytest AST
+    class hallucinations (TestAcousticCeiling.com), isolated 'Test.', and runaway stutter loops.
+    """
+    s = (text or "").strip()
+    if not s:
+        return ""
+
+    # 1. Strip WBC's own TTS em-dash immune alerts (standalone or glued prefix)
+    s = _WBC_TTS_EMDASH_ALERT_RE.sub(" ", s).strip()
+    s = _WBC_TTS_OH_NO_DASH_PREFIX_RE.sub("", s).strip()
+    if not s:
+        return ""
+
+    # 2. Strip bracketed/parenthesized Whisper & SFSpeech silence/noise markers
+    s = _SILENCE_BRACKET_ARTIFACT_RE.sub(" ", s)
+
+    # 3. Strip leaked pytest AST class hallucinations (e.g. TestAcousticCeiling.com)
+    s = _AST_TEST_CLASS_HALLUCINATION_RE.sub(" ", s)
+
+    # Normalize stray spacing and orphan leading/trailing punctuation left by removals
+    s = re.sub(r"\s+([,.?!])", r"\1", s)
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    s = s.lstrip(",;:\u2013\u2014- ").rstrip(",;:\u2013\u2014- ")
+    if not s or not re.search(r"[A-Za-z0-9]", s):
+        return ""
+
+    low = s.lower()
+    alpha_words = re.findall(r"[a-z0-9']+", low)
+    if not alpha_words:
+        return ""
+
+    # 4. Drop isolated noise 'Test' / 'Test.' and Whisper YouTube outro hallucinations
+    if len(alpha_words) == 1 and alpha_words[0] == "test":
+        return ""
+    if len(alpha_words) <= 14 and any(phrase in low for phrase in _WHISPER_OUTRO_ARTIFACTS):
+        return ""
+
+    # 5. Drop runaway STT stutter loops (>= 12 words with <= 3 unique normalized words)
+    norm_words = [w.replace("'", "") for w in alpha_words if w.replace("'", "")]
+    if len(norm_words) >= 12 and len(set(norm_words)) <= 3:
+        return ""
+
+    return s
 
 
 def _is_action_item(text: str) -> bool:
-    if not text or _ACTION_HEDGE_RE.search(text):
+    if not text:
         return False
-    return bool(ACTION_ITEM_RE.search(text))
+    clean = text.strip()
+    words = re.findall(r"[a-z0-9']+", clean.lower())
+    if len(words) < 5:
+        return False
+    if len(words) <= 6 and _TRUNCATED_FRAGMENT_END_RE.search(clean):
+        return False
+    if _ACTION_HEDGE_RE.search(clean) or _CALL_MECHANICS_FILLER_RE.search(clean):
+        return False
+    return bool(ACTION_ITEM_RE.search(clean))
 
 # Embedded native macOS Swift helper: captures Mic ([Me]) + ScreenCaptureKit System Audio ([Them])
 # in RAM, resamples to 16kHz mono PCM, segments utterances on silence, and emits base64 Int16 PCM JSON
@@ -490,15 +659,17 @@ class ActiveMeetingSession:
     app_name: str
     trigger_reason: str
     started_at: float
-    ended_at: Optional[float] = None
-    utterances: List[MeetingUtterance] = field(default_factory=list)
+    ended_at: float | None = None
+    utterances: list[MeetingUtterance] = field(default_factory=list)
     summary: str = ""
-    key_points: List[str] = field(default_factory=list)
-    decisions: List[str] = field(default_factory=list)
-    action_items: List[str] = field(default_factory=list)
+    key_points: list[str] = field(default_factory=list)
+    decisions: list[str] = field(default_factory=list)
+    action_items: list[str] = field(default_factory=list)
+    distilled_memories: list[str] = field(default_factory=list)
     markdown_path: str = ""
-    dot_memory_ids: List[int] = field(default_factory=list)
-    deja_vu_hits: List[Dict[str, Any]] = field(default_factory=list)
+    obsidian_note_rel_path: str = ""
+    dot_memory_ids: list[int] = field(default_factory=list)
+    deja_vu_hits: list[dict[str, Any]] = field(default_factory=list)
     _seen_deja_vu_ids: set[int] = field(default_factory=set)
 
     @property
@@ -516,7 +687,7 @@ class ActiveMeetingSession:
         return f"{mins}m {rem}s"
 
 
-def detect_pmset_call_assertion() -> Optional[str]:
+def detect_pmset_call_assertion() -> str | None:
     """
     Check `pmset -g assertions` for active conferencing / WebRTC / camera / call assertions.
     Survives temporary microphone mutes during Zoom, Google Meet, Teams, FaceTime, or Slack Huddles.
@@ -559,35 +730,67 @@ def detect_pmset_call_assertion() -> Optional[str]:
     return None
 
 
-def _infer_meeting_title(app_name: str) -> str:
-    """Infer a descriptive meeting title from the active or call window metadata if available."""
+_GENERIC_CALL_ASSERTION_LABELS: tuple[str, ...] = (
+    "video call",
+    "browser call (webrtc)",
+    "browser call",
+    "webrtc",
+    "cameracaptured",
+    "active call",
+)
+
+
+def _is_specific_dedicated_call_assertion(call_assertion: str | None) -> bool:
+    """Return True only when pmset/mock identifies a specific conferencing app (never generic WebRTC/camera)."""
+    if not call_assertion:
+        return False
+    low = call_assertion.strip().lower()
+    if not low or low in _GENERIC_CALL_ASSERTION_LABELS:
+        return False
+    return (
+        any(k in low for k in DEDICATED_CALL_APPS)
+        or "google meet" in low
+        or "slack huddle" in low
+    )
+
+
+def _get_active_window_context() -> tuple[str, str]:
+    """Fetch `(front_app, front_window_title)` safely without throwing in headless/test runs."""
     try:
-        from whole_body_compute.integrations.foveal_memory import get_frontmost_window_metadata
+        from whole_body_compute.integrations.foveal_memory import (
+            get_frontmost_window_metadata,
+        )
 
         front_app, front_win = get_frontmost_window_metadata()
-        win_clean = (front_win or "").strip()
-        if win_clean and len(win_clean) >= 3:
-            low_win = win_clean.lower()
-            if (
-                front_app.lower() == app_name.lower()
-                or any(k in low_win for k in BROWSER_CALL_KEYWORDS)
-            ):
-                return f"{app_name} - {win_clean[:80]}"
+        return (str(front_app or "").strip(), str(front_win or "").strip())
     except Exception:
-        pass
+        return ("", "")
+
+
+def _infer_meeting_title(app_name: str) -> str:
+    """Infer a descriptive meeting title from the active or call window metadata if available."""
+    front_app, win_clean = _get_active_window_context()
+    if win_clean and len(win_clean) >= 3:
+        low_win = win_clean.lower()
+        if not any(b in low_win for b in NON_CALL_WINDOW_BLOCKLIST) and (
+            front_app.lower() == app_name.lower()
+            or any(k in low_win for k in BROWSER_CALL_KEYWORDS)
+        ):
+            return f"{app_name} - {win_clean[:80]}"
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     return f"{app_name} Call ({stamp})"
 
 
-def detect_call_or_mic_trigger() -> Dict[str, Any]:
+def detect_call_or_mic_trigger() -> dict[str, Any]:
     """
     Unified sub-10ms macOS call & microphone trigger probe.
 
     Combines:
       1. CoreAudio process input stream detection (`get_external_mic_recording_info`)
       2. `pmset -g assertions` active conferencing / WebRTC / camera call check
+      3. Strict non-meeting app blocklist + browser window call-keyword allowlist
     """
-    ext_mic: Optional[Dict[str, Any]] = None
+    ext_mic: dict[str, Any] | None = None
     try:
         from whole_body_compute.audio.device import get_external_mic_recording_info
 
@@ -596,6 +799,7 @@ def detect_call_or_mic_trigger() -> Dict[str, Any]:
         ext_mic = None
 
     call_assertion = detect_pmset_call_assertion()
+    specific_call = _is_specific_dedicated_call_assertion(call_assertion)
 
     if ext_mic is None and not call_assertion:
         return {
@@ -607,10 +811,34 @@ def detect_call_or_mic_trigger() -> Dict[str, Any]:
         }
 
     if ext_mic is not None:
-        app_name = str(ext_mic.get("app_name") or call_assertion or "Microphone")
+        raw_app = str(ext_mic.get("app_name") or "").strip()
+        app_name = raw_app or call_assertion or "Microphone"
         pid = ext_mic.get("pid")
         app_low = app_name.lower()
-        if not call_assertion and any(k in app_low for k in NON_MEETING_MIC_APPS):
+
+        # 1. Non-meeting mic apps (IDEs, dictation, CLIs, bots, WBC itself):
+        #    ONLY allow if a specific dedicated call app assertion is active, and attribute to call_assertion!
+        if any(k in app_low for k in NON_MEETING_MIC_APPS):
+            if specific_call and call_assertion:
+                _, front_win = _get_active_window_context()
+                win_low = front_win.lower()
+                if win_low and any(b in win_low for b in NON_CALL_WINDOW_BLOCKLIST) and not any(
+                    d in call_assertion.lower() for d in DEDICATED_CALL_APPS
+                ):
+                    return {
+                        "active": False,
+                        "is_known_call_app": False,
+                        "app_name": "",
+                        "pid": None,
+                        "reason": "ignored_browser_non_call",
+                    }
+                return {
+                    "active": True,
+                    "is_known_call_app": True,
+                    "app_name": str(call_assertion),
+                    "pid": pid,
+                    "reason": "call_and_mic",
+                }
             return {
                 "active": False,
                 "is_known_call_app": False,
@@ -618,7 +846,34 @@ def detect_call_or_mic_trigger() -> Dict[str, Any]:
                 "pid": None,
                 "reason": "ignored_dictation_app",
             }
-        is_call = bool(call_assertion) or any(k in app_low for k in KNOWN_CALL_APPS)
+
+        # 2. Browser apps: reject blocklisted tabs (e.g. VoiceFi.org demo) and require call keywords when no assertion
+        is_browser = any(k in app_low for k in BROWSER_APPS)
+        if is_browser:
+            _, front_win = _get_active_window_context()
+            win_low = front_win.lower()
+            is_blocked_win = bool(win_low) and any(b in win_low for b in NON_CALL_WINDOW_BLOCKLIST)
+            has_call_kw = bool(win_low) and any(k in win_low for k in BROWSER_CALL_KEYWORDS)
+            if not call_assertion:
+                if is_blocked_win or not has_call_kw:
+                    return {
+                        "active": False,
+                        "is_known_call_app": False,
+                        "app_name": "",
+                        "pid": None,
+                        "reason": "ignored_browser_non_call",
+                    }
+            elif is_blocked_win and not specific_call:
+                return {
+                    "active": False,
+                    "is_known_call_app": False,
+                    "app_name": "",
+                    "pid": None,
+                    "reason": "ignored_browser_non_call",
+                }
+
+        is_dedicated = any(k in app_low for k in DEDICATED_CALL_APPS)
+        is_call = bool(call_assertion) or is_dedicated or is_browser
         reason = "call_and_mic" if call_assertion else ("known_call_app_mic" if is_call else "mic_open")
         return {
             "active": True,
@@ -628,7 +883,19 @@ def detect_call_or_mic_trigger() -> Dict[str, Any]:
             "reason": reason,
         }
 
-    # Call assertion active even if user temporarily muted mic inside Zoom / Meet / Teams
+    # Call assertion active with mic muted: still block generic WebRTC/camera on blocklisted browser tabs
+    if not specific_call:
+        _, front_win = _get_active_window_context()
+        win_low = front_win.lower()
+        if win_low and any(b in win_low for b in NON_CALL_WINDOW_BLOCKLIST):
+            return {
+                "active": False,
+                "is_known_call_app": False,
+                "app_name": "",
+                "pid": None,
+                "reason": "ignored_browser_non_call",
+            }
+
     return {
         "active": True,
         "is_known_call_app": True,
@@ -638,7 +905,7 @@ def detect_call_or_mic_trigger() -> Dict[str, Any]:
     }
 
 
-def ensure_swift_audio_tap_binary(force_rebuild: bool = False) -> Optional[Path]:
+def ensure_swift_audio_tap_binary(force_rebuild: bool = False) -> Path | None:
     """
     Compile the zero-dependency native Swift `wbc-meeting-tap` helper on first use
     into `~/.whole_body_compute/bin/wbc-meeting-tap` (cached by source SHA-256).
@@ -711,7 +978,7 @@ def ensure_swift_audio_tap_binary(force_rebuild: bool = False) -> Optional[Path]
     return bin_path
 
 
-def _resolve_wbc_app_meeting_tap() -> Optional[Path]:
+def _resolve_wbc_app_meeting_tap() -> Path | None:
     """
     Resolve an installed `Whole Body Compute.app` bundle whose `WholeBodyCompute` binary
     supports `--meeting-tap` (binary capability discovery). Returns the `.app` Path or None.
@@ -721,7 +988,7 @@ def _resolve_wbc_app_meeting_tap() -> Optional[Path]:
     if os.environ.get("WBC_DISABLE_MAIN_APP_MEETING_TAP", "").strip().lower() in ("1", "true", "yes"):
         return None
 
-    candidates: List[Path] = []
+    candidates: list[Path] = []
     env_app = os.environ.get("WBC_APP_PATH", "").strip()
     if env_app:
         candidates.append(Path(env_app).expanduser())
@@ -744,7 +1011,7 @@ def _resolve_wbc_app_meeting_tap() -> Optional[Path]:
     return None
 
 
-def _ensure_meeting_tap_app_bundle(bin_path: Path) -> Optional[Path]:
+def _ensure_meeting_tap_app_bundle(bin_path: Path) -> Path | None:
     """
     Wrap `wbc-meeting-tap` in `~/.whole_body_compute/Whole Body Compute Meeting Tap.app`
     so LaunchServices (`open -n -a`) attributes macOS TCC Screen Recording & Microphone
@@ -891,83 +1158,357 @@ def _ensure_meeting_tap_app_bundle(bin_path: Path) -> Optional[Path]:
         return None
 
 
+_BACKCHANNEL_ONE_WORDS: frozenset[str] = frozenset(
+    {
+        "yeah",
+        "yep",
+        "yup",
+        "ok",
+        "okay",
+        "uh-huh",
+        "uhhuh",
+        "mhm",
+        "mm-hmm",
+        "mmhmm",
+        "right",
+        "sure",
+        "cool",
+        "nice",
+        "hmm",
+        "hm",
+        "ah",
+        "oh",
+        "yes",
+        "no",
+    }
+)
+_DIGEST_BULLET_PREFIX_RE = re.compile(
+    r"^(?:(?:[-*•]|\d+[.)])\s*)?(?:\[[ xX]\]\s*)?(?:[-*•]\s*)?"
+)
+
+
+def _is_one_word_backchannel_line(line: str) -> bool:
+    """Detect 1-word backchannel lines ('[14:02:01] Me: Yeah.') when compressing long transcripts."""
+    body = line.strip()
+    if ":" in body:
+        # Strip '[HH:MM:SS] Speaker:' prefix
+        m = re.match(r"^(?:\[[^\]]+\]\s*)?[A-Za-z0-9_ -]{1,20}:\s*(.+)$", body)
+        if m:
+            body = m.group(1).strip()
+    tokens = re.findall(r"[a-z0-9-]+", body.lower())
+    return len(tokens) == 1 and tokens[0] in _BACKCHANNEL_ONE_WORDS
+
+
+def _build_representative_call_excerpt(utterances_or_text: Any, max_chars: int = 14000) -> str:
+    """
+    Build a full-arc representative call excerpt within `max_chars`.
+    Instead of `transcript[-12000:]` (which drops the first 2.5h of a 3h call),
+    samples beginning + 3 evenly-spaced middle segments + end, filtering 1-word backchannels when long.
+    """
+    if isinstance(utterances_or_text, str):
+        lines = [ln.strip() for ln in utterances_or_text.splitlines() if ln.strip()]
+    else:
+        lines = [
+            f"[{u.time_label}] {u.speaker}: {u.text}"
+            for u in (utterances_or_text or [])
+            if getattr(u, "text", "").strip()
+        ]
+    if not lines:
+        return ""
+
+    full = "\n".join(lines)
+    if len(full) <= max_chars:
+        return full
+
+    substantive_lines = [ln for ln in lines if not _is_one_word_backchannel_line(ln)]
+    if substantive_lines:
+        lines = substantive_lines
+    filtered_full = "\n".join(lines)
+    if len(filtered_full) <= max_chars:
+        return filtered_full
+
+    sep = "\n... [call continues] ...\n"
+    num_windows = 5  # Start + 3 evenly-spaced middle windows + End
+    per_window_budget = max(400, (max_chars - len(sep) * (num_windows - 1)) // num_windows)
+
+    n = len(lines)
+    anchors = [0, n // 4, n // 2, (3 * n) // 4, n - 1]
+    windows: list[str] = []
+    used_indices: set[int] = set()
+
+    for win_idx, anchor in enumerate(anchors):
+        chunk_lines: list[str] = []
+        chars = 0
+        if win_idx == num_windows - 1:
+            # Walk backward from the very end so closing wrap-up/action items are always captured
+            idx = n - 1
+            rev_buf: list[str] = []
+            while idx >= 0 and idx not in used_indices:
+                ln = lines[idx]
+                add_len = len(ln) + (1 if rev_buf else 0)
+                if chars + add_len > per_window_budget and rev_buf:
+                    break
+                rev_buf.append(ln)
+                used_indices.add(idx)
+                chars += add_len
+                idx -= 1
+            chunk_lines = list(reversed(rev_buf))
+        else:
+            start_i = anchor
+            while start_i < n and start_i in used_indices:
+                start_i += 1
+            idx = start_i
+            while idx < n and idx not in used_indices:
+                ln = lines[idx]
+                add_len = len(ln) + (1 if chunk_lines else 0)
+                if chars + add_len > per_window_budget and chunk_lines:
+                    break
+                chunk_lines.append(ln)
+                used_indices.add(idx)
+                chars += add_len
+                idx += 1
+        if chunk_lines:
+            windows.append("\n".join(chunk_lines))
+
+    joined = sep.join(windows)
+    return joined[:max_chars]
+
+
+def _clean_digest_bullet(item: Any) -> str:
+    s = str(item or "").strip()
+    if not s:
+        return ""
+    return _DIGEST_BULLET_PREFIX_RE.sub("", s).strip()
+
+
+def _norm_digest_compare(text: str) -> str:
+    s = _clean_digest_bullet(text)
+    # Strip optional leading 'Me: ' / 'Them: ' attribution so cross-section semantic duplicates match
+    s = re.sub(r"^(?:me|them)\s*:\s*", "", s, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s]", "", s.lower())).strip()
+
+
+def _digest_items_match(a: str, b: str, threshold: float = 0.82) -> bool:
+    na = _norm_digest_compare(a)
+    nb = _norm_digest_compare(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    return difflib.SequenceMatcher(None, na, nb).ratio() >= threshold
+
+
+def _sanitize_meeting_digest(
+    digest: dict[str, Any],
+    title: str = "",
+    app_name: str = "",
+) -> dict[str, Any]:
+    """
+    Clean markdown bullet prefixes and deduplicate within AND across sections:
+      - `decisions` matching `key_points` (SequenceMatcher >= 0.82) are removed.
+      - `action_items` matching `key_points` or `decisions` (>= 0.82) are removed.
+      - `distilled_memories` are cleaned, deduplicated, and bounded to <= 8 standalone facts.
+    """
+    raw_summary = str(digest.get("summary") or "").strip()
+    raw_summary = _DIGEST_BULLET_PREFIX_RE.sub("", raw_summary).strip()
+
+    key_points: list[str] = []
+    for item in digest.get("key_points") or []:
+        cleaned = _clean_digest_bullet(item)
+        if not cleaned:
+            continue
+        if not any(_digest_items_match(cleaned, prev, 0.82) for prev in key_points):
+            key_points.append(cleaned)
+
+    decisions: list[str] = []
+    for item in digest.get("decisions") or []:
+        cleaned = _clean_digest_bullet(item)
+        if not cleaned:
+            continue
+        if any(_digest_items_match(cleaned, kp, 0.82) for kp in key_points):
+            continue
+        if any(_digest_items_match(cleaned, prev, 0.82) for prev in decisions):
+            continue
+        decisions.append(cleaned)
+
+    action_items: list[str] = []
+    for item in digest.get("action_items") or []:
+        cleaned = _clean_digest_bullet(item)
+        if not cleaned:
+            continue
+        if any(_digest_items_match(cleaned, kp, 0.82) for kp in key_points):
+            continue
+        if any(_digest_items_match(cleaned, dec, 0.82) for dec in decisions):
+            continue
+        if any(_digest_items_match(cleaned, prev, 0.82) for prev in action_items):
+            continue
+        action_items.append(cleaned)
+
+    distilled: list[str] = []
+    for item in digest.get("distilled_memories") or []:
+        cleaned = _clean_digest_bullet(item)
+        if not cleaned:
+            continue
+        if not any(_digest_items_match(cleaned, prev, 0.82) for prev in distilled):
+            distilled.append(cleaned)
+
+    if len(distilled) < 3:
+        for fallback_pool in (decisions, action_items, key_points):
+            for cand in fallback_pool:
+                if len(distilled) >= 8:
+                    break
+                if not any(_digest_items_match(cand, prev, 0.82) for prev in distilled):
+                    distilled.append(cand)
+    if not distilled and raw_summary and "no spoken dialogue" not in raw_summary.lower():
+        distilled.append(raw_summary)
+
+    return {
+        "summary": raw_summary,
+        "key_points": key_points[:6],
+        "decisions": decisions[:8],
+        "action_items": action_items[:10],
+        "distilled_memories": distilled[:8],
+    }
+
+
+def _is_local_port_open(port: int, timeout: float = 0.2) -> bool:
+    """Fast 200ms TCP socket check so offline inference ports never stall synthesis."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def extract_structured_meeting_digest(
     title: str,
     app_name: str,
-    utterances: List[MeetingUtterance],
+    utterances: list[MeetingUtterance],
     try_local_llm: bool = True,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
-    Distill raw spoken utterances into Executive Summary, Key Points, Decisions, and Action Items.
-    Uses local on-device Ollama/MLX when responsive, with deterministic extraction fallback.
+    Distill raw spoken utterances into Executive Summary, Key Points, Decisions, Action Items,
+    and 3-8 standalone Distilled Memories.
+    Uses local `:9379` (`gemma4-26b`) / `:9380` / Ollama when responsive, with deterministic fallback.
     """
-    if not utterances:
+    cleaned_utterances = deduplicate_speakerphone_utterances(utterances)
+    if not cleaned_utterances:
         return {
             "summary": "No spoken dialogue was transcribed during this session.",
             "key_points": [],
             "decisions": [],
             "action_items": [],
+            "distilled_memories": [],
         }
 
-    transcript_lines = [f"[{u.time_label}] {u.speaker}: {u.text}" for u in utterances]
-    joined_transcript = "\n".join(transcript_lines)
-
     if try_local_llm and not os.environ.get("PYTEST_CURRENT_TEST"):
-        llm_res = _try_local_llm_meeting_synthesis(title, app_name, joined_transcript)
+        excerpt = _build_representative_call_excerpt(cleaned_utterances, max_chars=14000)
+        llm_res = _try_local_llm_meeting_synthesis(title, app_name, excerpt)
         if llm_res is not None:
-            return llm_res
+            return _sanitize_meeting_digest(llm_res, title=title, app_name=app_name)
 
-    decisions: List[str] = []
-    action_items: List[str] = []
-    key_points: List[str] = []
+    decisions: list[str] = []
+    action_items: list[str] = []
+    key_points: list[str] = []
+    substantive_turns: list[str] = []
 
-    for u in utterances:
+    for u in cleaned_utterances:
         clean = u.text.strip()
         if len(clean) < 8:
             continue
         attributed = f"{u.speaker}: {clean}"
-        if DECISION_RE.search(clean) and attributed not in decisions:
+        is_dec = bool(DECISION_RE.search(clean))
+        is_act = _is_action_item(clean)
+        if is_dec and not any(_digest_items_match(attributed, d, 0.82) for d in decisions):
             decisions.append(attributed)
-        if _is_action_item(clean) and attributed not in action_items:
+        elif is_act and not any(_digest_items_match(attributed, a, 0.82) for a in action_items):
             action_items.append(attributed)
-        if len(clean.split()) >= 6 and len(key_points) < 8 and attributed not in key_points:
+        elif (
+            not _CALL_MECHANICS_FILLER_RE.search(clean)
+            and len(clean.split()) >= 6
+            and len(key_points) < 6
+            and not any(_digest_items_match(attributed, kp, 0.82) for kp in key_points)
+        ):
             key_points.append(attributed)
 
-    speakers = sorted({u.speaker for u in utterances})
-    first_snippet = utterances[0].text[:140]
-    summary = (
-        f"{app_name} session ({len(utterances)} spoken turns across {', '.join(speakers)}). "
-        f"Opened with: \"{first_snippet}\""
-    )
-    if decisions:
-        summary += f" Key decision: {decisions[0]}"
-    elif action_items:
-        summary += f" Top follow-up: {action_items[0]}"
+        if not _CALL_MECHANICS_FILLER_RE.search(clean) and len(clean.split()) >= 5:
+            substantive_turns.append(attributed)
 
-    return {
-        "summary": summary,
-        "key_points": key_points[:6],
-        "decisions": decisions[:8],
-        "action_items": action_items[:10],
-    }
+    speakers = " and ".join(sorted({u.speaker for u in cleaned_utterances}))
+    lead_facts = (decisions[:1] + action_items[:1] + key_points[:2]) or substantive_turns[:2]
+    if lead_facts:
+        cleaned_leads = [re.sub(r"^(?:Me|Them):\s*", "", x).rstrip(".") for x in lead_facts[:2]]
+        summary = f"Call on {app_name} involving {speakers} covering: {'; '.join(cleaned_leads)}."
+    else:
+        first_snippet = cleaned_utterances[0].text[:140].rstrip(".")
+        summary = f"Call on {app_name} involving {speakers}: {first_snippet}."
+
+    distilled: list[str] = []
+    for pool in (decisions[:4], action_items[:4], key_points[:6], substantive_turns[:8]):
+        for cand in pool:
+            if len(distilled) >= 8:
+                break
+            if not any(_digest_items_match(cand, prev, 0.82) for prev in distilled):
+                distilled.append(cand)
+    if not distilled:
+        distilled.append(summary)
+
+    return _sanitize_meeting_digest(
+        {
+            "summary": summary,
+            "key_points": key_points[:6],
+            "decisions": decisions[:8],
+            "action_items": action_items[:10],
+            "distilled_memories": distilled[:8],
+        },
+        title=title,
+        app_name=app_name,
+    )
+
+
+def _clean_prompt_call_subject(title: str, app_name: str) -> str:
+    """Strip browser/window chrome prefixes so compact local LLMs don't hallucinate browser features from titles."""
+    subj = (title or "").strip()
+    for pat in (
+        r"^(?:Google Chrome|Safari|Arc|Firefox|Brave Browser|Microsoft Edge|Video Call)\s*-\s*",
+        r"^Meet\s*-\s*",
+        r"\s*\|\s*Microsoft Teams.*$",
+        r"^teams\.microsoft\.com.*$",
+        r"^(?:Google Chrome|Video Call)\s+Call\s*\([^)]*\)$",
+    ):
+        subj = re.sub(pat, "", subj, flags=re.IGNORECASE).strip()
+    return subj or "Spoken Call"
 
 
 def _try_local_llm_meeting_synthesis(
     title: str,
     app_name: str,
     transcript: str,
-) -> Optional[Dict[str, Any]]:
-    """Attempt zero-egress structured JSON synthesis via `localbench-specialist-router` (:9380/:9379) or Ollama (:11434)."""
-    clipped = transcript[-12000:] if len(transcript) > 12000 else transcript
+) -> dict[str, Any] | None:
+    """Attempt zero-egress structured JSON synthesis via `:9379` (`gemma4-26b` / `gemma4-2b`), `:9380`, or Ollama (`:11434`)."""
+    clipped = _build_representative_call_excerpt(transcript, max_chars=9500)
+    if not clipped:
+        return None
+
+    subject_hint = _clean_prompt_call_subject(title, app_name)
     sys_prompt = (
-        "You are an executive business writing and structured meeting summary synthesizer. "
-        "Respond ONLY with strict valid JSON."
+        "You are an executive chief-of-staff synthesizing call transcripts into crisp, non-redundant "
+        "structured notes and durable long-term memories. Ground every statement strictly in what Me and Them "
+        "actually discussed in the transcript; ignore waiting-room music or song lyrics and never invent "
+        "software/browser features from the meeting title. Respond ONLY with strict valid JSON."
     )
     prompt = (
-        "Summarize this call transcript into strict JSON with keys: "
-        '"summary" (2-3 sentences), "key_points" (list of strings), '
-        '"decisions" (list of strings), "action_items" (list of strings).\n\n'
-        f"Title: {title} ({app_name})\nTranscript:\n{clipped}\n\nJSON:"
+        "Analyze this call transcript between Me (Jake) and Them, and return ONLY strict JSON with these exact 5 keys:\n"
+        '1. "summary": 2-4 crisp executive sentences summarizing what Me and Them actually discussed and any outcomes '
+        '(NEVER write boilerplate like "session (N spoken turns)" and NEVER invent browser features from the title).\n'
+        '2. "key_points": list of 3-6 distinct discussion takeaways grounded strictly in the transcript.\n'
+        '3. "decisions": list of 0-5 concrete decisions actually agreed upon ([] if none — NEVER copy or repeat items from key_points).\n'
+        '4. "action_items": list of 0-6 concrete follow-up tasks with owner/context ([] if none — NEVER copy items from key_points or decisions; ignore call mechanics like screen sharing or volume).\n'
+        '5. "distilled_memories": list of 3-8 standalone, self-contained, durable human facts, decisions, commitments, '
+        "or project insights from the call (1 clear sentence each, grounded in the spoken dialogue, ignoring any song lyrics).\n\n"
+        f"Meeting Topic Hint: {subject_hint}\n"
+        f"Transcript Excerpt:\n{clipped}\n\n"
+        "JSON:"
     )
 
     preferred_model = "localbench-specialist-router"
@@ -981,13 +1522,22 @@ def _try_local_llm_meeting_synthesis(
         pass
 
     shadow_enabled = os.environ.get("WBC_ROUTER_SHADOW") == "1"
+    port_cache: dict[int, bool] = {}
 
-    # 1. Try warm SpecialistRouter / LiteRT / MLX Metal bridges (:9380 -> :9379)
-    for port, target_model in (
-        (9380, preferred_model),
-        (9379, preferred_model),
-        (9379, "gemma4-2b"),
+    def _port_ready(p: int) -> bool:
+        if p not in port_cache:
+            port_cache[p] = _is_local_port_open(p, timeout=0.2)
+        return port_cache[p]
+
+    # 1. Try `:8080` local NVMe LLM if up, then `:9379` gemma4-26b, `:9379` gemma4-2b, `:9380` preferred_model
+    for port, target_model, req_timeout, max_tok in (
+        (8080, "default", 28.0, 900),
+        (9379, "gemma4-26b", 28.0, 900),
+        (9379, "gemma4-2b", 16.0, 850),
+        (9380, preferred_model, 14.0, 850),
     ):
+        if not _port_ready(port):
+            continue
         url = f"http://127.0.0.1:{port}/v1/chat/completions"
         t_start = time.perf_counter()
         try:
@@ -1001,19 +1551,24 @@ def _try_local_llm_meeting_synthesis(
                             {"role": "user", "content": prompt},
                         ],
                         "temperature": 0.1,
-                        "max_tokens": 512,
+                        "max_tokens": max_tok,
                     }
                 ).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=4.0) as resp:
+            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
                 raw = body["choices"][0]["message"]["content"]
+                if isinstance(raw, str) and raw.lstrip().startswith("Error generating"):
+                    continue
                 parsed = _parse_json_object(raw)
                 if parsed:
+                    sanitized = _sanitize_meeting_digest(parsed, title=title, app_name=app_name)
                     if shadow_enabled:
-                        from whole_body_compute.local.shadow_ledger import record_shadow_eval
+                        from whole_body_compute.local.shadow_ledger import (
+                            record_shadow_eval,
+                        )
 
                         record_shadow_eval(
                             task_type="meeting_summary",
@@ -1023,65 +1578,123 @@ def _try_local_llm_meeting_synthesis(
                             valid_guardrail=True,
                             baseline_used="shadow",
                             tokens_saved_est=max(0, len(prompt) // 4),
-                            sla_ms=4000.0,
+                            sla_ms=req_timeout * 1000.0,
                         )
-                    return parsed
+                    return sanitized
         except Exception:
             continue
 
     # 2. Try local Ollama (:11434) using any resident non-embedding chat model
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=1.0) as resp:
-            tags_data = json.loads(resp.read().decode("utf-8"))
-        models = [
-            str(m.get("name") or "")
-            for m in (tags_data.get("models") or [])
-            if m.get("name") and "embed" not in str(m.get("name")).lower()
-        ]
-        if models:
-            req = urllib.request.Request(
-                "http://127.0.0.1:11434/api/chat",
-                data=json.dumps(
-                    {
-                        "model": models[0],
-                        "messages": [{"role": "user", "content": prompt}],
-                        "stream": False,
-                        "format": "json",
-                    }
-                ).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            with urllib.request.urlopen(req, timeout=6.0) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-                raw = (body.get("message") or {}).get("content") or ""
-                parsed = _parse_json_object(raw)
-                if parsed:
-                    return parsed
-    except Exception:
-        pass
+    if _port_ready(11434):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=1.0) as resp:
+                tags_data = json.loads(resp.read().decode("utf-8"))
+            models = [
+                str(m.get("name") or "")
+                for m in (tags_data.get("models") or [])
+                if m.get("name") and "embed" not in str(m.get("name")).lower()
+            ]
+            if models:
+                req = urllib.request.Request(
+                    "http://127.0.0.1:11434/api/chat",
+                    data=json.dumps(
+                        {
+                            "model": models[0],
+                            "messages": [
+                                {"role": "system", "content": sys_prompt},
+                                {"role": "user", "content": prompt},
+                            ],
+                            "stream": False,
+                            "format": "json",
+                        }
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=12.0) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                    raw = (body.get("message") or {}).get("content") or ""
+                    parsed = _parse_json_object(raw)
+                    if parsed:
+                        return _sanitize_meeting_digest(parsed, title=title, app_name=app_name)
+        except Exception:
+            pass
 
     return None
 
 
-def _parse_json_object(raw: str) -> Optional[Dict[str, Any]]:
+def _coerce_llm_item_str(val: Any) -> str:
+    if isinstance(val, dict):
+        owner = str(val.get("owner") or val.get("assignee") or val.get("speaker") or "").strip()
+        text = str(
+            val.get("task")
+            or val.get("action")
+            or val.get("context")
+            or val.get("fact")
+            or val.get("text")
+            or val.get("description")
+            or ""
+        ).strip()
+        if owner and text:
+            return f"{owner}: {text}"
+        if text:
+            return text
+        parts = [f"{k}: {v}" for k, v in val.items() if str(v or "").strip()]
+        return "; ".join(parts).strip()
+    return str(val or "").strip()
+
+
+def _parse_json_object(raw: str) -> dict[str, Any] | None:
     if not raw:
         return None
-    start = raw.find("{")
-    end = raw.rfind("}")
-    if start == -1 or end == -1 or end <= start:
+    cleaned = re.sub(r"<\|?thought\|?>[\s\S]*?<\|?/thought\|?>", "", raw, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<think>[\s\S]*?</think>", "", cleaned, flags=re.IGNORECASE)
+    start = cleaned.find("{")
+    if start == -1:
         return None
-    try:
-        obj = json.loads(raw[start : end + 1])
-        if isinstance(obj, dict) and "summary" in obj:
-            return {
-                "summary": str(obj.get("summary") or "").strip(),
-                "key_points": [str(x).strip() for x in (obj.get("key_points") or []) if str(x).strip()],
-                "decisions": [str(x).strip() for x in (obj.get("decisions") or []) if str(x).strip()],
-                "action_items": [str(x).strip() for x in (obj.get("action_items") or []) if str(x).strip()],
-            }
-    except Exception:
-        pass
+    end = cleaned.rfind("}")
+    candidates: list[str] = []
+    if end > start:
+        candidates.append(cleaned[start : end + 1])
+    tail = cleaned[start:].strip()
+    candidates.append(tail)
+
+    for cand in candidates:
+        repaired = re.sub(r",\s*([\]}])", r"\1", cand)
+        # Try closing truncated JSON arrays/objects if max_tokens cut off the tail
+        attempts = [repaired]
+        if repaired.count("{") > repaired.count("}") or repaired.count("[") > repaired.count("]"):
+            trimmed = re.sub(r',\s*"[^"]*$', "", repaired)
+            trimmed = re.sub(r':\s*"[^"]*$', ': ""', trimmed)
+            suffix = ("]" * max(0, trimmed.count("[") - trimmed.count("]"))) + (
+                "}" * max(0, trimmed.count("{") - trimmed.count("}"))
+            )
+            attempts.append(re.sub(r",\s*([\]}])", r"\1", trimmed + suffix))
+        for attempt in attempts:
+            try:
+                obj = json.loads(attempt)
+                if isinstance(obj, dict) and "summary" in obj:
+                    return {
+                        "summary": _coerce_llm_item_str(obj.get("summary")),
+                        "key_points": [
+                            _coerce_llm_item_str(x) for x in (obj.get("key_points") or []) if _coerce_llm_item_str(x)
+                        ],
+                        "decisions": [
+                            _coerce_llm_item_str(x) for x in (obj.get("decisions") or []) if _coerce_llm_item_str(x)
+                        ],
+                        "action_items": [
+                            _coerce_llm_item_str(x)
+                            for x in (obj.get("action_items") or [])
+                            if _coerce_llm_item_str(x)
+                        ],
+                        "distilled_memories": [
+                            _coerce_llm_item_str(x)
+                            for x in (obj.get("distilled_memories") or [])
+                            if _coerce_llm_item_str(x)
+                        ],
+                    }
+            except Exception:
+                continue
     return None
 
 
@@ -1139,6 +1752,7 @@ def is_meaningful_meeting_session(session: ActiveMeetingSession) -> bool:
     """
     Distinguish real calls / sustained meetings from quick solo voice dictation.
     - Manual starts (`body meeting start`) are always honored.
+    - Auto-triggered sessions attributed to `NON_MEETING_MIC_APPS` are rejected.
     - Auto-triggered sessions must have >= 1 utterance AND either:
         a) an active call/conferencing signal, OR
         b) two-way audio (`Me` + `Them`), OR
@@ -1146,6 +1760,9 @@ def is_meaningful_meeting_session(session: ActiveMeetingSession) -> bool:
     """
     if session.trigger_reason == "manual_start":
         return True
+    app_low = (session.app_name or "").lower()
+    if any(k in app_low for k in NON_MEETING_MIC_APPS):
+        return False
     if not session.utterances:
         return False
     if session.trigger_reason in ("call_and_mic", "known_call_app_mic", "call_assertion_active"):
@@ -1158,11 +1775,11 @@ def is_meaningful_meeting_session(session: ActiveMeetingSession) -> bool:
 
 def check_live_deja_vu(
     utterance: MeetingUtterance,
-    seen_ids: Optional[set[int]] = None,
+    seen_ids: set[int] | None = None,
     min_score: float = 0.42,
-    dot_db_path: Optional[Path] = None,
+    dot_db_path: Path | None = None,
     notify_hud: bool = True,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     """
     Real-Time In-Call "Whisper in Your Ear" (Roadmap H3):
     Queries `dot_memory.db` via ANE + AMX/Metal Q4_0 (~13-21ms, 0% GPU contention)
@@ -1228,8 +1845,138 @@ def should_persist_to_dot_memory(session: ActiveMeetingSession) -> bool:
     return len(session.utterances) >= 2 and total_words >= 18
 
 
+_BLEED_FILLER_WORDS: frozenset[str] = frozenset(
+    {
+        "uh",
+        "um",
+        "yeah",
+        "yep",
+        "ok",
+        "okay",
+        "ah",
+        "oh",
+        "hmm",
+        "hm",
+        "mm",
+        "right",
+        "so",
+        "well",
+        "and",
+        "like",
+    }
+)
+
+
+def _tokenize_for_bleed(text: str) -> tuple[str, list[str], list[tuple[str, str]]]:
+    """Return `(norm_str, norm_words, [(orig_token, norm_token), ...])`."""
+    pairs: list[tuple[str, str]] = []
+    for tok in (text or "").strip().split():
+        norm = re.sub(r"[^a-z0-9]", "", tok.lower())
+        if norm:
+            pairs.append((tok, norm))
+    norm_words = [n for _, n in pairs]
+    return (" ".join(norm_words), norm_words, pairs)
+
+
+def _is_echo_pair_match(
+    norm_me: str,
+    words_me: list[str],
+    norm_them: str,
+    words_them: list[str],
+    dt_seconds: float,
+) -> bool:
+    """Bidirectional acoustic echo matcher supporting full sentences and <2.5s short phrases ('Amen'/'Eman')."""
+    if not norm_me or not norm_them:
+        return False
+    dt = abs(dt_seconds)
+    if len(norm_me) < 4 or len(norm_them) < 4:
+        return False
+
+    if len(norm_me) < 8:
+        if dt > 2.5:
+            return False
+        if norm_me == norm_them:
+            return True
+        if difflib.SequenceMatcher(None, norm_me, norm_them).ratio() >= 0.68:
+            return True
+        # Short phonetic transpositions on speakerphone (e.g. 'Amen' vs 'Eman')
+        if len(words_me) <= 2 and len(words_them) <= 2 and abs(len(norm_me) - len(norm_them)) <= 1:
+            cons_me = re.sub(r"[aeiou\s]", "", norm_me)
+            cons_them = re.sub(r"[aeiou\s]", "", norm_them)
+            if cons_me and cons_me == cons_them:
+                c_me = Counter(norm_me.replace(" ", ""))
+                c_th = Counter(norm_them.replace(" ", ""))
+                shared = sum((c_me & c_th).values())
+                denom = max(sum(c_me.values()), sum(c_th.values()), 1)
+                if (shared / float(denom)) >= 0.75:
+                    return True
+        return False
+
+    if norm_me == norm_them or norm_me in norm_them:
+        return True
+    thresh = 0.68 if dt <= 2.5 else 0.70
+    if difflib.SequenceMatcher(None, norm_me, norm_them).ratio() >= thresh:
+        return True
+    set_me = set(words_me)
+    set_them = set(words_them)
+    return bool(set_me and (len(set_me & set_them) / float(len(set_me))) >= 0.72)
+
+
+def _trim_speaker_bleed_from_me(me_text: str, them_text: str) -> tuple[bool, str]:
+    """
+    If `Them` (>= 3 words) bled into the start, end, or middle of `Me` followed by `Me`'s real reply,
+    strip the matching `Them` words and retain `Me`'s genuine reply (or return `(True, "")` if < 2
+    non-filler words remain).
+    """
+    _, words_me, pairs_me = _tokenize_for_bleed(me_text)
+    norm_them, words_them, _ = _tokenize_for_bleed(them_text)
+    k = len(words_them)
+    n = len(words_me)
+    if k < 3 or n <= k:
+        return (False, me_text)
+
+    rem_pairs: list[tuple[str, str]] | None = None
+
+    # 1. Prefix bleed: Them bled into the start of Me
+    for cand_len in (k, k + 1, k - 1):
+        if 3 <= cand_len < n:
+            cand_str = " ".join(words_me[:cand_len])
+            if cand_str == norm_them or difflib.SequenceMatcher(None, cand_str, norm_them).ratio() >= 0.80:
+                rem_pairs = pairs_me[cand_len:]
+                break
+
+    # 2. Suffix bleed: Them bled into the end of Me
+    if rem_pairs is None:
+        for cand_len in (k, k + 1, k - 1):
+            if 3 <= cand_len < n:
+                cand_str = " ".join(words_me[-cand_len:])
+                if cand_str == norm_them or difflib.SequenceMatcher(None, cand_str, norm_them).ratio() >= 0.80:
+                    rem_pairs = pairs_me[:-cand_len]
+                    break
+
+    # 3. Exact inline contiguous bleed
+    if rem_pairs is None:
+        for idx in range(1, n - k):
+            if words_me[idx : idx + k] == words_them:
+                rem_pairs = pairs_me[:idx] + pairs_me[idx + k :]
+                break
+
+    if rem_pairs is None:
+        return (False, me_text)
+
+    non_filler = [norm for _, norm in rem_pairs if norm not in _BLEED_FILLER_WORDS]
+    if len(non_filler) < 2:
+        return (True, "")
+
+    rem_text = " ".join(orig for orig, _ in rem_pairs).strip(" ,;:\u2013\u2014-")
+    rem_text = clean_meeting_utterance_text(rem_text)
+    if not rem_text:
+        return (True, "")
+    return (True, rem_text)
+
+
 def is_speaker_bleed_duplicate(
-    recent_utterances: List[MeetingUtterance],
+    recent_utterances: list[MeetingUtterance],
     speaker: str,
     text: str,
     timestamp: float,
@@ -1241,45 +1988,216 @@ def is_speaker_bleed_duplicate(
     """
     if speaker != "Me" or not recent_utterances:
         return False
-    import difflib
-
-    norm_me = re.sub(r"[^a-z0-9\s]", "", text.lower()).strip()
-    if len(norm_me) < 8:
+    norm_me, words_me, _ = _tokenize_for_bleed(text)
+    if len(norm_me) < 4:
         return False
-    words_me = set(norm_me.split())
 
-    for prev in reversed(recent_utterances[-10:]):
-        if (timestamp - prev.timestamp) > window_seconds:
+    for prev in reversed(recent_utterances[-12:]):
+        dt = timestamp - prev.timestamp
+        if dt > window_seconds:
             break
-        if prev.speaker != "Them":
+        if dt < -6.0 or prev.speaker != "Them":
             continue
-        norm_them = re.sub(r"[^a-z0-9\s]", "", prev.text.lower()).strip()
-        if not norm_them:
-            continue
-        if norm_me == norm_them or norm_me in norm_them:
-            return True
-        if difflib.SequenceMatcher(None, norm_me, norm_them).ratio() >= 0.72:
-            return True
-        words_them = set(norm_them.split())
-        if words_me and len(words_me & words_them) / float(len(words_me)) >= 0.75:
+        norm_them, words_them, _ = _tokenize_for_bleed(prev.text)
+        if _is_echo_pair_match(norm_me, words_me, norm_them, words_them, dt):
             return True
     return False
 
 
+def _apply_live_utterance_dedup(
+    utterances: list[MeetingUtterance],
+    speaker: str,
+    raw_text: str,
+    timestamp: float,
+    window_seconds: float = 8.0,
+) -> tuple[MeetingUtterance | None, bool]:
+    """
+    Mutate `utterances` in-place with cleaned, echo-deduped utterance handling:
+      - Cleans TTS immune alerts / silence hallucinations / AST test-class leaks.
+      - Collapses consecutive identical same-speaker utterances within 5.0s.
+      - Case A (`Them` first, `Me` within `window_seconds`): drops pure echo or trims bled `Them` prefix/suffix.
+      - Case B (`Me` flushed `0-6s` BEFORE `Them` on speakerphone): removes or trims preceding bogus `Me` bleed
+        and retains `Them` (true remote system audio).
+    Returns `(kept_or_collapsed_utterance, should_emit_downstream)`.
+    """
+    clean = redact_secrets(clean_meeting_utterance_text(raw_text))
+    if not clean:
+        return (None, False)
+
+    norm_cur, words_cur, _ = _tokenize_for_bleed(clean)
+    if not norm_cur:
+        return (None, False)
+
+    # Collapse consecutive identical same-speaker utterances within 5.0s
+    if utterances and utterances[-1].speaker == speaker:
+        dt_same = timestamp - utterances[-1].timestamp
+        norm_prev, _, _ = _tokenize_for_bleed(utterances[-1].text)
+        if utterances[-1].text == clean or (0.0 <= dt_same <= 5.0 and norm_prev == norm_cur):
+            return (utterances[-1], False)
+
+    if speaker == "Me":
+        # Case A: Them spoke first within `window_seconds`
+        for prev in reversed(utterances[-12:]):
+            dt = timestamp - prev.timestamp
+            if dt > window_seconds:
+                break
+            if dt < 0.0 or prev.speaker != "Them":
+                continue
+            norm_them, words_them, _ = _tokenize_for_bleed(prev.text)
+            if _is_echo_pair_match(norm_cur, words_cur, norm_them, words_them, dt):
+                return (None, False)
+            matched_bleed, trimmed_me = _trim_speaker_bleed_from_me(clean, prev.text)
+            if matched_bleed:
+                if not trimmed_me:
+                    return (None, False)
+                clean = trimmed_me
+                norm_cur, words_cur, _ = _tokenize_for_bleed(clean)
+                if not norm_cur:
+                    return (None, False)
+        # Re-check consecutive same-speaker duplicate after prefix trimming
+        if utterances and utterances[-1].speaker == "Me":
+            dt_same = timestamp - utterances[-1].timestamp
+            norm_prev, _, _ = _tokenize_for_bleed(utterances[-1].text)
+            if 0.0 <= dt_same <= 5.0 and norm_prev == norm_cur:
+                return (utterances[-1], False)
+
+    elif speaker == "Them":
+        # Case B: Me flushed 0-6s BEFORE Them because mic silence threshold closed slightly earlier
+        idx = len(utterances) - 1
+        scanned = 0
+        while idx >= 0 and scanned < 12:
+            prev = utterances[idx]
+            scanned += 1
+            dt = timestamp - prev.timestamp
+            if dt > 6.0:
+                break
+            if dt >= 0.0 and prev.speaker == "Me":
+                norm_me, words_me, _ = _tokenize_for_bleed(prev.text)
+                if _is_echo_pair_match(norm_me, words_me, norm_cur, words_cur, dt):
+                    utterances.pop(idx)
+                    idx -= 1
+                    continue
+                matched_bleed, trimmed_me = _trim_speaker_bleed_from_me(prev.text, clean)
+                if matched_bleed:
+                    if not trimmed_me:
+                        utterances.pop(idx)
+                        idx -= 1
+                        continue
+                    prev.text = trimmed_me
+            idx -= 1
+
+        # Re-check consecutive same-speaker duplicate after popping interleaved bogus Me bleed
+        if utterances and utterances[-1].speaker == "Them":
+            dt_same = timestamp - utterances[-1].timestamp
+            norm_prev, _, _ = _tokenize_for_bleed(utterances[-1].text)
+            if 0.0 <= dt_same <= 5.0 and norm_prev == norm_cur:
+                return (utterances[-1], False)
+
+    utt = MeetingUtterance(timestamp=timestamp, speaker=speaker, text=clean)
+    utterances.append(utt)
+    return (utt, True)
+
+
+def deduplicate_speakerphone_utterances(
+    utterances: list[MeetingUtterance],
+    window_seconds: float = 8.0,
+) -> list[MeetingUtterance]:
+    """
+    Clean and bidirectionally deduplicate speakerphone echo (`Them -> Me` and `Me -> Them` within 6-8s),
+    trim prefix/suffix speaker bleed while retaining genuine replies, and collapse same-speaker repeats.
+    """
+    if not utterances:
+        return []
+    result: list[MeetingUtterance] = []
+    for u in utterances:
+        _apply_live_utterance_dedup(
+            result,
+            speaker=u.speaker,
+            raw_text=u.text,
+            timestamp=u.timestamp,
+            window_seconds=window_seconds,
+        )
+    return result
+
+
+def _format_meeting_call_label(title: str, app_name: str) -> str:
+    clean_title = (title or "Meeting").strip()
+    clean_app = (app_name or "").strip()
+    if clean_app and clean_app.lower() not in clean_title.lower():
+        return f"{clean_title} ({clean_app})"
+    return clean_title
+
+
+def _persist_distilled_meeting_memories(
+    store: Any,
+    title: str,
+    app_name: str,
+    date_day: str,
+    distilled_memories: list[str],
+    decisions: list[str],
+    summary: str,
+    source_tag: str,
+    obsidian_note_rel_path: str = "",
+) -> list[int]:
+    """Persist 3-8 standalone distilled meeting facts into `dot_memory.db` with call + vault tags."""
+    call_label = _format_meeting_call_label(title, app_name)
+    app_slug = re.sub(r"[^a-z0-9]+", "-", (app_name or "call").lower()).strip("-") or "call"
+
+    facts_to_store = [redact_secrets(f.strip()) for f in distilled_memories[:8] if f and f.strip()]
+    if not facts_to_store and summary and "no spoken dialogue" not in summary.lower():
+        fallback_fact = redact_secrets(summary.strip())
+        if decisions:
+            fallback_fact += " | Decisions: " + "; ".join(decisions[:3])
+        facts_to_store = [fallback_fact]
+
+    stored_ids: list[int] = []
+    compute_emb = not bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
+    for raw_fact in facts_to_store[:8]:
+        fact_sentence = _clean_digest_bullet(raw_fact)
+        if not fact_sentence:
+            continue
+        prefix = f"[{call_label} · {date_day}]"
+        formatted_fact = fact_sentence if fact_sentence.startswith(f"[{call_label}") else f"{prefix} {fact_sentence}"
+
+        tag_parts = ["meeting", "call", app_slug]
+        if DECISION_RE.search(fact_sentence) or any(
+            _digest_items_match(fact_sentence, d, 0.80) for d in decisions
+        ):
+            tag_parts.append("decision")
+        if obsidian_note_rel_path:
+            tag_parts.append(f"vault_note:{obsidian_note_rel_path}")
+
+        mem_res = store.add_memory(
+            fact=formatted_fact,
+            category="meeting",
+            tags=",".join(tag_parts),
+            source=source_tag,
+            compute_embedding=compute_emb,
+        )
+        mid = mem_res.get("id") if isinstance(mem_res, dict) else mem_res
+        if mid:
+            stored_ids.append(int(mid))
+
+    return stored_ids
+
+
 def persist_completed_meeting(
     session: ActiveMeetingSession,
-    meetings_dir: Optional[Path] = None,
-    foveal_db_path: Optional[Path] = None,
-    dot_db_path: Optional[Path] = None,
+    meetings_dir: Path | None = None,
+    foveal_db_path: Path | None = None,
+    dot_db_path: Path | None = None,
 ) -> ActiveMeetingSession:
     """
     Finalize a meeting session:
-      1. Synthesize structured digest (summary, key points, decisions, action items)
-      2. Save Markdown note into `~/.whole_body_compute/meetings/`
-      3. Persist semantic facts into `~/.whole_body_compute/dot_memory.db`
+      1. Clean & echo-dedup utterances + synthesize structured digest (summary, key points, decisions, action items, 3-8 distilled memories)
+      2. Save Markdown note into `~/.whole_body_compute/meetings/` (+ Obsidian vault mirror)
+      3. Persist 3-8 distilled semantic facts into `~/.whole_body_compute/dot_memory.db`
     """
     if session.ended_at is None:
         session.ended_at = time.time()
+
+    session.utterances = deduplicate_speakerphone_utterances(session.utterances)
 
     digest = extract_structured_meeting_digest(
         title=session.title,
@@ -1290,6 +2208,7 @@ def persist_completed_meeting(
     session.key_points = [redact_secrets(x) for x in digest.get("key_points", [])]
     session.decisions = [redact_secrets(x) for x in digest.get("decisions", [])]
     session.action_items = [redact_secrets(x) for x in digest.get("action_items", [])]
+    session.distilled_memories = [redact_secrets(x) for x in digest.get("distilled_memories", [])[:8]]
 
     target_dir = meetings_dir or get_wbc_meetings_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -1305,46 +2224,244 @@ def persist_completed_meeting(
         try:
             from whole_body_compute.integrations.obsidian import save_meeting_note
 
-            save_meeting_note(meeting_markdown=md_text, title=session.title)
+            obs_res = save_meeting_note(meeting_markdown=md_text, title=session.title)
+            if isinstance(obs_res, dict) and obs_res.get("status") == "ok" and obs_res.get("meeting_path"):
+                obs_file = Path(str(obs_res["meeting_path"]))
+                vault_str = str(obs_res.get("vault_path") or "")
+                if vault_str:
+                    try:
+                        session.obsidian_note_rel_path = obs_file.relative_to(Path(vault_str)).as_posix()
+                    except ValueError:
+                        session.obsidian_note_rel_path = f"Meetings/{obs_file.name}"
+                else:
+                    session.obsidian_note_rel_path = f"Meetings/{obs_file.name}"
         except Exception:
             pass
 
-    # Persist distilled memory facts into sovereign DotMemory (`~/.whole_body_compute/dot_memory.db`)
+    # Persist 3-8 distilled memory facts into sovereign DotMemory (`~/.whole_body_compute/dot_memory.db`)
     if should_persist_to_dot_memory(session):
         try:
             from whole_body_compute.local.dot_memory import MemoryStore, get_dot_store
 
             store = MemoryStore(db_path=dot_db_path) if dot_db_path is not None else get_dot_store()
-            date_human = datetime.datetime.fromtimestamp(session.started_at).strftime("%Y-%m-%d %H:%M")
-            primary_fact = (
-                f"Meeting '{session.title}' ({session.app_name}, {date_human}): {session.summary}"
+            date_day = datetime.datetime.fromtimestamp(session.started_at).strftime("%Y-%m-%d")
+            stored_ids = _persist_distilled_meeting_memories(
+                store=store,
+                title=session.title,
+                app_name=session.app_name,
+                date_day=date_day,
+                distilled_memories=session.distilled_memories,
+                decisions=session.decisions,
+                summary=session.summary,
+                source_tag=f"auto_meeting:{md_path.name}",
+                obsidian_note_rel_path=session.obsidian_note_rel_path,
             )
-            if session.decisions:
-                primary_fact += " | Decisions: " + "; ".join(session.decisions[:4])
-            if session.action_items:
-                primary_fact += " | Action Items: " + "; ".join(session.action_items[:4])
-
-            mem_res = store.add_memory(
-                fact=primary_fact,
-                category="meeting",
-                tags=f"meeting,call,{session.app_name.lower().replace(' ', '-')}",
-                source=f"auto_meeting:{md_path.name}",
-                compute_embedding=not bool(os.environ.get("PYTEST_CURRENT_TEST")),
-            )
-            mid = mem_res.get("id") if isinstance(mem_res, dict) else mem_res
-            if mid:
-                session.dot_memory_ids.append(int(mid))
+            session.dot_memory_ids.extend(stored_ids)
         except Exception as exc:
             logger.debug("DotMemory meeting write skipped: %s", exc)
 
     return session
 
 
+_TRANSCRIPT_LINE_RE = re.compile(
+    r"^\-\s*`?\[(\d{1,2}:\d{2}:\d{2})\]`?\s*\*\*([^*:]+?):?\*\*:?\s*(.*)$"
+)
+
+
+def backfill_obsidian_meeting_file(
+    md_path: Path,
+    dot_store: Any | None = None,
+    vault_root: Path | None = None,
+    try_local_llm: bool = True,
+) -> dict[str, Any]:
+    """
+    Parse an existing `# Meeting Notes:` `.md` file, clean & echo-dedup its utterances,
+    re-synthesize structured summary/decisions/actions/distilled_memories, rewrite the `.md`
+    file cleanly (preserving Date/Source App), and persist 3-8 distilled memories into `dot_store`
+    tagged with `vault_note:Meetings/<md_path.name>`.
+    """
+    path = Path(md_path).expanduser()
+    raw_text = path.read_text(encoding="utf-8")
+
+    # Preserve optional YAML frontmatter if present
+    frontmatter = ""
+    body_text = raw_text
+    if raw_text.startswith("---\n"):
+        end_fm = raw_text.find("\n---\n", 4)
+        if end_fm != -1:
+            frontmatter = raw_text[: end_fm + 5] + "\n"
+            body_text = raw_text[end_fm + 5 :]
+
+    title = path.stem
+    date_line = ""
+    source_app_line = ""
+    app_name = "Call"
+    trigger_reason = "call_and_mic"
+    date_day = ""
+
+    for line in body_text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("# "):
+            m_title = re.match(r"^#\s*(?:Meeting Notes:\s*)?(.+)$", stripped)
+            if m_title:
+                title = m_title.group(1).strip()
+        elif stripped.startswith("- **Date:**") and not date_line:
+            date_line = stripped
+            m_date = re.search(r"(\d{4}-\d{2}-\d{2})", stripped)
+            if m_date:
+                date_day = m_date.group(1)
+        elif stripped.startswith("- **Source App:**") and not source_app_line:
+            source_app_line = stripped
+            m_app = re.match(r"^\-\s*\*\*Source App:\*\*\s*(.+?)(?:\s*\(`([^`]+)`\))?\s*$", stripped)
+            if m_app:
+                app_name = m_app.group(1).strip() or "Call"
+                trigger_reason = (m_app.group(2) or "call_and_mic").strip()
+
+    if not date_day:
+        m_fn = re.search(r"(\d{4}-\d{2}-\d{2})", path.name)
+        if m_fn:
+            date_day = m_fn.group(1)
+        else:
+            date_day = datetime.datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d")
+
+    base_date = datetime.datetime.strptime(date_day, "%Y-%m-%d")
+    raw_utterances: list[MeetingUtterance] = []
+    day_offset_sec = 0.0
+    prev_ts: float | None = None
+
+    for line in body_text.splitlines():
+        m_utt = _TRANSCRIPT_LINE_RE.match(line.strip())
+        if not m_utt:
+            continue
+        t_str, speaker_raw, utt_text = m_utt.group(1), m_utt.group(2).strip(), m_utt.group(3).strip()
+        parts = [int(p) for p in t_str.split(":")]
+        dt_obj = base_date.replace(hour=parts[0], minute=parts[1], second=parts[2])
+        ts = dt_obj.timestamp() + day_offset_sec
+        if prev_ts is not None and ts < (prev_ts - 3600.0):
+            day_offset_sec += 86400.0
+            ts += 86400.0
+        prev_ts = ts
+        cleaned_txt = redact_secrets(clean_meeting_utterance_text(utt_text))
+        if cleaned_txt:
+            raw_utterances.append(MeetingUtterance(timestamp=ts, speaker=speaker_raw, text=cleaned_txt))
+
+    cleaned_utterances = deduplicate_speakerphone_utterances(raw_utterances)
+
+    digest = extract_structured_meeting_digest(
+        title=title,
+        app_name=app_name,
+        utterances=cleaned_utterances,
+        try_local_llm=try_local_llm,
+    )
+    summary = redact_secrets(digest.get("summary", ""))
+    key_points = [redact_secrets(x) for x in digest.get("key_points", [])]
+    decisions = [redact_secrets(x) for x in digest.get("decisions", [])]
+    action_items = [redact_secrets(x) for x in digest.get("action_items", [])]
+    distilled_memories = [redact_secrets(x) for x in digest.get("distilled_memories", [])[:8]]
+
+    if not date_line:
+        date_line = f"- **Date:** {date_day}"
+    if not source_app_line:
+        source_app_line = f"- **Source App:** {app_name} (`{trigger_reason}`)"
+
+    out_lines = [
+        f"# Meeting Notes: {title}",
+        "",
+        date_line,
+        source_app_line,
+        f"- **Spoken Turns:** {len(cleaned_utterances)}",
+        "",
+        "## Executive Summary",
+        summary or "_No summary generated._",
+        "",
+        "## Key Discussion Points",
+    ]
+    if key_points:
+        out_lines.extend(f"- {pt}" for pt in key_points)
+    else:
+        out_lines.append("- _None extracted._")
+
+    out_lines.extend(["", "## Decisions"])
+    if decisions:
+        out_lines.extend(f"- [x] {d}" for d in decisions)
+    else:
+        out_lines.append("- _No explicit decisions detected._")
+
+    out_lines.extend(["", "## Action Items"])
+    if action_items:
+        out_lines.extend(f"- [ ] {a}" for a in action_items)
+    else:
+        out_lines.append("- _No explicit action items detected._")
+
+    out_lines.extend(["", "## Transcript"])
+    if cleaned_utterances:
+        for u in cleaned_utterances:
+            out_lines.append(f"- `[{u.time_label}]` **{u.speaker}:** {u.text}")
+    else:
+        out_lines.append("_No spoken utterances captured._")
+
+    rewritten_md = frontmatter + "\n".join(out_lines).strip() + "\n"
+    path.write_text(rewritten_md, encoding="utf-8")
+
+    vault_rel = f"Meetings/{path.name}"
+    if vault_root is not None:
+        try:
+            vault_rel = path.resolve().relative_to(Path(vault_root).expanduser().resolve()).as_posix()
+        except ValueError:
+            vault_rel = f"Meetings/{path.name}"
+
+    stored_ids: list[int] = []
+    store = dot_store
+    if store is None and (not os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("WBC_DATA_DIR")):
+        try:
+            from whole_body_compute.local.dot_memory import get_dot_store
+
+            store = get_dot_store()
+        except Exception:
+            store = None
+
+    if store is not None and cleaned_utterances:
+        try:
+            if hasattr(store, "_connect"):
+                with store._connect() as conn:
+                    conn.execute(
+                        "DELETE FROM memories WHERE category = 'meeting' AND (tags LIKE ? OR tags LIKE ?)",
+                        (f"%vault_note:{vault_rel}%", f"%obsidian_backfill:{path.name}%"),
+                    )
+                    conn.commit()
+        except Exception:
+            pass
+
+        stored_ids = _persist_distilled_meeting_memories(
+            store=store,
+            title=title,
+            app_name=app_name,
+            date_day=date_day,
+            distilled_memories=distilled_memories,
+            decisions=decisions,
+            summary=summary,
+            source_tag=f"obsidian_backfill:{path.name}",
+            obsidian_note_rel_path=vault_rel,
+        )
+
+    return {
+        "status": "ok" if cleaned_utterances else "empty",
+        "path": str(path),
+        "vault_note": vault_rel,
+        "title": title,
+        "app_name": app_name,
+        "raw_utterance_count": len(raw_utterances),
+        "utterance_count": len(cleaned_utterances),
+        "distilled_memories": distilled_memories,
+        "dot_memory_ids": stored_ids,
+    }
+
+
 _WHISPER_LOCK = threading.Lock()
-_CACHED_WHISPER_MODEL: Optional[Any] = None
+_CACHED_WHISPER_MODEL: Any | None = None
 
 
-def _get_cached_whisper_model() -> Optional[Any]:
+def _get_cached_whisper_model() -> Any | None:
     global _CACHED_WHISPER_MODEL
     if _CACHED_WHISPER_MODEL is not None:
         return _CACHED_WHISPER_MODEL
@@ -1352,6 +2469,7 @@ def _get_cached_whisper_model() -> Optional[Any]:
         if _CACHED_WHISPER_MODEL is None:
             try:
                 from faster_whisper import WhisperModel
+
                 from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 
                 wbc_models_dir = get_wbc_data_dir() / "models"
@@ -1380,8 +2498,31 @@ def _get_cached_whisper_model() -> Optional[Any]:
         return _CACHED_WHISPER_MODEL
 
 
-def _get_meeting_vocab_bundle() -> Optional[Any]:
-    """Hydrate sub-5ms AST vocabulary bundle from symbols.db for meeting transcription."""
+def _get_human_meeting_vocab_terms() -> list[str]:
+    """Return human-safe personal vocabulary + clean product nouns (zero raw AST test/code symbols)."""
+    terms: list[str] = []
+    seen: set[str] = set()
+    try:
+        from whole_body_compute.stt.vocab_fusion import load_personal_vocab
+
+        for item in load_personal_vocab():
+            clean = str(item or "").strip()
+            if clean and clean.lower() not in seen:
+                seen.add(clean.lower())
+                terms.append(clean)
+    except Exception:
+        pass
+    for prod in MEETING_PRODUCT_VOCAB:
+        if prod.lower() not in seen:
+            seen.add(prod.lower())
+            terms.append(prod)
+    return terms
+
+
+def _get_meeting_vocab_bundle() -> Any | None:
+    """Hydrate AST vocabulary bundle from symbols.db ONLY when `WBC_MEETING_CODE_VOCAB=1`."""
+    if os.environ.get("WBC_MEETING_CODE_VOCAB") != "1":
+        return None
     try:
         from whole_body_compute.stt.vocab_fusion import ASTVocabHydrator
 
@@ -1390,37 +2531,33 @@ def _get_meeting_vocab_bundle() -> Optional[Any]:
         return None
 
 
-def _get_stt_initial_prompt() -> Optional[str]:
-    """Build technical vocabulary bias prompt from symbols.db ASTVocabHydrator (with ProjectContextExtractor fallback)."""
-    bundle = _get_meeting_vocab_bundle()
-    if bundle is not None and bundle.all_symbols:
-        try:
-            return bundle.to_whisper_prompt(max_terms=64)[:400]
-        except Exception:
-            pass
-    try:
-        from whole_body_compute.stt.biasing import ProjectContextExtractor
-
-        prompt = ProjectContextExtractor().get_bias_prompt(
-            extra_words=["Whole Body Compute", "Hippocampus", "Foveal", "DotMemory", "LaunchAgent"]
-        )
-        return prompt[:400] if prompt else None
-    except Exception:
+def _get_stt_initial_prompt() -> str | None:
+    """Build STT vocabulary bias prompt from personal vocab + product nouns (or AST symbols when opted in)."""
+    if os.environ.get("WBC_MEETING_CODE_VOCAB") == "1":
+        bundle = _get_meeting_vocab_bundle()
+        if bundle is not None and bundle.all_symbols:
+            try:
+                return bundle.to_whisper_prompt(max_terms=64)[:400]
+            except Exception:
+                pass
+    terms = _get_human_meeting_vocab_terms()
+    if not terms:
         return None
+    return ", ".join(terms[:48])[:400]
 
 
-def _snap_meeting_utterance(raw_text: str, bundle: Optional[Any] = None) -> str:
-    """Apply Stage-2 deterministic AST symbol snapping + PhoneticNormalizer to meeting utterances."""
-    clean = (raw_text or "").strip()
+def _snap_meeting_utterance(raw_text: str, bundle: Any | None = None) -> str:
+    """Clean meeting utterance artifacts; apply AST symbol snapping only when `bundle` is passed or `WBC_MEETING_CODE_VOCAB=1`."""
+    clean = clean_meeting_utterance_text(raw_text)
     if not clean:
         return ""
     try:
-        from whole_body_compute.stt.vocab_fusion import ASTSymbolSnapper
-
         b = bundle if bundle is not None else _get_meeting_vocab_bundle()
         if b is not None:
+            from whole_body_compute.stt.vocab_fusion import ASTSymbolSnapper
+
             snapped, _ = ASTSymbolSnapper(b).snap(clean)
-            return snapped.strip()
+            return clean_meeting_utterance_text(snapped)
     except Exception:
         pass
     return clean
@@ -1469,28 +2606,36 @@ class _EphemeralAudioTextTap:
     ) -> None:
         self._on_utterance = on_utterance
         self._capture_system_audio = capture_system_audio
-        self._proc: Optional[subprocess.Popen[str]] = None
-        self._reader_thread: Optional[threading.Thread] = None
+        self._proc: subprocess.Popen[str] | None = None
+        self._reader_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self.backend_name: str = "none"
 
     def start(self) -> bool:
         self._stop_event.clear()
-        args: List[str] = []
+        args: list[str] = []
         if not self._capture_system_audio:
             args.append("--mic-only")
         if os.environ.get("WBC_ANE_STT", "1") == "1":
             args.append("--ane-stt")
-            bundle = _get_meeting_vocab_bundle()
-            if bundle is not None and bundle.all_symbols:
-                try:
-                    args.extend(["--context-json", json.dumps(bundle.to_ane_contextual_strings(limit=100))])
-                except Exception:
-                    pass
+            if os.environ.get("WBC_MEETING_CODE_VOCAB") == "1":
+                bundle = _get_meeting_vocab_bundle()
+                if bundle is not None and bundle.all_symbols:
+                    try:
+                        args.extend(["--context-json", json.dumps(bundle.to_ane_contextual_strings(limit=100))])
+                    except Exception:
+                        pass
+            else:
+                human_terms = _get_human_meeting_vocab_terms()
+                if human_terms:
+                    try:
+                        args.extend(["--context-json", json.dumps(human_terms[:100])])
+                    except Exception:
+                        pass
 
         main_app = _resolve_wbc_app_meeting_tap()
         if main_app is not None:
-            run_dir: Optional[Path] = None
+            run_dir: Path | None = None
             try:
                 import tempfile
 
@@ -1640,9 +2785,9 @@ class _EphemeralAudioTextTap:
                 return
 
             sample_rate = 16000
-            chunks: List[Any] = []
+            chunks: list[Any] = []
             speech_active = False
-            silence_started: Optional[float] = None
+            silence_started: float | None = None
 
             def _cb(indata: Any, frames: int, time_info: Any, status: Any) -> None:
                 nonlocal speech_active, silence_started
@@ -1758,11 +2903,11 @@ class AutoMeetingMemoryWatcher:
         min_active_seconds: float = 2.5,
         cooldown_seconds: float = 8.0,
         capture_system_audio: bool = True,
-        foveal_db_path: Optional[Path] = None,
-        dot_db_path: Optional[Path] = None,
-        meetings_dir: Optional[Path] = None,
-        probe_fn: Optional[Callable[[], Dict[str, Any]]] = None,
-        tap_factory: Optional[Callable[[Callable[[str, str, float], None]], Any]] = None,
+        foveal_db_path: Path | None = None,
+        dot_db_path: Path | None = None,
+        meetings_dir: Path | None = None,
+        probe_fn: Callable[[], dict[str, Any]] | None = None,
+        tap_factory: Callable[[Callable[[str, str, float], None]], Any] | None = None,
     ) -> None:
         self.poll_interval_seconds = poll_interval_seconds
         self.min_active_seconds = min_active_seconds
@@ -1776,23 +2921,23 @@ class AutoMeetingMemoryWatcher:
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
-        self._thread: Optional[threading.Thread] = None
-        self._active_session: Optional[ActiveMeetingSession] = None
-        self._active_tap: Optional[Any] = None
+        self._thread: threading.Thread | None = None
+        self._active_session: ActiveMeetingSession | None = None
+        self._active_tap: Any | None = None
         self._manual_override: bool = False
-        self._candidate_since: Optional[float] = None
-        self._inactive_since: Optional[float] = None
+        self._candidate_since: float | None = None
+        self._inactive_since: float | None = None
         self._completed_count: int = 0
         self._last_saved_path: str = ""
 
     @property
-    def active_session(self) -> Optional[ActiveMeetingSession]:
+    def active_session(self) -> ActiveMeetingSession | None:
         with self._lock:
             return self._active_session
 
-    def record_utterance(self, speaker: str, text: str, timestamp: Optional[float] = None) -> Optional[MeetingUtterance]:
-        clean = redact_secrets((text or "").strip())
-        if not clean:
+    def record_utterance(self, speaker: str, text: str, timestamp: float | None = None) -> MeetingUtterance | None:
+        cleaned_preview = redact_secrets(clean_meeting_utterance_text(text))
+        if not cleaned_preview:
             return None
         ts = timestamp if timestamp is not None else time.time()
 
@@ -1800,13 +2945,17 @@ class AutoMeetingMemoryWatcher:
             session = self._active_session
             if session is None:
                 return None
-            # Deduplicate back-to-back identical finalizations or MacBook speaker bleed
-            if session.utterances and session.utterances[-1].speaker == speaker and session.utterances[-1].text == clean:
-                return session.utterances[-1]
-            if is_speaker_bleed_duplicate(session.utterances, speaker, clean, ts):
+            utt, should_emit = _apply_live_utterance_dedup(
+                session.utterances,
+                speaker=speaker,
+                raw_text=cleaned_preview,
+                timestamp=ts,
+            )
+            if utt is None:
                 return None
-            utt = MeetingUtterance(timestamp=ts, speaker=speaker, text=clean)
-            session.utterances.append(utt)
+            if not should_emit:
+                return utt
+            clean = utt.text
             app_name = session.app_name
             seen_dv = session._seen_deja_vu_ids
 
@@ -1826,7 +2975,9 @@ class AutoMeetingMemoryWatcher:
                 pass
 
         try:
-            from whole_body_compute.integrations.foveal_memory import record_foveal_audio_transcription
+            from whole_body_compute.integrations.foveal_memory import (
+                record_foveal_audio_transcription,
+            )
 
             record_foveal_audio_transcription(
                 transcription=f"[{speaker}] {clean}",
@@ -1931,7 +3082,7 @@ class AutoMeetingMemoryWatcher:
     def start_session_now(
         self,
         app_name: str = "Manual Meeting",
-        title: Optional[str] = None,
+        title: str | None = None,
         reason: str = "manual_start",
         manual: bool = True,
     ) -> ActiveMeetingSession:
@@ -1968,7 +3119,7 @@ class AutoMeetingMemoryWatcher:
         self._write_state_snapshot()
         return session
 
-    def stop_session_now(self) -> Optional[ActiveMeetingSession]:
+    def stop_session_now(self) -> ActiveMeetingSession | None:
         with self._lock:
             tap = self._active_tap
             self._active_tap = None
@@ -2010,7 +3161,7 @@ class AutoMeetingMemoryWatcher:
         self._write_state_snapshot()
         return finalized
 
-    def step_once(self, now_mono: Optional[float] = None) -> Dict[str, Any]:
+    def step_once(self, now_mono: float | None = None) -> dict[str, Any]:
         """Execute one deterministic state-machine tick (used by background loop and unit tests)."""
         now = now_mono if now_mono is not None else time.monotonic()
         probe = self._probe_fn()
@@ -2089,7 +3240,7 @@ class AutoMeetingMemoryWatcher:
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=2.0)
 
-    def status_dict(self) -> Dict[str, Any]:
+    def status_dict(self) -> dict[str, Any]:
         with self._lock:
             sess = self._active_session
             tap = self._active_tap
@@ -2128,13 +3279,13 @@ class AutoMeetingMemoryWatcher:
             pass
 
 
-_GLOBAL_WATCHER: Optional[AutoMeetingMemoryWatcher] = None
+_GLOBAL_WATCHER: AutoMeetingMemoryWatcher | None = None
 _GLOBAL_LOCK = threading.Lock()
 
 
 def get_or_start_global_meeting_watcher(
-    foveal_db_path: Optional[Path] = None,
-) -> Optional[AutoMeetingMemoryWatcher]:
+    foveal_db_path: Path | None = None,
+) -> AutoMeetingMemoryWatcher | None:
     """Start or retrieve the singleton `AutoMeetingMemoryWatcher` inside the `:9382` daemon."""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return None
@@ -2150,13 +3301,13 @@ def get_or_start_global_meeting_watcher(
         return _GLOBAL_WATCHER
 
 
-def list_saved_meetings(meetings_dir: Optional[Path] = None, limit: int = 25) -> List[Dict[str, Any]]:
+def list_saved_meetings(meetings_dir: Path | None = None, limit: int = 25) -> list[dict[str, Any]]:
     """Return saved Markdown meeting artifacts sorted newest-first."""
     mdir = meetings_dir or get_wbc_meetings_dir()
     if not mdir.is_dir():
         return []
     files = sorted(mdir.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     for f in files[:limit]:
         title = f.stem
         try:
@@ -2179,16 +3330,18 @@ def list_saved_meetings(meetings_dir: Optional[Path] = None, limit: int = 25) ->
 def _call_daemon_meeting_api(
     path: str,
     method: str = "GET",
-    payload: Optional[Dict[str, Any]] = None,
+    payload: dict[str, Any] | None = None,
     timeout: float = 12.0,
-) -> Optional[Dict[str, Any]]:
+) -> dict[str, Any] | None:
     from whole_body_compute.port_registry import resolve_service_url
 
     url = f"{resolve_service_url('foveal_memory', default=9382)}{path}"
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
     try:
-        from whole_body_compute.integrations.foveal_memory import get_or_create_foveal_http_token
+        from whole_body_compute.integrations.foveal_memory import (
+            get_or_create_foveal_http_token,
+        )
 
         tok = get_or_create_foveal_http_token(create=False)
         if tok:
@@ -2232,7 +3385,7 @@ def _synthesize_earless_pcm_s16le_b64(text: str) -> str:
             pass
 
 
-def run_headless_earless_self_test(work_dir: Optional[Path] = None) -> Dict[str, Any]:
+def run_headless_earless_self_test(work_dir: Path | None = None) -> dict[str, Any]:
     """
     Run a 100% silent ('earless') end-to-end verification of the meeting memory pipeline:
       1. Synthesize 16kHz Int16 PCM speech in RAM (zero speaker output, zero audio files left on disk).
@@ -2255,7 +3408,9 @@ def run_headless_earless_self_test(work_dir: Optional[Path] = None) -> Dict[str,
         dot_db = work_dir / "dot_memory.db"
         meetings_dir = work_dir / "meetings"
 
-        from whole_body_compute.integrations.foveal_memory import ensure_foveal_memory_db
+        from whole_body_compute.integrations.foveal_memory import (
+            ensure_foveal_memory_db,
+        )
         from whole_body_compute.local.dot_memory import MemoryStore
 
         ensure_foveal_memory_db(foveal_db)
@@ -2299,11 +3454,11 @@ def run_headless_earless_self_test(work_dir: Optional[Path] = None) -> Dict[str,
             + list(work_dir.rglob("*.pcm"))
         )
 
-        import sqlite3
+        from whole_body_compute.core.sqlite_db import connect_sqlite
 
-        with sqlite3.connect(str(foveal_db)) as conn:
+        with connect_sqlite(foveal_db, readonly=True) as conn:
             foveal_count = conn.execute("SELECT COUNT(*) FROM audio_transcriptions").fetchone()[0]
-        with sqlite3.connect(str(dot_db)) as conn:
+        with connect_sqlite(dot_db, readonly=True) as conn:
             dot_rows = conn.execute(
                 "SELECT fact FROM memories WHERE category = 'meeting'"
             ).fetchall()

@@ -23,6 +23,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.organs.cognitive_sentry import CognitiveThermalSentry
 from whole_body_compute.organs.proprioception import _extract_planner_tokens_from_entry
 
@@ -79,7 +80,7 @@ def _load_latest_flush_timestamps(
             db_path = Path(dot_store).expanduser()
             if not db_path.is_file():
                 return flush_map
-            conn = sqlite3.connect(str(db_path))
+            conn = connect_sqlite(db_path, readonly=True)
             should_close = True
         elif hasattr(dot_store, "_connect"):
             conn = dot_store._connect()

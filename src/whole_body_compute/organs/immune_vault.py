@@ -18,8 +18,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-_BLOB_ID_RE = re.compile(r"^[0-9a-f]{8,64}$")
-_LINE_RANGE_RE = re.compile(
+from whole_body_compute._lazy_regex import lazy_compile
+
+_BLOB_ID_RE = lazy_compile(r"^[0-9a-f]{8,64}$")
+_LINE_RANGE_RE = lazy_compile(
     r"^\s*[Ll]?(\d+)?\s*(?:[:\-]\s*[Ll]?(\d+)?)?\s*$"
 )
 

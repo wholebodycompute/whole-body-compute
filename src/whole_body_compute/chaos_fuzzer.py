@@ -1,14 +1,7 @@
-#!/usr/bin/env python3
-"""
-Backward-compatible alias for `whole_body_compute.chaos`.
-"""
-
+"""Backward-compatible root shim for whole_body_compute.domain.chaos_fuzzer."""
 from __future__ import annotations
 
-from whole_body_compute.chaos import ChaosOrganFuzzer, main
+import importlib as _il
+import sys as _sys
 
-__all__ = ["ChaosOrganFuzzer", "main"]
-
-
-if __name__ == "__main__":
-    main()
+_sys.modules[__name__] = _il.import_module("whole_body_compute.domain.chaos_fuzzer")

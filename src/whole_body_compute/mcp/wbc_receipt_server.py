@@ -14,7 +14,6 @@ import datetime
 import hmac
 import json
 import math
-import os
 import re
 import sys
 import threading
@@ -25,6 +24,18 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from whole_body_compute import __version__
+from whole_body_compute.core.env import (
+    wbc_env,
+    wbc_int_env,
+    wbc_is_testing,
+    wbc_path_env,
+)
+from whole_body_compute.core.local_http import (
+    LoopbackThreadingHTTPServer,
+    close_http_server,
+    extract_host_only,
+    is_loopback_host,
+)
 from whole_body_compute.local.run_events import _sanitize_text, _sanitize_value
 from whole_body_compute.organs.active_conversations import (
     get_active_conversations_telemetry,
@@ -248,12 +259,12 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
 def _resolve_hermes_run_dir(run_dir: str | Path | None = None) -> Path:
     if run_dir is not None:
         return Path(run_dir).expanduser()
-    env_run = os.environ.get("WBC_RUN_DIR", "").strip()
-    if env_run:
-        return Path(env_run).expanduser()
-    env_data = os.environ.get("WBC_DATA_DIR", "").strip()
-    if env_data:
-        return Path(env_data).expanduser() / "run"
+    env_run = wbc_path_env("WBC_RUN_DIR")
+    if env_run is not None:
+        return env_run
+    env_data = wbc_path_env("WBC_DATA_DIR")
+    if env_data is not None:
+        return env_data / "run"
     return DEFAULT_HERMES_RUN_DIR
 
 
@@ -655,14 +666,9 @@ def _match_focused_conversation(
 
 
 def _resolve_context_window_tokens() -> int:
-    raw = os.environ.get("WBC_CONTEXT_WINDOW_TOKENS", "").strip()
-    if raw:
-        try:
-            parsed = int(raw)
-            if parsed > 0:
-                return parsed
-        except ValueError:
-            pass
+    parsed = wbc_int_env("WBC_CONTEXT_WINDOW_TOKENS", 0)
+    if parsed > 0:
+        return parsed
     return DEFAULT_CONTEXT_WINDOW_TOKENS
 
 
@@ -817,10 +823,7 @@ class WBCReceiptMCPServer:
         self._last_focused_cid: str = ""
         self._rpc_lock = threading.Lock()
         if finops_cache_ttl is None:
-            is_test_env = bool(
-                os.environ.get("WBC_TESTING") == "1"
-                or os.environ.get("PYTEST_CURRENT_TEST")
-            )
+            is_test_env = wbc_is_testing(include_pytest=True)
             self._finops_cache_ttl = 0.0 if is_test_env else FINOPS_CACHE_TTL_SECONDS
         else:
             self._finops_cache_ttl = max(0.0, float(finops_cache_ttl))
@@ -1602,20 +1605,27 @@ class WBCReceiptMCPServer:
         except KeyboardInterrupt:
             pass
         finally:
-            httpd.server_close()
+            close_http_server(httpd)
 
 
 def _is_loopback_host(host: str) -> bool:
-    normalized = host.strip().lower()
-    if normalized.startswith("[") and normalized.endswith("]"):
-        normalized = normalized[1:-1]
-    return normalized in _LOOPBACK_HOSTS
+    raw = host.strip()
+    if not raw:
+        return False
+    if raw.startswith("[") and raw.endswith("]"):
+        return is_loopback_host(raw[1:-1])
+    if ":" in raw and raw.lower() != "::1":
+        return False
+    return is_loopback_host(raw)
 
 
 def _is_allowed_host_header(host_header: str | None) -> bool:
     if not host_header:
         return False
-    return bool(_LOOPBACK_HOST_RE.match(host_header.strip()))
+    raw = host_header.strip()
+    if not _LOOPBACK_HOST_RE.match(raw):
+        return False
+    return is_loopback_host(extract_host_only(raw))
 
 
 def _validate_origin_header(origin_header: str | None) -> tuple[bool, str | None]:
@@ -1627,7 +1637,7 @@ def _validate_origin_header(origin_header: str | None) -> tuple[bool, str | None
     return True, cleaned
 
 
-class _WBCReceiptThreadingHTTPServer(ThreadingHTTPServer):
+class _WBCReceiptThreadingHTTPServer(LoopbackThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
     mcp_server: WBCReceiptMCPServer
@@ -1803,7 +1813,7 @@ def create_http_server(
 ) -> ThreadingHTTPServer:
     """Create a Streamable HTTP ``ThreadingHTTPServer`` bound to ``(host, port)``."""
     effective_token = (
-        auth_token if auth_token is not None else os.environ.get(HTTP_AUTH_TOKEN_ENV)
+        auth_token if auth_token is not None else wbc_env(HTTP_AUTH_TOKEN_ENV)
     )
     if effective_token is not None:
         effective_token = effective_token.strip() or None
@@ -1812,7 +1822,11 @@ def create_http_server(
             f"Refusing to bind non-loopback host {host!r} without an auth token. "
             f"Pass --auth-token or set {HTTP_AUTH_TOKEN_ENV}."
         )
-    httpd = _WBCReceiptThreadingHTTPServer((host, port), WBCReceiptHTTPRequestHandler)
+    httpd = _WBCReceiptThreadingHTTPServer(
+        (host, port),
+        WBCReceiptHTTPRequestHandler,
+        allow_non_loopback=not _is_loopback_host(host),
+    )
     httpd.mcp_server = mcp_server
     httpd.auth_token = effective_token
     return httpd

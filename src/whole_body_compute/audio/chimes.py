@@ -6,8 +6,8 @@ Plays lightweight macOS sound effects for listening state transitions.
 import os
 import subprocess
 import threading
-from typing import Optional
-from pathlib import Path
+
+from whole_body_compute.core.env import wbc_is_headless, wbc_is_testing
 
 
 _SENT_SOUND_CANDIDATES = [
@@ -92,12 +92,7 @@ def play_chime(sound_key_or_path: str, block: bool = False) -> None:
             return
 
     def _run():
-        if not block and (
-            os.getenv("WBC_TESTING") == "1"
-            or os.getenv("WBC_HEADLESS") == "1"
-            or os.getenv("VOICEFI_TESTING") == "1"
-            or os.getenv("VOICEFI_HEADLESS") == "1"
-        ):
+        if not block and (wbc_is_testing() or wbc_is_headless()):
             return
         try:
             subprocess.run(

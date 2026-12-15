@@ -20,7 +20,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 import threading
 import time
@@ -33,6 +32,8 @@ from urllib.parse import urlparse
 from pydantic import BaseModel, Field
 
 from whole_body_compute.audio.cognitive_safety import AcousticCognitiveSafetyClassifier
+from whole_body_compute.core.env import wbc_bool_env, wbc_path_env, wbc_str_env
+from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 from whole_body_compute.integrations.app_focus import AppFocusRegistry
 from whole_body_compute.integrations.pal_workflow import (
@@ -55,9 +56,9 @@ def resolve_default_candidates_dir() -> Path:
     Resolve canonical `recipes/candidates/` directory for staged workflow candidates.
     Shared by Community Open-Core (`body candidates`) and Pro (`REMSleepDaemon`).
     """
-    env_cand = os.environ.get("WBC_CANDIDATES_DIR", "").strip()
-    if env_cand:
-        return Path(env_cand).expanduser()
+    env_cand = wbc_path_env("WBC_CANDIDATES_DIR")
+    if env_cand is not None:
+        return env_cand
     cwd_cand = Path.cwd() / "recipes" / "candidates"
     if cwd_cand.is_dir():
         return cwd_cand
@@ -69,15 +70,15 @@ def resolve_default_candidates_dir() -> Path:
 
 def resolve_ambient_events_log_path() -> Path:
     """Resolve persistent JSONL journal for ambient cross-app transitions across daemon restarts."""
-    env_path = os.environ.get("WBC_AMBIENT_EVENTS_PATH", "").strip()
-    if env_path:
-        return Path(env_path).expanduser()
+    env_path = wbc_path_env("WBC_AMBIENT_EVENTS_PATH")
+    if env_path is not None:
+        return env_path
     return get_wbc_data_dir() / "ambient_transitions.jsonl"
 
 
 def is_ambient_discovery_enabled() -> bool:
     """Return True unless user explicitly opted out via `WBC_AMBIENT_DISCOVERY=0`."""
-    raw = os.environ.get("WBC_AMBIENT_DISCOVERY", "1").strip().lower()
+    raw = wbc_str_env("WBC_AMBIENT_DISCOVERY", default="1").lower()
     return raw not in ("0", "false", "no", "off", "disabled")
 
 
@@ -335,7 +336,7 @@ class AmbientPrivacyGuard:
         System Settings, disk partitioners, CAPTCHA challenges, and sensitive web vault origins
         unless explicitly overridden via `WBC_ALLOW_SENSITIVE_ACTUATION=1`. # [direct-edit]
         """
-        if os.environ.get("WBC_ALLOW_SENSITIVE_ACTUATION", "").strip() == "1":
+        if wbc_bool_env("WBC_ALLOW_SENSITIVE_ACTUATION"):
             return False, ""
         if cls.is_app_blocked(app_name, bundle_id=bundle_id):
             return True, f"Application '{app_name or bundle_id}' is a protected password manager / vault"
@@ -2098,17 +2099,20 @@ def discover_now_from_ambient_sources(
     fm_db = Path(foveal_memory_db or screenpipe_db or DEFAULT_FOVEAL_MEMORY_DB)
     if fm_db.is_file():
         try:
-            conn = sqlite3.connect(f"file:{fm_db}?mode=ro", uri=True, timeout=3.0)
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                """
-                SELECT app_name, window_name, substr(text, 1, 240) AS snippet
-                FROM ocr_text
-                WHERE app_name IS NOT NULL AND trim(app_name) != ''
-                ORDER BY rowid DESC LIMIT 30
-                """
-            ).fetchall()
-            conn.close()
+            with connect_sqlite(
+                fm_db,
+                readonly=True,
+                busy_timeout_ms=3000,
+                row_factory=sqlite3.Row,
+            ) as conn:
+                rows = conn.execute(
+                    """
+                    SELECT app_name, window_name, substr(text, 1, 240) AS snippet
+                    FROM ocr_text
+                    WHERE app_name IS NOT NULL AND trim(app_name) != ''
+                    ORDER BY rowid DESC LIMIT 30
+                    """
+                ).fetchall()
 
             transitions: List[Dict[str, str]] = []
             for r in reversed(rows):

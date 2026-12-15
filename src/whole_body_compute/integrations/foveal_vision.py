@@ -30,6 +30,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
+from whole_body_compute.core.env import (
+    wbc_bool_env,
+    wbc_env,
+    wbc_float_env,
+    wbc_is_headless,
+    wbc_is_mock_audio,
+    wbc_is_testing,
+    wbc_path_env,
+    wbc_str_env,
+)
 from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 
 logger = logging.getLogger("whole_body_compute.integrations.foveal_vision")
@@ -91,20 +101,18 @@ _FOVEAL_ACT_BIND_KEYS: Tuple[str, ...] = (
 def _resolve_foveal_socket_path() -> str:
     if FOVEAL_SOCKET_PATH != _INITIAL_FOVEAL_SOCKET_PATH:
         return FOVEAL_SOCKET_PATH
-    env_sock = os.environ.get("WBC_FOVEAL_SOCKET_PATH", "").strip()
-    if env_sock:
-        return os.path.expanduser(env_sock)
-    if (
-        os.environ.get("VOICEFI_TESTING") == "1" or "PYTEST_CURRENT_TEST" in os.environ
-    ) and "WBC_DATA_DIR" not in os.environ:
+    env_sock = wbc_path_env("WBC_FOVEAL_SOCKET_PATH")
+    if env_sock is not None:
+        return str(env_sock)
+    if wbc_is_testing(include_pytest=True) and wbc_env("WBC_DATA_DIR", strip=True) is None:
         return ""
     return str(get_wbc_data_dir() / "foveal.sock")
 
 
 def _resolve_foveal_token_path(sock_path: str) -> str:
-    env_tok = os.environ.get("WBC_FOVEAL_TOKEN_PATH", "").strip()
-    if env_tok:
-        return os.path.expanduser(env_tok)
+    env_tok = wbc_path_env("WBC_FOVEAL_TOKEN_PATH")
+    if env_tok is not None:
+        return str(env_tok)
     if sock_path.endswith(".sock"):
         return sock_path[:-5] + ".token"
     return sock_path + ".token"
@@ -206,9 +214,9 @@ class SpatialMotorCache:
     def _resolve_cache_file(cls) -> str:
         if cls._cache_file != cls._initial_cache_file:
             return cls._cache_file
-        env_cache = os.environ.get("WBC_FOVEAL_MOTOR_CACHE", "").strip()
-        if env_cache:
-            return os.path.expanduser(env_cache)
+        env_cache = wbc_path_env("WBC_FOVEAL_MOTOR_CACHE")
+        if env_cache is not None:
+            return str(env_cache)
         return str(get_wbc_data_dir() / "foveal_motor_cache.json")
 
     @classmethod
@@ -993,7 +1001,7 @@ class FovealVisionEngine:
     def _is_no_cursor_env(cls, no_cursor: bool = False) -> bool:
         if no_cursor:
             return True
-        return os.environ.get("WBC_HANDS_NO_CURSOR", "").strip().lower() in ("1", "true", "yes")
+        return wbc_bool_env("WBC_HANDS_NO_CURSOR")
 
     @classmethod
     def _snapshot_has_live_ax(
@@ -1319,11 +1327,11 @@ class FovealVisionEngine:
         eff_win = window_title or (snapshot.window_title if snapshot else "") or ""
 
         if snapshot is None and (not eff_app or not eff_bid):
-            mock_app = os.environ.get("VOICEFI_MOCK_FRONT_APP", "").strip()
+            mock_app = wbc_str_env("WBC_MOCK_FRONT_APP")
             if mock_app and not eff_app and eff_pid is None:
                 eff_app = mock_app
                 if not eff_win:
-                    eff_win = os.environ.get("VOICEFI_MOCK_WINDOW_TITLE", "")
+                    eff_win = wbc_str_env("WBC_MOCK_WINDOW_TITLE", strip=False)
             elif eff_pid is not None or eff_app:
                 try:
                     _, res_app, res_bid = cls.resolve_target_app(
@@ -1335,8 +1343,8 @@ class FovealVisionEngine:
                         eff_bid = res_bid
                 except Exception:
                     pass
-            elif os.environ.get("VOICEFI_MOCK_FOVEAL") != "1" and not (
-                os.environ.get("VOICEFI_MOCK_AUDIO") == "1" and os.environ.get("VOICEFI_HEADLESS") == "1"
+            elif not wbc_bool_env("WBC_MOCK_FOVEAL") and not (
+                wbc_is_mock_audio() and wbc_is_headless()
             ):
                 try:
                     _, res_app, res_bid = cls.resolve_target_app()
@@ -1408,7 +1416,7 @@ class FovealVisionEngine:
         """
         if not text or not str(text).strip():
             return None
-        if os.environ.get("WBC_ALLOW_SENSITIVE_ACTUATION", "").strip() == "1":
+        if wbc_bool_env("WBC_ALLOW_SENSITIVE_ACTUATION"):
             return None
         from whole_body_compute.organs.immune import VascularTrafficMonitor
 
@@ -2600,8 +2608,8 @@ class FovealVisionEngine:
         tactile_delta = cls.compute_tactile_delta(current_snap, post_snap) if current_snap else {"verified": True, "delta_count": 0}
         if (
             not os.environ.get("PYTEST_CURRENT_TEST")
-            or os.environ.get("WBC_ENABLE_REFLEX_GATE_IN_TESTS") == "1"
-            or "WBC_DATA_DIR" in os.environ
+            or wbc_bool_env("WBC_ENABLE_REFLEX_GATE_IN_TESTS")
+            or wbc_env("WBC_DATA_DIR", strip=True) is not None
         ):
             try:
                 from whole_body_compute.local.reflex_gate import (
@@ -3824,7 +3832,7 @@ class FovealVisionEngine:
         """
         t0 = time.perf_counter()
 
-        if os.environ.get("VOICEFI_MOCK_FOVEAL") == "1":
+        if wbc_bool_env("WBC_MOCK_FOVEAL"):
             mock_snap = cls.capture_snapshot(
                 app_name=app_name,
                 pid=pid,
@@ -4454,8 +4462,8 @@ class FovealVisionEngine:
             max_elements = 250
 
         # Handle mock/headless testing mode
-        mock_app = os.environ.get("VOICEFI_MOCK_FRONT_APP")
-        mock_win_title = os.environ.get("VOICEFI_MOCK_WINDOW_TITLE", "")
+        mock_app = wbc_str_env("WBC_MOCK_FRONT_APP", strip=False) or None
+        mock_win_title = wbc_str_env("WBC_MOCK_WINDOW_TITLE", strip=False)
         if mock_app:
             from whole_body_compute.integrations.ambient_discovery import AmbientPrivacyGuard
 
@@ -4488,10 +4496,7 @@ class FovealVisionEngine:
                     headless_route=f"BLOCKED: {sens_reason}",
                 )
 
-        if os.environ.get("VOICEFI_MOCK_FOVEAL") == "1" or (
-            os.environ.get("VOICEFI_MOCK_AUDIO") == "1"
-            and (os.environ.get("WBC_HEADLESS") == "1" or os.environ.get("VOICEFI_HEADLESS") == "1")
-        ):
+        if wbc_bool_env("WBC_MOCK_FOVEAL") or (wbc_is_mock_audio() and wbc_is_headless()):
             mock_foc = FovealUIElement(
                 role="AXTextArea",
                 label="Message input",
@@ -4698,7 +4703,7 @@ class FovealVisionEngine:
                 not has_actuation_req
                 and cached_empty is not None
                 and (now_mono - cached_empty[0]) < 5.0
-                and os.environ.get("WBC_DISABLE_EMPTY_DOM_CACHE") != "1"
+                and not wbc_bool_env("WBC_DISABLE_EMPTY_DOM_CACHE")
             ):
                 snap_cached = FovealWindowSnapshot(
                     app_name=resolved_app_name,
@@ -4831,7 +4836,7 @@ class FovealVisionEngine:
                 queue = deque([(w, 0) for w in wins])
                 seen_labels: Set[Tuple[str, str, Tuple[float, float, float, float]]] = set()
 
-                budget_ms = float(os.environ.get("WBC_FOVEAL_TRAVERSE_BUDGET_MS", "350"))
+                budget_ms = wbc_float_env("WBC_FOVEAL_TRAVERSE_BUDGET_MS", default=350.0)
                 deadline_ts = time.perf_counter() + max(0.05, budget_ms / 1000.0)
                 visited_nodes = 0
 
@@ -5284,8 +5289,8 @@ def send_foveal_socket_request(payload: Dict[str, Any], timeout_sec: float = 2.0
     if not _is_safe_owner_unix_socket(sock_path):
         if (
             FOVEAL_SOCKET_PATH == _INITIAL_FOVEAL_SOCKET_PATH
-            and "WBC_DATA_DIR" not in os.environ
-            and "WBC_FOVEAL_SOCKET_PATH" not in os.environ
+            and wbc_env("WBC_DATA_DIR", strip=True) is None
+            and wbc_env("WBC_FOVEAL_SOCKET_PATH", strip=True) is None
         ):
             legacy_sock = os.path.expanduser("~/.voicefi/foveal.sock")
             if _is_safe_owner_unix_socket(legacy_sock):
@@ -5401,7 +5406,7 @@ def run_foveal_daemon(
     socket_path = (
         socket_path
         if (socket_path and socket_path != _INITIAL_FOVEAL_SOCKET_PATH)
-        else (os.environ.get("WBC_FOVEAL_SOCKET_PATH", "").strip() or str(get_wbc_data_dir() / "foveal.sock"))
+        else str(wbc_path_env("WBC_FOVEAL_SOCKET_PATH") or (get_wbc_data_dir() / "foveal.sock"))
     )
     sock_parent = os.path.dirname(socket_path)
     if sock_parent:

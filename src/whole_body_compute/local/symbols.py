@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
+from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.organs.immune_polyglot import (
     POLYGLOT_EXTENSIONS,
     extract_polyglot_symbols,
@@ -168,11 +169,12 @@ class LocalSymbolIndex:
         self._init_db()
 
     def _get_connection(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
-        conn.row_factory = sqlite3.Row
+        conn = connect_sqlite(
+            self.db_path,
+            busy_timeout_ms=5000,
+            row_factory=sqlite3.Row,
+        )
         try:
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
             conn.execute("PRAGMA mmap_size=134217728;")  # 128 MB Unified Memory mmap for 71.5MB+ symbols.db
             conn.execute("PRAGMA temp_store=MEMORY;")
         except sqlite3.Error:
@@ -1726,10 +1728,13 @@ def extract_batch_symbol_slices(
     specs: List[str],
     root_dir: Optional[Union[Path, str]] = None,
     max_lines: int = 120,
+    max_total_chars: int = 10_000,
+    max_total_lines: int = 220,
 ) -> Dict[str, Any]:
     """
     Multi-File Batch AST Slicer.
     Extracts multiple symbol definitions or bounded line ranges across files in <10ms.
+    Enforces a combined character/line budget across all specs so batch output stays inline.
     Each spec format:
       - 'path/to/file.py:SymbolName' (e.g. 'src/billing.py:compute_tax')
       - 'path/to/file.py:start-end' (e.g. 'src/billing.py:10-50')
@@ -1738,11 +1743,79 @@ def extract_batch_symbol_slices(
     results: Dict[str, Any] = {}
     total_lines = 0
     formatted_parts: List[str] = [f"### Multi-File Batch AST Slices ({len(specs)} requested)"]
+    formatted_chars = len(formatted_parts[0])
+    truncated = False
+    omitted_count = 0
 
-    for spec in specs:
+    def _remaining_budget() -> Tuple[Optional[int], Optional[int]]:
+        rem_lines = (max_total_lines - total_lines) if max_total_lines > 0 else None
+        # Reserve ~140 chars for the trailing truncation note when budget is active.
+        rem_chars = (max_total_chars - 140 - formatted_chars) if max_total_chars > 0 else None
+        return rem_lines, rem_chars
+
+    def _try_append_slice(
+        spec_str: str,
+        entry: Dict[str, Any],
+        header: str,
+        fence_lang: str,
+        slice_lines: List[str],
+    ) -> bool:
+        nonlocal total_lines, formatted_chars, truncated
+        rem_lines, rem_chars = _remaining_budget()
+
+        if rem_lines is not None and rem_lines <= 0:
+            truncated = True
+            return False
+        if rem_chars is not None and rem_chars <= len(header) + len(fence_lang) + 24:
+            truncated = True
+            return False
+
+        eff_lines = list(slice_lines)
+        was_trimmed = False
+        if rem_lines is not None and len(eff_lines) > rem_lines:
+            if total_lines > 0 and rem_lines < 8:
+                truncated = True
+                return False
+            eff_lines = eff_lines[:rem_lines]
+            was_trimmed = True
+
+        content = "\n".join(eff_lines)
+        block = f"\n{header}\n```{fence_lang}\n{content}\n```"
+        if rem_chars is not None and len(block) > rem_chars:
+            avail_content = rem_chars - (len(header) + len(fence_lang) + 12)
+            if total_lines > 0 and avail_content < 120:
+                truncated = True
+                return False
+            avail_content = max(80, avail_content)
+            content = content[:avail_content].rstrip()
+            eff_lines = content.splitlines() or [content]
+            block = f"\n{header}\n```{fence_lang}\n{content}\n```"
+            was_trimmed = True
+
+        if was_trimmed:
+            truncated = True
+            s_start = int(entry.get("start_line", 1) or 1)
+            entry["end_line"] = s_start + len(eff_lines) - 1
+            entry["line_count"] = len(eff_lines)
+            entry["content"] = content
+            entry["truncated"] = True
+
+        total_lines += len(eff_lines)
+        formatted_parts.append(block)
+        formatted_chars += len(block) + 1
+        results[spec_str] = entry
+        return True
+
+    for idx, spec in enumerate(specs):
         spec_str = str(spec).strip()
         if not spec_str:
             continue
+
+        rem_lines, rem_chars = _remaining_budget()
+        if (rem_lines is not None and rem_lines <= 0) or (rem_chars is not None and rem_chars <= 80):
+            truncated = True
+            omitted_count += sum(1 for s in specs[idx:] if str(s).strip())
+            break
 
         if ":" not in spec_str:
             results[spec_str] = {
@@ -1760,7 +1833,9 @@ def extract_batch_symbol_slices(
                 "status": "error",
                 "reason": f"File not found: {fpath}",
             }
-            formatted_parts.append(f"\n❌ `{spec_str}`: File not found ({fpath})")
+            err_line = f"\n❌ `{spec_str}`: File not found ({fpath})"
+            formatted_parts.append(err_line)
+            formatted_chars += len(err_line) + 1
             continue
 
         try:
@@ -1773,6 +1848,8 @@ def extract_batch_symbol_slices(
             }
             continue
 
+        fence_lang = fence_language_for_path(fpath) or "python"
+
         # Case 1: Line range (e.g. "10-50")
         range_match = re.match(r"^(\d+)-(\d+)$", target_part)
         if range_match:
@@ -1784,9 +1861,8 @@ def extract_batch_symbol_slices(
             eff_end = s_line + span - 1
             slice_lines = lines[s_line - 1 : eff_end]
             slice_content = "\n".join(slice_lines)
-            total_lines += len(slice_lines)
 
-            results[spec_str] = {
+            entry = {
                 "status": "ok",
                 "type": "range",
                 "file": str(rel_path),
@@ -1795,10 +1871,15 @@ def extract_batch_symbol_slices(
                 "line_count": len(slice_lines),
                 "content": slice_content,
             }
-            fence_lang = fence_language_for_path(fpath) or "python"
-            formatted_parts.append(
-                f"\n#### `{rel_path}` (L{s_line}-L{eff_end})\n```{fence_lang}\n{slice_content}\n```"
-            )
+            if not _try_append_slice(
+                spec_str,
+                entry,
+                f"#### `{rel_path}` (L{s_line}-L{eff_end})",
+                fence_lang,
+                slice_lines,
+            ):
+                omitted_count += sum(1 for s in specs[idx:] if str(s).strip())
+                break
             continue
 
         # Case 2: AST Symbol Name (e.g. "compute_tax" or "BillingService.compute_tax")
@@ -1881,33 +1962,56 @@ def extract_batch_symbol_slices(
 
         if found_slice:
             s_name, s_start, s_end, s_content = found_slice
-            total_lines += (s_end - s_start + 1)
-            results[spec_str] = {
+            s_lines = s_content.splitlines()
+            entry = {
                 "status": "ok",
                 "type": "symbol",
                 "symbol": s_name,
                 "file": str(rel_path),
                 "start_line": s_start,
                 "end_line": s_end,
-                "line_count": (s_end - s_start + 1),
+                "line_count": len(s_lines),
                 "content": s_content,
             }
-            fence_lang = fence_language_for_path(fpath) or "python"
-            formatted_parts.append(
-                f"\n#### `{rel_path}:{s_name}` (L{s_start}-L{s_end})\n```{fence_lang}\n{s_content}\n```"
-            )
+            if not _try_append_slice(
+                spec_str,
+                entry,
+                f"#### `{rel_path}:{s_name}` (L{s_start}-L{s_end})",
+                fence_lang,
+                s_lines,
+            ):
+                omitted_count += sum(1 for s in specs[idx:] if str(s).strip())
+                break
         else:
             results[spec_str] = {
                 "status": "not_found",
                 "reason": f"Symbol '{sym_name}' not found in {rel_path}",
             }
-            formatted_parts.append(f"\n⚠️ `{spec_str}`: Symbol '{sym_name}' not found in `{rel_path}`")
+            nf_line = f"\n⚠️ `{spec_str}`: Symbol '{sym_name}' not found in `{rel_path}`"
+            formatted_parts.append(nf_line)
+            formatted_chars += len(nf_line) + 1
+
+    if truncated:
+        note = (
+            f"\n... [truncated: {omitted_count} trailing slice(s) omitted to stay within inline budget]"
+            if omitted_count > 0
+            else "\n... [truncated to stay within inline budget]"
+        )
+        formatted_parts.append(note)
+
+    formatted = "\n".join(formatted_parts)
+    if max_total_chars > 0 and len(formatted) > max_total_chars:
+        truncated = True
+        note = "\n... [truncated to inline budget]"
+        formatted = formatted[: max(0, max_total_chars - len(note))].rstrip() + note
 
     return {
         "count": len(results),
         "total_lines": total_lines,
+        "truncated": truncated,
+        "omitted_count": omitted_count,
         "slices": results,
-        "formatted": "\n".join(formatted_parts),
+        "formatted": formatted,
     }
 
 

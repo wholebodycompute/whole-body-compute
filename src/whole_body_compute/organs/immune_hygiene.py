@@ -5,7 +5,6 @@ and Walken Acoustic Callouts.
 
 from __future__ import annotations
 
-import os
 import re
 import sys
 import time
@@ -13,21 +12,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from whole_body_compute._lazy_regex import lazy_compile
+from whole_body_compute.core.env import wbc_data_dir
 from whole_body_compute.organs.immune_vascular import AntibodyRegistry
 
 
 def _get_wbc_data_dir() -> Path:
-    env_dir = os.environ.get("WBC_DATA_DIR")
-    if env_dir:
-        return Path(env_dir).expanduser()
-    home = Path.home()
-    wbc_dir = home / ".whole_body_compute"
-    if wbc_dir.exists():
-        return wbc_dir
-    vifi_dir = home / ".voicefi"
-    if vifi_dir.exists():
-        return vifi_dir
-    return wbc_dir
+    return wbc_data_dir(legacy_fallback=True)
 
 
 DEFAULT_IMMUNE_AUDIT_LOG = _get_wbc_data_dir() / "immune_audit.jsonl"

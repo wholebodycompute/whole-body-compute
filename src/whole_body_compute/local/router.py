@@ -19,6 +19,7 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from whole_body_compute.core.env import wbc_bool_env, wbc_str_env
 from whole_body_compute.local.engine import list_imported_models
 from whole_body_compute.local.supervisor import HardwareTelemetry, ThermalSupervisor, default_supervisor
 
@@ -347,7 +348,7 @@ class HybridRouter:
 
     def _maybe_trigger_async_prewarm(self, target_model: str) -> None:
         """Optionally trigger non-blocking background pre-warm for cold specialist tier."""
-        if not (self.enable_async_prewarm or os.environ.get("WBC_ASYNC_PREWARM") == "1"):
+        if not (self.enable_async_prewarm or wbc_bool_env("WBC_ASYNC_PREWARM")):
             return
 
         def _bg_prewarm() -> None:
@@ -433,11 +434,13 @@ class HybridRouter:
 
         # 3. Check Direct-on-Metal MLX LoRA body-coder-mlx / fused_model (.safetensors)
         internal_body = os.path.expanduser("~/.whole_body_compute/models/body-coder-mlx/model.safetensors")
-        mlx_fused = os.environ.get(
+        mlx_fused = wbc_str_env(
             "WBC_FUSED_MODEL_WEIGHTS",
-            internal_body
-            if os.path.exists(internal_body)
-            else os.path.expanduser("~/Projects/Local Models/distillation/fused_model/model.safetensors"),
+            default=(
+                internal_body
+                if os.path.exists(internal_body)
+                else os.path.expanduser("~/Projects/Local Models/distillation/fused_model/model.safetensors")
+            ),
         )
         if os.path.exists(mlx_fused):
             if "voicefi-coder-mlx" not in models:
