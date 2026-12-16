@@ -3345,6 +3345,7 @@ def scan_codex_harness(
                 candidates.extend([home_codex / "sessions", home_codex / "history.jsonl"])
 
     seen_files: set[str] = set()
+    seen_session_ids: set[str] = set()
     jsonl_files: List[Path] = []
     for cand in candidates:
         try:
@@ -3355,11 +3356,19 @@ def scan_codex_harness(
                     jsonl_files.append(cand)
             elif cand.is_dir():
                 for jf in cand.rglob("*.jsonl"):
-                    if jf.is_file():
-                        rp = os.path.realpath(jf)
-                        if rp not in seen_files:
-                            seen_files.add(rp)
-                            jsonl_files.append(jf)
+                    if not jf.is_file():
+                        continue
+                    # Leave ephemeral `codex exec` / `launchd` worker logs for `_scan_codex_exec_ephemeral_records`
+                    jf_name_low = jf.name.lower()
+                    if jf_name_low.endswith(".codex.jsonl") or any(
+                        part in ("logs", "codex_runs", "ephemeral_logs")
+                        for part in jf.relative_to(cand).parts[:-1]
+                    ):
+                        continue
+                    rp = os.path.realpath(jf)
+                    if rp not in seen_files:
+                        seen_files.add(rp)
+                        jsonl_files.append(jf)
         except Exception:
             continue
 
@@ -3401,6 +3410,15 @@ def scan_codex_harness(
                         continue
                     msg_obj = obj.get("message") if isinstance(obj.get("message"), dict) else {}
                     pay_obj = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+                    if codex_ln_idx <= 10:
+                        _sess_hint = str(
+                            obj.get("thread_id")
+                            or obj.get("session_id")
+                            or (pay_obj.get("id") if str(obj.get("type") or "").lower() == "session_meta" else "")
+                            or ""
+                        ).strip()
+                        if _sess_hint:
+                            seen_session_ids.add(_sess_hint.lower())
                     if not eff_inc_bench and codex_ln_idx <= 10:
                         c_cwd = str(obj.get("cwd") or pay_obj.get("cwd") or "").strip()
                         if c_cwd and _is_rel_transcript_benchmark(jpath, codex_root or jpath, cwd_hint=c_cwd):
@@ -3620,6 +3638,9 @@ def scan_codex_harness(
                 else "codex_shell"
             )
             cid = jpath.stem if jpath.stem != "history" else f"codex-{jpath.parent.name or 'history'}"
+            seen_session_ids.add(cid)
+            for _m_uuid in re.findall(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", cid):
+                seen_session_ids.add(_m_uuid.lower())
             records.append(
                 _evaluate_step_sequence(
                     step_Tuples=step_tuples,
@@ -3649,6 +3670,545 @@ def scan_codex_harness(
             )
         except Exception:
             continue
+
+    records.extend(
+        _scan_codex_exec_ephemeral_records(
+            codex_dir=codex_dir,
+            window_seconds=window_seconds,
+            now=now,
+            in_price_per_m=in_price_per_m,
+            out_price_per_m=out_price_per_m,
+            explicit_price_override=explicit_price_override,
+            include_benchmarks=eff_inc_bench,
+            excluded_stats=excluded_stats,
+            seen_files=seen_files,
+            seen_session_ids=seen_session_ids,
+        )
+    )
+    return records
+
+
+def _resolve_codex_exec_log_roots(codex_dir: Optional[Any] = None) -> List[Tuple[Path, bool]]:
+    """Resolve `(directory, is_dedicated)` roots for ephemeral `codex exec` / `launchd` worker logs."""
+    roots: List[Tuple[Path, bool]] = []
+    if codex_dir is not None:
+        raw_items = list(codex_dir) if isinstance(codex_dir, (list, tuple)) else [codex_dir]
+        for item in raw_items:
+            if not item:
+                continue
+            p = Path(item).expanduser()
+            roots.extend(
+                [
+                    (p, False),
+                    (p / "logs", True),
+                    (p / "jobs", False),
+                    (p / "codex_runs", True),
+                    (p / "ephemeral_logs", True),
+                ]
+            )
+        return roots
+
+    env_dirs = os.environ.get("CODEX_EXEC_LOG_DIRS") or os.environ.get("CODEX_EXEC_LOG_DIR") or ""
+    if env_dirs.strip():
+        for chunk in re.split(r"[:,]", env_dirs):
+            c = chunk.strip()
+            if c:
+                roots.append((Path(c).expanduser(), True))
+
+    for h in _iter_candidate_user_homes():
+        roots.extend(
+            [
+                (h / ".codex" / "logs", True),
+                (h / "work" / "claude-runs" / "backlog" / "jobs", False),
+                (h / "work" / "claude-runs" / "logs", False),
+                (h / ".whole_body_compute" / "codex_runs", True),
+                (h / "Library" / "Logs", False),
+            ]
+        )
+    return roots
+
+
+_CODEX_QUOTA_ERR_RE = re.compile(
+    r"out of credits|insufficient_quota|usage limit|rate limit|429\b|quota exceeded",
+    re.IGNORECASE,
+)
+_CODEX_MODEL_LINE_RE = re.compile(r"(?:^|\b)model\s*[:=]\s*([A-Za-z0-9._/-]+)", re.IGNORECASE)
+_CODEX_EFFORT_LINE_RE = re.compile(
+    r"(?:reasoning\s+effort|effort)\s*[:=]\s*(low|medium|high|xhigh)\b", re.IGNORECASE
+)
+_CODEX_WORKDIR_LINE_RE = re.compile(r"(?:^|\b)(?:workdir|cwd)\s*[:=]\s*([^\r\n]+)", re.IGNORECASE)
+_CODEX_SESSID_LINE_RE = re.compile(
+    r"(?:session\s*id|thread_id|thread\s*id)\s*[:=]\s*([A-Za-z0-9_-]{6,80})", re.IGNORECASE
+)
+_CODEX_TOKENS_USED_RE = re.compile(r"tokens\s+used\s*(?:\r?\n|:|\s)+([\d,]+)", re.IGNORECASE)
+_CODEX_KV_IN_RE = re.compile(r"\binput_tokens\s*[:=]\s*([\d,]+)", re.IGNORECASE)
+_CODEX_KV_CR_RE = re.compile(r"\bcached_input_tokens\s*[:=]\s*([\d,]+)", re.IGNORECASE)
+_CODEX_KV_OUT_RE = re.compile(r"\boutput_tokens\s*[:=]\s*([\d,]+)", re.IGNORECASE)
+
+
+def _scan_codex_exec_ephemeral_records(
+    codex_dir: Optional[Any] = None,
+    window_seconds: float = 0.0,
+    now: float = 0.0,
+    in_price_per_m: float = 5.0,
+    out_price_per_m: float = 25.0,
+    explicit_price_override: bool = False,
+    include_benchmarks: bool = False,
+    excluded_stats: Optional[Dict[str, int]] = None,
+    seen_files: Optional[set[str]] = None,
+    seen_session_ids: Optional[set[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Ingest ephemeral `codex exec --json` and `launchd` worker logs not persisted in `~/.codex/sessions`."""
+    records: List[Dict[str, Any]] = []
+    if now <= 0.0:
+        now = time.time()
+
+    known_files = set(seen_files or set())
+    known_ids = {s.lower() for s in (seen_session_ids or set())}
+    seen_dirs: set[str] = set()
+    candidate_files: List[Tuple[Path, Path]] = []
+
+    for root, is_dedicated in _resolve_codex_exec_log_roots(codex_dir):
+        if not root.exists() or not root.is_dir():
+            continue
+        rp_dir = os.path.realpath(root)
+        if rp_dir in seen_dirs:
+            continue
+        seen_dirs.add(rp_dir)
+        patterns = (
+            ("*.codex.raw", "*.codex.jsonl", "*.codex.log", "*.jsonl", "*.log", "*.out")
+            if is_dedicated
+            else (
+                "*.codex.raw",
+                "*.codex.jsonl",
+                "*.codex.log",
+                "*codex*.log",
+                "*codex*.out",
+                "*writeup*.log",
+                "*writeup*.jsonl",
+            )
+        )
+        for pat in patterns:
+            try:
+                for fp in sorted(root.glob(pat)):
+                    if not fp.is_file():
+                        continue
+                    rp = os.path.realpath(fp)
+                    if rp in known_files:
+                        continue
+                    known_files.add(rp)
+                    candidate_files.append((fp, root))
+            except Exception:
+                continue
+
+    try:
+        candidate_files.sort(key=lambda pair: os.path.getmtime(pair[0]), reverse=True)
+    except OSError:
+        pass
+
+    def _emit_ephemeral_record(
+        *,
+        run_id: str,
+        conv_bytes: int,
+        eff_ts: float,
+        step_tuples: List[Tuple[bool, int, bool]],
+        tool_counts: Dict[str, int],
+        first_prompt: str,
+        active_model: str,
+        effort: str,
+        workdir: str,
+        m_turns: int,
+        m_matched: int,
+        m_in: int,
+        m_cr: int,
+        m_out: int,
+        fresh_usd: float,
+        cache_usd: float,
+        out_usd: float,
+        model_usage_map: Dict[str, Dict[str, Any]],
+        spend_estimated: bool = False,
+    ) -> None:
+        if m_turns <= 0 and not any(is_p for is_p, _, _ in step_tuples):
+            return
+        if not step_tuples:
+            step_tuples = [(True, max(64, conv_bytes // max(1, m_turns)), False) for _ in range(max(1, m_turns))]
+        top_tool = (
+            max(tool_counts.items(), key=lambda kv: kv[1])[0]
+            if tool_counts
+            else "codex_exec_ephemeral"
+        )
+        cid = f"codex_exec:{run_id}"
+        rec = _evaluate_step_sequence(
+            step_Tuples=step_tuples,
+            conv_bytes=conv_bytes,
+            short_id=run_id[:8],
+            conv_id=cid,
+            harness="codex",
+            mtime=eff_ts,
+            in_price_per_m=in_price_per_m,
+            out_price_per_m=out_price_per_m,
+            top_tool_override=top_tool,
+            first_prompt=first_prompt,
+            exact_usage={
+                "metered_turns": m_turns,
+                "model_matched_turns": m_matched,
+                "billed_input_tokens": m_in,
+                "cache_create_tokens": 0,
+                "cache_read_tokens": m_cr,
+                "output_tokens": m_out,
+                "typed_prompt_tokens": _estimate_typed_prompt_tokens(first_prompt) if first_prompt else 0,
+                "fresh_input_usd": fresh_usd,
+                "cache_read_usd": cache_usd,
+                "output_usd": out_usd,
+            }
+            if m_turns > 0
+            else None,
+            model_usage=model_usage_map,
+        )
+        rec["headless_cli"] = True
+        rec["ephemeral_exec"] = True
+        rec["top_tool"] = top_tool
+        if m_turns > int(rec.get("planner_turns") or 0):
+            rec["planner_turns"] = m_turns
+        rec["fresh_input_tokens"] = m_in
+        rec["cache_read_tokens"] = m_cr
+        if m_out > int(rec.get("output_tokens") or 0):
+            rec["output_tokens"] = m_out
+        metered_in_tot = m_in + m_cr
+        if metered_in_tot > int(rec.get("actual_cumulative_input_tokens") or 0):
+            rec["actual_cumulative_input_tokens"] = metered_in_tot
+            rec["raw_unbounded_quadratic_tokens"] = max(
+                int(rec.get("raw_unbounded_quadratic_tokens") or 0),
+                metered_in_tot,
+            )
+            rec["bbb_optimized_tokens"] = max(
+                int(rec.get("bbb_optimized_tokens") or 0),
+                max(0, metered_in_tot - int(rec.get("wasted_bloat_tokens") or 0)),
+            )
+        if workdir:
+            rec["workspace"] = workdir
+        if effort:
+            rec["reasoning_effort"] = effort
+        if spend_estimated:
+            rec["spend_estimated"] = True
+            rec["estimated_spend_usd"] = round(fresh_usd + cache_usd + out_usd, 6)
+            rec["exact_api_spend_usd"] = None
+        records.append(rec)
+
+    for fpath, p_root in candidate_files[:500]:
+        try:
+            if not include_benchmarks and _is_rel_transcript_benchmark(fpath, p_root):
+                _bump_excluded_stat(excluded_stats, "codex", 1)
+                continue
+            fsize = os.path.getsize(fpath)
+            if fsize <= 2 or fsize > 32 * 1024 * 1024:
+                continue
+            mtime = os.path.getmtime(fpath)
+            if window_seconds > 0 and (now - mtime) > window_seconds:
+                continue
+
+            raw_txt = fpath.read_text(encoding="utf-8", errors="ignore")
+            if not raw_txt.strip():
+                continue
+
+            # Quick marker check so unrelated .log/.out files are skipped in <1ms
+            low_sample = raw_txt[:8192].lower()
+            has_codex_marker = any(
+                mk in low_sample or mk in raw_txt.lower()
+                for mk in (
+                    '"thread.started"',
+                    '"turn.completed"',
+                    '"cached_input_tokens"',
+                    "tokens used",
+                    "openai codex",
+                    "codex exec",
+                    "reasoning effort:",
+                )
+            )
+            if not has_codex_marker:
+                continue
+
+            # --- Path A: NDJSON (`codex exec --json`) ---
+            json_objs: List[Dict[str, Any]] = []
+            for ln in raw_txt.splitlines():
+                s = ln.strip()
+                if not s or not s.startswith("{"):
+                    continue
+                try:
+                    obj = json.loads(s)
+                except Exception:
+                    continue
+                if isinstance(obj, dict) and (
+                    obj.get("type") in (
+                        "thread.started",
+                        "turn.started",
+                        "turn.completed",
+                        "turn.failed",
+                        "item.completed",
+                        "item.started",
+                        "error",
+                        "session_meta",
+                    )
+                    or isinstance(obj.get("usage"), dict)
+                ):
+                    json_objs.append(obj)
+
+            if json_objs:
+                # Split into distinct ephemeral runs if multiple `thread.started` exist in one log
+                runs: List[List[Dict[str, Any]]] = []
+                cur_run: List[Dict[str, Any]] = []
+                for obj in json_objs:
+                    if str(obj.get("type") or "") == "thread.started" and cur_run:
+                        runs.append(cur_run)
+                        cur_run = []
+                    cur_run.append(obj)
+                if cur_run:
+                    runs.append(cur_run)
+
+                # Extract any plain-text model/effort/workdir hints from surrounding worker log lines
+                file_model_m = _CODEX_MODEL_LINE_RE.search(raw_txt[:4096])
+                file_effort_m = _CODEX_EFFORT_LINE_RE.search(raw_txt[:4096])
+                file_workdir_m = _CODEX_WORKDIR_LINE_RE.search(raw_txt[:4096])
+                default_model = file_model_m.group(1).strip() if file_model_m else ""
+                default_effort = file_effort_m.group(1).strip().lower() if file_effort_m else ""
+                default_workdir = file_workdir_m.group(1).strip() if file_workdir_m else ""
+
+                for run_idx, run_objs in enumerate(runs):
+                    tid = ""
+                    active_model = default_model
+                    effort = default_effort
+                    workdir = default_workdir
+                    first_prompt = ""
+                    last_ev_ts = 0.0
+                    step_tuples: List[Tuple[bool, int, bool]] = []
+                    tool_counts: Dict[str, int] = {}
+                    m_turns = m_matched = m_in = m_cr = m_out = 0
+                    fresh_usd = cache_usd = out_usd = 0.0
+                    model_usage_map: Dict[str, Dict[str, Any]] = {}
+                    saw_quota_err = False
+
+                    for obj in run_objs:
+                        otype = str(obj.get("type") or "").lower()
+                        ev_ts = _parse_iso_or_epoch_ts(obj.get("timestamp") or obj.get("created_at"))
+                        if ev_ts > last_ev_ts:
+                            last_ev_ts = ev_ts
+                        if not tid:
+                            tid = str(obj.get("thread_id") or obj.get("session_id") or "").strip()
+                        raw_m = str(obj.get("model") or "").strip()
+                        raw_eff = str(obj.get("effort") or obj.get("reasoning_effort") or "").strip().lower()
+                        if raw_eff in ("low", "medium", "high", "xhigh"):
+                            effort = raw_eff
+                        if raw_m and raw_m != "<synthetic>":
+                            active_model = raw_m
+                        if not workdir and obj.get("cwd"):
+                            workdir = str(obj.get("cwd")).strip()
+
+                        if otype in ("error", "turn.failed"):
+                            err_txt = str(obj.get("message") or obj.get("error") or "")
+                            if _CODEX_QUOTA_ERR_RE.search(err_txt):
+                                saw_quota_err = True
+                            continue
+
+                        item = obj.get("item") if isinstance(obj.get("item"), dict) else {}
+                        itype = str(item.get("type") or "").lower()
+                        if otype == "item.completed" and itype:
+                            b_len = max(32, len(json.dumps(item, ensure_ascii=False).encode("utf-8")))
+                            is_p = itype in ("agent_message", "reasoning", "command_execution", "file_change", "mcp_tool_call")
+                            if itype in ("command_execution", "file_change", "mcp_tool_call"):
+                                tname = str(item.get("tool") or item.get("name") or itype)
+                                tool_counts[tname] = tool_counts.get(tname, 0) + 1
+                            elif itype == "user_message" and not first_prompt:
+                                first_prompt = _extract_text_snippet(item.get("text") or item.get("content") or "")
+                            step_tuples.append((is_p, b_len, b_len > 16000))
+
+                        usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else None
+                        if isinstance(usage, dict) and ("input_tokens" in usage or "output_tokens" in usage):
+                            raw_in = max(0, int(usage.get("input_tokens") or 0))
+                            in_det = usage.get("input_token_details") if isinstance(usage.get("input_token_details"), dict) else {}
+                            cr = max(0, int(usage.get("cached_input_tokens") or in_det.get("cached_tokens") or 0))
+                            out_t = max(0, int(usage.get("output_tokens") or 0))
+                            if (raw_in + cr + out_t) <= 0:
+                                continue
+                            fresh_in = max(0, raw_in - cr) if raw_in >= cr else raw_in
+                            disp_model = (
+                                f"{active_model} ({effort.capitalize()})"
+                                if active_model and effort in ("low", "medium", "high", "xhigh") and effort not in active_model.lower()
+                                else active_model
+                            )
+                            tin_p, tout_p, matched = _resolve_model_rates(
+                                disp_model or "gpt-6-sol",
+                                in_price_per_m,
+                                out_price_per_m,
+                                explicit_price_override,
+                            )
+                            m_turns += 1
+                            if matched:
+                                m_matched += 1
+                            m_in += fresh_in
+                            m_cr += cr
+                            m_out += out_t
+                            t_fresh = (fresh_in / 1_000_000.0) * tin_p
+                            t_cache = (cr / 1_000_000.0) * (tin_p * 0.10)
+                            t_out_u = (out_t / 1_000_000.0) * tout_p
+                            fresh_usd += t_fresh
+                            cache_usd += t_cache
+                            out_usd += t_out_u
+                            _record_turn_model_usage(
+                                model_usage_map,
+                                disp_model or "codex-ephemeral",
+                                turns=1,
+                                billed_input_tokens=fresh_in,
+                                cache_read_tokens=cr,
+                                output_tokens=out_t,
+                                fresh_usd=t_fresh,
+                                cache_usd=t_cache,
+                                output_usd=t_out_u,
+                            )
+
+                    if tid and tid.lower() in known_ids:
+                        continue
+                    if m_turns == 0:
+                        if saw_quota_err or not any(is_p for is_p, _, _ in step_tuples):
+                            if isinstance(excluded_stats, dict):
+                                excluded_stats["_failed_retries"] = int(excluded_stats.get("_failed_retries", 0)) + 1
+                                excluded_stats["_codex_failed_retries"] = int(excluded_stats.get("_codex_failed_retries", 0)) + 1
+                        continue
+                    run_id = tid or (f"{fpath.stem}-{run_idx}" if len(runs) > 1 else fpath.stem)
+                    if run_id.lower() in known_ids:
+                        continue
+                    known_ids.add(run_id.lower())
+                    eff_ts = last_ev_ts if last_ev_ts > 0 else mtime
+                    if window_seconds > 0 and (now - eff_ts) > window_seconds:
+                        continue
+                    _emit_ephemeral_record(
+                        run_id=run_id,
+                        conv_bytes=max(64, fsize // max(1, len(runs))),
+                        eff_ts=eff_ts,
+                        step_tuples=step_tuples,
+                        tool_counts=tool_counts,
+                        first_prompt=first_prompt,
+                        active_model=active_model,
+                        effort=effort,
+                        workdir=workdir,
+                        m_turns=m_turns,
+                        m_matched=m_matched,
+                        m_in=m_in,
+                        m_cr=m_cr,
+                        m_out=m_out,
+                        fresh_usd=fresh_usd,
+                        cache_usd=cache_usd,
+                        out_usd=out_usd,
+                        model_usage_map=model_usage_map,
+                    )
+                continue
+
+            # --- Path B: Plain-text `codex exec` / `launchd` worker logs ---
+            sess_m = _CODEX_SESSID_LINE_RE.search(raw_txt)
+            tid = sess_m.group(1).strip() if sess_m else ""
+            if tid and tid.lower() in known_ids:
+                continue
+
+            model_m = _CODEX_MODEL_LINE_RE.search(raw_txt)
+            effort_m = _CODEX_EFFORT_LINE_RE.search(raw_txt)
+            workdir_m = _CODEX_WORKDIR_LINE_RE.search(raw_txt)
+            active_model = model_m.group(1).strip() if model_m else ""
+            effort = effort_m.group(1).strip().lower() if effort_m else ""
+            workdir = workdir_m.group(1).strip() if workdir_m else ""
+
+            in_matches = [int(v.replace(",", "")) for v in _CODEX_KV_IN_RE.findall(raw_txt)]
+            cr_matches = [int(v.replace(",", "")) for v in _CODEX_KV_CR_RE.findall(raw_txt)]
+            out_matches = [int(v.replace(",", "")) for v in _CODEX_KV_OUT_RE.findall(raw_txt)]
+            tot_matches = [int(v.replace(",", "")) for v in _CODEX_TOKENS_USED_RE.findall(raw_txt)]
+
+            spend_est = False
+            m_turns = m_matched = m_in = m_cr = m_out = 0
+            fresh_usd = cache_usd = out_usd = 0.0
+            model_usage_map: Dict[str, Dict[str, Any]] = {}
+
+            disp_model = (
+                f"{active_model} ({effort.capitalize()})"
+                if active_model and effort in ("low", "medium", "high", "xhigh") and effort not in active_model.lower()
+                else active_model
+            )
+            tin_p, tout_p, matched = _resolve_model_rates(
+                disp_model or "gpt-6-sol",
+                in_price_per_m,
+                out_price_per_m,
+                explicit_price_override,
+            )
+
+            if in_matches or out_matches:
+                raw_in = sum(in_matches)
+                cr = sum(cr_matches)
+                out_t = sum(out_matches)
+                fresh_in = max(0, raw_in - cr) if raw_in >= cr else raw_in
+                m_turns = max(1, len(in_matches), len(out_matches))
+                m_matched = m_turns if matched else 0
+                m_in, m_cr, m_out = fresh_in, cr, out_t
+                fresh_usd = (fresh_in / 1_000_000.0) * tin_p
+                cache_usd = (cr / 1_000_000.0) * (tin_p * 0.10)
+                out_usd = (out_t / 1_000_000.0) * tout_p
+            elif tot_matches:
+                tot_tok = sum(tot_matches)
+                if tot_tok > 0:
+                    # Plain-text `tokens used` omits in/out/cache split: conservative 85% in (50% cached) / 15% out
+                    spend_est = True
+                    m_turns = len(tot_matches)
+                    m_matched = m_turns if matched else 0
+                    est_in_tot = int(tot_tok * 0.85)
+                    m_cr = int(est_in_tot * 0.50)
+                    m_in = max(0, est_in_tot - m_cr)
+                    m_out = max(0, tot_tok - est_in_tot)
+                    fresh_usd = (m_in / 1_000_000.0) * tin_p
+                    cache_usd = (m_cr / 1_000_000.0) * (tin_p * 0.10)
+                    out_usd = (m_out / 1_000_000.0) * tout_p
+
+            if m_turns == 0:
+                if _CODEX_QUOTA_ERR_RE.search(raw_txt):
+                    if isinstance(excluded_stats, dict):
+                        excluded_stats["_failed_retries"] = int(excluded_stats.get("_failed_retries", 0)) + 1
+                        excluded_stats["_codex_failed_retries"] = int(excluded_stats.get("_codex_failed_retries", 0)) + 1
+                continue
+
+            _record_turn_model_usage(
+                model_usage_map,
+                disp_model or "codex-ephemeral",
+                turns=m_turns,
+                billed_input_tokens=m_in,
+                cache_read_tokens=m_cr,
+                output_tokens=m_out,
+                fresh_usd=fresh_usd,
+                cache_usd=cache_usd,
+                output_usd=out_usd,
+            )
+            run_id = tid or fpath.stem
+            if run_id.lower() in known_ids:
+                continue
+            known_ids.add(run_id.lower())
+            _emit_ephemeral_record(
+                run_id=run_id,
+                conv_bytes=fsize,
+                eff_ts=mtime,
+                step_tuples=[(True, max(64, fsize // max(1, m_turns)), False) for _ in range(m_turns)],
+                tool_counts={},
+                first_prompt="",
+                active_model=active_model,
+                effort=effort,
+                workdir=workdir,
+                m_turns=m_turns,
+                m_matched=m_matched,
+                m_in=m_in,
+                m_cr=m_cr,
+                m_out=m_out,
+                fresh_usd=fresh_usd,
+                cache_usd=cache_usd,
+                out_usd=out_usd,
+                model_usage_map=model_usage_map,
+                spend_estimated=spend_est,
+            )
+        except Exception:
+            continue
+
     return records
 
 
@@ -4664,6 +5224,17 @@ def scan_grok_bot_harness(
     return records
 
 
+def _grok_cache_read_mult(model_name: str) -> float:
+    """Return xAI cached-input multiplier relative to uncached input price (matches pricing.py).
+
+    grok-code-fast* = 10% ($0.02/$0.20); grok-4* / grok-3* = 25% ($0.50/$2.00, $0.05/$0.20, $0.75/$3.00).
+    """
+    m = (model_name or "").strip().lower()
+    if "code-fast" in m or "code_fast" in m:
+        return 0.10
+    return 0.25
+
+
 def _resolve_grok_agent_host_session_roots(grok_dir: Any | None = None) -> list[Path]:
     """Resolve candidate `~/.grok/agent-host/sessions` directories."""
     roots: list[Path] = []
@@ -4715,7 +5286,8 @@ def _load_grok_agent_host_sessions(grok_dir: Any | None = None) -> dict[str, dic
                 continue
             meta_p = sdir / "meta.json"
             tally_p = sdir / "grok-session-tally"
-            if not meta_p.is_file() and not tally_p.is_file():
+            usage_p = sdir / "usage.json"
+            if not meta_p.is_file() and not tally_p.is_file() and not usage_p.is_file():
                 continue
             try:
                 meta: dict[str, Any] = {}
@@ -4732,7 +5304,23 @@ def _load_grok_agent_host_sessions(grok_dir: Any | None = None) -> dict[str, dic
                 created_ms = int(meta.get("createdAtMs") or 0)
                 updated_ms = int(meta.get("updatedAtMs") or 0)
                 duration_sec = round(max(0.0, (updated_ms - created_ms) / 1000.0), 1) if (created_ms > 0 and updated_ms >= created_ms) else 0.0
-                mtime = (updated_ms / 1000.0) if updated_ms > 0 else os.path.getmtime(meta_p if meta_p.is_file() else tally_p)
+                mtime_src = meta_p if meta_p.is_file() else (usage_p if usage_p.is_file() else tally_p)
+                mtime = (updated_ms / 1000.0) if updated_ms > 0 else os.path.getmtime(mtime_src)
+
+                usage_session: dict[str, Any] | None = None
+                if usage_p.is_file() and usage_p.stat().st_size > 0:
+                    raw_u = usage_p.read_text(encoding="utf-8", errors="ignore").strip()
+                    if raw_u.startswith("{"):
+                        try:
+                            parsed_u = json.loads(raw_u)
+                            if isinstance(parsed_u, dict):
+                                sess_u = parsed_u.get("session")
+                                if isinstance(sess_u, dict):
+                                    usage_session = sess_u
+                                elif any(k in parsed_u for k in ("inputTokens", "outputTokens", "totalTokens", "modelUsage")):
+                                    usage_session = parsed_u
+                        except (ValueError, TypeError):
+                            usage_session = None
 
                 model_raw = ""
                 model_p = sdir / "grok-session-model"
@@ -4765,6 +5353,11 @@ def _load_grok_agent_host_sessions(grok_dir: Any | None = None) -> dict[str, dic
                 sqlite_p = sdir / "session.sqlite"
                 sqlite_bytes = sqlite_p.stat().st_size if sqlite_p.is_file() else 0
 
+                if not model_raw and isinstance(usage_session, dict):
+                    pm_u = str(usage_session.get("primaryModelId") or "").strip()
+                    if pm_u:
+                        model_raw = pm_u
+
                 sessions[sid] = {
                     "session_id": sid,
                     "title": title,
@@ -4777,6 +5370,7 @@ def _load_grok_agent_host_sessions(grok_dir: Any | None = None) -> dict[str, dic
                     "mtime": mtime,
                     "is_headless": is_headless,
                     "sqlite_bytes": sqlite_bytes,
+                    "usage": usage_session,
                     "path": sdir,
                     "root": root,
                 }
@@ -4987,7 +5581,7 @@ def _scan_grok_cli_headless_records(
                     explicit_override=explicit_price_override,
                 )
                 f_usd = (f_in / 1_000_000.0) * in_p
-                c_usd = ((c_rd / 1_000_000.0) * (in_p * 0.10)) + ((c_wr / 1_000_000.0) * (in_p * 1.25))
+                c_usd = ((c_rd / 1_000_000.0) * (in_p * _grok_cache_read_mult(m_name))) + ((c_wr / 1_000_000.0) * in_p)
                 o_usd = (o_tk / 1_000_000.0) * out_p
 
                 turns_for_m = max(1, calls or num_turns)
@@ -5055,6 +5649,34 @@ def _scan_grok_cli_headless_records(
                 and ai_code_hashes == 0
                 and max(ah_tool_calls, eff_turns) >= 5
             )
+            if eff_turns <= 3 and ah_tool_calls <= 0 and bloat_tok <= 0 and ah_compactions <= 0:
+                grok_hal_saved = 0.0
+            else:
+                g_fresh_cut = 0.35 if (eff_turns >= 12 or bloat_tok > 0 or ah_compactions >= 1) else 0.22
+                g_cache_base = (
+                    max(0.20, float(bloat_tok) / float(max(1, total_billed_in)))
+                    if bloat_tok > 0
+                    else (0.35 if eff_turns >= 25 else (0.22 if eff_turns >= 12 else 0.14))
+                )
+                g_cache_cut = min(0.60, g_cache_base + (0.10 if ah_compactions >= 1 else 0.0))
+                g_out_cut = (
+                    0.10
+                    if (eff_turns >= 25 or ah_compactions >= 1)
+                    else (0.06 if eff_turns >= 12 else 0.0)
+                )
+                grok_hal_saved = round(
+                    max(
+                        0.0,
+                        min(
+                            total_usd * 0.65,
+                            total_fresh_usd * g_fresh_cut
+                            + total_cache_usd * g_cache_cut
+                            + total_out_usd * g_out_cut,
+                        ),
+                    ),
+                    2,
+                )
+            grok_hal_wbc = round(max(0.0, total_usd - grok_hal_saved), 2)
 
             records.append(
                 {
@@ -5064,7 +5686,9 @@ def _scan_grok_cli_headless_records(
                     "steps": eff_turns,
                     "planner_turns": eff_turns,
                     "truncated_steps": 0,
+                    "transcript_bytes": fsize,
                     "transcript_kb": full_kb,
+                    "raw_unbounded_quadratic_tokens": total_billed_in,
                     "actual_cumulative_input_tokens": total_billed_in,
                     "fresh_input_tokens": total_fresh,
                     "cache_read_tokens": total_cache_read,
@@ -5075,8 +5699,15 @@ def _scan_grok_cli_headless_records(
                     "unfiltered_tool_bloat_tokens": 0,
                     "shell_dump_bloat_tokens": 0,
                     "monster_read_bloat_tokens": 0,
+                    "bbb_optimized_tokens": max(0, total_billed_in - bloat_tok),
+                    "bbb_optimized_output_tokens": total_out,
                     "estimated_spend_usd": total_usd,
                     "exact_api_spend_usd": total_usd,
+                    "hal_wbc_spend_usd": grok_hal_wbc,
+                    "hal_saved_usd": grok_hal_saved,
+                    "conservative_savable_usd": round(grok_hal_saved * 0.65, 2),
+                    "usd_savable": grok_hal_saved,
+                    "bicameral_local_offload_tokens": 0,
                     "_fresh_input_usd": round(total_fresh_usd, 6),
                     "_cache_read_usd": round(total_cache_usd, 6),
                     "_output_usd": round(total_out_usd, 6),
@@ -5137,7 +5768,18 @@ def _scan_grok_cli_headless_records(
                 ah_compactions = int(ah.get("compactions") or 0)
                 ah_duration_sec = float(ah.get("duration_sec") or 0.0)
                 sqlite_bytes = int(ah.get("sqlite_bytes") or 0)
-                if ah_tool_calls <= 0 and ah_compactions <= 0 and ah_duration_sec < 5.0 and sqlite_bytes < 16384:
+                ah_usage = ah.get("usage") if isinstance(ah.get("usage"), dict) else None
+                has_exact_usage = False
+                if ah_usage is not None:
+                    u_tot = int(ah_usage.get("totalTokens") or 0)
+                    u_in_raw = int(ah_usage.get("inputTokens") or 0)
+                    u_out_raw = int(ah_usage.get("outputTokens") or 0)
+                    u_calls = int(ah_usage.get("modelCalls") or 0)
+                    if u_tot <= 0 and u_in_raw <= 0 and u_out_raw <= 0 and u_calls <= 0:
+                        # Explicit zero-token aborted session in usage.json — skip to avoid phantom spend
+                        continue
+                    has_exact_usage = (u_tot > 0 or u_in_raw > 0 or u_out_raw > 0)
+                elif ah_tool_calls <= 0 and ah_compactions <= 0 and ah_duration_sec < 5.0 and sqlite_bytes < 16384:
                     continue
 
                 seen_ids.add(sid)
@@ -5149,35 +5791,110 @@ def _scan_grok_cli_headless_records(
                 ai_code_hashes = int((yld or {}).get("code_hashes") or 0)
                 ai_files_touched = int((yld or {}).get("files_touched") or 0)
 
-                est_turns = max(1, ah_tool_calls if ah_tool_calls > 0 else max(1, int(ah_duration_sec // 12)))
-                by_tools = max(4_000, ah_tool_calls * 35_000) if ah_tool_calls > 0 else 12_000
-                est_billed_in = min(by_tools, max(4_000, int(sqlite_bytes * 1.2))) if sqlite_bytes > 0 else by_tools
-                est_fresh = max(1_000, int(est_billed_in * 0.12))
-                est_cache_read = max(0, est_billed_in - est_fresh)
-                est_out = max(400, est_turns * 350)
-
-                in_p, out_p, is_known = _resolve_model_rates(
-                    m_name,
-                    in_price_per_m,
-                    out_price_per_m,
-                    explicit_override=explicit_price_override,
-                )
-                f_usd = (est_fresh / 1_000_000.0) * in_p
-                c_usd = (est_cache_read / 1_000_000.0) * (in_p * 0.10)
-                o_usd = (est_out / 1_000_000.0) * out_p
-                est_usd = round(f_usd + c_usd + o_usd, 6)
-
                 model_usage_map_ah: dict[str, dict[str, Any]] = {}
-                _record_turn_model_usage(
-                    model_usage_map_ah,
-                    m_name,
-                    turns=est_turns,
-                    billed_input_tokens=est_billed_in,
-                    output_tokens=est_out,
-                    fresh_usd=f_usd,
-                    cache_usd=c_usd,
-                    output_usd=o_usd,
-                )
+                est_cache_write = 0
+                if has_exact_usage and ah_usage is not None:
+                    raw_mu = ah_usage.get("modelUsage")
+                    mu_entries: dict[str, dict[str, Any]] = {}
+                    if isinstance(raw_mu, dict) and raw_mu:
+                        for mk, mv in raw_mu.items():
+                            if isinstance(mv, dict):
+                                mu_entries[str(mk).strip() or m_name] = mv
+                    if not mu_entries:
+                        mu_entries[m_name] = ah_usage
+
+                    est_fresh = 0
+                    est_cache_read = 0
+                    est_cache_write = 0
+                    est_out = 0
+                    est_billed_in = 0
+                    est_turns = 0
+                    f_usd = 0.0
+                    c_usd = 0.0
+                    o_usd = 0.0
+                    is_known = False
+                    top_m_tokens = -1
+                    for mk, mv in mu_entries.items():
+                        mi = max(0, int(mv.get("inputTokens") or 0))
+                        mcr = max(0, int(mv.get("cachedReadTokens") or mv.get("cacheReadInputTokens") or 0))
+                        mcw = max(0, int(mv.get("cacheCreationTokens") or mv.get("cacheCreationInputTokens") or 0))
+                        mo = max(0, int(mv.get("outputTokens") or 0))
+                        mtot = max(0, int(mv.get("totalTokens") or 0))
+                        mcalls = max(0, int(mv.get("modelCalls") or 0))
+                        # In agent-host usage.json, inputTokens includes cachedReadTokens (inputTokens + outputTokens == totalTokens).
+                        # If a variant reports fresh input separately (mi + mcr + mo == mtot), preserve mi as fresh.
+                        if mtot > 0 and (mi + mcr + mo == mtot) and mcr > 0:
+                            mfresh = mi
+                            mbilled_in = mi + mcr + mcw
+                        else:
+                            mfresh = max(0, mi - mcr)
+                            mbilled_in = max(mi, mfresh + mcr) + mcw
+
+                        in_p_m, out_p_m, known_m = _resolve_model_rates(
+                            mk,
+                            in_price_per_m,
+                            out_price_per_m,
+                            explicit_override=explicit_price_override,
+                        )
+                        is_known = is_known or known_m
+                        mf_usd = (mfresh / 1_000_000.0) * in_p_m
+                        mc_usd = (mcr / 1_000_000.0) * (in_p_m * _grok_cache_read_mult(mk)) + (mcw / 1_000_000.0) * in_p_m
+                        mo_usd = (mo / 1_000_000.0) * out_p_m
+                        m_turns = max(1, mcalls) if (mbilled_in > 0 or mo > 0) else 0
+                        _record_turn_model_usage(
+                            model_usage_map_ah,
+                            mk,
+                            turns=m_turns,
+                            billed_input_tokens=mbilled_in,
+                            output_tokens=mo,
+                            fresh_usd=mf_usd,
+                            cache_usd=mc_usd,
+                            output_usd=mo_usd,
+                        )
+                        est_fresh += mfresh
+                        est_cache_read += mcr
+                        est_cache_write += mcw
+                        est_out += mo
+                        est_billed_in += mbilled_in
+                        est_turns += mcalls
+                        f_usd += mf_usd
+                        c_usd += mc_usd
+                        o_usd += mo_usd
+                        if mbilled_in + mo > top_m_tokens:
+                            top_m_tokens = mbilled_in + mo
+                            m_name = mk
+
+                    est_turns = max(1, est_turns or int(ah_usage.get("turnCount") or 0) or ah_tool_calls)
+                    est_usd = round(f_usd + c_usd + o_usd, 6)
+                else:
+                    est_turns = max(1, ah_tool_calls if ah_tool_calls > 0 else max(1, int(ah_duration_sec // 12)))
+                    by_tools = max(4_000, ah_tool_calls * 35_000) if ah_tool_calls > 0 else 12_000
+                    est_billed_in = min(by_tools, max(4_000, int(sqlite_bytes * 1.2))) if sqlite_bytes > 0 else by_tools
+                    est_fresh = max(1_000, int(est_billed_in * 0.12))
+                    est_cache_read = max(0, est_billed_in - est_fresh)
+                    est_out = max(400, est_turns * 350)
+
+                    in_p, out_p, is_known = _resolve_model_rates(
+                        m_name,
+                        in_price_per_m,
+                        out_price_per_m,
+                        explicit_override=explicit_price_override,
+                    )
+                    f_usd = (est_fresh / 1_000_000.0) * in_p
+                    c_usd = (est_cache_read / 1_000_000.0) * (in_p * _grok_cache_read_mult(m_name))
+                    o_usd = (est_out / 1_000_000.0) * out_p
+                    est_usd = round(f_usd + c_usd + o_usd, 6)
+
+                    _record_turn_model_usage(
+                        model_usage_map_ah,
+                        m_name,
+                        turns=est_turns,
+                        billed_input_tokens=est_billed_in,
+                        output_tokens=est_out,
+                        fresh_usd=f_usd,
+                        cache_usd=c_usd,
+                        output_usd=o_usd,
+                    )
 
                 title = _clean_session_title(f"Grok CLI: {ah_title or sid[:8]}")
                 full_kb = round(sqlite_bytes / 1024.0, 1)
@@ -5193,6 +5910,28 @@ def _scan_grok_cli_headless_records(
                     and ai_code_hashes == 0
                     and ah_tool_calls >= 5
                 )
+                if est_turns <= 3 and ah_tool_calls <= 0 and ah_compactions <= 0:
+                    ah_hal_saved = 0.0
+                else:
+                    ah_fresh_cut = 0.35 if (est_turns >= 12 or ah_compactions >= 1) else 0.22
+                    ah_cache_base = 0.38 if est_turns >= 25 else (0.25 if est_turns >= 12 else 0.14)
+                    ah_cache_cut = min(0.55, ah_cache_base + (0.10 if ah_compactions >= 1 else 0.0))
+                    ah_out_cut = (
+                        0.10
+                        if (est_turns >= 25 or ah_compactions >= 1)
+                        else (0.06 if est_turns >= 12 else 0.0)
+                    )
+                    ah_hal_saved = round(
+                        max(
+                            0.0,
+                            min(
+                                est_usd * 0.65,
+                                f_usd * ah_fresh_cut + c_usd * ah_cache_cut + o_usd * ah_out_cut,
+                            ),
+                        ),
+                        2,
+                    )
+                ah_hal_wbc = round(max(0.0, est_usd - ah_hal_saved), 2)
 
                 records.append(
                     {
@@ -5202,20 +5941,29 @@ def _scan_grok_cli_headless_records(
                         "steps": est_turns,
                         "planner_turns": est_turns,
                         "truncated_steps": 0,
+                        "transcript_bytes": sqlite_bytes,
                         "transcript_kb": full_kb,
+                        "raw_unbounded_quadratic_tokens": est_billed_in,
                         "actual_cumulative_input_tokens": est_billed_in,
                         "fresh_input_tokens": est_fresh,
                         "cache_read_tokens": est_cache_read,
-                        "cache_write_tokens": 0,
+                        "cache_write_tokens": est_cache_write,
                         "output_tokens": est_out,
                         "wasted_bloat_tokens": 0,
                         "quadratic_post_saturation_tokens": 0,
                         "unfiltered_tool_bloat_tokens": 0,
                         "shell_dump_bloat_tokens": 0,
                         "monster_read_bloat_tokens": 0,
+                        "bbb_optimized_tokens": est_billed_in,
+                        "bbb_optimized_output_tokens": est_out,
                         "estimated_spend_usd": est_usd,
-                        "exact_api_spend_usd": None,
-                        "spend_estimated": True,
+                        "exact_api_spend_usd": est_usd if has_exact_usage else None,
+                        "spend_estimated": not has_exact_usage,
+                        "hal_wbc_spend_usd": ah_hal_wbc,
+                        "hal_saved_usd": ah_hal_saved,
+                        "conservative_savable_usd": round(ah_hal_saved * 0.65, 2),
+                        "usd_savable": ah_hal_saved,
+                        "bicameral_local_offload_tokens": 0,
                         "_fresh_input_usd": round(f_usd, 6),
                         "_cache_read_usd": round(c_usd, 6),
                         "_output_usd": round(o_usd, 6),
@@ -6949,15 +7697,15 @@ def _collect_wbc_shield_actuals(
             "shielded_spend_usd": 0.0,
             "shielded_avg_session_usd": 0.0,
             "pre_or_unshielded_sessions": len(all_records),
-            "pre_or_unshielded_spend_usd": round(sum(float(r.get("exact_api_spend_usd", 0.0)) for r in all_records), 2),
+            "pre_or_unshielded_spend_usd": round(sum(float(r.get("exact_api_spend_usd") or 0.0) for r in all_records), 2),
             "pre_or_unshielded_avg_session_usd": (
-                round(sum(float(r.get("exact_api_spend_usd", 0.0)) for r in all_records) / len(all_records), 2)
+                round(sum(float(r.get("exact_api_spend_usd") or 0.0) for r in all_records) / len(all_records), 2)
                 if all_records
                 else 0.0
             ),
             "per_session_cost_drop_pct": 0.0,
             "unwired_active_harnesses": [],
-            "unwired_projected_save_usd": round(sum(float(r.get("hal_saved_usd", 0.0)) for r in all_records), 2),
+            "unwired_projected_save_usd": round(sum(float(r.get("hal_saved_usd") or 0.0) for r in all_records), 2),
             "measured_bounded_slices": 0,
             "measured_active_slices": 0,
             "measured_voluntary_bounded_reads": 0,
@@ -6992,6 +7740,32 @@ def _collect_wbc_shield_actuals(
                         hook_since_by_harness[h_key] = mt
         except OSError:
             continue
+
+    # Grok CLI / Grok Bot hooks: native `~/.grok/hooks/*.json` OR inherited `~/.claude/settings.json`
+    # once folder trust (`~/.grok/trusted_folders.toml`) is granted.
+    grok_hooks_dir = home_dir / ".grok" / "hooks"
+    if grok_hooks_dir.is_dir():
+        try:
+            for ghp in grok_hooks_dir.glob("*.json"):
+                if not ghp.is_file():
+                    continue
+                raw_g = ghp.read_text(encoding="utf-8", errors="ignore")
+                if "body-immune-hook" in raw_g or "whole_body_compute" in raw_g:
+                    mt = os.path.getmtime(ghp)
+                    if "grok_bot" not in hook_since_by_harness or mt < hook_since_by_harness["grok_bot"]:
+                        hook_since_by_harness["grok_bot"] = mt
+        except OSError:
+            pass
+    if "grok_bot" not in hook_since_by_harness and "claude_code" in hook_since_by_harness:
+        trust_p = home_dir / ".grok" / "trusted_folders.toml"
+        try:
+            if trust_p.is_file() and trust_p.stat().st_size > 0:
+                hook_since_by_harness["grok_bot"] = max(
+                    hook_since_by_harness["claude_code"],
+                    os.path.getmtime(trust_p),
+                )
+        except OSError:
+            pass
 
     cut_ts = (now - window_seconds) if window_seconds > 0 else 0.0
     seen_ev: set[Tuple[Any, ...]] = set()
@@ -7119,12 +7893,12 @@ def _collect_wbc_shield_actuals(
 
     sh_n = len(shielded_recs)
     un_n = len(unshielded_recs)
-    sh_usd = round(sum(float(r.get("exact_api_spend_usd", 0.0)) for r in shielded_recs), 2)
-    un_usd = round(sum(float(r.get("exact_api_spend_usd", 0.0)) for r in unshielded_recs), 2)
+    sh_usd = round(sum(float(r.get("exact_api_spend_usd") or 0.0) for r in shielded_recs), 2)
+    un_usd = round(sum(float(r.get("exact_api_spend_usd") or 0.0) for r in unshielded_recs), 2)
     sh_avg = round(sh_usd / sh_n, 2) if sh_n > 0 else 0.0
     un_avg = round(un_usd / un_n, 2) if un_n > 0 else 0.0
     drop_pct = round(((un_avg - sh_avg) / un_avg) * 100.0, 1) if (sh_n >= 3 and un_n >= 3 and un_avg > sh_avg) else 0.0
-    unwired_save_usd = round(sum(float(r.get("hal_saved_usd", 0.0)) for r in unwired_recs), 2)
+    unwired_save_usd = round(sum(float(r.get("hal_saved_usd") or 0.0) for r in unwired_recs), 2)
 
     wired_harnesses_out = set(hook_since_by_harness.keys())
     for r in shielded_recs:
@@ -7194,7 +7968,11 @@ def compute_model_opportunity_insights(
         cid = str(rec.get("conv_id") or "")
         mu_map = model_usage_by_id.get(cid) or {}
         p_turns = int(rec.get("planner_turns", 0))
-        s_spend = float(rec.get("exact_api_spend_usd", rec.get("conservative_spend_usd", 0.0)))
+        s_spend = float(
+            rec.get("exact_api_spend_usd")
+            if rec.get("exact_api_spend_usd") is not None
+            else (rec.get("estimated_spend_usd") or rec.get("conservative_spend_usd") or 0.0)
+        )
         top_tool = str(rec.get("top_offender_tool") or "none").strip().lower()
         is_routine_tool = top_tool in _ROUTINE_OPPORTUNITY_TOOLS
         is_short_sprint = p_turns <= 15
@@ -7683,6 +8461,313 @@ def discover_standalone_cloud_exports(
     return picked
 
 
+def _hermes_is_local_endpoint(
+    provider: Optional[str],
+    base_url: Optional[str],
+    model: Optional[str],
+) -> bool:
+    """Return True if a Hermes model call ran on local/custom/loopback inference."""
+    prov = (provider or "").strip().lower()
+    if prov in ("custom", "ollama", "lmstudio", "llamacpp", "vllm", "mlx", "local"):
+        return True
+    url = (base_url or "").strip().lower()
+    if url and (
+        "localhost" in url
+        or "127.0.0.1" in url
+        or "::1" in url
+        or "0.0.0.0" in url
+        or ":11434" in url
+        or ":9379" in url
+        or ":8080" in url
+    ):
+        return True
+    mod = (model or "").strip().lower()
+    if not mod:
+        return False
+    bare = mod.split("/", 1)[-1] if "/" in mod else mod
+    local_pfx = (
+        "qwen",
+        "llama",
+        "gemma",
+        "mlx",
+        "local",
+        "body-coder",
+        "voicefi-",
+        "ollama/",
+        "deepseek",
+        "mistral",
+        "phi",
+        "custom/",
+    )
+    return mod.startswith(local_pfx) or bare.startswith(local_pfx)
+
+
+def _hermes_parse_ts(val: Any) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)):
+        ts = float(val)
+        return ts / 1000.0 if ts > 1e12 else ts
+    raw = str(val).strip()
+    if not raw:
+        return None
+    try:
+        ts = float(raw)
+        return ts / 1000.0 if ts > 1e12 else ts
+    except ValueError:
+        pass
+    try:
+        iso = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        dt = datetime.datetime.fromisoformat(iso)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _discover_hermes_dbs(hermes_dir: Any | None = None) -> List[Tuple[str, Path]]:
+    root: Optional[Path] = None
+    if hermes_dir is not None:
+        root = Path(hermes_dir).expanduser()
+    else:
+        env_home = (os.environ.get("HERMES_HOME") or os.environ.get("WBC_HERMES_DIR") or "").strip()
+        if env_home:
+            root = Path(env_home).expanduser()
+        elif os.environ.get("WBC_TESTING") == "1" or os.environ.get("PYTEST_CURRENT_TEST"):
+            return []
+        else:
+            root = Path.home() / ".hermes"
+    if root.is_symlink():
+        return []
+    if root.is_file():
+        return [("default", root)]
+    found: List[Tuple[str, Path]] = []
+    root_db = root / "state.db"
+    if not root_db.is_symlink() and root_db.is_file():
+        found.append(("default", root_db))
+    profiles_dir = root / "profiles"
+    if profiles_dir.is_dir() and not profiles_dir.is_symlink():
+        for prof_dir in sorted(profiles_dir.iterdir()):
+            if prof_dir.is_symlink() or not prof_dir.is_dir():
+                continue
+            pdb = prof_dir / "state.db"
+            if not pdb.is_symlink() and pdb.is_file():
+                found.append((prof_dir.name, pdb))
+    return found
+
+
+def scan_hermes_harness(
+    hermes_dir: Any | None = None,
+    window_seconds: float = 0.0,
+    now: float = 0.0,
+    in_price_per_m: float = 5.0,
+    out_price_per_m: float = 25.0,
+    explicit_price_override: bool = False,
+    include_benchmarks: bool = False,
+    excluded_stats: Optional[Dict[str, int]] = None,
+) -> List[Dict[str, Any]]:
+    """Standalone read-only (`?mode=ro`) SQLite scanner for Hermes Agent (`~/.hermes/**/state.db`)."""
+    if now <= 0.0:
+        now = time.time()
+    cutoff = (now - float(window_seconds)) if float(window_seconds) > 0.0 else None
+    records: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for prof_name, db_path in _discover_hermes_dbs(hermes_dir):
+        conn: Optional[sqlite3.Connection] = None
+        try:
+            db_uri = f"{db_path.resolve().as_uri()}?mode=ro"
+            conn = sqlite3.connect(db_uri, uri=True, timeout=0.5)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout = 500")
+            tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "sessions" not in tables:
+                continue
+            scols = {str(r[1]) for r in conn.execute("PRAGMA table_info(sessions)").fetchall()}
+            if "id" not in scols:
+                continue
+            sess_sel = [
+                c
+                for c in (
+                    "id", "started_at", "ended_at", "last_activity_at", "title", "cwd",
+                    "profile_name", "tool_call_count", "api_call_count", "actual_cost_usd",
+                    "estimated_cost_usd", "cost_status", "billing_mode", "model",
+                    "billing_provider", "billing_base_url", "input_tokens", "cache_read_tokens",
+                    "cache_write_tokens", "output_tokens", "reasoning_tokens",
+                )
+                if c in scols
+            ]
+            srows = conn.execute(f"SELECT {', '.join(sess_sel)} FROM sessions").fetchall()
+
+            smu_by_sid: Dict[str, List[sqlite3.Row]] = {}
+            if "session_model_usage" in tables:
+                ucols = {str(r[1]) for r in conn.execute("PRAGMA table_info(session_model_usage)").fetchall()}
+                if "session_id" in ucols and "model" in ucols:
+                    smu_sel = [
+                        c
+                        for c in (
+                            "session_id", "model", "billing_provider", "billing_base_url",
+                            "billing_mode", "api_call_count", "input_tokens", "cache_read_tokens",
+                            "cache_write_tokens", "output_tokens", "reasoning_tokens",
+                            "actual_cost_usd", "estimated_cost_usd", "cost_status",
+                        )
+                        if c in ucols
+                    ]
+                    for ur in conn.execute(f"SELECT {', '.join(smu_sel)} FROM session_model_usage").fetchall():
+                        smu_by_sid.setdefault(str(ur["session_id"]), []).append(ur)
+
+            for sr in srows:
+                sd = dict(sr)
+                sid = str(sd.get("id") or "").strip()
+                if not sid:
+                    continue
+                act_ts = (
+                    _hermes_parse_ts(sd.get("last_activity_at"))
+                    or _hermes_parse_ts(sd.get("ended_at"))
+                    or _hermes_parse_ts(sd.get("started_at"))
+                )
+                if cutoff is not None and (act_ts is None or act_ts < cutoff):
+                    continue
+                eff_prof = str(sd.get("profile_name") or prof_name or "default")
+                conv_id = f"hermes:{eff_prof}:{sid}"
+                if conv_id in seen_ids:
+                    continue
+
+                u_list = smu_by_sid.get(sid) or []
+                rows_to_proc = [dict(u) for u in u_list] if u_list else [sd]
+                fresh_in_tot = cw_tot = cr_tot = out_tot = local_offload_tot = api_calls_tot = 0
+                exact_usd_tot = fresh_usd_tot = cache_usd_tot = out_usd_tot = 0.0
+                model_usage: Dict[str, Dict[str, Any]] = {}
+
+                for ud in rows_to_proc:
+                    mod = str(ud.get("model") or "unknown").strip() or "unknown"
+                    prov = str(ud.get("billing_provider") or sd.get("billing_provider") or "").strip()
+                    burl = str(ud.get("billing_base_url") or sd.get("billing_base_url") or "").strip()
+                    in_t = max(0, int(ud.get("input_tokens") or 0))
+                    cw_t = max(0, int(ud.get("cache_write_tokens") or 0))
+                    cr_t = max(0, int(ud.get("cache_read_tokens") or 0))
+                    out_t = max(0, int(ud.get("output_tokens") or 0))
+                    reas_t = max(0, int(ud.get("reasoning_tokens") or 0))
+                    bill_out = out_t if out_t > 0 else reas_t
+                    calls_t = max(0, int(ud.get("api_call_count") or 0)) or (1 if (in_t + cw_t + cr_t + bill_out) > 0 else 0)
+                    is_loc = _hermes_is_local_endpoint(prov, burl, mod)
+                    if is_loc:
+                        local_offload_tot += in_t + cw_t + cr_t + bill_out
+                        f_u = c_u = o_u = tot_u = 0.0
+                    else:
+                        in_p, out_p, _ = _resolve_model_rates(mod, in_price_per_m, out_price_per_m, explicit_price_override)
+                        f_u = (in_t / 1_000_000.0) * in_p + (cw_t / 1_000_000.0) * (in_p * 1.25)
+                        c_u = (cr_t / 1_000_000.0) * (in_p * 0.10)
+                        o_u = (bill_out / 1_000_000.0) * out_p
+                        calc_tot = f_u + c_u + o_u
+                        act_u = float(ud.get("actual_cost_usd") or 0.0)
+                        cstatus = str(ud.get("cost_status") or sd.get("cost_status") or "").strip().lower()
+                        if (act_u > 0.0 and cstatus in ("exact", "", "actual", "verified")) or (cstatus == "exact" and act_u >= 0.0):
+                            tot_u = act_u
+                            if calc_tot > 0.0:
+                                sc = tot_u / calc_tot
+                                f_u, c_u, o_u = f_u * sc, c_u * sc, o_u * sc
+                            else:
+                                f_u, c_u, o_u = tot_u, 0.0, 0.0
+                        else:
+                            tot_u = calc_tot if calc_tot > 0.0 else float(ud.get("estimated_cost_usd") or 0.0)
+                        fresh_in_tot += in_t
+                        cw_tot += cw_t
+                        cr_tot += cr_t
+                        out_tot += bill_out
+                        exact_usd_tot += tot_u
+                        fresh_usd_tot += f_u
+                        cache_usd_tot += c_u
+                        out_usd_tot += o_u
+                    api_calls_tot += calls_t
+                    if (in_t + cw_t + cr_t + bill_out) > 0 or tot_u > 0.0:
+                        _record_turn_model_usage(
+                            model_usage, mod, turns=calls_t or 1,
+                            billed_input_tokens=in_t, cache_create_tokens=cw_t,
+                            cache_read_tokens=cr_t, output_tokens=bill_out,
+                            fresh_usd=f_u, cache_usd=c_u, output_usd=o_u,
+                        )
+
+                total_tok = fresh_in_tot + cw_tot + cr_tot + out_tot + local_offload_tot
+                if total_tok == 0 and exact_usd_tot <= 0.0:
+                    continue
+                seen_ids.add(conv_id)
+                tool_calls = max(0, int(sd.get("tool_call_count") or 0))
+                turns = max(api_calls_tot, max(0, int(sd.get("api_call_count") or 0)))
+                steps = max(turns, tool_calls + turns)
+                cum_in = fresh_in_tot + cw_tot + cr_tot
+                records.append(
+                    {
+                        "harness": "hermes",
+                        "conv_id": conv_id,
+                        "short_id": sid[:8],
+                        "profile_name": eff_prof,
+                        "session_regime": "marathon" if turns >= 25 else "sprint",
+                        "steps": steps,
+                        "planner_turns": turns,
+                        "truncated_steps": 0,
+                        "transcript_bytes": max(0, total_tok * 4),
+                        "transcript_kb": round((total_tok * 4) / 1024.0, 1),
+                        "bloat_trigger": "none",
+                        "top_offender_tool": "hermes_agent",
+                        "raw_unbounded_quadratic_tokens": cum_in,
+                        "actual_cumulative_input_tokens": cum_in,
+                        "fresh_input_tokens": fresh_in_tot,
+                        "cache_read_tokens": cr_tot,
+                        "output_tokens": out_tot,
+                        "wasted_bloat_tokens": 0,
+                        "quadratic_post_saturation_tokens": 0,
+                        "unfiltered_tool_bloat_tokens": 0,
+                        "shell_dump_bloat_tokens": 0,
+                        "monster_read_bloat_tokens": 0,
+                        "bicameral_local_offload_tokens": local_offload_tot,
+                        "bbb_optimized_tokens": cum_in,
+                        "bbb_optimized_output_tokens": out_tot,
+                        "metered_exact": True,
+                        "metered_turns": turns,
+                        "model_matched_turns": turns,
+                        "metered_billed_input_tokens": fresh_in_tot,
+                        "metered_cache_create_tokens": cw_tot,
+                        "metered_cache_read_tokens": cr_tot,
+                        "metered_output_tokens": out_tot,
+                        "exact_api_spend_usd": round(exact_usd_tot, 6),
+                        "estimated_spend_usd": round(exact_usd_tot, 6),
+                        "conservative_spend_usd": round(exact_usd_tot, 6),
+                        "uncached_spend_usd": round(exact_usd_tot, 6),
+                        "hal_wbc_spend_usd": round(exact_usd_tot, 6),
+                        "hal_saved_usd": 0.0,
+                        "conservative_savable_usd": 0.0,
+                        "usd_savable": 0.0,
+                        "csi": 100.0,
+                        "health_tier": "healthy",
+                        "primary_model": (
+                            max(
+                                model_usage.values(),
+                                key=lambda mu: (float(mu.get("spend_usd", 0.0)), int(mu.get("turns", 0))),
+                            )["label"]
+                            if model_usage
+                            else ""
+                        ),
+                        "_mtime": act_ts or 0.0,
+                        "_fresh_input_usd": round(fresh_usd_tot, 4),
+                        "_cache_read_usd": round(cache_usd_tot, 4),
+                        "_output_usd": round(out_usd_tot, 4),
+                        "_local_title": str(sd.get("title") or "")[:80],
+                        "_model_usage": model_usage,
+                    }
+                )
+        except (OSError, sqlite3.Error):
+            continue
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except sqlite3.Error:
+                    pass
+    return records
+
+
 def scan_claude_export_records(
     import_paths: List[Any],
     window_seconds: float,
@@ -7894,6 +8979,7 @@ def run_multi_harness_finops_audit(
     opencode_db_path: Optional[Path] = None,
     pi_sessions_dir: Optional[Path] = None,
     omp_sessions_dir: Optional[Path] = None,
+    hermes_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     now = time.time()
     window_seconds = max(1, int(days)) * 86400.0 if days > 0 else 0.0
@@ -7922,6 +9008,7 @@ def run_multi_harness_finops_audit(
             opencode_db_path,
             pi_sessions_dir,
             omp_sessions_dir,
+            hermes_dir,
         )
     ) or any(
         os.environ.get(k)
@@ -7947,6 +9034,8 @@ def run_multi_harness_finops_audit(
             "PI_SESSIONS_DIR",
             "OMP_SESSIONS_DIR",
             "OMP_CONFIG_DIR",
+            "HERMES_HOME",
+            "WBC_HERMES_DIR",
         )
     )
 
@@ -8231,6 +9320,25 @@ def run_multi_harness_finops_audit(
         )
         else []
     )
+    hermes_recs = (
+        scan_hermes_harness(
+            hermes_dir,
+            window_seconds,
+            now,
+            in_price,
+            out_price,
+            explicit_price_override=explicit_price_override,
+            include_benchmarks=eff_inc_bench,
+            excluded_stats=excluded_stats,
+        )
+        if (
+            not any_custom_override
+            or hermes_dir is not None
+            or os.environ.get("HERMES_HOME")
+            or os.environ.get("WBC_HERMES_DIR")
+        )
+        else []
+    )
     claude_chat_recs = (
         scan_claude_export_records(
             list(import_paths),
@@ -8261,11 +9369,16 @@ def run_multi_harness_finops_audit(
         + opencode_recs
         + pi_recs
         + omp_recs
+        + hermes_recs
     )
     if unshielded_only:
         all_records = [r for r in all_records if not r.get("wbc_shielded")]
     all_records.sort(
-        key=lambda r: (r.get("exact_api_spend_usd", 0.0), r.get("hal_saved_usd", 0.0), r["estimated_spend_usd"]),
+        key=lambda r: (
+            float(r.get("exact_api_spend_usd") or 0.0),
+            float(r.get("hal_saved_usd") or 0.0),
+            float(r.get("estimated_spend_usd") or 0.0),
+        ),
         reverse=True,
     )
 
@@ -8273,21 +9386,21 @@ def run_multi_harness_finops_audit(
         return {
             "label": label,
             "threads": len(recs),
-            "steps": sum(r["steps"] for r in recs),
-            "planner_turns": sum(r["planner_turns"] for r in recs),
-            "metered_turns": sum(int(r.get("metered_turns", 0)) for r in recs),
-            "transcript_kb": round(sum(r["transcript_bytes"] for r in recs) / 1024.0, 1),
-            "actual_input_tokens": sum(r["actual_cumulative_input_tokens"] for r in recs),
-            "metered_billed_input_tokens": sum(int(r.get("metered_billed_input_tokens", 0)) for r in recs),
-            "metered_cache_create_tokens": sum(int(r.get("metered_cache_create_tokens", 0)) for r in recs),
-            "metered_cache_read_tokens": sum(int(r.get("metered_cache_read_tokens", 0)) for r in recs),
-            "metered_output_tokens": sum(int(r.get("metered_output_tokens", 0)) for r in recs),
-            "wasted_tokens": sum(r["wasted_bloat_tokens"] for r in recs),
-            "exact_api_spend_usd": round(sum(float(r.get("exact_api_spend_usd", 0.0)) for r in recs), 2),
-            "hal_wbc_spend_usd": round(sum(float(r.get("hal_wbc_spend_usd", 0.0)) for r in recs), 2),
-            "hal_saved_usd": round(sum(float(r.get("hal_saved_usd", 0.0)) for r in recs), 2),
-            "conservative_savable_usd": round(sum(r["conservative_savable_usd"] for r in recs), 2),
-            "blended_savable_usd": round(sum(r["usd_savable"] for r in recs), 2),
+            "steps": sum(int(r.get("steps") or 0) for r in recs),
+            "planner_turns": sum(int(r.get("planner_turns") or 0) for r in recs),
+            "metered_turns": sum(int(r.get("metered_turns") or 0) for r in recs),
+            "transcript_kb": round(sum(int(r.get("transcript_bytes") or 0) for r in recs) / 1024.0, 1),
+            "actual_input_tokens": sum(int(r.get("actual_cumulative_input_tokens") or 0) for r in recs),
+            "metered_billed_input_tokens": sum(int(r.get("metered_billed_input_tokens") or 0) for r in recs),
+            "metered_cache_create_tokens": sum(int(r.get("metered_cache_create_tokens") or 0) for r in recs),
+            "metered_cache_read_tokens": sum(int(r.get("metered_cache_read_tokens") or 0) for r in recs),
+            "metered_output_tokens": sum(int(r.get("metered_output_tokens") or 0) for r in recs),
+            "wasted_tokens": sum(int(r.get("wasted_bloat_tokens") or 0) for r in recs),
+            "exact_api_spend_usd": round(sum(float(r.get("exact_api_spend_usd") or 0.0) for r in recs), 2),
+            "hal_wbc_spend_usd": round(sum(float(r.get("hal_wbc_spend_usd") or 0.0) for r in recs if r.get("exact_api_spend_usd") is not None), 2),
+            "hal_saved_usd": round(sum(float(r.get("hal_saved_usd") or 0.0) for r in recs if r.get("exact_api_spend_usd") is not None), 2),
+            "conservative_savable_usd": round(sum(float(r.get("conservative_savable_usd") or 0.0) for r in recs if r.get("exact_api_spend_usd") is not None), 2),
+            "blended_savable_usd": round(sum(float(r.get("usd_savable") or 0.0) for r in recs if r.get("exact_api_spend_usd") is not None), 2),
         }
 
     harness_breakdown = {
@@ -8306,6 +9419,7 @@ def run_multi_harness_finops_audit(
         "opencode": _summarize_harness("OpenCode", opencode_recs),
         "pi": _summarize_harness("Pi Coding Agent", pi_recs),
         "omp": _summarize_harness("Oh My Pi (omp)", omp_recs),
+        "hermes": _summarize_harness("Hermes Agent", hermes_recs),
     }
     if claude_chat_recs:
         harness_breakdown["claude_chat"] = _summarize_harness(
@@ -8321,7 +9435,7 @@ def run_multi_harness_finops_audit(
     total_wasted_bloat_tokens = sum(r["wasted_bloat_tokens"] for r in all_records)
     total_quadratic_post_sat_tokens = sum(r["quadratic_post_saturation_tokens"] for r in all_records)
     total_unfiltered_tool_bloat_tokens = sum(r["unfiltered_tool_bloat_tokens"] for r in all_records)
-    total_bicameral_offload_tokens = sum(r["bicameral_local_offload_tokens"] for r in all_records)
+    total_bicameral_offload_tokens = sum(int(r.get("bicameral_local_offload_tokens") or 0) for r in all_records)
     total_bbb_optimized_tokens = sum(r["bbb_optimized_tokens"] for r in all_records)
     total_bbb_optimized_output_tokens = sum(r["bbb_optimized_output_tokens"] for r in all_records)
 
@@ -8358,8 +9472,11 @@ def run_multi_harness_finops_audit(
         model_usage_by_id=model_usage_by_id,
         window_days=days,
     )
-    exact_api_spend_total = round(sum(float(r.get("exact_api_spend_usd", 0.0)) for r in all_records), 2)
-    hal_wbc_spend_total = round(sum(float(r.get("hal_wbc_spend_usd", 0.0)) for r in all_records), 2)
+    exact_api_spend_total = round(sum(float(r.get("exact_api_spend_usd") or 0.0) for r in all_records), 2)
+    hal_wbc_spend_total = round(
+        sum(float(r.get("hal_wbc_spend_usd") or 0.0) for r in all_records if r.get("exact_api_spend_usd") is not None),
+        2,
+    )
     hal_saved_total = round(max(0.0, exact_api_spend_total - hal_wbc_spend_total), 2)
     actuals_cut_pct = (
         round((hal_saved_total / exact_api_spend_total) * 100.0, 1)
@@ -8373,10 +9490,10 @@ def run_multi_harness_finops_audit(
     marathon_threshold = 50 if any(int(r.get("planner_turns", 0)) >= 50 for r in all_records) else 25
     marathon_recs = [r for r in all_records if int(r.get("planner_turns", 0)) >= marathon_threshold]
     sprint_recs = [r for r in all_records if int(r.get("planner_turns", 0)) < marathon_threshold]
-    marathon_spend_usd = round(sum(float(r.get("exact_api_spend_usd", 0.0)) for r in marathon_recs), 2)
-    marathon_saved_usd = round(sum(float(r.get("hal_saved_usd", 0.0)) for r in marathon_recs), 2)
-    sprint_spend_usd = round(sum(float(r.get("exact_api_spend_usd", 0.0)) for r in sprint_recs), 2)
-    sprint_saved_usd = round(sum(float(r.get("hal_saved_usd", 0.0)) for r in sprint_recs), 2)
+    marathon_spend_usd = round(sum(float(r.get("exact_api_spend_usd") or 0.0) for r in marathon_recs), 2)
+    marathon_saved_usd = round(sum(float(r.get("hal_saved_usd") or 0.0) for r in marathon_recs), 2)
+    sprint_spend_usd = round(sum(float(r.get("exact_api_spend_usd") or 0.0) for r in sprint_recs), 2)
+    sprint_saved_usd = round(sum(float(r.get("hal_saved_usd") or 0.0) for r in sprint_recs), 2)
     marathon_cut_pct = (
         round((marathon_saved_usd / marathon_spend_usd) * 100.0, 1)
         if marathon_spend_usd > 0
@@ -8398,7 +9515,7 @@ def run_multi_harness_finops_audit(
     for r in all_records:
         tname = str(r.get("top_offender_tool") or "").strip()
         if tname and tname not in ("none", "tool"):
-            tool_spend_by_name[tname] = tool_spend_by_name.get(tname, 0.0) + float(r.get("exact_api_spend_usd", 0.0))
+            tool_spend_by_name[tname] = tool_spend_by_name.get(tname, 0.0) + float(r.get("exact_api_spend_usd") or 0.0)
             tool_sess_by_name[tname] = tool_sess_by_name.get(tname, 0) + 1
     top_tools_ranked = [
         {"tool": k, "sessions": tool_sess_by_name[k], "spend_usd": round(v, 2)}

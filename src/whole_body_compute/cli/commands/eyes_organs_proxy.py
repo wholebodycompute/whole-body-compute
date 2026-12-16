@@ -60,6 +60,10 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
         if getattr(args, "paste_stdin", False) and getattr(args, "paste_text", None) is None:
             args.paste_text = sys.stdin.read()
 
+        raw_scroll_modal = getattr(args, "scroll_modal", None)
+        eff_scroll_modal = bool(raw_scroll_modal)
+        eff_scroll = getattr(args, "scroll", None) or (str(raw_scroll_modal) if raw_scroll_modal else None)
+
         has_target = bool(
             getattr(args, "app", None)
             or getattr(args, "pid", None)
@@ -78,7 +82,8 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
             or getattr(args, "type_text", None)
             or getattr(args, "type_into", None)
             or getattr(args, "paste_text", None)
-            or getattr(args, "scroll", None)
+            or eff_scroll
+            or eff_scroll_modal
             or getattr(args, "hotkey", None)
             or getattr(args, "menu", None)
             or getattr(args, "submit", False)
@@ -122,9 +127,10 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
                 "type_text": getattr(args, "type_text", None),
                 "type_into": list(type_into_tuple) if type_into_tuple else None,
                 "paste_text": getattr(args, "paste_text", None),
-                "scroll": getattr(args, "scroll", None),
+                "scroll": eff_scroll,
                 "scroll_amount": getattr(args, "scroll_amount", None),
                 "scroll_target": getattr(args, "scroll_target", None),
+                "scroll_modal": eff_scroll_modal,
                 "hotkey": getattr(args, "hotkey", None),
                 "menu": getattr(args, "menu", None),
                 "submit": getattr(args, "submit", False),
@@ -136,7 +142,25 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
             if getattr(args, "no_cursor", False):
                 req_payload["no_cursor"] = True
 
-            socket_resp = send_foveal_socket_request(req_payload)
+            # Route Python-only capabilities (Chrome CDP --attach, NSOpenPanel sheet guard, --scroll-modal)
+            # through Python FovealVisionEngine rather than an older Swift foveal.sock binary, while
+            # still honoring WBC Eyes.app's Kill Switch via a <1ms authenticated status check.
+            needs_python_engine = bool(eff_scroll_modal or getattr(args, "attach", None))
+            if needs_python_engine:
+                status_resp = send_foveal_socket_request({"op": "status"}, timeout_sec=0.5)
+                if isinstance(status_resp, dict) and (
+                    status_resp.get("kill_switch") or status_resp.get("paused")
+                ):
+                    socket_resp: dict[str, object] | None = {
+                        "status": "error",
+                        "paused": bool(status_resp.get("paused")),
+                        "kill_switch": bool(status_resp.get("kill_switch")),
+                        "error": str(status_resp.get("error") or "WBC Eyes Kill Switch is active (Paused)."),
+                    }
+                else:
+                    socket_resp = None
+            else:
+                socket_resp = send_foveal_socket_request(req_payload)
             if socket_resp is not None:
                 # Never silently bypass Kill Switch, Blindfold, or Auth refusals from WBC Eyes.app
                 is_authoritative_block = bool(
@@ -196,9 +220,10 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
                 type_text=getattr(args, "type_text", None),
                 type_into=type_into_tuple,
                 paste_text=getattr(args, "paste_text", None),
-                scroll=getattr(args, "scroll", None),
+                scroll=eff_scroll,
                 scroll_amount=getattr(args, "scroll_amount", None),
                 scroll_target=getattr(args, "scroll_target", None),
+                scroll_modal=eff_scroll_modal,
                 hotkey=getattr(args, "hotkey", None),
                 menu=getattr(args, "menu", None),
                 submit=getattr(args, "submit", False),

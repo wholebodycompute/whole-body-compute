@@ -10,6 +10,7 @@ __all__ = [
     "finops_audit",
     "grok_audit",
     "harness_digest",
+    "headless_alerts",
     "hygiene_audit",
     "lower",
     "shield",

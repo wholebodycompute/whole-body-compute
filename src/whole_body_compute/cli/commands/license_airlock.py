@@ -178,6 +178,18 @@ def dispatch_license_and_airlock(cmd: str, args: argparse.Namespace) -> int | No
                 print(format_license_and_pricing_card(status))
             else:
                 print(format_license_status_summary(status))
+            if cmd == "upgrade" and not any((act_key, reinstall_wheel, wheel_path, deact, set_t, open_checkout)):
+                cur_tier = str(status.get("tier") or "community").strip().lower()
+                if cur_tier not in ("", "community", "free"):
+                    print(
+                        f"  💡 Looking to update the CLI to the latest version? Run `body update` "
+                        f"(your {cur_tier.title()} license is already active).\n"
+                    )
+                else:
+                    print(
+                        "  💡 Tip: `body upgrade` manages your plan tier; "
+                        "to update the CLI to the latest release, run `body update`.\n"
+                    )
             if open_checkout and status.get("checkout_opened"):
                 co = status["checkout_opened"]
                 state_tag = "Opened in browser" if co["opened_browser"] else "Checkout link ready"

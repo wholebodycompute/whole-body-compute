@@ -327,6 +327,7 @@ def _record_shield_telemetry(ctx: PreToolContext) -> None:
 
                 record_ast_reread_if_recent(
                     target=target_path_str,
+                    session_id=ctx.conv_id or None,
                     payload=ctx.payload,
                 )
             except Exception:
@@ -683,10 +684,10 @@ def finalize_pre_tool_hook(ctx: PreToolContext) -> dict[str, Any]:
                         "additionalContext": ephemeral_message,
                     }
 
-    if not ctx.is_strict_test and decision == "allow":
+    if not ctx.is_strict_test and (decision == "allow" or ctx.retry_churn_active):
         if ctx.sensory_vector.is_nominal:
             out["autonomic_reflex_cue"] = None
-            if not has_zero_donut_or_slice_ctx:
+            if decision == "allow" and not has_zero_donut_or_slice_ctx:
                 out.pop("additionalContext", None)
                 out.pop("ephemeralMessage", None)
         elif ctx.sensory_vector.autonomic_reflex_cue:

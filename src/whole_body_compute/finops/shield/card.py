@@ -56,6 +56,8 @@ def _normalize_bots_for_card(raw_bots: list[str]) -> str:
             label = "Zed"
         elif slug.startswith("continue"):
             label = "Continue"
+        elif slug.startswith(("grok-build", "grok_build")):
+            label = "Grok Build"
         elif slug.startswith("grok"):
             label = "Grok"
         elif slug in ("body-proxy", "proxy"):

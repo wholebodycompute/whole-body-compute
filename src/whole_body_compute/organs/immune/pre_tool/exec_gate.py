@@ -497,8 +497,9 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
                     ctx.decision = "allow"
                     ctx.shell_auto_healed = True
                     ctx.overwrite_args[cmd_arg_key] = pytest_healed
-                    ctx.direct_tokens_saved = 0
-                    ctx.quadratic_tokens_saved = 0
+                    if not ctx.wait_ms_healed:
+                        ctx.direct_tokens_saved = 0
+                        ctx.quadratic_tokens_saved = 0
                     ctx.reason = (
                         f"🩹 Blood-Brain Barrier Auto-Heal: Rewrote `{cmd_line[:80]}` to `{pytest_healed}`"
                     )

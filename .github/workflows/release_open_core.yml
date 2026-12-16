@@ -106,6 +106,9 @@ jobs:
       - name: Ruff Syntax & Runtime Safety Gate
         run: ruff check --isolated --select E9,F63,F7,F82 src/whole_body_compute tests/test_immune_bbb.py tests/test_procedural_telemetry_sync.py
 
+      - name: Module Size Ratchet Gate (<=750L)
+        run: python3 scripts/check_module_size_ratchet.py --base origin/main
+
       - name: Run Blood-Brain Barrier & Sovereign Telemetry Privacy Unit Suite
         env:
           VOICEFI_IMMUNE_AUDIT_PATH: /tmp/ci_immune_audit.jsonl

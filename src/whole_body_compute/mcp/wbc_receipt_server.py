@@ -529,6 +529,14 @@ def _default_finops_and_conditioning_summary() -> dict[str, Any]:
             "actual_billed_usd": 0.0,
             "quota_runway_mult": 1.0,
         },
+        "headless_alerts": {
+            "status": "pass",
+            "alert_count": 0,
+            "critical_count": 0,
+            "warning_count": 0,
+            "alerts": [],
+            "metrics": {},
+        },
     }
 
 
@@ -557,6 +565,44 @@ def _load_finops_and_conditioning_summary() -> dict[str, Any]:
     spend = bundle.get("spend") if isinstance(bundle.get("spend"), dict) else {}
     raw_sr = spend.get("savings_range") if isinstance(spend.get("savings_range"), dict) else {}
     raw_dm = spend.get("dual_metric") if isinstance(spend.get("dual_metric"), dict) else {}
+    raw_ha = spend.get("headless_alerts") if isinstance(spend.get("headless_alerts"), dict) else None
+    if raw_ha is None:
+        try:
+            from whole_body_compute.finops.headless_alerts import (
+                evaluate_headless_fleet_alerts,
+            )
+
+            raw_ha = evaluate_headless_fleet_alerts(spend)
+        except Exception:  # noqa: BLE001
+            raw_ha = {}
+    sanitized_alerts: list[dict[str, Any]] = []
+    for al in (raw_ha.get("alerts") or [])[:5]:
+        if not isinstance(al, dict):
+            continue
+        sanitized_alerts.append(
+            {
+                "id": _sanitize_text(str(al.get("id") or ""))[:48],
+                "severity": _sanitize_text(str(al.get("severity") or "warn")).lower() or "warn",
+                "title": _sanitize_text(str(al.get("title") or ""))[:140],
+                "summary": _sanitize_text(str(al.get("summary") or ""))[:220],
+                "recommended_action": _sanitize_text(str(al.get("recommended_action") or ""))[:220],
+            }
+        )
+    raw_ha_metrics = raw_ha.get("metrics") if isinstance(raw_ha.get("metrics"), dict) else {}
+    headless_alerts_payload = {
+        "status": _sanitize_text(str(raw_ha.get("status") or "pass")).lower() or "pass",
+        "alert_count": max(0, _safe_int(raw_ha.get("alert_count"), len(sanitized_alerts))),
+        "critical_count": max(0, _safe_int(raw_ha.get("critical_count"))),
+        "warning_count": max(0, _safe_int(raw_ha.get("warning_count"))),
+        "alerts": sanitized_alerts,
+        "metrics": {
+            "headless_runs": max(0, _safe_int(raw_ha_metrics.get("headless_runs"))),
+            "flagship_headless_runs": max(0, _safe_int(raw_ha_metrics.get("flagship_headless_runs"))),
+            "xhigh_reasoning_sessions": max(0, _safe_int(raw_ha_metrics.get("xhigh_reasoning_sessions"))),
+            "zero_yield_runs": max(0, _safe_int(raw_ha_metrics.get("zero_yield_runs"))),
+            "failed_retry_sessions": max(0, _safe_int(raw_ha_metrics.get("failed_retry_sessions"))),
+        },
+    }
     raw_cond = bundle.get("conditioning") if isinstance(bundle.get("conditioning"), dict) else {}
     raw_lift = bundle.get("day0_lift") if isinstance(bundle.get("day0_lift"), dict) else {}
     raw_ci = bundle.get("checkins") if isinstance(bundle.get("checkins"), dict) else {}
@@ -593,6 +639,7 @@ def _load_finops_and_conditioning_summary() -> dict[str, Any]:
             "actual_billed_usd": round(_safe_float(raw_dm.get("actual_billed_usd")), 2),
             "quota_runway_mult": round(max(0.0, _safe_float(raw_dm.get("quota_runway_mult"), 1.0)), 2),
         },
+        "headless_alerts": headless_alerts_payload,
     }
 
 
@@ -1220,6 +1267,8 @@ class WBCReceiptMCPServer:
                 "savings_range": finops_summary["savings_range"],
                 "conditioning": finops_summary["conditioning"],
                 "dual_metric": finops_summary["dual_metric"],
+                "headless_alerts": finops_summary.get("headless_alerts")
+                or _default_finops_and_conditioning_summary()["headless_alerts"],
             }
         )
 
@@ -1254,6 +1303,9 @@ class WBCReceiptMCPServer:
             sc["hermes_fleet"] = None
         if _json_byte_size(result) >= max_bytes and sc.get("context_hogs") is not None:
             sc["context_hogs"] = None
+        ha_sc = sc.get("headless_alerts")
+        if isinstance(ha_sc, dict) and _json_byte_size(result) >= max_bytes:
+            ha_sc["alerts"] = list(ha_sc.get("alerts") or [])[:1]
         if _json_byte_size(result) >= max_bytes:
             content = result.get("content")
             if isinstance(content, list) and content and isinstance(content[0], dict):
@@ -1312,6 +1364,7 @@ class WBCReceiptMCPServer:
         sr = snapshot.get("savings_range") or {}
         cond = snapshot.get("conditioning") or {}
         dm = snapshot.get("dual_metric") or {}
+        ha = snapshot.get("headless_alerts") or {}
         if (
             float(sr.get("ceiling_usd") or 0.0) > 0.0
             or float(sr.get("realistic_usd") or 0.0) > 0.0
@@ -1327,6 +1380,13 @@ class WBCReceiptMCPServer:
                 f"{int(cond.get('clean_context_streak_days', 0))}d streak, "
                 f"{float(cond.get('day0_lift_pct', 0.0)):+.1f}% vs Day 0)"
             )
+        ha_alerts = ha.get("alerts") if isinstance(ha, dict) else None
+        if isinstance(ha_alerts, list) and ha_alerts:
+            alert_parts = [
+                f"[{str(a.get('severity') or 'warn').upper()}] {a.get('title') or a.get('id') or ''!s}"
+                for a in ha_alerts[:3]
+            ]
+            summary_text += f"\nFinOps Alerts ({len(ha_alerts)}): " + " | ".join(alert_parts)
         result = {
             "content": [{"type": "text", "text": summary_text}],
             "structuredContent": snapshot,

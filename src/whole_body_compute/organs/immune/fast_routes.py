@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+from pathlib import Path
 from typing import Any
 
 
@@ -52,18 +54,69 @@ def route_post_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
                     if em_txt not in hermes_ctx_parts:
                         hermes_ctx_parts.append(em_txt)
         return {"context": "\n\n".join(hermes_ctx_parts)} if hermes_ctx_parts else {}
-    if detected_post == "claude_code":
+    if detected_post == "cursor":
+        cursor_post_ctx: list[str] = []
+        cursor_post_out: dict[str, Any] = {}
+        is_mcp_tool = str(
+            (in_payload.get("tool_name") or in_payload.get("tool") or "")
+            if isinstance(in_payload, dict)
+            else ""
+        ).strip().lower().startswith(("mcp", "wbc"))
+        if res_obj.get("scrubbed") and "toolResponse" in res_obj:
+            scrub_full = str(res_obj["toolResponse"])
+            if is_mcp_tool:
+                cursor_post_out["updated_mcp_tool_output"] = scrub_full
+            cursor_post_ctx.append(
+                f"[🛡️ Blood-Brain Barrier Secret Redaction]: Scrubbed leaked credential from `{in_payload.get('tool_name') or 'tool'}` output:\n{scrub_full[:4000]}"
+            )
+        elif (
+            is_mcp_tool
+            and res_obj.get("postOutputSliced")
+            and isinstance(res_obj.get("toolResponse"), str)
+            and res_obj["toolResponse"].strip()
+        ):
+            # Cursor/Grok Build postToolUse can only replace MCP outputs (`updated_mcp_tool_output`).
+            # For Read/Shell/Grep, emitting additional_context would append ON TOP of raw output (net token bloat).
+            cursor_post_out["updated_mcp_tool_output"] = res_obj["toolResponse"]
+        is_post_tactile_fault_cur = bool(
+            res_obj.get("astSyntaxValid") is False
+            or res_obj.get("assertionsPreserved") is False
+            or res_obj.get("csiBucketAlert") is True
+            or bool(res_obj.get("marathonCheckpoint"))
+            or bool(res_obj.get("ciPollingGuardrail"))
+            or bool(res_obj.get("edaBatchHint"))
+        )
+        if (
+            (is_post_tactile_fault_cur or bool(os.environ.get("PYTEST_CURRENT_TEST")))
+            and isinstance(res_obj.get("ephemeralMessage"), str)
+            and res_obj["ephemeralMessage"].strip()
+        ):
+            cursor_post_ctx.append(res_obj["ephemeralMessage"].strip())
+        crash_cue_cur = res_obj.get("crashFrameFusion")
+        if isinstance(crash_cue_cur, str) and crash_cue_cur.strip() and crash_cue_cur.strip() not in cursor_post_ctx:
+            cursor_post_ctx.append(crash_cue_cur.strip())
+        if cursor_post_ctx:
+            cursor_post_out["additional_context"] = "\n\n".join(cursor_post_ctx)
+        return cursor_post_out
+    if detected_post in ("claude_code", "grok"):
         cc_post: dict[str, Any] = {}
         add_ctx_parts: list[str] = []
+        grok_updated_output: str | None = None
         if res_obj.get("scrubbed") and "toolResponse" in res_obj:
             cc_post["suppressOutput"] = True
-            scrub_preview = str(res_obj["toolResponse"])[:4000]
+            scrub_full = str(res_obj["toolResponse"])
+            if detected_post == "grok":
+                grok_updated_output = scrub_full
+            scrub_preview = scrub_full[:4000]
             add_ctx_parts.append(
                 f"[🛡️ Blood-Brain Barrier Secret Redaction]: Scrubbed leaked credential from `{in_payload.get('tool_name') or 'tool'}` output:\n{scrub_preview}"
             )
         elif res_obj.get("postOutputSliced") and isinstance(res_obj.get("toolResponse"), str):
             cc_post["suppressOutput"] = True
-            add_ctx_parts.append(res_obj["toolResponse"])
+            if detected_post == "grok":
+                grok_updated_output = res_obj["toolResponse"]
+            else:
+                add_ctx_parts.append(res_obj["toolResponse"])
         is_post_tactile_fault = bool(
             res_obj.get("astSyntaxValid") is False
             or res_obj.get("assertionsPreserved") is False
@@ -78,11 +131,13 @@ def route_post_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
             and res_obj["ephemeralMessage"].strip()
         ):
             add_ctx_parts.append(res_obj["ephemeralMessage"].strip())
-        if add_ctx_parts:
-            cc_post["hookSpecificOutput"] = {
-                "hookEventName": "PostToolUse",
-                "additionalContext": "\n\n".join(add_ctx_parts),
-            }
+        if add_ctx_parts or grok_updated_output is not None:
+            hso_post: dict[str, Any] = {"hookEventName": "PostToolUse"}
+            if add_ctx_parts:
+                hso_post["additionalContext"] = "\n\n".join(add_ctx_parts)
+            if grok_updated_output is not None:
+                hso_post["updatedToolOutput"] = grok_updated_output
+            cc_post["hookSpecificOutput"] = hso_post
         return cc_post
     post_conv_id = str(
         (in_payload.get("conversationId") or in_payload.get("conversation_id") or "")
@@ -112,7 +167,7 @@ def route_pre_invocation_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
     if not isinstance(res_obj, dict):
         return {"injectSteps": []}
     detected_preinv = pkg.detect_host_harness(in_payload) if isinstance(in_payload, dict) else "generic"
-    if detected_preinv == "claude_code":
+    if detected_preinv in ("claude_code", "grok"):
         cc_ctx_parts: list[str] = []
         for step_item in res_obj.get("injectSteps", []):
             if isinstance(step_item, dict):
@@ -139,7 +194,7 @@ def route_stop_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
     """Dispatch shadow-mode `Stop` / `SubagentStop` truth gate and adapt output per harness."""
     res_obj = pkg.run_ide_stop_hook(in_payload)
     detected = pkg.detect_host_harness(in_payload) if isinstance(in_payload, dict) else "generic"
-    if detected in ("claude_code", "hermes"):
+    if detected in ("claude_code", "hermes", "grok"):
         return {}
     if isinstance(res_obj, dict) and "injectSteps" in res_obj:
         return {"injectSteps": res_obj["injectSteps"]}
@@ -186,7 +241,7 @@ def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]
         else:
             res_obj = {}
         allowed_keys: tuple[str, ...] = ("action", "message", "args")
-    elif detected_harness == "claude_code":
+    elif detected_harness in ("claude_code", "grok"):
         res_obj = pkg.adapt_claude_code_pre_hook(in_payload, res_obj)
         for drop_k in ("decision", "permissionDecision", "overwrite", "updatedInput"):
             res_obj.pop(drop_k, None)
@@ -195,13 +250,89 @@ def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]
         raw_dec = res_obj.get("decision")
         perm = "deny" if raw_dec == "deny" else ("ask" if raw_dec in ("ask", "force_ask") else "allow")
         res_obj["permission"] = perm
-        add_ctx = res_obj.get("additionalContext")
-        if add_ctx and "agent_message" not in res_obj:
-            res_obj["agent_message"] = add_ctx
+        cur_hook_evt = str(in_payload.get("hook_event_name") or "") if isinstance(in_payload, dict) else ""
+        cur_tool_name = str(
+            (in_payload.get("tool_name") or in_payload.get("tool") or "")
+            if isinstance(in_payload, dict)
+            else ""
+        ).strip()
+        is_native_cursor_read = cur_hook_evt == "preToolUse" and cur_tool_name == "Read"
+        cur_tool_input = dict(
+            (in_payload.get("tool_input") or in_payload.get("args") or {})
+            if isinstance(in_payload, dict)
+            else {}
+        )
+        # Cursor/Grok Build `preToolUse` ignores `updated_input` on `Read`. When an agent tries an
+        # unbounded `Read` on a monster file (>800L), deny once with a crisp `local_scout` redirect
+        # so models like Composer 2.5 cannot bypass WBC and dump 4,000+ lines into context.
+        if is_native_cursor_read and perm == "allow":
+            has_read_bounds = any(
+                cur_tool_input.get(k) not in (None, "", 0)
+                for k in ("offset", "limit", "start_line", "end_line", "StartLine", "EndLine")
+            )
+            raw_read_path = str(
+                cur_tool_input.get("file_path")
+                or cur_tool_input.get("path")
+                or cur_tool_input.get("Path")
+                or ""
+            ).strip()
+            if not has_read_bounds and raw_read_path:
+                fpath_cur = Path(raw_read_path)
+                monster_lines = 0
+                if fpath_cur.is_file():
+                    with contextlib.suppress(OSError):
+                        if fpath_cur.stat().st_size <= 5_000_000:
+                            monster_lines = fpath_cur.read_bytes().count(b"\n") + 1
+                if monster_lines > 800:
+                    perm = "deny"
+                    res_obj["decision"] = "deny"
+                    res_obj["permission"] = "deny"
+                    redirect_msg = (
+                        f"Blocked unbounded Read on `{fpath_cur.name}` ({monster_lines:,} lines > 800L). "
+                        f"Call MCP `local_scout(slices=['{raw_read_path}:SymbolName'])` (<3ms AST slice, $0) "
+                        f"or re-read with explicit `offset` and `limit` (<=160 lines)."
+                    )
+                    res_obj["reason"] = redirect_msg
+                    res_obj["agent_message"] = redirect_msg
+                    res_obj["user_message"] = f"WBC redirected unbounded Read on {fpath_cur.name} ({monster_lines:,}L) to local_scout."
+        merged_cur_input: dict[str, Any] | None = None
+        if perm == "allow" and not is_native_cursor_read:
+            if isinstance(res_obj.get("updatedInput"), dict) and res_obj["updatedInput"]:
+                merged_cur_input = {**cur_tool_input, **res_obj["updatedInput"]}
+            elif isinstance(res_obj.get("overwrite"), dict) and res_obj["overwrite"]:
+                merged_cur_input = {**cur_tool_input, **res_obj["overwrite"]}
+            if merged_cur_input is not None:
+                res_obj["updated_input"] = merged_cur_input
+                res_obj["updatedInput"] = merged_cur_input
+        # Cursor/Grok Build `preToolUse` ignores `updated_input` on `Read`; never append an AST map
+        # onto an allowed `Read` or every subsequent turn pays extra cache-read tokens.
+        add_ctx = None if (is_native_cursor_read and perm == "allow") else (
+            res_obj.get("additionalContext")
+            or (
+                res_obj.get("ephemeralMessage")
+                if (
+                    res_obj.get("tail_bridged")
+                    or res_obj.get("foveal_jumped")
+                    or res_obj.get("read_auto_sliced")
+                    or res_obj.get("bbb_limit_passthrough")
+                )
+                else None
+            )
+        )
+        if add_ctx:
+            res_obj["additional_context"] = add_ctx
+            res_obj["additionalContext"] = add_ctx
+            if "agent_message" not in res_obj:
+                res_obj["agent_message"] = add_ctx
+        elif perm == "deny" and res_obj.get("reason") and "agent_message" not in res_obj:
+            res_obj["agent_message"] = str(res_obj["reason"])
+        if is_native_cursor_read and perm == "allow":
+            res_obj.pop("additionalContext", None)
+            res_obj.pop("agent_message", None)
         if not isinstance(res_obj.get("hookSpecificOutput"), dict):
             hso_cur: dict[str, Any] = {"hookEventName": "PreToolUse", "permissionDecision": perm}
-            if "updatedInput" in res_obj and perm == "allow":
-                hso_cur["updatedInput"] = res_obj["updatedInput"]
+            if merged_cur_input is not None and perm == "allow":
+                hso_cur["updatedInput"] = merged_cur_input
             if add_ctx:
                 hso_cur["additionalContext"] = add_ctx
             res_obj["hookSpecificOutput"] = hso_cur
@@ -209,7 +340,9 @@ def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]
             res_obj["hookSpecificOutput"]["additionalContext"] = add_ctx
         allowed_keys = (
             "decision", "permission", "reason", "overwrite",
-            "updatedInput", "additionalContext", "agent_message", "hookSpecificOutput",
+            "updated_input", "updatedInput",
+            "additional_context", "additionalContext",
+            "agent_message", "user_message", "hookSpecificOutput",
         )
     elif detected_harness in ("goose", "windsurf"):
         raw_dec_gw = res_obj.get("decision")

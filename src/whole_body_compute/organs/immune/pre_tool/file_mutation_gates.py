@@ -23,6 +23,7 @@ from ..telemetry_db import (
     _is_subagent_conversation,
 )
 from .context import PreToolContext
+from .plan_validator import is_plan_artifact_path, validate_plan_markdown
 
 
 def _handle_ast_secgate_failure(ctx: PreToolContext, raw_path: str, gate: dict) -> None:
@@ -309,6 +310,26 @@ def evaluate_file_mutation_gates(
     if (
         ctx.decision == "allow"
         and not ctx.fast_skip_edit
+        and ctx.tool_name in ("write_file", "edit_file", "Write", "Edit", "MultiEdit")
+        and is_plan_artifact_path(raw_path, ctx.args)
+    ):
+        _plan_check_allowed = (
+            ctx.tool_name in ("write_file", "Write")
+            or bool(parent_code)
+            or len(cand_code) >= 200
+        )
+        if _plan_check_allowed:
+            _plan_res = validate_plan_markdown(cand_code, file_path=raw_path)
+            if not _plan_res.get("valid", True):
+                ctx.decision = "deny"
+                ctx.stage_triggered = 1
+                ctx.context_gate_triggered = True
+                ctx.direct_tokens_saved = 3500
+                ctx.reason = str(_plan_res.get("reason") or "Plan validation failed.")
+
+    if (
+        ctx.decision == "allow"
+        and not ctx.fast_skip_edit
         and ctx.tool_name in ("edit_file", "Edit", "MultiEdit")
         and not sens_write_hit
         and not git_hook_hit
@@ -373,7 +394,7 @@ def evaluate_file_mutation_gates(
                 and not ctx.hook_is_btw
             ):
                 _fix_loop_nudge = (
-                    f"[🔁 BBB Post-QA Fix-Loop Route (`{fpath.name}`, edit#{_same_file_edit_cnt + 1} after pytest/ruff failure)]: "
+                    f"[🔁 BBB Post-QA Fix-Loop Nudge (`{fpath.name}`, edit#{_same_file_edit_cnt + 1} after pytest/ruff failure)]: "
                     f'Repeatedly editing `{fpath.name}` after a test/lint failure burns cloud turns. '
                     f'Auto-route to local Metal (`:9379`, $0.00): `body loop "fix {fpath.name}"` or `body implement "{raw_path}" -i "<instruction>"`.'
                 )

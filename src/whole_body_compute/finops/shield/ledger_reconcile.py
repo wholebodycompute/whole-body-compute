@@ -28,6 +28,9 @@ from .targets import (
     _resolve_window_since_ts,
 )
 
+# Maps db_str -> (db_mtime_ns, wal_mtime_ns, cutoff_ts, frozenset[session_id]) for fast negative skip.
+_RECENT_SLICE_SESSIONS_CACHE: dict[str, tuple[int, int, float, frozenset[str]]] = {}
+
 
 class _ShieldLedgerReconcileMixin:
     """Workflow summaries, AST re-read detection, and fast-path audit slice reconciliation."""
@@ -189,6 +192,26 @@ class _ShieldLedgerReconcileMixin:
                     if timestamp is None:
                         _DEFAULT_DB_NEGATIVE_UNTIL[db_str] = (now_mono + 0.5, cached_max[2])
                     return False
+                _fast_sess = (
+                    session_id
+                    or (
+                        payload.get("conversationId")
+                        or payload.get("conversation_id")
+                        or payload.get("session_id")
+                        if isinstance(payload, dict)
+                        else None
+                    )
+                )
+                if _fast_sess:
+                    cached_sess = _RECENT_SLICE_SESSIONS_CACHE.get(db_str)
+                    if (
+                        cached_sess is not None
+                        and cached_sess[0] == db_mtime_ns
+                        and cached_sess[1] == wal_mtime_ns
+                        and cached_sess[2] <= cutoff
+                        and str(_fast_sess).strip() not in cached_sess[3]
+                    ):
+                        return False
 
             self.ensure_schema()
             resolved_bot = (
@@ -215,6 +238,16 @@ class _ShieldLedgerReconcileMixin:
                         g_max = float(g_row[0]) if g_row and g_row[0] is not None else -1.0
                         _RECENT_SLICE_MAX_TS_CACHE[db_str] = (db_mtime_ns, wal_mtime_ns, g_max)
                         if g_max < cutoff:
+                            _RECENT_SLICE_SESSIONS_CACHE[db_str] = (db_mtime_ns, wal_mtime_ns, cutoff, frozenset())
+                            return False
+                        sess_rows = conn.execute(
+                            "SELECT DISTINCT session_id FROM shield_savings_ledger "
+                            "WHERE event_type = 'ast_slice_gate' AND timestamp >= ?;",
+                            (cutoff,),
+                        ).fetchall()
+                        recent_sessions = frozenset(str(r[0]) for r in sess_rows if r and r[0])
+                        _RECENT_SLICE_SESSIONS_CACHE[db_str] = (db_mtime_ns, wal_mtime_ns, cutoff, recent_sessions)
+                        if resolved_session not in recent_sessions:
                             return False
                     base_only = Path(clean_target).name if "/" in clean_target else clean_target
                     base_like = base_only.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")

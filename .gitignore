@@ -51,6 +51,8 @@ __pycache__/
 .goose/
 .opencode/
 .github/copilot-instructions.md
+/AGENTS.md
+/CLAUDE.md
 marketing/
 docs/*.legacy.html
 

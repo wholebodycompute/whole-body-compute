@@ -16,7 +16,7 @@ from whole_body_compute.core.env import wbc_bool_env
 
 READ_TOOL_NAMES = ("read_file", "view_file", "Read", "NotebookRead", "beforeReadFile", "pre_read_code")
 WRITE_EDIT_TOOL_NAMES = ("edit_file", "write_file", "Edit", "MultiEdit", "Write", "NotebookEdit")
-SHELL_TOOL_NAMES = ("run_command", "Bash", "execute_command", "developer__shell")
+SHELL_TOOL_NAMES = ("run_command", "Bash", "Shell", "execute_command", "developer__shell", "beforeShellExecution")
 SEARCH_DIR_TOOL_NAMES = ("grep_search", "Grep", "find_by_name", "Glob", "list_dir", "LS")
 SUBAGENT_TOOL_NAMES = ("invoke_subagent", "Task", "Agent", "subagent")
 DB_RESOURCE_WEB_BROWSER_TOOL_NAMES = (

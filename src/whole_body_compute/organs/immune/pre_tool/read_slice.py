@@ -555,6 +555,18 @@ def _apply_live_auto_slice(ctx: PreToolContext, rs: ReadGateState) -> None:
         stash_preinv_context(ctx.conv_id, ephemeral_message)
     ctx.ephemeral_message = ephemeral_message
     ctx.reason = ephemeral_message
+    if not ctx.tail_bridged and isinstance(ctx.read_window_update, dict):
+        _rw_entry = ctx.read_window_update.get("entry")
+        if isinstance(_rw_entry, dict):
+            import hashlib as _hashlib
+
+            _cpath = str(_rw_entry.get("canon_path") or ctx.resolved_read_path or fpath)
+            _rw_entry["start_line"] = int(s_line)
+            _rw_entry["end_line"] = int(e_line)
+            _rw_entry["window_sha256"] = _hashlib.sha256(
+                "\n".join(raw_lines_cache[s_line - 1 : e_line]).encode("utf-8", errors="replace")
+            ).hexdigest()
+            ctx.read_window_update["key"] = f"{_cpath}:{int(s_line)}:{int(e_line)}"
 
 
 def handle_large_file_read(ctx: PreToolContext, rs: ReadGateState) -> None:

@@ -856,6 +856,44 @@ def _build_power_builder_actions(
     return actions[:5]
 
 
+def _build_headless_alert_actions(headless_alerts: dict[str, Any]) -> list[dict[str, Any]]:
+    """Convert active Phase 2 headless fleet / over-model alerts into ranked coach actions."""
+    alerts = headless_alerts.get("alerts") if isinstance(headless_alerts, dict) else None
+    if not isinstance(alerts, list) or not alerts:
+        return []
+    priority_map = {
+        "retry_storm": 105,
+        "flagship_over_modeling": 98,
+        "zero_yield_headless_runs": 95,
+    }
+    tag_map = {
+        "retry_storm": "Quota Retry Storm",
+        "flagship_over_modeling": "Over-Model Guardrail",
+        "zero_yield_headless_runs": "Zero-Yield Fleet Waste",
+    }
+    actions: list[dict[str, Any]] = []
+    for al in alerts:
+        if not isinstance(al, dict):
+            continue
+        aid = str(al.get("id") or "").strip()
+        if not aid:
+            continue
+        sev = str(al.get("severity") or "warn").upper()
+        actions.append(
+            {
+                "id": f"headless_{aid}",
+                "priority": priority_map.get(aid, 92) + (3 if sev == "CRITICAL" else 0),
+                "title": str(al.get("title") or "Resolve headless fleet FinOps alert"),
+                "why": str(al.get("summary") or al.get("recommended_action") or ""),
+                "command": str(al.get("command") or "body spend --window 7d"),
+                "impact_tag": f"{sev} · {tag_map.get(aid, 'Headless FinOps')}",
+                "zero_ram_safe": True,
+                "category": "headless_finops",
+            }
+        )
+    return actions
+
+
 def build_coach_report(
     *,
     mode: str = "auto",
@@ -987,6 +1025,19 @@ def build_coach_report(
 
     flushed_ts_map = _load_flushed_conv_timestamps()
 
+    spend_blk = finops_bundle.get("spend") if isinstance(finops_bundle.get("spend"), dict) else {}
+    from whole_body_compute.finops.headless_alerts import evaluate_headless_fleet_alerts
+
+    if isinstance(spend_blk.get("headless_alerts"), dict):
+        headless_alerts_block = dict(spend_blk["headless_alerts"])
+    elif any(
+        k in spend_blk
+        for k in ("headless_fleet", "model_mix_summary", "by_model", "threads", "failed_retry_sessions")
+    ):
+        headless_alerts_block = evaluate_headless_fleet_alerts(spend_blk)
+    else:
+        headless_alerts_block = evaluate_headless_fleet_alerts(audit_rep)
+
     if effective_mode == "starter_trial":
         coach_actions = _build_starter_trial_actions(
             hardware=hardware,
@@ -1006,6 +1057,14 @@ def build_coach_report(
             usage_stats=usage_stats,
             flushed_conv_timestamps=flushed_ts_map,
         )
+
+    headless_alert_actions = _build_headless_alert_actions(headless_alerts_block)
+    if headless_alert_actions:
+        coach_actions = sorted(
+            [*headless_alert_actions, *coach_actions],
+            key=lambda item: int(item.get("priority", 0)),
+            reverse=True,
+        )[:5]
 
     # Power-builder deep diagnostics (also safe to inspect via JSON)
     top_outliers = [
@@ -1070,7 +1129,6 @@ def build_coach_report(
         "opportunities": list(model_opps_raw.get("opportunities") or [])[:3],
     }
 
-    spend_blk = finops_bundle.get("spend") if isinstance(finops_bundle.get("spend"), dict) else {}
     raw_sr = (
         spend_blk.get("savings_range")
         if isinstance(spend_blk.get("savings_range"), dict) and spend_blk.get("savings_range")
@@ -1155,6 +1213,7 @@ def build_coach_report(
         "conditioning": conditioning_block,
         "day0_lift": day0_lift_block,
         "finops_checkins": finops_checkins_block,
+        "headless_alerts": headless_alerts_block,
         "power_diagnostics": {
             "coverage_gaps": coverage_gaps_block,
             "skills_and_turn0": skills_block,
@@ -1227,6 +1286,18 @@ def format_coach_report(report: dict[str, Any]) -> str:
             )
     else:
         lines.append("      • No local sessions scanned yet - run `body begin` in a repo to wire hooks.")
+
+    ha = report.get("headless_alerts") or {}
+    ha_alerts = ha.get("alerts") if isinstance(ha, dict) else None
+    if isinstance(ha_alerts, list) and ha_alerts:
+        lines.append("")
+        lines.append(f"  [!] Headless Fleet & Over-Model Alerts ({len(ha_alerts)} active):")
+        for al in ha_alerts[:4]:
+            sev = str(al.get("severity") or "warn").upper()
+            badge = "🔴" if sev == "CRITICAL" else "🟡"
+            lines.append(f"      {badge} [{sev}] {al.get('title', '')}")
+            if al.get("recommended_action"):
+                lines.append(f"          ↳ {al['recommended_action']}")
 
     lines.append("")
     lines.append(f"  [4] Ranked Next Actions ({mode_lbl}):")

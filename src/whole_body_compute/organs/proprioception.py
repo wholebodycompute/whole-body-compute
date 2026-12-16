@@ -63,6 +63,12 @@ HARNESS_ENVELOPES: Dict[str, Dict[str, int]] = {
         "post_output_line_ceiling": 500,
         "post_output_byte_ceiling": 36000,
     },
+    "grok": {
+        "native_line_ceiling": 2000,
+        "native_byte_ceiling": 131072,
+        "post_output_line_ceiling": 1000,
+        "post_output_byte_ceiling": 100000,
+    },
     "generic": {
         "native_line_ceiling": 800,
         "native_byte_ceiling": 46080,
@@ -563,6 +569,8 @@ def _normalize_harness_label(raw_label: str) -> Optional[str]:
         return "goose"
     if norm in ("hermes", "hermes_agent", "nous_hermes"):
         return "hermes"
+    if norm in ("grok", "grok_cli", "grok_bot", "grokbot", "xai_grok"):
+        return "grok"
     if norm in ("generic", "default", "unknown", "custom"):
         return "generic"
     return None
@@ -614,19 +622,27 @@ def detect_host_harness(
     ):
         return "goose"
 
-    # 3. Cursor IDE / Composer / Background Agent markers (checked before Claude Code
-    #    because Cursor 1.7+ hooks can also include `hook_event_name: "PreToolUse"`)
+    # 3. Cursor IDE / Composer / Background Agent / Grok Build markers (checked before Claude Code
+    #    because Cursor 1.7+ / Grok Build hooks can also include `hook_event_name: "PreToolUse"` / `"preToolUse"`)
     if (
         "cursor_version" in p
         or "composerId" in p
         or "cursor_session" in p
         or "workspace_roots" in p
-        or hook_evt in ("beforeReadFile", "beforeShellExecution", "afterFileEdit", "pre-read", "pre_read", "pre-shell", "pre_shell")
+        or hook_evt in (
+            "beforeReadFile", "beforeShellExecution", "afterShellExecution", "afterFileEdit",
+            "preToolUse", "postToolUse", "beforeSubmitPrompt", "preCompact", "subagentStart",
+            "pre-read", "pre_read", "pre-shell", "pre_shell",
+        )
         or t_name in ("beforeReadFile", "beforeShellExecution")
         or "cursor" in client_ua
         or (
             "PYTEST_CURRENT_TEST" not in os.environ
-            and bool(os.environ.get("CURSOR_TRACE_ID") or os.environ.get("CURSOR_SESSION_ID"))
+            and bool(
+                os.environ.get("CURSOR_TRACE_ID")
+                or os.environ.get("CURSOR_SESSION_ID")
+                or os.environ.get("GROK_BUILD")
+            )
         )
     ):
         return "cursor"
@@ -656,6 +672,27 @@ def detect_host_harness(
         or "hermes" in client_ua
     ):
         return "hermes"
+
+    # 5b. xAI Grok CLI / Grok Bot markers (checked before Claude Code because Grok
+    #     emits Claude-compatible snake_case aliases alongside camelCase `hookEventName`
+    #     and sets `CLAUDE_PROJECT_DIR` for compatibility)
+    t_path_norm = str(p.get("transcript_path") or p.get("transcriptPath") or "").replace("\\", "/")
+    if (
+        "hookEventName" in p
+        or "toolResult" in p
+        or "/.grok/" in t_path_norm
+        or "grok" in client_ua
+        or (
+            "PYTEST_CURRENT_TEST" not in os.environ
+            and bool(
+                os.environ.get("GROK_WORKSPACE_ROOT")
+                or os.environ.get("GROK_CLI")
+                or os.environ.get("GROK_SESSION_ID")
+                or os.environ.get("GROK_HOME")
+            )
+        )
+    ):
+        return "grok"
 
     # 6. Claude Code markers
     if (

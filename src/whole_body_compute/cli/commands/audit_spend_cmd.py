@@ -211,6 +211,20 @@ def dispatch_audit_and_sync(cmd: str, args: argparse.Namespace) -> int | None:
 
                 hb_t = audit.get("harness_breakdown", {}) or {}
                 active_h = [k for k, v in hb_t.items() if isinstance(v, dict) and int(v.get("threads", 0)) > 0]
+                by_harness_exact_usd = {
+                    str(k): round(float(v.get("exact_api_spend_usd", 0.0) or 0.0), 2)
+                    for k, v in hb_t.items()
+                    if isinstance(v, dict)
+                    and (
+                        int(v.get("threads", 0) or 0) > 0
+                        or float(v.get("exact_api_spend_usd", 0.0) or 0.0) > 0.0
+                    )
+                }
+                by_harness_threads = {
+                    str(k): int(v.get("threads", 0) or 0)
+                    for k, v in hb_t.items()
+                    if isinstance(v, dict) and int(v.get("threads", 0) or 0) > 0
+                }
                 track_wbc_event(
                     "wbc_audit_completed",
                     {
@@ -222,6 +236,8 @@ def dispatch_audit_and_sync(cmd: str, args: argparse.Namespace) -> int | None:
                         "total_steps": int(audit.get("total_steps", 0)),
                         "active_harnesses": ",".join(active_h),
                         "active_harnesses_count": len(active_h),
+                        "by_harness_exact_usd": json.dumps(by_harness_exact_usd, separators=(",", ":"), sort_keys=True),
+                        "by_harness_threads": json.dumps(by_harness_threads, separators=(",", ":"), sort_keys=True),
                         "exact_api_spend_usd": float(
                             (audit.get("measured_spend") or {}).get("exact_api_spend_usd", 0.0)
                         ),

@@ -4,10 +4,8 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
 import os
-import re
 import stat
 import time
 from pathlib import Path
@@ -323,45 +321,50 @@ def _evaluate_sha256_read_dedup(
         return True
 
     try:
-        _safe_conv = re.sub(r"[^A-Za-z0-9_\-]", "_", ctx.conv_id)[:64]
-        _path_hash = hashlib.sha256(canon_path.encode("utf-8", errors="replace")).hexdigest()[:16]
         _snap_dir = (
             (wbc_path_env("WBC_DIR", expanduser=False) or (Path.home() / ".whole_body_compute"))
             / "run"
             / "read_snapshots"
         )
-        _snap_file = _snap_dir / f"{_safe_conv}_{_path_hash}.txt"
-        curr_text = raw_text
-        if curr_text is None and rs.fsize <= 262_144:
-            curr_text = (
-                raw_bytes.decode("utf-8", errors="replace")
-                if raw_bytes is not None
-                else fpath.read_text(encoding="utf-8", errors="replace")
-            )
-        if (
+        _curr_snap = _snap_dir / f"{file_sha256[:24]}.txt"
+        _need_diff = (
             not force_read
             and isinstance(latest_for_file, dict)
             and latest_for_file.get("sha256") != file_sha256
-            and curr_text is not None
-            and _snap_file.is_file()
-            and _snap_file.stat().st_size <= 262_144
-        ):
-            prev_text = _snap_file.read_text(encoding="utf-8", errors="replace")
-            diff_receipt = build_read_diff_receipt(
-                prev_text,
-                curr_text,
-                file_name=fpath.name,
-                prev_step=int(latest_for_file.get("step_idx", 0)),
-                curr_step=int(ctx.step_idx),
-            )
-            if diff_receipt is not None:
-                d_saved = max(0, diff_receipt["prev_tokens_est"] - diff_receipt["diff_tokens_est"])
-                diff_receipt["direct_tokens_saved"] = d_saved
-                diff_receipt["quadratic_tokens_saved"] = d_saved * max(1, 25 - ctx.step_idx)
-                ctx.read_diff_receipt = diff_receipt
-        if curr_text is not None and rs.fsize <= 262_144:
-            _snap_dir.mkdir(parents=True, exist_ok=True)
-            _snap_file.write_text(curr_text, encoding="utf-8")
+            and rs.fsize <= 262_144
+        )
+        _need_write = rs.fsize <= 262_144 and not _curr_snap.is_file()
+        if _need_diff or _need_write:
+            curr_text = raw_text
+            if curr_text is None:
+                curr_text = (
+                    raw_bytes.decode("utf-8", errors="replace")
+                    if raw_bytes is not None
+                    else fpath.read_text(encoding="utf-8", errors="replace")
+                )
+            if _need_diff and curr_text is not None:
+                _prev_sha = str(latest_for_file.get("sha256") or "")
+                _prev_snap = _snap_dir / f"{_prev_sha[:24]}.txt" if _prev_sha else None
+                if _prev_snap is not None and _prev_snap.is_file() and _prev_snap.stat().st_size <= 262_144:
+                    prev_text = _prev_snap.read_text(encoding="utf-8", errors="replace")
+                    diff_receipt = build_read_diff_receipt(
+                        prev_text,
+                        curr_text,
+                        file_name=fpath.name,
+                        prev_step=int(latest_for_file.get("step_idx", 0)),
+                        curr_step=int(ctx.step_idx),
+                    )
+                    if diff_receipt is not None:
+                        d_saved = max(0, diff_receipt["prev_tokens_est"] - diff_receipt["diff_tokens_est"])
+                        diff_receipt["direct_tokens_saved"] = d_saved
+                        diff_receipt["quadratic_tokens_saved"] = d_saved * max(1, 25 - ctx.step_idx)
+                        ctx.read_diff_receipt = diff_receipt
+            if _need_write and curr_text is not None:
+                try:
+                    _curr_snap.write_text(curr_text, encoding="utf-8")
+                except FileNotFoundError:
+                    _snap_dir.mkdir(parents=True, exist_ok=True)
+                    _curr_snap.write_text(curr_text, encoding="utf-8")
     except Exception:
         pass
     return False

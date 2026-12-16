@@ -41,6 +41,7 @@ _HANDLER_ATTR_MAP: dict[str, tuple[str, str]] = {
     "cmd_memo": ("whole_body_compute.cli.commands.partners_memo_obsidian", "cmd_memo"),
     "cmd_subagent_stats": ("whole_body_compute.cli.commands.partners_memo_obsidian", "cmd_subagent_stats"),
     "cmd_obsidian": ("whole_body_compute.cli.commands.partners_memo_obsidian", "cmd_obsidian"),
+    "cmd_plan": ("whole_body_compute.cli.commands.plan_cmd", "cmd_plan"),
     "wbc_is_headless": ("whole_body_compute.core.env", "wbc_is_headless"),
     "wbc_is_testing": ("whole_body_compute.core.env", "wbc_is_testing"),
     "connect_sqlite": ("whole_body_compute.core.sqlite_db", "connect_sqlite"),
@@ -89,12 +90,14 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
         )
 
         return dispatch_audit_and_sync(cmd, args)
-    if cmd in ("license", "tier", "pricing", "upgrade", "plan", "activate", "airlock"):
+    if cmd in ("license", "tier", "pricing", "upgrade", "activate", "airlock"):
         from whole_body_compute.cli.commands.license_airlock import (
             dispatch_license_and_airlock,
         )
 
         return dispatch_license_and_airlock(cmd, args)
+    if cmd == "plan":
+        return __getattr__("cmd_plan")(args) if "cmd_plan" not in globals() else globals()["cmd_plan"](args)
     if cmd in ("memory", "hippocampus"):
         from whole_body_compute.cli.commands.hippocampus_cmd import dispatch_hippocampus
 

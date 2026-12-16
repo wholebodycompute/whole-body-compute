@@ -9,13 +9,13 @@ from typing import Any
 
 
 def _cmd_connect(args: argparse.Namespace) -> int:
-    """Dispatch `body connect <all|hermes|opencode|pi|omp|openclaw|amp|fx>`."""
+    """Dispatch `body connect <all|hermes|opencode|pi|omp|openclaw|amp|fx|headless>`."""
     as_json = bool(getattr(args, "json", False))
     target = getattr(args, "connect_target", None)
-    valid_targets = ("all", "hermes", "opencode", "pi", "omp", "openclaw", "amp", "fx")
+    valid_targets = ("all", "hermes", "opencode", "pi", "omp", "openclaw", "amp", "fx", "headless")
     if target not in valid_targets:
         msg = (
-            "Usage: body connect <all|hermes|opencode|pi|omp|openclaw|amp|fx> "
+            "Usage: body connect <all|hermes|opencode|pi|omp|openclaw|amp|fx|headless> "
             "[--local-metal] [--local-model MODEL] [--local-base-url URL] "
             "[--dry-run] [--status] [--rollback] [--create-missing] [--home-dir PATH] [--json]"
         )
@@ -24,6 +24,68 @@ def _cmd_connect(args: argparse.Namespace) -> int:
         else:
             print(msg, file=sys.stderr)
         return 2
+
+    if target == "headless":
+        from whole_body_compute.integrations.headless_connect import (
+            HeadlessCircuitBreaker,
+            breaker_state_path_for,
+            connect_headless_fleet,
+            format_headless_connect_report,
+            format_headless_rollback_report,
+            format_headless_status_report,
+            get_headless_connect_status,
+            rollback_headless_connect,
+        )
+
+        home_dir = getattr(args, "home_dir", None)
+        reset_provider = getattr(args, "reset_breaker", None)
+        if reset_provider is not None:
+            breaker = HeadlessCircuitBreaker(breaker_state_path_for(home_dir))
+            snap = breaker.reset(None if reset_provider == "all" else str(reset_provider))
+            payload = {"ok": True, "reset": reset_provider, "circuit_breaker": snap}
+            if as_json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"\n[Whole Body Compute: Headless Circuit Breaker Reset ({reset_provider})]\n")
+            return 0
+
+        if bool(getattr(args, "status", False)):
+            st = get_headless_connect_status(home_dir=home_dir)
+            if as_json:
+                print(json.dumps(st, indent=2))
+            else:
+                print(format_headless_status_report(st))
+            return 0 if st.get("detected") else 1
+
+        if bool(getattr(args, "rollback", False)):
+            rb = rollback_headless_connect(
+                home_dir=home_dir,
+                dry_run=bool(getattr(args, "dry_run", False)),
+            )
+            if as_json:
+                print(json.dumps(rb, indent=2))
+            else:
+                print(format_headless_rollback_report(rb))
+            return 0 if rb.get("detected") else 1
+
+        res = connect_headless_fleet(
+            home_dir=home_dir,
+            local_model=getattr(args, "local_model", None),
+            local_base_url=getattr(args, "local_base_url", None),
+            prefer_local=not bool(getattr(args, "prefer_cloud_fast", False)),
+            fast_codex_model=getattr(args, "fast_codex_model", None),
+            fast_claude_model=getattr(args, "fast_claude_model", None),
+            fast_grok_model=getattr(args, "fast_grok_model", None),
+            failure_threshold=int(getattr(args, "failure_threshold", 3) or 3),
+            base_cooldown_s=float(getattr(args, "base_cooldown", 60.0) or 60.0),
+            max_cooldown_s=float(getattr(args, "max_cooldown", 3600.0) or 3600.0),
+            dry_run=bool(getattr(args, "dry_run", False)),
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(format_headless_connect_report(res))
+        return 0 if res.get("ok") else 1
 
     use_legacy_hermes = (
         target == "hermes"

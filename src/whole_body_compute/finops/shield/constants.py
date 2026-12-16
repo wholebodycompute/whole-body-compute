@@ -74,6 +74,11 @@ SUPPORTED_BOTS: dict[str, dict[str, str]] = {
         "workspace_rel": ".cursor/hooks.json",
         "user_rel": ".cursor/hooks.json",
     },
+    "grok-build": {
+        "label": "Grok Build (Cursor)",
+        "workspace_rel": ".cursor/hooks.json",
+        "user_rel": ".cursor/hooks.json",
+    },
     "codex": {
         "label": "OpenAI Codex CLI",
         "workspace_rel": ".codex/hooks.json",
@@ -89,6 +94,8 @@ BOT_ALIASES: dict[str, str] = {
     "claude-code": "claude-code",
     "claudecode": "claude-code",
     "cursor": "cursor",
+    "grok-build": "grok-build",
+    "grok_build": "grok-build",
     "codex": "codex",
     "openai": "codex",
     "hermes": "hermes",
@@ -107,6 +114,7 @@ HARNESS_FILE_TOKEN_CEILINGS: dict[str, int] = {
     "antigravity": 11_520,  # 800 lines / 46,080 bytes native read_file ceiling
     "claude-code": 25_000,  # 2,000 lines / ~100KB native Read ceiling
     "cursor": 15_000,
+    "grok-build": 15_000,
     "codex": 20_000,
     "cli": 25_000,
 }
@@ -115,6 +123,7 @@ HARNESS_CMD_TOKEN_CEILINGS: dict[str, int] = {
     "antigravity": 5_000,  # ~20KB per-call run_command preview truncation ceiling
     "claude-code": 7_500,  # ~30KB per-call Bash tool output truncation ceiling
     "cursor": 6_000,       # ~24KB per-call terminal output truncation ceiling
+    "grok-build": 6_000,   # Cursor v3.34.23 under the hood
     "codex": 8_000,        # ~32KB per-call shell output truncation ceiling
     "cli": 10_000,         # ~40KB standalone CLI output ceiling
 }

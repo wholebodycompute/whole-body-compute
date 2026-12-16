@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from .state import (
     _compute_exploratory_streak,
     _facade_mod,
     _get_wbc_run_dir,
+    _is_mlx_implementer_online,
     _read_tail_lines,
     _scrub_audit_text,
     detect_host_harness,
@@ -37,6 +39,11 @@ from .transcript_csi import (
     _inspect_root_snowball_metrics,
     _is_btw_side_thread,
     _resolve_transcript_metrics_for_hook,
+)
+
+_PLAN_INTENT_RE = lazy_compile(
+    r'(?:^|[\s\'"])/plan\b|\b(?:implementation\s+plan|create\s+a\s+plan|design\s+a\s+plan|plan\s+for|architect)\b',
+    re.IGNORECASE,
 )
 
 
@@ -577,6 +584,79 @@ def run_ide_pre_invocation_hook(
                         )
                     if _mem_ctx:
                         msg_parts.append(_mem_ctx)
+                        nudge_emitted = True
+        except Exception:
+            pass
+
+    if not is_subagent and termination_behavior != "terminate":
+        try:
+            _plan_prompt = str(
+                payload.get("lastUserInput")
+                or payload.get("prompt")
+                or payload.get("userPrompt")
+                or payload.get("user_prompt")
+                or payload.get("composer_prompt")
+                or ""
+            ).strip()
+            if not _plan_prompt and transcript_path_str and Path(transcript_path_str).is_file():
+                for _ln in reversed(_read_tail_lines(Path(transcript_path_str), max_lines=40, max_bytes=65536)):
+                    if "USER_INPUT" in _ln:
+                        try:
+                            _ev = json.loads(_ln)
+                            _cand_p = str(
+                                _ev.get("userInput", {}).get("text")
+                                or _ev.get("text")
+                                or _ev.get("content")
+                                or ""
+                            ).strip()
+                            if _cand_p:
+                                _plan_prompt = _cand_p
+                                break
+                        except Exception:
+                            pass
+            if _plan_prompt and _PLAN_INTENT_RE.search(_plan_prompt):
+                _plan_marker_id = re.sub(r"[^a-zA-Z0-9._-]+", "_", conv_id or "local")[:80]
+                _plan_marker = run_dir_fn() / f"wbc_plan_reflex_{_plan_marker_id}"
+                if not _plan_marker.exists():
+                    try:
+                        _fd_p = os.open(str(_plan_marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                        os.close(_fd_p)
+                    except FileExistsError:
+                        _plan_marker = None
+                    if _plan_marker is not None:
+                        _dirty_cnt = 0
+                        try:
+                            _git_cwd = str(
+                                payload.get("workspacePath")
+                                or payload.get("workspace_path")
+                                or payload.get("cwd")
+                                or ""
+                            ).strip() or None
+                            _gp = subprocess.run(
+                                ["git", "status", "--porcelain"],
+                                cwd=_git_cwd,
+                                capture_output=True,
+                                text=True,
+                                timeout=0.5,
+                                check=False,
+                            )
+                            if _gp.returncode == 0:
+                                _dirty_cnt = sum(1 for _ln in _gp.stdout.splitlines() if _ln.strip())
+                        except Exception:
+                            _dirty_cnt = 0
+                        _tree_note = (
+                            f'dirty tree ({_dirty_cnt}) -> use Workspace: "inherit" + disjoint files'
+                            if _dirty_cnt > 0
+                            else 'clean tree -> Workspace: "share" OK'
+                        )
+                        _m9379 = "online" if _is_mlx_implementer_online(port=9379) else "offline"
+                        _m8080 = "online" if _is_mlx_implementer_online(port=8080) else "offline"
+                        msg_parts.append(
+                            f"[📐 wbc-plan Reflex (CSI={csi_est:.2f})]: "
+                            "Right-size plan: T0 direct, T1 1-3 files, T2 4-8 files, T3 9+ files/3+ phases "
+                            "(T2/T3 require Tier, Phase/Subagent/Model/Allowed-Files table, Verification, Flush Policy). "
+                            f"Git: {_tree_note}. Metal: :9379={_m9379}, :8080={_m8080}."
+                        )
                         nudge_emitted = True
         except Exception:
             pass

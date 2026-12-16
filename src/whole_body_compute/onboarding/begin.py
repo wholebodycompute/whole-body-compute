@@ -548,11 +548,170 @@ def wire_workspace_hooks(
     }
 
 
+def detect_grok_build(home_dir: Path | None = None) -> bool:
+    """Return True when Grok Build (`/Applications/Grok Build.app` or `grok-build` CLI) is installed.
+
+    Grok Build is Cursor under the hood (`dataFolderName: ".cursor"`), so it reads
+    `~/.cursor/hooks.json`, `~/.cursor/mcp.json`, and `.cursorrules` directly.
+    """
+    home = (home_dir or Path.home()).expanduser().resolve()
+    if (home / "Applications" / "Grok Build.app").exists():
+        return True
+    if home_dir is None:
+        if Path("/Applications/Grok Build.app").exists():
+            return True
+        if shutil.which("grok-build") is not None:
+            return True
+    return False
+
+
+def install_global_cursor_mcp(
+    home_dir: Path | None = None,
+    *,
+    dry_run: bool = False,
+    create_if_missing: bool = False,
+) -> dict[str, Any]:
+    """Idempotently register `wbc-local-agents` and `wbc-receipt` under `mcpServers`
+    in `~/.cursor/mcp.json` (shared by Cursor and Grok Build) using an atomic tempfile
+    write and `.bak` backup. Never clobbers existing `mcpServers` entries or corrupt JSON.
+    """
+    if home_dir is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        return {
+            "status": "skipped",
+            "reason": "pytest_isolation",
+            "path": str(Path.home() / ".cursor" / "mcp.json"),
+            "dry_run": dry_run,
+        }
+
+    home = (home_dir or Path.home()).expanduser().resolve()
+    cursor_dir = home / ".cursor"
+    mcp_json_path = cursor_dir / "mcp.json"
+    grok_build_detected = detect_grok_build(home_dir)
+    has_cursor_app = (
+        (Path("/Applications/Cursor.app").exists() or shutil.which("cursor") is not None)
+        if home_dir is None
+        else (home / "Applications" / "Cursor.app").exists()
+    )
+    if (
+        not mcp_json_path.is_file()
+        and not cursor_dir.is_dir()
+        and not has_cursor_app
+        and not grok_build_detected
+        and not create_if_missing
+    ):
+        return {
+            "status": "skipped",
+            "reason": "no_global_cursor_dir",
+            "path": str(mcp_json_path),
+            "grok_build_detected": grok_build_detected,
+            "dry_run": dry_run,
+        }
+
+    if mcp_json_path.is_symlink() or cursor_dir.is_symlink():
+        return {
+            "status": "skipped",
+            "reason": "symlink_refused",
+            "path": str(mcp_json_path),
+            "grok_build_detected": grok_build_detected,
+            "dry_run": dry_run,
+        }
+
+    cfg: dict[str, Any] = {}
+    existed_before = mcp_json_path.exists()
+    if existed_before:
+        try:
+            raw = mcp_json_path.read_text(encoding="utf-8")
+            if raw.strip():
+                loaded = json.loads(raw)
+                if not isinstance(loaded, dict):
+                    return {
+                        "status": "skipped",
+                        "reason": "invalid_json_preserved",
+                        "path": str(mcp_json_path),
+                        "grok_build_detected": grok_build_detected,
+                        "dry_run": dry_run,
+                    }
+                cfg = loaded
+        except (OSError, json.JSONDecodeError, ValueError):
+            return {
+                "status": "skipped",
+                "reason": "invalid_json_preserved",
+                "path": str(mcp_json_path),
+                "grok_build_detected": grok_build_detected,
+                "dry_run": dry_run,
+            }
+
+    resolved_python = sys.executable or shutil.which("python3") or "python3"
+    mcp_bin = _find_persistent_binary(("wbc-local-agents-mcp", "wbc-local-agents-mcp.exe"))
+    mcp_env: dict[str, str] = {"WBC_BOT_NAME": "grok-build" if grok_build_detected else "cursor"}
+    if grok_build_detected:
+        mcp_env["GROK_BUILD"] = "1"
+    local_agents_entry: dict[str, Any] = (
+        {"command": mcp_bin, "args": [], "env": dict(mcp_env)}
+        if mcp_bin
+        else {
+            "command": resolved_python,
+            "args": ["-m", "whole_body_compute.mcp.local_agents_server"],
+            "env": dict(mcp_env),
+        }
+    )
+    receipt_entry: dict[str, Any] = {
+        "command": resolved_python,
+        "args": ["-m", "whole_body_compute.mcp.wbc_receipt_server"],
+        "env": dict(mcp_env),
+    }
+
+    servers = cfg.get("mcpServers")
+    if not isinstance(servers, dict):
+        servers = {}
+        cfg["mcpServers"] = servers
+
+    changed = False
+    for key, entry in (("wbc-local-agents", local_agents_entry), ("wbc-receipt", receipt_entry)):
+        merged = dict(entry)
+        existing = servers.get(key)
+        if isinstance(existing, dict) and isinstance(existing.get("env"), dict):
+            merged_env = dict(existing["env"])
+            merged_env.update(mcp_env)
+            merged["env"] = merged_env
+        if servers.get(key) != merged:
+            servers[key] = merged
+            changed = True
+
+    if not changed and existed_before:
+        status = "verified"
+    else:
+        status = "created" if not existed_before else "updated"
+
+    backup_path = mcp_json_path.with_name(f"{mcp_json_path.name}.bak")
+    if not dry_run and (changed or not existed_before):
+        cursor_dir.mkdir(parents=True, exist_ok=True)
+        if existed_before and mcp_json_path.is_file():
+            tmp_bak = backup_path.with_name(f".{backup_path.name}.{os.getpid()}.tmp")
+            tmp_bak.write_bytes(mcp_json_path.read_bytes())
+            os.replace(tmp_bak, backup_path)
+        tmp_cfg = mcp_json_path.with_name(f".{mcp_json_path.name}.{os.getpid()}.tmp")
+        tmp_cfg.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_cfg, mcp_json_path)
+
+    return {
+        "status": status,
+        "path": str(mcp_json_path),
+        "backup_path": str(backup_path) if (existed_before and changed and not dry_run) else "",
+        "server_keys": ["wbc-local-agents", "wbc-receipt"],
+        "grok_build_detected": grok_build_detected,
+        "dry_run": dry_run,
+    }
+
+
 def install_cursor_hooks(
     workspace: Path,
     hook_bin: str = "",
     dry_run: bool = False,
     force_rules: bool = False,
+    *,
+    wire_global_mcp: bool = True,
+    global_home_dir: Path | None = None,
 ) -> dict[str, Any]:
     """
     Safely wire .cursor/hooks.json (and clean up stale .cursor/rules/agent_efficiency.mdc).
@@ -577,6 +736,7 @@ def install_cursor_hooks(
             existing_hooks = {}
 
     merged = dict(existing_hooks)
+    merged["version"] = 1
     merged["whole-body-immune-gate"] = gate_cfg
     merged["beforeReadFile"] = [
         {
@@ -595,12 +755,28 @@ def install_cursor_hooks(
     merged["PreToolUse"] = gate_cfg["PreToolUse"]
     merged["PostToolUse"] = gate_cfg["PostToolUse"]
 
+    # Cursor v1+ / Grok Build native camelCase hooks schema (`version: 1` + `hooks: {preToolUse, postToolUse}`).
+    # Keep single-entry flat hook objects so tools fire once (no duplicate beforeReadFile + preToolUse).
+    cursor_pre_entry = [
+        {
+            "command": resolved_cmd,
+            "matcher": "Read|Shell|Grep|Glob|Write|Edit|Task|MCP",
+            "timeout": 10,
+        }
+    ]
+    cursor_post_entry = [
+        {
+            "command": f"{resolved_cmd} --phase post",
+            "matcher": "Read|Shell|Grep|Write|Edit|Task|MCP",
+            "timeout": 10,
+        }
+    ]
     nested_hooks = merged.setdefault("hooks", {})
     if isinstance(nested_hooks, dict):
-        nested_hooks["beforeReadFile"] = merged["beforeReadFile"]
-        nested_hooks["beforeShellExecution"] = merged["beforeShellExecution"]
-        nested_hooks["PreToolUse"] = gate_cfg["PreToolUse"]
-        nested_hooks["PostToolUse"] = gate_cfg["PostToolUse"]
+        for stale_k in ("beforeReadFile", "beforeShellExecution", "PreToolUse", "PostToolUse"):
+            nested_hooks.pop(stale_k, None)
+        nested_hooks["preToolUse"] = cursor_pre_entry
+        nested_hooks["postToolUse"] = cursor_post_entry
 
     if not cursor_hooks_path.exists():
         status = "created"
@@ -618,12 +794,22 @@ def install_cursor_hooks(
                 pass
         cursor_hooks_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
 
+    mcp_res: dict[str, Any] = {"status": "skipped", "reason": "disabled", "dry_run": dry_run}
+    if wire_global_mcp:
+        mcp_res = install_global_cursor_mcp(
+            home_dir=global_home_dir,
+            dry_run=dry_run,
+        )
+
     return {
         "status": status,
         "path": str(cursor_hooks_path),
         "hooks_path": str(cursor_hooks_path),
         "hook_command": resolved_cmd,
         "preserved_keys": [k for k in existing_hooks.keys() if k != "whole-body-immune-gate"],
+        "mcp_status": mcp_res.get("status", "skipped"),
+        "mcp_path": mcp_res.get("path", ""),
+        "grok_build_detected": bool(mcp_res.get("grok_build_detected") or detect_grok_build(global_home_dir)),
         "dry_run": dry_run,
     }
 
@@ -2777,6 +2963,11 @@ def run_body_begin(
         dry_run=dry_run,
         create_if_missing=cwd_is_home,
     )
+    global_cursor_mcp = install_global_cursor_mcp(
+        dry_run=dry_run,
+        create_if_missing=cwd_is_home,
+    )
+    grok_build_detected = bool(global_cursor_mcp.get("grok_build_detected") or detect_grok_build())
     global_antigravity_hook = install_global_antigravity_hooks(
         dry_run=dry_run,
         force_rules=force_rules,
@@ -2791,6 +2982,7 @@ def run_body_begin(
         workspace=workspace,
         dry_run=dry_run,
         force_rules=force_rules,
+        wire_global_mcp=False,
     )
     opencode_hook = install_opencode_config(
         workspace=workspace,
@@ -2994,6 +3186,15 @@ def run_body_begin(
     ]:
         if h_info.get("status") in ("created", "updated", "verified") and h_name not in wired_list:
             wired_list.append(h_name)
+    if (
+        grok_build_detected
+        and (
+            cursor_hook.get("status") in ("created", "updated", "verified")
+            or global_cursor_mcp.get("status") in ("created", "updated", "verified")
+        )
+        and "grok-build" not in wired_list
+    ):
+        wired_list.append("grok-build")
 
     # Sovereign Telemetry & Ethical Consent Gate
     telemetry_policy: dict[str, Any] = {
@@ -3164,6 +3365,8 @@ def run_body_begin(
         "claude_hook": claude_hook,
         "global_claude_hook": global_claude_hook,
         "global_claude_mcp": global_claude_mcp,
+        "global_cursor_mcp": global_cursor_mcp,
+        "grok_build_detected": grok_build_detected,
         "global_antigravity_hook": global_antigravity_hook,
         "claude_desktop": claude_desktop_res,
         "hermes": hermes_res,
@@ -3464,9 +3667,16 @@ def format_body_begin_banner(result: dict[str, Any]) -> str:
         lines.append("  • [TIP] Ran from $HOME: run `body begin` inside any project repo to wire workspace-local Cursor/Codex/Git hooks too.")
     if wiring.get("codex_hooks_status") and wiring.get("codex_hooks_status") != "skipped":
         lines.append(f"  • OpenAI Codex Hook: {wiring.get('codex_hooks_status').upper()} (.codex/hooks.json)")
+    if g_cursor_mcp := result.get("global_cursor_mcp"):
+        if g_cursor_mcp.get("status") not in (None, "skipped"):
+            c_lbl = "Cursor / Grok Build MCP" if result.get("grok_build_detected") else "Cursor MCP"
+            lines.append(
+                f"  • {c_lbl}: {str(g_cursor_mcp.get('status')).upper()} -> {g_cursor_mcp.get('path')} (wbc-local-agents, wbc-receipt)"
+            )
     if cursor_h := result.get("cursor_hook"):
         if cursor_h.get("status") not in (None, "skipped"):
-            lines.append(f"  • Cursor Hook:       {cursor_h.get('status').upper()} -> {cursor_h.get('path')}")
+            ch_lbl = "Cursor / Grok Build Hook" if result.get("grok_build_detected") else "Cursor Hook"
+            lines.append(f"  • {ch_lbl}:  {cursor_h.get('status').upper()} -> {cursor_h.get('path')}")
     if opencode_h := result.get("opencode_hook"):
         if opencode_h.get("status") not in (None, "skipped"):
             lines.append(f"  • OpenCode BBB:      {opencode_h.get('status').upper()} -> {opencode_h.get('path')}")

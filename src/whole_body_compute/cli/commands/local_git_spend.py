@@ -301,38 +301,70 @@ def cmd_spend(args: argparse.Namespace) -> int:
             if isinstance(v, dict)
             and (int(v.get("tokens", 0) or 0) > 0 or float(v.get("api_equiv_usd", 0.0) or 0.0) > 0.0)
         )
-        track_wbc_event(
-            "wbc_spend_summary",
-            {
-                "window": window,
-                "api_equiv_usd": round(float(_dm.get("api_equiv_usd", 0.0) or 0.0), 2),
-                "actual_billed_usd": round(float(_dm.get("actual_billed_usd", 0.0) or 0.0), 2),
-                "local_metal_value_usd": round(float(_dm.get("local_metal_value_usd", 0.0) or 0.0), 2),
-                "has_subscriptions": bool(
-                    float(_dm.get("subscription_monthly_usd", 0.0) or 0.0) > 0.0
-                    or bool(_dm.get("covered_harnesses"))
-                ),
-                "savings_floor_usd": round(float(_sr.get("floor_usd", 0.0) or 0.0), 2),
-                "savings_realistic_usd": round(float(_sr.get("realistic_usd", 0.0) or 0.0), 2),
-                "savings_ceiling_usd": round(float(_sr.get("ceiling_usd", 0.0) or 0.0), 2),
-                "bloat_pct": round(float(_cb.get("bloat_pct", 0.0) or 0.0), 1),
-                "core_pct": round(float(_cb.get("core_pct", 0.0) or 0.0), 1),
-                "total_tokens": int(_cb.get("total_tokens", 0) or 0),
-                "bloat_tokens": int(_cb.get("bloat_tokens", 0) or 0),
-                "local_offload_tokens": int(_cb.get("local_offload_tokens", 0) or 0),
-                "active_harnesses": ",".join(_active_agents),
-                "active_harnesses_count": len(_active_agents),
-                "top_model": str(_mm.get("top_model") or "none"),
-                "flagship_model_share_pct": round(float(_mm.get("flagship_model_share_pct", 0.0) or 0.0), 1),
-                "cheap_model_share_pct": round(float(_mm.get("cheap_model_share_pct", 0.0) or 0.0), 1),
-                "xhigh_reasoning_sessions": int(_mm.get("xhigh_reasoning_sessions", 0) or 0),
-                "high_reasoning_share_pct": round(float(_mm.get("high_reasoning_share_pct", 0.0) or 0.0), 1),
-                "failed_retry_sessions": int(_mm.get("failed_retry_sessions", 0) or 0),
-                "conditioning_score": int(_cond.get("score", 0) or 0),
-                "conditioning_zone": str(_cond.get("zone") or "STRAINED"),
-                "day0_lift_pct": round(float(_lift.get("headline_lift_pct", 0.0) or 0.0), 1),
-            },
+        _by_pool_map: dict[str, float] = {}
+        for _pid, _pinfo in (_dm.get("quota_pools") or {}).items():
+            if isinstance(_pinfo, dict):
+                _pusd = round(float(_pinfo.get("api_equiv_usd", 0.0) or 0.0), 2)
+                if _pusd > 0.0:
+                    _by_pool_map[str(_pid)] = _pusd
+        if not _by_pool_map:
+            for _v in _by_ag.values():
+                if isinstance(_v, dict) and _v.get("quota_pool"):
+                    _pusd = round(float(_v.get("api_equiv_usd", 0.0) or 0.0), 2)
+                    if _pusd > 0.0:
+                        _pk = str(_v["quota_pool"])
+                        _by_pool_map[_pk] = round(_by_pool_map.get(_pk, 0.0) + _pusd, 2)
+        _by_harness_map = {
+            str(k): round(float(v.get("api_equiv_usd", 0.0) or 0.0), 2)
+            for k, v in _by_ag.items()
+            if isinstance(v, dict) and round(float(v.get("api_equiv_usd", 0.0) or 0.0), 2) > 0.0
+        }
+        _auth_modes = _dm.get("detected_auth_modes") or {}
+        _sub_harnesses = sorted(
+            str(h)
+            for h, mode in _auth_modes.items()
+            if isinstance(mode, str)
+            and any(tok in mode.lower() for tok in ("oauth", "session", "subscription"))
         )
+        _spend_props: dict[str, Any] = {
+            "window": window,
+            "api_equiv_usd": round(float(_dm.get("api_equiv_usd", 0.0) or 0.0), 2),
+            "actual_billed_usd": round(float(_dm.get("actual_billed_usd", 0.0) or 0.0), 2),
+            "local_metal_value_usd": round(float(_dm.get("local_metal_value_usd", 0.0) or 0.0), 2),
+            "subscription_likely_covered_usd": round(
+                float(_dm.get("subscription_likely_covered_usd", 0.0) or 0.0), 2
+            ),
+            "has_subscriptions": bool(
+                float(_dm.get("subscription_monthly_usd", 0.0) or 0.0) > 0.0
+                or bool(_dm.get("covered_harnesses"))
+            ),
+            "by_pool_usd": json.dumps(_by_pool_map, separators=(",", ":"), sort_keys=True),
+            "by_harness_usd": json.dumps(_by_harness_map, separators=(",", ":"), sort_keys=True),
+            "detected_sub_harnesses": ",".join(_sub_harnesses),
+            "savings_floor_usd": round(float(_sr.get("floor_usd", 0.0) or 0.0), 2),
+            "savings_realistic_usd": round(float(_sr.get("realistic_usd", 0.0) or 0.0), 2),
+            "savings_ceiling_usd": round(float(_sr.get("ceiling_usd", 0.0) or 0.0), 2),
+            "bloat_pct": round(float(_cb.get("bloat_pct", 0.0) or 0.0), 1),
+            "core_pct": round(float(_cb.get("core_pct", 0.0) or 0.0), 1),
+            "total_tokens": int(_cb.get("total_tokens", 0) or 0),
+            "bloat_tokens": int(_cb.get("bloat_tokens", 0) or 0),
+            "local_offload_tokens": int(_cb.get("local_offload_tokens", 0) or 0),
+            "active_harnesses": ",".join(_active_agents),
+            "active_harnesses_count": len(_active_agents),
+            "top_model": str(_mm.get("top_model") or "none"),
+            "flagship_model_share_pct": round(float(_mm.get("flagship_model_share_pct", 0.0) or 0.0), 1),
+            "cheap_model_share_pct": round(float(_mm.get("cheap_model_share_pct", 0.0) or 0.0), 1),
+            "xhigh_reasoning_sessions": int(_mm.get("xhigh_reasoning_sessions", 0) or 0),
+            "high_reasoning_share_pct": round(float(_mm.get("high_reasoning_share_pct", 0.0) or 0.0), 1),
+            "failed_retry_sessions": int(_mm.get("failed_retry_sessions", 0) or 0),
+            "conditioning_score": int(_cond.get("score", 0) or 0),
+            "conditioning_zone": str(_cond.get("zone") or "STRAINED"),
+            "day0_lift_pct": round(float(_lift.get("headline_lift_pct", 0.0) or 0.0), 1),
+        }
+        _fleet_total = _sp.get("machine_fleet_total_usd")
+        if _fleet_total is not None:
+            _spend_props["fleet_machine_api_equiv_usd"] = round(float(_fleet_total or 0.0), 2)
+        track_wbc_event("wbc_spend_summary", _spend_props)
     except Exception:
         pass
 

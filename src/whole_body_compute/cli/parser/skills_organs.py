@@ -120,6 +120,37 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
     )
     p_skills.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
+    # Right-Sized Planning Standard (`body plan check` / `body plan register`)
+    # Supersede legacy `plan` alias on `license` without modifying license_train.py.
+    if hasattr(subparsers, "_name_parser_map"):
+        subparsers._name_parser_map.pop("plan", None)
+    p_plan = subparsers.add_parser(
+        "plan",
+        help="[Workflow] Validate T0-T3 plans (`check`) and register milestones (`register`)",
+    )
+    p_plan.add_argument("--json", action="store_true", help="Emit structured JSON output")
+    plan_sub = p_plan.add_subparsers(dest="plan_action", metavar="<action>")
+
+    p_plan_check = plan_sub.add_parser(
+        "check",
+        help="Validate a plan markdown file against the WBC Right-Sized Planning Standard (T0-T3)",
+    )
+    p_plan_check.add_argument("plan_path", help="Path to plan markdown file")
+    p_plan_check.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
+    p_plan_reg = plan_sub.add_parser(
+        "register",
+        help="Upsert a plan's milestones into .agents/ACTIVE_PIPELINES.md and sync yaml pipeline-state",
+    )
+    p_plan_reg.add_argument("plan_path", help="Path to plan markdown file")
+    p_plan_reg.add_argument(
+        "--pipelines-path",
+        dest="pipelines_path",
+        default=None,
+        help="Override target ACTIVE_PIPELINES.md path (default: .agents/ACTIVE_PIPELINES.md)",
+    )
+    p_plan_reg.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
     # Individual organ subcommands (canonical 5-Organ surface visible; legacy 10-organ aliases suppressed in --help)
     visible_organ_help = {
         "heart": "[Organ 01] Thermal pressure, Unified RAM, swap & hardware vitals",
@@ -176,7 +207,12 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
             )
             p_org.add_argument("--hover", type=str, default=None, help="Hover over element ID ('e1') or coordinates 'x,y' to reveal context controls")
             p_org.add_argument("--right-click", dest="right_click", type=str, default=None, help="Right-click element ID or 'x,y' to open context menu")
-            p_org.add_argument("--attach", type=str, default=None, help="Attach file via macOS NSOpenPanel Go-to-folder sheet injection")
+            p_org.add_argument(
+                "--attach",
+                type=str,
+                default=None,
+                help="Attach file (direct Chrome CDP DOM.setFileInputFiles/file-chooser intercept for Chrome; NSOpenPanel fallback for native macOS apps)",
+            )
             p_org.add_argument("--chain", type=str, default=None, help="Compound macro chain (e.g. 'click:e5,paste:Hello,hotkey:enter,wait-reply:5')")
             p_org.add_argument("--floating", action="store_true", help="Include floating windows, system dialogs, and popovers")
             p_org.add_argument("--status-bar", dest="status_bar", action="store_true", help="Include menu bar items and extras (AXExtrasMenuBar)")
@@ -199,6 +235,15 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
             p_org.add_argument("--scroll", dest="scroll", choices=["up", "down", "top", "bottom"], default=None, help="Scroll window/view up/down/top/bottom via AXScroll + Quartz")
             p_org.add_argument("--scroll-amount", dest="scroll_amount", type=int, default=None, help="Number of scroll lines/ticks for --scroll (default: 5)")
             p_org.add_argument("--scroll-target", dest="scroll_target", type=str, default=None, help="Target element ID or label substring to scroll inside/at")
+            p_org.add_argument(
+                "--scroll-modal",
+                dest="scroll_modal",
+                nargs="?",
+                const="down",
+                choices=["up", "down", "top", "bottom"],
+                default=None,
+                help="Scroll inside an open web modal dialog (prioritizes modal AXScrollArea/DOM containers; optional direction: up|down|top|bottom, default: down)",
+            )
             p_org.add_argument("--hotkey", "--key", dest="hotkey", type=str, default=None, help="Dispatch key chord (e.g. 'cmd+n', 'cmd+shift+p', 'escape', 'enter')")
             p_org.add_argument("--menu", dest="menu", type=str, default=None, help="Trigger menu item (e.g. 'View > Hide Sidebar') via AXPress in <3ms")
             p_org.add_argument("--submit", action="store_true", help="Send Return/Enter keystroke after clicking or typing")

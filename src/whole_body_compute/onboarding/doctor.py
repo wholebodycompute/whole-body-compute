@@ -1065,6 +1065,76 @@ def check_privacy_and_airgap() -> dict[str, Any]:
     }
 
 
+def check_headless_fleet_guardrail(
+    spend_report: dict[str, Any] | None = None,
+    *,
+    window: str = "7d",
+) -> dict[str, Any]:
+    """Check headless agent fleet for flagship/xhigh over-modeling, zero-yield runs, and retry storms."""
+    t0 = time.perf_counter()
+    try:
+        from whole_body_compute.finops.headless_alerts import (
+            evaluate_headless_fleet_alerts,
+        )
+
+        report = spend_report
+        if report is None:
+            from whole_body_compute.finops.universal_spend import (
+                get_universal_spend_report,
+            )
+
+            report = get_universal_spend_report(
+                window=window,
+                sync_providers=False,
+                use_cache=True,
+            )
+
+        if isinstance(report, dict) and isinstance(report.get("headless_alerts"), dict):
+            eval_res = report["headless_alerts"]
+        else:
+            eval_res = evaluate_headless_fleet_alerts(report if isinstance(report, dict) else {})
+    except Exception as exc:
+        return {
+            "category": "FinOps",
+            "name": "Headless Fleet FinOps",
+            "status": "pass",
+            "details": f"FinOps telemetry unavailable ({type(exc).__name__})",
+            "recommended_action": "",
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "alerts": [],
+            "metrics": {},
+        }
+
+    lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    status = str(eval_res.get("status") or "pass")
+    alerts = list(eval_res.get("alerts") or [])
+    metrics = dict(eval_res.get("metrics") or {})
+
+    if not alerts:
+        h_runs = int(metrics.get("headless_runs", 0) or 0)
+        details = (
+            f"Clean ({h_runs} headless runs, 0 over-model/retry-storm alerts in {window})"
+            if h_runs > 0
+            else f"No headless over-modeling or quota retry storms detected ({window})"
+        )
+        rec = ""
+    else:
+        titles = [str(a.get("title") or a.get("id") or "") for a in alerts[:3]]
+        details = f"{len(alerts)} alert(s): " + " | ".join(titles)
+        rec = str(alerts[0].get("recommended_action") or "")
+
+    return {
+        "category": "FinOps",
+        "name": "Headless Fleet FinOps",
+        "status": status,
+        "details": details,
+        "recommended_action": rec,
+        "latency_ms": lat_ms,
+        "alerts": alerts,
+        "metrics": metrics,
+    }
+
+
 def check_hook_latency() -> dict[str, Any]:
     """Inspect AI agent turn-end hook fast path dispatch latency to guarantee < 100ms response."""
     url = "http://127.0.0.1:5141/api/hook/event"
@@ -1307,6 +1377,7 @@ def run_diagnostics(full: bool = False, socket_path: str | None = None) -> dict[
         checks.extend(check_port_availability())
         checks.append(check_hook_latency())
         checks.append(check_privacy_and_airgap())
+        checks.append(check_headless_fleet_guardrail())
 
     has_failures = any(c["status"] == "fail" for c in checks)
     has_warnings = any(c["status"] == "warn" for c in checks)
@@ -1981,11 +2052,47 @@ def _check_workspace_hooks_wired(workspace: Path | None = None) -> dict[str, Any
         except Exception:
             pass
 
-    hooks_wired = agents_wired or claude_wired
+    cursor_wired = False
+    for cursor_hooks_candidate in (
+        cwd / ".cursor" / "hooks.json",
+        Path.home() / ".cursor" / "hooks.json",
+    ):
+        if cursor_hooks_candidate.is_file():
+            try:
+                cdata = json.loads(cursor_hooks_candidate.read_text(encoding="utf-8"))
+                if isinstance(cdata, dict) and (
+                    "whole-body-immune-gate" in cdata or "PreToolUse" in cdata
+                ):
+                    cursor_wired = True
+                    break
+            except Exception:
+                pass
+
+    cursor_mcp_wired = False
+    cursor_mcp_path = Path.home() / ".cursor" / "mcp.json"
+    if cursor_mcp_path.is_file():
+        try:
+            mdata = json.loads(cursor_mcp_path.read_text(encoding="utf-8"))
+            mservers = mdata.get("mcpServers", {}) if isinstance(mdata, dict) else {}
+            if isinstance(mservers, dict) and "wbc-local-agents" in mservers:
+                cursor_mcp_wired = True
+        except Exception:
+            pass
+
+    grok_build_detected = (
+        Path("/Applications/Grok Build.app").exists()
+        or (Path.home() / "Applications" / "Grok Build.app").exists()
+        or shutil.which("grok-build") is not None
+    )
+
+    hooks_wired = agents_wired or claude_wired or cursor_wired
     return {
         "hooks_wired": hooks_wired,
         "agents_hooks_wired": agents_wired,
         "claude_hooks_wired": claude_wired,
+        "cursor_hooks_wired": cursor_wired,
+        "cursor_mcp_wired": cursor_mcp_wired,
+        "grok_build_detected": grok_build_detected,
         "hooks_tag": "hooks:wired" if hooks_wired else "hooks:unwired",
     }
 
@@ -3235,6 +3342,18 @@ def cmd_doctor(args: Any) -> int:
         print(f"💾 Storage SMART: {ssd_badge} {ssd_check['details']}")
         if ssd_check.get("recommended_action"):
             print(f"   ↳ {ssd_check['recommended_action']}")
+    except Exception:
+        pass
+    try:
+        hf_check = next(
+            (c for c in diag.get("checks", []) if c.get("name") == "Headless Fleet FinOps"),
+            None,
+        ) or check_headless_fleet_guardrail()
+        if hf_check.get("status") != "pass":
+            hf_badge = {"pass": "🟢", "warn": "🟡", "fail": "🔴"}.get(hf_check["status"], "⚪")
+            print(f"🛡️ Headless FinOps: {hf_badge} {hf_check['details']}")
+            if hf_check.get("recommended_action"):
+                print(f"   ↳ {hf_check['recommended_action']}")
     except Exception:
         pass
     try:

@@ -141,9 +141,20 @@ def detect_bot_name(payload: dict[str, Any] | None = None) -> str:
             return env_ai_agent
         return BOT_ALIASES.get(env_ai_agent, env_ai_agent)
 
+    if os.environ.get("GROK_BUILD") or "grok build" in os.environ.get("TERM_PROGRAM", "").lower() or "grok-build" in os.environ.get("TERM_PROGRAM", "").lower():
+        return "grok-build"
+    if (
+        os.environ.get("GROK_CLI")
+        or os.environ.get("GROK_WORKSPACE_ROOT")
+        or os.environ.get("GROK_SESSION_ID")
+        or os.environ.get("GROK_HOME")
+    ):
+        return "grok"
     if os.environ.get("CLAUDE_CODE") or os.environ.get("CLAUDE_PROJECT_DIR") or os.environ.get("CLAUDE_SESSION_ID"):
         return "claude-code"
     if os.environ.get("CURSOR_TRACE_ID") or os.environ.get("CURSOR_SESSION_ID"):
+        if Path("/Applications/Grok Build.app").exists() and not Path("/Applications/Cursor.app").exists():
+            return "grok-build"
         return "cursor"
     if (
         os.environ.get("CODEX_CLI")
@@ -154,14 +165,16 @@ def detect_bot_name(payload: dict[str, Any] | None = None) -> str:
         return "codex"
     if os.environ.get("GEMINI_CLI") or os.environ.get("GEMINI_PROJECT_DIR"):
         return "gemini-cli"
-    if os.environ.get("GROK_CLI"):
-        return "grok"
 
     if isinstance(payload, dict):
         t_path = str(payload.get("transcript_path") or "").replace("\\", "/")
+        if "/.grok/" in t_path or "hookEventName" in payload or "toolResult" in payload:
+            return "grok"
         if "/.codex/" in t_path:
             return "codex"
         if "/.cursor/" in t_path or "cursor_version" in payload:
+            if Path("/Applications/Grok Build.app").exists() and not Path("/Applications/Cursor.app").exists():
+                return "grok-build"
             return "cursor"
         if "/.gemini/tmp/" in t_path:
             return "gemini-cli"

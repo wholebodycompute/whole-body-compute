@@ -653,8 +653,8 @@ def verify_claude_code_parity(arena_dir: Path = DEFAULT_ARENA_DIR) -> Dict[str, 
             and "DiscountLedger" in cc_mod_ctx
         )
 
-        # 4. Test Claude Code PreToolUse on `scout.py` (contains "Traceback (most recent call last):" string literal)
-        scout_py_path = str(Path(__file__).resolve().parent / "scout.py")
+        # 4. Test Claude Code PreToolUse on `scout/chunking.py` (contains "Traceback (most recent call last):" string literal)
+        scout_py_path = str(Path(__file__).resolve().parent / "scout" / "chunking.py")
         cc_scout_payload = {
             "hook_event_name": "PreToolUse",
             "tool_name": "Read",

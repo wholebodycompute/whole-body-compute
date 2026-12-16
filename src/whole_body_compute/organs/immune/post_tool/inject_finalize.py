@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -771,17 +770,18 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
                             _post_c_state["read_window_cache"] = _rw_cache
                             _post_state_dirty = True
                         if len(_rw_raw_bytes) <= 262_144:
-                            _safe_rw_conv = re.sub(r"[^A-Za-z0-9_\-]", "_", _post_conv_key)[:64]
-                            _rw_phash = hashlib.sha256(_rw_canon.encode("utf-8", errors="replace")).hexdigest()[:16]
                             _rw_snap_dir = (
                                 (wbc_path_env("WBC_DIR", expanduser=False) or (Path.home() / ".whole_body_compute"))
                                 / "run"
                                 / "read_snapshots"
                             )
-                            _rw_snap_file = _rw_snap_dir / f"{_safe_rw_conv}_{_rw_phash}.txt"
-                            if not _rw_snap_file.is_file() or _post_state_dirty:
-                                _rw_snap_dir.mkdir(parents=True, exist_ok=True)
-                                _rw_snap_file.write_text(_rw_raw_bytes.decode("utf-8", errors="replace"), encoding="utf-8")
+                            _rw_snap_file = _rw_snap_dir / f"{_rw_fsha[:24]}.txt"
+                            if not _rw_snap_file.is_file():
+                                try:
+                                    _rw_snap_file.write_text(_rw_raw_bytes.decode("utf-8", errors="replace"), encoding="utf-8")
+                                except FileNotFoundError:
+                                    _rw_snap_dir.mkdir(parents=True, exist_ok=True)
+                                    _rw_snap_file.write_text(_rw_raw_bytes.decode("utf-8", errors="replace"), encoding="utf-8")
 
         _explicit_post_streak = payload.get("streak") or payload.get("exploratory_streak")
         if _explicit_post_streak is not None:

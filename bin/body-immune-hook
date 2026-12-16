@@ -854,6 +854,7 @@ elif [ "$PHASE" = "post" ]; then
       *'"name":"update_focus"'*|*'"name": "update_focus"'*) POST_FAST_OK=1; POST_TOOL="update_focus" ;;
       *'"name":"update_steps"'*|*'"name": "update_steps"'*) POST_FAST_OK=1; POST_TOOL="update_steps" ;;
       *'"name":"send_message"'*|*'"name": "send_message"'*) POST_FAST_OK=1; POST_TOOL="send_message" ;;
+      *'"name":"invoke_subagent"'*|*'"name": "invoke_subagent"'*|*'"tool_name":"invoke_subagent"'*|*'"tool_name": "invoke_subagent"'*) POST_FAST_OK=1; POST_TOOL="invoke_subagent" ;;
       *'"name":"ask_question"'*|*'"name": "ask_question"'*) POST_FAST_OK=1; POST_TOOL="ask_question" ;;
     esac
     if [ "$POST_FAST_OK" = "1" ]; then

@@ -172,7 +172,16 @@ def detect_host_harness(
         )
         if explicit in ("hermes", "hermes_agent", "nous_hermes"):
             return "hermes"
-    return _proprio_detect_host_harness(payload, tool_name=tool_name)
+    detected = _proprio_detect_host_harness(payload, tool_name=tool_name)
+    if (
+        detected == "grok"
+        and isinstance(payload, dict)
+        and "toolCall" in payload
+        and "tool_input" not in payload
+        and "toolResult" not in payload
+    ):
+        return "antigravity"
+    return detected
 
 
 def _is_legacy_strict_test(payload: dict[str, Any] | None = None) -> bool:

@@ -117,6 +117,50 @@ def resolve_harness_quota_pool(harness: str) -> str:
         return GOOGLE_ULTRA_EXTERNAL_PILOT_POOL_ID
     return _HARNESS_PROVIDER_MAP.get(norm, "") or norm
 
+
+def resolve_model_provider_pool(
+    model: str,
+    *,
+    billing_provider: str | None = None,
+    is_local: bool = False,
+) -> str:
+    """Attribute a model/provider usage entry to its underlying provider pool."""
+    if is_local:
+        return "local_metal"
+    prov = str(billing_provider or "").strip().lower()
+    if prov in ("custom", "ollama", "lmstudio", "llamacpp", "vllm", "mlx", "local"):
+        return "local_metal"
+
+    low = str(model or "").strip().lower()
+    if any(
+        low.startswith(p) or f"/{p}" in low
+        for p in ("qwen", "llama", "gemma", "mlx", "local", "body-coder", "voicefi-", "custom/")
+    ):
+        return "local_metal"
+
+    if prov in ("nous", "nousresearch", "nous-research"):
+        return "nous"
+    if prov in ("openai", "openai-codex"):
+        return "openai"
+    if prov == "anthropic":
+        return "anthropic"
+    if prov == "xai":
+        return "xai"
+    if prov in ("google", "gemini"):
+        return "google"
+
+    if any(k in low for k in ("claude", "sonnet", "opus", "haiku")):
+        return "anthropic"
+    if any(k in low for k in ("grok", "xai/")):
+        return "xai"
+    if any(k in low for k in ("gemini", "google/")):
+        return "google"
+    if any(k in low for k in ("nous/", "nous-")):
+        return "nous"
+    if any(k in low for k in ("gpt-", "o1", "o3", "o4", "codex", "openai/")):
+        return "openai"
+    return prov or "openai"
+
 _PROVIDER_ENDPOINTS: dict[str, dict[str, str]] = {
     "anthropic": {
         "usage_url": "https://api.anthropic.com/v1/organizations/usage_report/messages",
@@ -146,6 +190,8 @@ _HARNESS_ENV_OVERRIDES: tuple[str, ...] = (
     "GEMINI_CLI_DIR",
     "GROK_BOT_DIR",
     "GROKBOT_DIR",
+    "HERMES_HOME",
+    "WBC_HERMES_DIR",
 )
 
 
@@ -1402,6 +1448,7 @@ def compute_dual_metric_accounting(
     subscriptions: list[dict[str, Any]],
     window_days: int,
     shield_quota_multiplier: float = 1.0,
+    hermes_pool_spend: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Compute Dual-Metric accounting: API-Equiv Value ($) vs Actual Cash Billed ($) + Runway."""
     active_subs = [p for p in subscriptions if p.get("active", True)]
@@ -1437,6 +1484,53 @@ def compute_dual_metric_accounting(
         val = max(0.0, float(equiv_usd or 0.0))
         harness_api_total += val
         norm_agent = str(agent_key or "").strip().lower()
+        if norm_agent in ("hermes", "hermes_agent") and hermes_pool_spend:
+            attributed_sum = 0.0
+            any_covered = False
+            for pool_id, raw_p_usd in hermes_pool_spend.items():
+                p_usd = max(0.0, float(raw_p_usd or 0.0))
+                attributed_sum += p_usd
+                p_cov = pool_id != "local_metal" and (pool_id in covered_providers)
+                if p_cov:
+                    any_covered = True
+                elif pool_id != "local_metal":
+                    uncovered_harness_cash += p_usd
+                pool_entry = quota_pools.setdefault(
+                    pool_id,
+                    {
+                        "pool_id": pool_id,
+                        "harnesses": [],
+                        "api_equiv_usd": 0.0,
+                        "covered_by_sub": False,
+                        "isolated_from_antigravity": pool_id == GOOGLE_ULTRA_EXTERNAL_PILOT_POOL_ID,
+                    },
+                )
+                if agent_key not in pool_entry["harnesses"]:
+                    pool_entry["harnesses"].append(agent_key)
+                pool_entry["api_equiv_usd"] = round(pool_entry["api_equiv_usd"] + p_usd, 2)
+                if p_cov:
+                    pool_entry["covered_by_sub"] = True
+            if any_covered:
+                covered_agent_names.append(agent_key)
+            rem = max(0.0, val - attributed_sum)
+            if rem > 0.01:
+                agent_pool = resolve_harness_quota_pool(norm_agent)
+                uncovered_harness_cash += rem
+                pool_entry = quota_pools.setdefault(
+                    agent_pool,
+                    {
+                        "pool_id": agent_pool,
+                        "harnesses": [],
+                        "api_equiv_usd": 0.0,
+                        "covered_by_sub": False,
+                        "isolated_from_antigravity": agent_pool == GOOGLE_ULTRA_EXTERNAL_PILOT_POOL_ID,
+                    },
+                )
+                if agent_key not in pool_entry["harnesses"]:
+                    pool_entry["harnesses"].append(agent_key)
+                pool_entry["api_equiv_usd"] = round(pool_entry["api_equiv_usd"] + rem, 2)
+            continue
+
         agent_pool = resolve_harness_quota_pool(norm_agent)
         is_covered = (norm_agent in covered_harnesses) or (
             bool(agent_pool) and agent_pool in covered_providers
@@ -1958,10 +2052,16 @@ def get_universal_spend_report(
     claude_dir: Path | str | None = None,
     cursor_dir: Path | str | None = None,
     codex_dir: Path | str | None = None,
+    grok_dir: Path | str | None = None,
+    hermes_dir: Path | str | None = None,
     claude_desktop_dir: Path | str | None = None,
     config_dir: Path | str | None = None,
     transport: Callable[..., Any] | None = None,
     use_cache: bool = True,
+    home_dir: Path | str | None = None,
+    fleet_dir: Path | str | None = None,
+    cohort_id: str | None = None,
+    license_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Collect and unify AI spend, local Metal offload, proxy ledger, and 3-tier savings."""
     window_label, window_days, since_ts = _parse_window(window)
@@ -1971,7 +2071,20 @@ def get_universal_spend_report(
 
     has_custom_paths = any(
         x is not None
-        for x in (brain_dir, claude_dir, cursor_dir, codex_dir, claude_desktop_dir, transport)
+        for x in (
+            brain_dir,
+            claude_dir,
+            cursor_dir,
+            codex_dir,
+            grok_dir,
+            hermes_dir,
+            claude_desktop_dir,
+            transport,
+            home_dir,
+            fleet_dir,
+            cohort_id,
+            license_fingerprint,
+        )
     )
     cache_key = (
         window_label,
@@ -2018,12 +2131,18 @@ def get_universal_spend_report(
             claude_dir=claude_dir,
             cursor_dir=cursor_dir,
             codex_dir=codex_dir,
+            grok_dir=grok_dir,
+            hermes_dir=hermes_dir,
             claude_desktop_dir=claude_desktop_dir,
             config_dir=config_dir,
             transport=transport,
             use_cache=use_cache,
             has_custom_paths=has_custom_paths,
             cache_key=cache_key,
+            home_dir=home_dir,
+            fleet_dir=fleet_dir,
+            cohort_id=cohort_id,
+            license_fingerprint=license_fingerprint,
         )
     except Exception:
         if use_cache and not has_custom_paths:
@@ -2054,12 +2173,18 @@ def _collect_universal_spend_report(
     claude_dir: Path | str | None,
     cursor_dir: Path | str | None,
     codex_dir: Path | str | None,
+    grok_dir: Path | str | None,
     claude_desktop_dir: Path | str | None,
     config_dir: Path | str | None,
     transport: Callable[..., Any] | None,
     use_cache: bool,
     has_custom_paths: bool,
     cache_key: tuple[Any, ...],
+    hermes_dir: Path | str | None = None,
+    home_dir: Path | str | None = None,
+    fleet_dir: Path | str | None = None,
+    cohort_id: str | None = None,
+    license_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Execute the uncached Universal Spend scan and populate caches."""
 
@@ -2070,6 +2195,8 @@ def _collect_universal_spend_report(
         claude_dir=claude_dir,
         cursor_dir=cursor_dir,
         codex_dir=codex_dir,
+        grok_dir=grok_dir,
+        hermes_dir=hermes_dir,
     ):
         try:
             harness_audit = audit_historical_spend(
@@ -2079,6 +2206,8 @@ def _collect_universal_spend_report(
                 claude_dir=Path(claude_dir) if claude_dir is not None else None,
                 cursor_dir=Path(cursor_dir) if cursor_dir is not None else None,
                 codex_dir=Path(codex_dir) if codex_dir is not None else None,
+                grok_dir=Path(grok_dir) if grok_dir is not None else None,
+                hermes_dir=Path(hermes_dir) if hermes_dir is not None else None,
             )
         except (OSError, ValueError, RuntimeError) as exc:
             logger.debug("audit_historical_spend skipped: %s", exc)
@@ -2197,6 +2326,10 @@ def _collect_universal_spend_report(
     total_shell_bloat_tokens = 0
     total_read_bloat_tokens = 0
     total_local_offload_tokens = int(local_offload["tokens"])
+    model_usage_by_id: dict[str, dict[str, Any]] = dict(
+        harness_audit.get("model_usage_by_id") or {}
+    )
+    hermes_pool_spend: dict[str, float] = {}
 
     for th in threads:
         h_key = str(th.get("harness") or "antigravity").lower()
@@ -2250,7 +2383,35 @@ def _collect_universal_spend_report(
         ag["wasted_tokens"] += w_tok
         ag["api_equiv_usd"] += eq_u
 
-        _add_model(str(th.get("primary_model") or "unknown"), turns or 1, in_tok + out_tok, eq_u)
+        if h_key in ("hermes", "hermes_agent"):
+            session_mu = (
+                th.get("_model_usage")
+                or th.get("model_usage")
+                or model_usage_by_id.get(str(th.get("conv_id") or ""))
+            )
+            if isinstance(session_mu, dict) and session_mu:
+                for mu in session_mu.values():
+                    m_label = str(mu.get("label") or mu.get("key") or "unknown")
+                    pool = resolve_model_provider_pool(
+                        m_label,
+                        billing_provider=mu.get("billing_provider"),
+                        is_local=bool(mu.get("is_local")),
+                    )
+                    m_usd = 0.0 if pool == "local_metal" else max(0.0, float(mu.get("spend_usd") or 0.0))
+                    hermes_pool_spend[pool] = hermes_pool_spend.get(pool, 0.0) + m_usd
+                    m_tok = (
+                        int(mu.get("billed_input_tokens") or 0)
+                        + int(mu.get("cache_create_tokens") or 0)
+                        + int(mu.get("cache_read_tokens") or 0)
+                        + int(mu.get("output_tokens") or 0)
+                    )
+                    _add_model(m_label, int(mu.get("turns") or 1), m_tok, m_usd)
+            else:
+                pool = resolve_model_provider_pool(str(th.get("primary_model") or ""))
+                hermes_pool_spend[pool] = hermes_pool_spend.get(pool, 0.0) + eq_u
+                _add_model(str(th.get("primary_model") or "unknown"), turns or 1, in_tok + out_tok, eq_u)
+        else:
+            _add_model(str(th.get("primary_model") or "unknown"), turns or 1, in_tok + out_tok, eq_u)
         _add_repo(_infer_repo_label(th), in_tok + out_tok, w_tok, eq_u)
 
     if desktop_data["events"] > 0:
@@ -2391,9 +2552,28 @@ def _collect_universal_spend_report(
         subscriptions=subscriptions,
         window_days=window_days,
         shield_quota_multiplier=float(shield_summary.get("quota_multiplier_est", 1.0) or 1.0),
+        hermes_pool_spend=hermes_pool_spend or None,
     )
 
     covered_set = set(dual_metric["covered_harnesses"]) | covered_agents
+    from whole_body_compute.finops.subscription_detect import (
+        compute_subscription_attribution,
+    )
+
+    sub_attr = compute_subscription_attribution(
+        by_agent_api_equiv=by_agent_api_equiv,
+        covered_harnesses=covered_set,
+        covered_providers=covered_provs,
+        metered_api_usd=float(dual_metric.get("metered_api_usd", 0.0) or 0.0),
+        resolve_pool_fn=resolve_harness_quota_pool,
+        threads=threads,
+        model_usage_by_id=model_usage_by_id,
+        home_dir=home_dir,
+        claude_creds_path=(Path(claude_dir) / ".credentials.json") if claude_dir is not None else None,
+        codex_auth_path=(Path(codex_dir) / "auth.json") if codex_dir is not None else None,
+        grok_auth_path=(Path(grok_dir) / "auth.json") if grok_dir is not None else None,
+    )
+    dual_metric.update(sub_attr)
     for k, ag in by_agent.items():
         if k == "local_metal":
             ag["actual_billed_usd"] = 0.0
@@ -2403,7 +2583,11 @@ def _collect_universal_spend_report(
             ag["covered_by_sub"] = False
             ag["quota_pool"] = k
         else:
-            pool_id = resolve_harness_quota_pool(k)
+            if k in ("hermes", "hermes_agent") and hermes_pool_spend:
+                non_local = [(p, u) for p, u in hermes_pool_spend.items() if p != "local_metal" and u > 0.0]
+                pool_id = max(non_local, key=lambda item: item[1])[0] if non_local else "local_metal"
+            else:
+                pool_id = resolve_harness_quota_pool(k)
             is_cov = (k in covered_set) or (bool(pool_id) and pool_id in covered_provs)
             ag["covered_by_sub"] = is_cov
             ag["actual_billed_usd"] = 0.0 if is_cov else round(float(ag["api_equiv_usd"]), 2)
@@ -2472,14 +2656,65 @@ def _collect_universal_spend_report(
 
     xhigh_sessions = 0
     high_or_xhigh_sessions = 0
+    headless_runs = 0
+    headless_tokens = 0
+    headless_usd = 0.0
+    headless_zero_yield = 0
+    headless_by_runner: dict[str, dict[str, Any]] = {}
     for th in threads:
         pm_low = str(th.get("primary_model") or "").strip().lower()
-        if "(xhigh)" in pm_low:
+        eff_low = str(th.get("reasoning_effort") or "").strip().lower()
+        if "(xhigh)" in pm_low or eff_low == "xhigh":
             xhigh_sessions += 1
             high_or_xhigh_sessions += 1
-        elif "(high)" in pm_low:
+        elif "(high)" in pm_low or eff_low == "high":
             high_or_xhigh_sessions += 1
+        if th.get("headless_cli") or th.get("ephemeral_exec"):
+            h_in = max(0, int(th.get("actual_cumulative_input_tokens") or 0))
+            h_out = max(0, int(th.get("output_tokens") or 0))
+            h_tok = h_in + h_out
+            h_usd = max(
+                0.0,
+                float(th.get("exact_api_spend_usd") or th.get("estimated_spend_usd") or 0.0),
+            )
+            runner_key = str(
+                th.get("top_tool")
+                or ("codex_exec_ephemeral" if th.get("ephemeral_exec") else th.get("harness") or "headless")
+            ).strip()
+            headless_runs += 1
+            headless_tokens += h_tok
+            headless_usd += h_usd
+            if th.get("zero_yield_run"):
+                headless_zero_yield += 1
+            re_ent = headless_by_runner.setdefault(
+                runner_key,
+                {
+                    "runner": runner_key,
+                    "harness": str(th.get("harness") or "unknown").lower(),
+                    "runs": 0,
+                    "tokens": 0,
+                    "api_equiv_usd": 0.0,
+                    "zero_yield_runs": 0,
+                },
+            )
+            re_ent["runs"] += 1
+            re_ent["tokens"] += h_tok
+            re_ent["api_equiv_usd"] = round(float(re_ent["api_equiv_usd"]) + h_usd, 4)
+            if th.get("zero_yield_run"):
+                re_ent["zero_yield_runs"] += 1
     failed_retry_sessions = int(harness_audit.get("failed_retry_sessions", 0) or 0)
+    headless_fleet = {
+        "runs": headless_runs,
+        "tokens": headless_tokens,
+        "api_equiv_usd": round(headless_usd, 2),
+        "zero_yield_runs": headless_zero_yield,
+        "failed_retry_sessions": failed_retry_sessions,
+        "by_runner": sorted(
+            headless_by_runner.values(),
+            key=lambda x: (float(x["api_equiv_usd"]), int(x["runs"])),
+            reverse=True,
+        ),
+    }
     model_mix_summary = {
         "top_model": str(by_model[0]["model"]) if by_model else "none",
         "flagship_model_share_pct": round((flagship_usd / total_model_usd) * 100.0, 1) if total_model_usd > 0 else 0.0,
@@ -2488,6 +2723,15 @@ def _collect_universal_spend_report(
         "high_reasoning_share_pct": round((high_or_xhigh_sessions / len(threads)) * 100.0, 1) if threads else 0.0,
         "failed_retry_sessions": failed_retry_sessions,
     }
+    from whole_body_compute.finops.headless_alerts import evaluate_headless_fleet_alerts
+
+    headless_alerts = evaluate_headless_fleet_alerts(
+        headless_fleet=headless_fleet,
+        model_mix_summary=model_mix_summary,
+        by_model=by_model,
+        threads=threads,
+        failed_retry_sessions=failed_retry_sessions,
+    )
 
     by_repo: list[dict[str, Any]] = []
     for r in sorted(by_repo_agg.values(), key=lambda x: (x["api_equiv_usd"], x["tokens"]), reverse=True):
@@ -2540,6 +2784,24 @@ def _collect_universal_spend_report(
         savings_weights=savings_weights,
     )
 
+    from whole_body_compute.finops.fleet_rollup import sync_fleet_rollup
+
+    by_pool_usd = {
+        str(pool_id): round(float(p_info.get("api_equiv_usd", 0.0) or 0.0), 2)
+        for pool_id, p_info in (dual_metric.get("quota_pools") or {}).items()
+    }
+    fleet_info = sync_fleet_rollup(
+        window=window_label,
+        api_equiv_usd=float(dual_metric.get("api_equiv_usd", 0.0) or 0.0),
+        actual_billed_usd=float(dual_metric.get("actual_billed_usd", 0.0) or 0.0),
+        tokens=int(core_vs_bloat.get("total_tokens", 0) or 0),
+        by_pool_usd=by_pool_usd,
+        fleet_dir=fleet_dir,
+        cohort_id=cohort_id,
+        license_fingerprint=license_fingerprint,
+        config_dir=config_dir,
+    )
+
     report: dict[str, Any] = {
         "window": window_label,
         "window_days": window_days,
@@ -2547,11 +2809,15 @@ def _collect_universal_spend_report(
         "finops_db_path": str(resolved_finops_db),
         "shield_db_path": str(resolved_shield_db),
         "dual_metric": dual_metric,
+        "fleet_siblings": fleet_info["fleet_siblings"],
+        "machine_fleet_total_usd": fleet_info["machine_fleet_total_usd"],
         "savings_range": savings_range,
         "by_agent": by_agent,
         "by_model": by_model,
         "model_mix_summary": model_mix_summary,
         "failed_retry_sessions": failed_retry_sessions,
+        "headless_fleet": headless_fleet,
+        "headless_alerts": headless_alerts,
         "by_repo": by_repo,
         "core_vs_bloat": core_vs_bloat,
         "timeseries": timeseries,
@@ -2624,10 +2890,41 @@ def format_universal_spend_receipt(report: dict[str, Any]) -> str:
                 f"  Cash ${float(ag.get('actual_billed_usd', 0.0)):>7.2f}"
                 f"  ({int(ag.get('tokens', 0)):,} tok)"
             )
+    hf = report.get("headless_fleet") or {}
+    if int(hf.get("runs", 0) or 0) > 0:
+        lines.append(
+            f"│ Headless Fleet:           {int(hf.get('runs', 0))} runs | "
+            f"${float(hf.get('api_equiv_usd', 0.0)):,.2f} API-equiv | "
+            f"{int(hf.get('tokens', 0)):,} tok"
+            + (
+                f" | {int(hf.get('failed_retry_sessions', 0))} failed retries"
+                if int(hf.get("failed_retry_sessions", 0) or 0) > 0
+                else ""
+            )
+        )
+    ha = report.get("headless_alerts") or {}
+    ha_alerts = ha.get("alerts") if isinstance(ha, dict) else None
+    if isinstance(ha_alerts, list) and ha_alerts:
+        lines.append(f"├─ FinOps Guardrail Alerts ({len(ha_alerts)}) ──────────────────────────────────────")
+        for al in ha_alerts[:3]:
+            sev = str(al.get("severity") or "warn").upper()
+            lines.append(f"│  [{sev}] {str(al.get('title') or '')[:64]}")
     if subs:
         active_subs = [s for s in subs if s.get("active", True)]
         lines.append(
             f"│ Active Subscriptions:     {len(active_subs)} plans (${float(dm.get('subscription_monthly_usd', 0.0)):.2f}/mo)"
+        )
+    likely_sub_usd = float(dm.get("subscription_likely_covered_usd", 0.0) or 0.0)
+    if likely_sub_usd > 0.0:
+        lines.append(
+            f"│ Note: ${likely_sub_usd:,.2f} API-equiv ran via OAuth/Cursor session auth; "
+            "run body spend subscriptions to mark flat-rate plans"
+        )
+    fleet_siblings = report.get("fleet_siblings") or []
+    if fleet_siblings:
+        lines.append(
+            f"│ Machine Fleet ({len(fleet_siblings) + 1} users): "
+            f"${float(report.get('machine_fleet_total_usd', 0.0) or 0.0):,.2f} API-equiv"
         )
     lines.append("└────────────────────────────────────────────────────────────────────")
     return "\n".join(lines)

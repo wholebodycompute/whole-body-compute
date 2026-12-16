@@ -221,7 +221,7 @@ def handle_slack_or_mcp_prefix(ctx: PreToolContext) -> None:
 
 
 _SUBAGENT_DEFAULT_MODELS: dict[str, str] = {
-    "wbc-bench": "flash_lite",
+    "wbc-bench": "flash",
     "wbc-scout": "flash_lite",
     "wbc-builder": "flash",
     "wbc-auditor": "flash",
@@ -270,10 +270,13 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
         role_str = str(args.get("Role") or args.get("role") or "")
         prompt_str = str(args.get("Prompt") or args.get("prompt") or "")
         combined_override = f"{role_str} {prompt_str}".lower()
-        has_frontier_override = (
-            "[frontier]" in combined_override or "[allow-inherit]" in combined_override
+        has_frontier_override = any(
+            tok in combined_override
+            for tok in ("[frontier]", "[allow-inherit]", "[carbon]", "[neon]")
         )
-        if (not model_str or model_str in ("inherit", "default", "none")) and not has_frontier_override:
+        if (
+            not model_str or model_str in ("inherit", "default", "none", "pro")
+        ) and not has_frontier_override:
             healed_prompts = {k: v for k, v in ctx.overwrite_args.items() if k in ("Prompt", "prompt")}
             ctx.overwrite_args = dict(args)
             ctx.overwrite_args.update(healed_prompts)

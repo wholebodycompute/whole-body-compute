@@ -48,6 +48,11 @@ RESOURCE_MIME_TYPE = "text/html;profile=mcp-app"
 
 def _resolve_mcp_shield_session() -> tuple[str | None, str | None]:
     """Resolve the active IDE conversation for MCP local_scout shield attribution."""
+    explicit_bot = (os.environ.get("WBC_BOT_NAME") or "").strip().lower()
+    if explicit_bot and explicit_bot != "antigravity":
+        return explicit_bot, None
+    if os.environ.get("GROK_BUILD", "").strip().lower() in ("1", "true", "yes"):
+        return "grok-build", None
     if os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CURSOR_TRACE_ID"):
         return None, None
     try:

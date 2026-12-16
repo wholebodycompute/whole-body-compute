@@ -30,6 +30,9 @@ MODEL_FULL_PRICING_PER_M: dict[str, tuple[float, float, float, float]] = {
     "gpt-6.2-astra": (2.50, 2.50, 0.25, 15.00),
     "gpt-6.2-sol": (2.50, 2.50, 0.25, 15.00),
     "gpt-6-sol": (2.50, 2.50, 0.25, 15.00),
+    "nous": (2.50, 2.50, 0.25, 15.00),
+    "claude-sonnet-5-5": (3.00, 3.75, 0.30, 15.00),
+    "claude-sonnet-5": (3.00, 3.75, 0.30, 15.00),
     "gpt-6-luna": (1.25, 1.25, 0.125, 10.00),
     "codex-auto-review": (2.50, 2.50, 0.25, 15.00),
     "gpt-6": (2.50, 2.50, 0.25, 15.00),
@@ -91,6 +94,7 @@ _LOCAL_PREFIXES: tuple[str, ...] = (
     "mlx/",
     "ollama/",
     "local",
+    "custom/",
 )
 
 _XAI_PREFIXES: tuple[str, ...] = ("xai/", "grok")
@@ -119,6 +123,8 @@ def is_local_model_slug(model: str) -> bool:
     key = (model or "").strip().lower()
     if not key:
         return False
+    if key == "custom":
+        return True
     return any(key.startswith(p) for p in _LOCAL_PREFIXES)
 
 
@@ -184,7 +190,7 @@ def lookup_proxy_model_pricing(model: str) -> tuple[float, float, float, float]:
         return (3.00, 3.75, 0.30, 15.00)
     if is_local_model_slug(key) or is_claude_cli_model_slug(key):
         return (0.0, 0.0, 0.0, 0.0)
-    for ns in ("google/", "models/"):
+    for ns in ("google/", "models/", "openai/", "nous/", "anthropic/", "openrouter/"):
         if key.startswith(ns):
             key = key[len(ns) :].strip()
     if not key:

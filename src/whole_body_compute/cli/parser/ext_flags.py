@@ -278,14 +278,14 @@ def _add_pilot_connect_flags(
 
 
 def _ensure_connect_command(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
-    """Register `body connect <all|hermes|opencode|pi|omp|openclaw|amp|fx> ...` subcommands."""
+    """Register `body connect <all|hermes|opencode|pi|omp|openclaw|amp|fx|headless> ...` subcommands."""
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
             p_conn = action.choices.get("connect")
             if p_conn is None:
                 p_conn = action.add_parser(
                     "connect",
-                    help="Turn-key integration wiring for external agent harnesses (`all`, `hermes`, `opencode`, `pi`, `omp`, `openclaw`, `amp`, `fx`)",
+                    help="Turn-key integration wiring for external agent harnesses (`all`, `hermes`, `opencode`, `pi`, `omp`, `openclaw`, `amp`, `fx`, `headless`)",
                 )
                 connect_sub = p_conn.add_subparsers(dest="connect_target")
             else:
@@ -427,5 +427,121 @@ def _ensure_connect_command(parser: argparse.ArgumentParser) -> argparse.Argumen
                 if pilot_slug not in connect_sub.choices:
                     p_pilot = connect_sub.add_parser(pilot_slug, help=pilot_desc)
                     _add_pilot_connect_flags(p_pilot, include_hermes_extras=False)
+
+            if "headless" not in connect_sub.choices:
+                p_hl = connect_sub.add_parser(
+                    "headless",
+                    help="Install auto-tiering preset, local Ollama/MLX fallback & 429 circuit-breaker shims for codex exec / claude -p / grok",
+                )
+                p_hl.add_argument(
+                    "--local-model",
+                    type=str,
+                    default=None,
+                    dest="local_model",
+                    metavar="MODEL",
+                    help="Override local fallback model (default: auto-detected qwen2.5-14b-64k / qwen2.5-coder:14b / body-coder-mlx)",
+                )
+                p_hl.add_argument(
+                    "--local-base-url",
+                    type=str,
+                    default=None,
+                    dest="local_base_url",
+                    metavar="URL",
+                    help="Override local OpenAI-compatible base URL (default: auto-detected :11434/v1 or :9379/v1)",
+                )
+                p_hl.add_argument(
+                    "--prefer-cloud-fast",
+                    action="store_true",
+                    dest="prefer_cloud_fast",
+                    help="Route routine jobs to fast cloud tiers (gpt-6-luna / haiku / grok-4-fast) before local Ollama/MLX",
+                )
+                p_hl.add_argument(
+                    "--fast-codex-model",
+                    type=str,
+                    default=None,
+                    dest="fast_codex_model",
+                    metavar="MODEL",
+                    help="Override fast cloud tier for codex exec (default: gpt-6-luna)",
+                )
+                p_hl.add_argument(
+                    "--fast-claude-model",
+                    type=str,
+                    default=None,
+                    dest="fast_claude_model",
+                    metavar="MODEL",
+                    help="Override fast cloud tier for claude -p (default: haiku)",
+                )
+                p_hl.add_argument(
+                    "--fast-grok-model",
+                    type=str,
+                    default=None,
+                    dest="fast_grok_model",
+                    metavar="MODEL",
+                    help="Override fast cloud tier for grok CLI (default: grok-4-fast)",
+                )
+                p_hl.add_argument(
+                    "--failure-threshold",
+                    type=int,
+                    default=3,
+                    dest="failure_threshold",
+                    metavar="N",
+                    help="Consecutive 429/out-of-credits errors before opening circuit breaker (default: 3)",
+                )
+                p_hl.add_argument(
+                    "--base-cooldown",
+                    type=float,
+                    default=60.0,
+                    dest="base_cooldown",
+                    metavar="SEC",
+                    help="Initial circuit-breaker backoff seconds (default: 60)",
+                )
+                p_hl.add_argument(
+                    "--max-cooldown",
+                    type=float,
+                    default=3600.0,
+                    dest="max_cooldown",
+                    metavar="SEC",
+                    help="Maximum exponential circuit-breaker backoff seconds (default: 3600)",
+                )
+                p_hl.add_argument(
+                    "--home-dir",
+                    type=str,
+                    default=None,
+                    dest="home_dir",
+                    metavar="PATH",
+                    help="Override home directory root (useful for isolated sandboxes/tests)",
+                )
+                p_hl.add_argument(
+                    "--dry-run",
+                    action="store_true",
+                    dest="dry_run",
+                    help="Preview planned preset and shim writes without touching disk",
+                )
+                p_hl.add_argument(
+                    "--status",
+                    action="store_true",
+                    dest="status",
+                    help="Show headless tiering preset, installed shims, local backend, and live circuit-breaker state",
+                )
+                p_hl.add_argument(
+                    "--rollback",
+                    action="store_true",
+                    dest="rollback",
+                    help="Restore latest preset backup or remove headless tiering preset and wrapper shims",
+                )
+                p_hl.add_argument(
+                    "--reset-breaker",
+                    nargs="?",
+                    const="all",
+                    default=None,
+                    dest="reset_breaker",
+                    metavar="PROVIDER",
+                    help="Reset circuit-breaker state for all providers or one provider (codex|claude|grok)",
+                )
+                p_hl.add_argument(
+                    "--json",
+                    action="store_true",
+                    help="Emit machine-readable JSON output",
+                )
             break
     return parser

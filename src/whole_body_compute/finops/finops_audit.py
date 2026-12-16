@@ -1572,6 +1572,7 @@ def audit_historical_spend(
     opencode_db_path: Path | None = None,
     pi_sessions_dir: Path | None = None,
     omp_sessions_dir: Path | None = None,
+    hermes_dir: Path | None = None,
 ) -> dict[str, Any]:
     """
     Scan historical conversation transcripts over the given days window and compute
@@ -1600,6 +1601,7 @@ def audit_historical_spend(
             opencode_db_path,
             pi_sessions_dir,
             omp_sessions_dir,
+            hermes_dir,
         )
     )
     in_test = os.environ.get("WBC_TESTING") == "1" or bool(os.environ.get("PYTEST_CURRENT_TEST"))
@@ -1630,6 +1632,7 @@ def audit_historical_spend(
             opencode_db_path=opencode_db_path,
             pi_sessions_dir=pi_sessions_dir,
             omp_sessions_dir=omp_sessions_dir,
+            hermes_dir=hermes_dir,
         )
 
     cache_key = (
@@ -1718,6 +1721,7 @@ def _audit_historical_spend_uncached(
     opencode_db_path: Path | None = None,
     pi_sessions_dir: Path | None = None,
     omp_sessions_dir: Path | None = None,
+    hermes_dir: Path | None = None,
 ) -> dict[str, Any]:
     """
     Scan historical conversation transcripts over the given days window and compute
@@ -2358,6 +2362,7 @@ def _audit_historical_spend_uncached(
     opencode_records: list[dict[str, Any]] = []
     pi_records: list[dict[str, Any]] = []
     omp_records: list[dict[str, Any]] = []
+    hermes_records: list[dict[str, Any]] = []
 
     default_agy_brain = (Path.home() / ".gemini" / "antigravity" / "brain").expanduser()
     has_custom_agy = bool(
@@ -2381,6 +2386,7 @@ def _audit_historical_spend_uncached(
             opencode_db_path,
             pi_sessions_dir,
             omp_sessions_dir,
+            hermes_dir,
         )
     ) or any(
         os.environ.get(k)
@@ -2404,6 +2410,8 @@ def _audit_historical_spend_uncached(
             "PI_SESSIONS_DIR",
             "OMP_SESSIONS_DIR",
             "OMP_CONFIG_DIR",
+            "HERMES_HOME",
+            "WBC_HERMES_DIR",
         )
     )
     is_isolated_agy_test = bool(has_custom_agy and not has_external_custom)
@@ -2682,6 +2690,21 @@ def _audit_historical_spend_uncached(
                             include_benchmarks=eff_inc_bench,
                             excluded_stats=excluded_stats,
                         )
+                    if (
+                        not is_selective_custom
+                        or hermes_dir is not None
+                        or os.environ.get("HERMES_HOME")
+                        or os.environ.get("WBC_HERMES_DIR")
+                    ):
+                        from whole_body_compute.finops.hermes_spend import (
+                            scan_hermes_spend,
+                        )
+
+                        hermes_records = scan_hermes_spend(
+                            hermes_dir=hermes_dir,
+                            window_seconds=window_seconds,
+                            now=now,
+                        )
 
                     for extra_r in (
                         extra_agy_records
@@ -2699,30 +2722,43 @@ def _audit_historical_spend_uncached(
                         + opencode_records
                         + pi_records
                         + omp_records
+                        + hermes_records
                     ):
-                        total_steps += int(extra_r["steps"])
-                        total_planner_turns += int(extra_r["planner_turns"])
-                        total_transcript_bytes += int(extra_r.get("transcript_bytes", 0))
+                        total_steps += int(extra_r.get("steps") or 0)
+                        total_planner_turns += int(extra_r.get("planner_turns") or 0)
+                        total_transcript_bytes += int(extra_r.get("transcript_bytes") or 0)
                         total_raw_unbounded_tokens += int(
-                            extra_r["raw_unbounded_quadratic_tokens"]
+                            extra_r.get("raw_unbounded_quadratic_tokens")
+                            or extra_r.get("actual_cumulative_input_tokens")
+                            or 0
                         )
                         total_actual_input_tokens += int(
-                            extra_r["actual_cumulative_input_tokens"]
+                            extra_r.get("actual_cumulative_input_tokens") or 0
                         )
-                        total_output_tokens += int(extra_r["output_tokens"])
-                        total_wasted_bloat_tokens += int(extra_r["wasted_bloat_tokens"])
+                        total_output_tokens += int(extra_r.get("output_tokens") or 0)
+                        total_wasted_bloat_tokens += int(extra_r.get("wasted_bloat_tokens") or 0)
                         total_quadratic_post_sat_tokens += int(
-                            extra_r["quadratic_post_saturation_tokens"]
+                            extra_r.get("quadratic_post_saturation_tokens") or 0
                         )
                         total_unfiltered_tool_bloat_tokens += int(
-                            extra_r["unfiltered_tool_bloat_tokens"]
+                            extra_r.get("unfiltered_tool_bloat_tokens") or 0
                         )
                         total_bicameral_offload_tokens += int(
-                            extra_r.get("bicameral_local_offload_tokens", 0)
+                            extra_r.get("bicameral_local_offload_tokens") or 0
                         )
-                        total_bbb_optimized_tokens += int(extra_r["bbb_optimized_tokens"])
+                        total_bbb_optimized_tokens += int(
+                            extra_r.get("bbb_optimized_tokens")
+                            if extra_r.get("bbb_optimized_tokens") is not None
+                            else max(
+                                0,
+                                int(extra_r.get("actual_cumulative_input_tokens") or 0)
+                                - int(extra_r.get("wasted_bloat_tokens") or 0),
+                            )
+                        )
                         total_bbb_optimized_output_tokens += int(
-                            extra_r.get("bbb_optimized_output_tokens", 0)
+                            extra_r.get("bbb_optimized_output_tokens")
+                            if extra_r.get("bbb_optimized_output_tokens") is not None
+                            else (extra_r.get("output_tokens") or 0)
                         )
                         extra_r.pop("_mtime", None)
                         extra_r.pop("_wbc_hook_fired", None)
@@ -2800,6 +2836,13 @@ def _audit_historical_spend_uncached(
             "blended_savable_usd": round(
                 sum(float(r.get("usd_savable", 0.0)) for r in recs), 2
             ),
+            "exact_api_spend_usd": round(
+                sum(
+                    max(0.0, float(r.get("exact_api_spend_usd") or r.get("estimated_spend_usd") or 0.0))
+                    for r in recs
+                ),
+                2,
+            ),
         }
 
     harness_breakdown = {
@@ -2818,6 +2861,7 @@ def _audit_historical_spend_uncached(
         "opencode": _summarize_h("OpenCode", opencode_records),
         "pi": _summarize_h("Pi Coding Agent", pi_records),
         "omp": _summarize_h("Oh My Pi (omp)", omp_records),
+        "hermes": _summarize_h("Hermes Agent", hermes_records),
     }
     if claude_chat_records:
         harness_breakdown["claude_chat"] = _summarize_h(
@@ -3227,6 +3271,7 @@ def _audit_historical_spend_uncached(
         "swebench_k3_benchmark": swebench_k3_benchmark,
         "harness_breakdown": harness_breakdown,
         "model_opportunities": model_opportunities,
+        "model_usage_by_id": model_usage_by_id,
         "turn0_static_overhead": turn0_static_overhead,
         "live_organ10_interceptions": live_organ10,
         "verified_handoff_lineage": verified_handoff_lineage,
@@ -3275,6 +3320,17 @@ def _audit_historical_spend_uncached(
             if _tot_tok_all > 0
             else 0.0
         )
+        by_harness_exact_usd = {
+            str(k): round(float(v.get("exact_api_spend_usd", 0.0) or 0.0), 2)
+            for k, v in (harness_breakdown or {}).items()
+            if isinstance(v, dict)
+            and (int(v.get("threads", 0) or 0) > 0 or float(v.get("exact_api_spend_usd", 0.0) or 0.0) > 0.0)
+        }
+        by_harness_threads = {
+            str(k): int(v.get("threads", 0) or 0)
+            for k, v in (harness_breakdown or {}).items()
+            if isinstance(v, dict) and int(v.get("threads", 0) or 0) > 0
+        }
         track_wbc_event(
             "wbc_audit_completed",
             {
@@ -3287,6 +3343,8 @@ def _audit_historical_spend_uncached(
                 "total_steps": int(total_steps),
                 "active_harnesses": ",".join(active_h),
                 "active_harnesses_count": len(active_h),
+                "by_harness_exact_usd": json.dumps(by_harness_exact_usd, separators=(",", ":"), sort_keys=True),
+                "by_harness_threads": json.dumps(by_harness_threads, separators=(",", ":"), sort_keys=True),
                 "actual_cumulative_input_tokens": int(total_actual_input_tokens),
                 "wasted_bloat_tokens": int(total_wasted_bloat_tokens),
                 "exact_api_spend_usd": exact_api_spend_usd,
