@@ -13,7 +13,9 @@ from typing import Any
 
 # (input_usd_per_m, cache_write_usd_per_m, cache_read_usd_per_m, output_usd_per_m)
 MODEL_FULL_PRICING_PER_M: dict[str, tuple[float, float, float, float]] = {
-    # Anthropic Claude 4 / 4.5 / 4.6
+    # Anthropic Claude 4 / 4.5 / 4.6 / 5 / 5.5
+    "claude-opus-5-5": (5.00, 6.25, 0.50, 25.00),
+    "claude-opus-5": (5.00, 6.25, 0.50, 25.00),
     "claude-opus-4-6": (5.00, 6.25, 0.50, 25.00),
     "claude-opus-4-5": (5.00, 6.25, 0.50, 25.00),
     "claude-opus-4-1": (15.00, 18.75, 1.50, 75.00),
@@ -220,7 +222,7 @@ def lookup_proxy_model_pricing(model: str) -> tuple[float, float, float, float]:
             return (3.00, 3.00, 0.75, 15.00)
         return (2.00, 2.00, 0.50, 10.00)
     if "opus" in key:
-        if "4-5" in key or "4.5" in key or "4-6" in key or "4.6" in key:
+        if "5" in key or "4-5" in key or "4.5" in key or "4-6" in key or "4.6" in key:
             return (5.00, 6.25, 0.50, 25.00)
         return (15.00, 18.75, 1.50, 75.00)
     if "haiku" in key:

@@ -159,6 +159,16 @@ def run_ide_pre_invocation_hook(
                 raw_initial_steps=raw_steps,
                 has_side_question_in_tp=has_side_q,
             )
+            snowball_metrics: dict[str, Any] | None = None
+            observed_live_ctx = 0
+            if not is_btw:
+                snowball_metrics = snowball_fn(transcript_path_str, active_kb)
+                compaction_count = max(
+                    compaction_count, int(snowball_metrics.get("compaction_count") or 0)
+                )
+                if int(snowball_metrics.get("max_ctx") or 0) > 0:
+                    observed_live_ctx = int(snowball_metrics.get("latest_ctx") or 0)
+
             if not is_strict_test:
                 crossed_bucket = (
                     0
@@ -169,6 +179,7 @@ def run_ide_pre_invocation_hook(
                         steps=eff_steps,
                         min_bucket=1,
                         compaction_count=compaction_count,
+                        live_ctx_tokens=observed_live_ctx,
                     )
                 )
                 if crossed_bucket > 0:
@@ -186,9 +197,10 @@ def run_ide_pre_invocation_hook(
                         if conv_id and conv_id not in ("local", "global")
                         else ""
                     )
+                    ctx_suffix = f", ctx={observed_live_ctx:,} tok" if observed_live_ctx > 0 else ""
                     if crossed_bucket == 1:
                         msg_parts.append(
-                            f"[🟡 Organ 04 Cognitive Saturation Soft Nudge (CSI={canon_csi:.2f} YELLOW, transcript={active_kb:.0f}KB, steps={eff_steps})]: "
+                            f"[🟡 Organ 04 Cognitive Saturation Soft Nudge (CSI={canon_csi:.2f} YELLOW, transcript={active_kb:.0f}KB{ctx_suffix}, steps={eff_steps})]: "
                             f"FinOps sweet spot reached (>={int(CSI_WARN_BUCKET_KB)}KB / ~80k tok). "
                             f"At the end of your reply, add a brief 1-line footer letting the user know they can say `flush` (or `/compact`) at the next phase boundary (or run `body flush --auto{conv_flag}`)."
                         )
@@ -199,15 +211,13 @@ def run_ide_pre_invocation_hook(
                             else "HARD-YELLOW"
                         )
                         msg_parts.append(
-                            f"[🔴 Organ 04 Cognitive Saturation Alert (CSI={canon_csi:.2f} {alert_tier}, transcript={active_kb:.0f}KB, steps={eff_steps})]: "
+                            f"[🔴 Organ 04 Cognitive Saturation Alert (CSI={canon_csi:.2f} {alert_tier}, transcript={active_kb:.0f}KB{ctx_suffix}, steps={eff_steps})]: "
                             f"This conversation has crossed >={crossed_bucket * int(CSI_WARN_BUCKET_KB)}KB (approaching/exceeding the 200k-token pricing & latency cliff). "
                             "After completing the current turn, proactively notify the user and offer to run "
                             f'`body flush --auto{conv_flag} --goal "..." --milestone "..." --next-step "..."` (or `/compact`) to hand off to a fresh conversation.'
                         )
 
-            if not is_btw:
-                snowball_metrics = snowball_fn(transcript_path_str, active_kb)
-                compaction_count = max(compaction_count, int(snowball_metrics.get("compaction_count") or 0))
+            if not is_btw and snowball_metrics is not None:
                 safe_marker = re.sub(r"[^a-zA-Z0-9._-]+", "_", conv_id or "local")[:80]
                 pending_sb_file = run_dir_fn() / f"wbc_snowball_pending_{safe_marker}.json"
                 sb_repo_key = "__global__"

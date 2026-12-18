@@ -655,19 +655,20 @@ class FovealInputMixin:
                 }
 
         quartz_ok = False
-        try:
-            import Quartz
+        if not ax_val_set:
+            try:
+                import Quartz
 
-            ev_down = Quartz.CGEventCreateKeyboardEvent(None, 0, True)
-            Quartz.CGEventKeyboardSetUnicodeString(ev_down, len(text), text)
-            cls._post_key_event(ev_down, pid=target_pid, allow_focus_steal=allow_focus_steal)
-            time.sleep(0.01)
-            ev_up = Quartz.CGEventCreateKeyboardEvent(None, 0, False)
-            Quartz.CGEventKeyboardSetUnicodeString(ev_up, len(text), text)
-            cls._post_key_event(ev_up, pid=target_pid, allow_focus_steal=allow_focus_steal)
-            quartz_ok = True
-        except Exception as exc:
-            logger.debug("Quartz typing failed: %s", exc)
+                ev_down = Quartz.CGEventCreateKeyboardEvent(None, 0, True)
+                Quartz.CGEventKeyboardSetUnicodeString(ev_down, len(text), text)
+                cls._post_key_event(ev_down, pid=target_pid, allow_focus_steal=allow_focus_steal)
+                time.sleep(0.01)
+                ev_up = Quartz.CGEventCreateKeyboardEvent(None, 0, False)
+                Quartz.CGEventKeyboardSetUnicodeString(ev_up, len(text), text)
+                cls._post_key_event(ev_up, pid=target_pid, allow_focus_steal=allow_focus_steal)
+                quartz_ok = True
+            except Exception as exc:
+                logger.debug("Quartz typing failed: %s", exc)
 
         method = (
             "AXValue+CGEvent"

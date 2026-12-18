@@ -9,15 +9,16 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 
+from whole_body_compute.doctor import check_organ_the_eyes
 from whole_body_compute.integrations.foveal_vision import (
-    AXElementNode,
     CONTAINER_AX_ROLES,
+    INTERACTIVE_AX_ROLES,
+    AXElementNode,
     FovealUIElement,
     FovealVisionEngine,
     FovealWindowSnapshot,
-    INTERACTIVE_AX_ROLES,
     SpatialMotorCache,
     build_foveal_screen_context,
     capture_foveal_snapshot,
@@ -26,7 +27,7 @@ from whole_body_compute.integrations.foveal_vision import (
     sanitize_ocr_screen_text,
     send_foveal_socket_request,
 )
-from whole_body_compute.doctor import check_organ_the_eyes
+from whole_body_compute.organs.hud_overlay import highlight_elements
 
 logger = logging.getLogger("whole_body_compute.organs.eyes")
 
@@ -37,11 +38,11 @@ class OrganEyes:
     @classmethod
     def inspect(
         cls,
-        app: Optional[str] = None,
-        pid: Optional[int] = None,
-        title: Optional[str] = None,
-        max_elements: Optional[int] = None,
-        filter_query: Optional[str] = None,
+        app: str | None = None,
+        pid: int | None = None,
+        title: str | None = None,
+        max_elements: int | None = None,
+        filter_query: str | None = None,
         include_floating: bool = False,
         include_status_bar: bool = False,
         read_last: bool = False,
@@ -61,30 +62,30 @@ class OrganEyes:
     @classmethod
     def drive(
         cls,
-        app: Optional[str] = None,
-        pid: Optional[int] = None,
-        title: Optional[str] = None,
-        click: Optional[str] = None,
-        click_label: Optional[str] = None,
-        role: Optional[str] = None,
-        click_xy: Optional[str] = None,
-        hover: Optional[str] = None,
-        right_click: Optional[str] = None,
-        attach: Optional[str] = None,
-        chain: Optional[Union[str, List[Union[str, Dict[str, Any]]]]] = None,
-        type_text: Optional[str] = None,
-        type_into: Optional[tuple] = None,
-        paste_text: Optional[str] = None,
-        scroll: Optional[str] = None,
-        scroll_amount: Optional[int] = None,
-        scroll_target: Optional[str] = None,
-        hotkey: Optional[str] = None,
-        menu: Optional[str] = None,
+        app: str | None = None,
+        pid: int | None = None,
+        title: str | None = None,
+        click: str | None = None,
+        click_label: str | None = None,
+        role: str | None = None,
+        click_xy: str | None = None,
+        hover: str | None = None,
+        right_click: str | None = None,
+        attach: str | None = None,
+        chain: str | list[str | dict[str, Any]] | None = None,
+        type_text: str | None = None,
+        type_into: tuple | None = None,
+        paste_text: str | None = None,
+        scroll: str | None = None,
+        scroll_amount: int | None = None,
+        scroll_target: str | None = None,
+        hotkey: str | None = None,
+        menu: str | None = None,
         submit: bool = False,
-        wait_reply: Optional[float] = None,
+        wait_reply: float | None = None,
         read_last: bool = False,
-        max_elements: Optional[int] = None,
-        filter_query: Optional[str] = None,
+        max_elements: int | None = None,
+        filter_query: str | None = None,
         include_floating: bool = False,
         include_status_bar: bool = False,
         allow_focus_steal: bool = False,
@@ -125,30 +126,30 @@ class OrganEyes:
     @classmethod
     def actuate(
         cls,
-        click: Optional[str] = None,
-        click_label: Optional[str] = None,
-        role: Optional[str] = None,
-        click_xy: Optional[str] = None,
-        hover: Optional[str] = None,
-        right_click: Optional[str] = None,
-        attach: Optional[str] = None,
-        chain: Optional[Union[str, List[Union[str, Dict[str, Any]]]]] = None,
-        type_text: Optional[str] = None,
-        type_into: Optional[tuple] = None,
-        paste_text: Optional[str] = None,
-        scroll: Optional[str] = None,
-        scroll_amount: Optional[int] = None,
-        scroll_target: Optional[str] = None,
-        hotkey: Optional[str] = None,
-        menu: Optional[str] = None,
+        click: str | None = None,
+        click_label: str | None = None,
+        role: str | None = None,
+        click_xy: str | None = None,
+        hover: str | None = None,
+        right_click: str | None = None,
+        attach: str | None = None,
+        chain: str | list[str | dict[str, Any]] | None = None,
+        type_text: str | None = None,
+        type_into: tuple | None = None,
+        paste_text: str | None = None,
+        scroll: str | None = None,
+        scroll_amount: int | None = None,
+        scroll_target: str | None = None,
+        hotkey: str | None = None,
+        menu: str | None = None,
         submit: bool = False,
-        snapshot: Optional[FovealWindowSnapshot] = None,
-        app_name: Optional[str] = None,
-        pid: Optional[int] = None,
-        window_title: Optional[str] = None,
+        snapshot: FovealWindowSnapshot | None = None,
+        app_name: str | None = None,
+        pid: int | None = None,
+        window_title: str | None = None,
         allow_focus_steal: bool = False,
         no_cursor: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Perform direct tactile actuation without re-inspecting."""
         return FovealVisionEngine.actuate(
             click=click,
@@ -179,13 +180,13 @@ class OrganEyes:
     @classmethod
     def wait_for_reply(
         cls,
-        app_name: Optional[str] = None,
-        pid: Optional[int] = None,
-        window_title: Optional[str] = None,
+        app_name: str | None = None,
+        pid: int | None = None,
+        window_title: str | None = None,
         timeout_sec: float = 15.0,
         poll_interval_sec: float = 0.25,
-        pre_snapshot: Optional[FovealWindowSnapshot] = None,
-    ) -> Dict[str, Any]:
+        pre_snapshot: FovealWindowSnapshot | None = None,
+    ) -> dict[str, Any]:
         """Wait for streaming reply in target app window to settle."""
         return FovealVisionEngine.wait_for_reply(
             app_name=app_name,
@@ -197,12 +198,12 @@ class OrganEyes:
         )
 
     @classmethod
-    def extract_text_blocks(cls, snapshot: Optional[FovealWindowSnapshot]) -> List[str]:
+    def extract_text_blocks(cls, snapshot: FovealWindowSnapshot | None) -> list[str]:
         """Extract meaningful text blocks from target snapshot."""
         return FovealVisionEngine.extract_text_blocks(snapshot)
 
     @classmethod
-    def status(cls) -> Dict[str, Any]:
+    def status(cls) -> dict[str, Any]:
         """Check anatomical health status of the Eyes organ."""
         return check_organ_the_eyes()
 
@@ -211,15 +212,16 @@ class OrganEyes:
         cls,
         recipe_or_path: Any,
         raw_prompt: str = "",
-        explicit_args: Optional[Dict[str, Any]] = None,
+        explicit_args: dict[str, Any] | None = None,
         require_signed: bool = True,
-        trusted_keys: Optional[Dict[str, str]] = None,
+        trusted_keys: dict[str, str] | None = None,
     ) -> Any:
         """
         Verify SHA-256 + Ed25519 signature and Hoare contracts before executing a
         `PalWorkflow` recipe across `OrganEyes` and `Hands`.
         """
         from pathlib import Path
+
         import yaml
 
         from whole_body_compute.hub import verify_recipe_for_execution
@@ -271,7 +273,7 @@ class OrganEyes:
         source: str = "foveal_ocr",
         wrap_envelope: bool = True,
         record_antigen: bool = False,
-    ) -> Tuple[str, List[Dict[str, Any]]]:
+    ) -> tuple[str, list[dict[str, Any]]]:
         """Sanitize untruncated OCR screen text through redact_secrets and EpithelialScreenFilter."""
         return sanitize_ocr_screen_text(
             raw_text,
@@ -283,13 +285,13 @@ class OrganEyes:
     @classmethod
     def ocr_image(
         cls,
-        image_path: Union[str, Path],
+        image_path: str | Path,
         *,
         source: str = "foveal_ocr",
         wrap_envelope: bool = True,
         record_antigen: bool = False,
         accurate: bool = True,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Extract and sanitize screen text from an image via Apple Vision VNRecognizeTextRequest."""
         return extract_sanitized_ocr_from_image(
             image_path,
@@ -301,11 +303,11 @@ class OrganEyes:
 
 
 def inspect_app(
-    app: Optional[str] = None,
-    pid: Optional[int] = None,
-    title: Optional[str] = None,
-    max_elements: Optional[int] = None,
-    filter_query: Optional[str] = None,
+    app: str | None = None,
+    pid: int | None = None,
+    title: str | None = None,
+    max_elements: int | None = None,
+    filter_query: str | None = None,
     include_floating: bool = False,
     include_status_bar: bool = False,
     read_last: bool = False,
@@ -324,25 +326,25 @@ def inspect_app(
 
 
 def drive_app(
-    app: Optional[str] = None,
-    pid: Optional[int] = None,
-    title: Optional[str] = None,
-    click: Optional[str] = None,
-    click_xy: Optional[str] = None,
-    hover: Optional[str] = None,
-    right_click: Optional[str] = None,
-    attach: Optional[str] = None,
-    chain: Optional[Union[str, List[Union[str, Dict[str, Any]]]]] = None,
-    type_text: Optional[str] = None,
-    paste_text: Optional[str] = None,
-    scroll: Optional[str] = None,
-    hotkey: Optional[str] = None,
-    menu: Optional[str] = None,
+    app: str | None = None,
+    pid: int | None = None,
+    title: str | None = None,
+    click: str | None = None,
+    click_xy: str | None = None,
+    hover: str | None = None,
+    right_click: str | None = None,
+    attach: str | None = None,
+    chain: str | list[str | dict[str, Any]] | None = None,
+    type_text: str | None = None,
+    paste_text: str | None = None,
+    scroll: str | None = None,
+    hotkey: str | None = None,
+    menu: str | None = None,
     submit: bool = False,
-    wait_reply: Optional[float] = None,
+    wait_reply: float | None = None,
     read_last: bool = False,
-    max_elements: Optional[int] = None,
-    filter_query: Optional[str] = None,
+    max_elements: int | None = None,
+    filter_query: str | None = None,
     include_floating: bool = False,
     include_status_bar: bool = False,
     allow_focus_steal: bool = False,
@@ -377,21 +379,22 @@ def drive_app(
 
 
 __all__ = [
-    "OrganEyes",
-    "inspect_app",
-    "drive_app",
-    "check_organ_the_eyes",
+    "CONTAINER_AX_ROLES",
+    "INTERACTIVE_AX_ROLES",
     "AXElementNode",
     "FovealUIElement",
     "FovealVisionEngine",
     "FovealWindowSnapshot",
+    "OrganEyes",
     "SpatialMotorCache",
-    "capture_foveal_snapshot",
     "build_foveal_screen_context",
-    "sanitize_ocr_screen_text",
+    "capture_foveal_snapshot",
+    "check_organ_the_eyes",
+    "drive_app",
     "extract_sanitized_ocr_from_image",
+    "highlight_elements",
+    "inspect_app",
     "run_foveal_daemon",
+    "sanitize_ocr_screen_text",
     "send_foveal_socket_request",
-    "INTERACTIVE_AX_ROLES",
-    "CONTAINER_AX_ROLES",
 ]

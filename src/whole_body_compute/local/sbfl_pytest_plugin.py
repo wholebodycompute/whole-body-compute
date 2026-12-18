@@ -13,6 +13,7 @@ import math
 import os
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +119,7 @@ class _LineTracer:
         self.returns: dict[str, dict[int, list[str]]] = {}
         self._tool_id: int | None = None
         self._prev_trace: Any = None
+        self._prev_threading_trace: Any = None
         self._using_settrace = False
 
     def resolve_path(self, filename: str) -> str | None:
@@ -159,9 +161,8 @@ class _LineTracer:
         if lineno > 0:
             bucket = self.files.get(rel_or_abs)
             if bucket is None:
-                self.files[rel_or_abs] = {lineno}
-            else:
-                bucket.add(lineno)
+                bucket = self.files.setdefault(rel_or_abs, set())
+            bucket.add(lineno)
         return True
 
     def record_return(self, filename: str, firstlineno: int, retval: Any) -> bool:
@@ -234,6 +235,7 @@ class _LineTracer:
 
         self._using_settrace = True
         self._prev_trace = sys.gettrace()
+        self._prev_threading_trace = threading.gettrace() if hasattr(threading, "gettrace") else None
         resolve = self.resolve_path
         record = self.record_line
         record_ret = self.record_return
@@ -250,6 +252,7 @@ class _LineTracer:
             return _trace_fn
 
         sys.settrace(_trace_fn)
+        threading.settrace(_trace_fn)
 
     def stop(self) -> dict[str, list[int]]:
         try:
@@ -269,7 +272,9 @@ class _LineTracer:
                 self._tool_id = None
             elif self._using_settrace:
                 sys.settrace(self._prev_trace)
+                threading.settrace(self._prev_threading_trace)
                 self._prev_trace = None
+                self._prev_threading_trace = None
                 self._using_settrace = False
         except (RuntimeError, ValueError, OSError):
             self._tool_id = None

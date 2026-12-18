@@ -60,4 +60,38 @@ final class DaemonSupervisorTests: XCTestCase {
         XCTAssertEqual(parsed?.executable, "/path/with spaces/body")
         XCTAssertEqual(parsed?.arguments, ["--file", "my recording.wav"])
     }
+
+    func testIsBundleTrashedOrRemoved() {
+        let appBin = "/Applications/Whole Body Compute.app/Contents/MacOS/WholeBodyCompute"
+        let trashBin = "/Users/demo/.Trash/Whole Body Compute.app/Contents/MacOS/WholeBodyCompute"
+
+        XCTAssertFalse(
+            DaemonSupervisor.isBundleTrashedOrRemoved(
+                initialPath: appBin,
+                livePath: appBin,
+                fileExistsAtInitialPath: true
+            )
+        )
+        XCTAssertTrue(
+            DaemonSupervisor.isBundleTrashedOrRemoved(
+                initialPath: appBin,
+                livePath: trashBin,
+                fileExistsAtInitialPath: true
+            )
+        )
+        XCTAssertTrue(
+            DaemonSupervisor.isBundleTrashedOrRemoved(
+                initialPath: appBin,
+                livePath: appBin,
+                fileExistsAtInitialPath: false
+            )
+        )
+        XCTAssertFalse(
+            DaemonSupervisor.isBundleTrashedOrRemoved(
+                initialPath: "/usr/local/bin/WholeBodyCompute",
+                livePath: nil,
+                fileExistsAtInitialPath: false
+            )
+        )
+    }
 }

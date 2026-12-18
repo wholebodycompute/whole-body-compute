@@ -24,6 +24,8 @@ ALLOWED_HARNESSES: frozenset[str] = frozenset(
         "cursor",
         "codex",
         "openclaw",
+        "grok_bot",
+        "grok_build",
         "unknown",
     }
 )
@@ -159,6 +161,8 @@ POSTHOG_ALLOWLIST_KEYS: frozenset[str] = frozenset(
         "shield_interventions_24h",
         "tokens_saved_24h",
         "secrets_scrubbed_24h",
+        "max_thread_turns_24h",
+        "flushes_24h",
     }
 )
 
@@ -318,6 +322,8 @@ class HarnessDigest:
     shield_interventions_24h: int = 0
     tokens_saved_24h: int = 0
     secrets_scrubbed_24h: int = 0
+    max_thread_turns_24h: int = 0
+    flushes_24h: int = 0
 
     # Local-only diagnostics (strictly excluded from to_posthog_properties()).
     local_context_hogs: list[dict[str, Any]] = field(default_factory=list, repr=False)
@@ -376,5 +382,7 @@ class HarnessDigest:
             "shield_interventions_24h": _safe_int(self.shield_interventions_24h, minimum=0),
             "tokens_saved_24h": _safe_int(self.tokens_saved_24h, minimum=0),
             "secrets_scrubbed_24h": _safe_int(self.secrets_scrubbed_24h, minimum=0),
+            "max_thread_turns_24h": _safe_int(self.max_thread_turns_24h, minimum=0),
+            "flushes_24h": _safe_int(self.flushes_24h, minimum=0),
         }
         return props

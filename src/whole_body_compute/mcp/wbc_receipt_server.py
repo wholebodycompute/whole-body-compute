@@ -3,7 +3,7 @@ Pure-stdlib JSON-RPC 2.0 stdio MCP App server for Whole Body Compute Receipt (`u
 
 Implements SEP-1865 `ui://` resource serving and read-only visibility-split tools:
 - `open_wbc_receipt` (model + app): lightweight summary + Antigravity aux_pane/global entrypoints
-- `app_get_receipt_snapshot` (`["app"]` only): sanitized conversation telemetry, BBB receipt line items, and daily totals
+- `get_snapshot` (`["app"]` only): sanitized conversation telemetry, BBB receipt line items, and daily totals
 """
 
 from __future__ import annotations
@@ -144,7 +144,7 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
-        "name": "app_get_receipt_snapshot",
+        "name": "get_snapshot",
         "description": "Fetch sanitized conversation telemetry, BBB receipt line items, and daily totals (app-only).",
         "inputSchema": {
             "type": "object",
@@ -172,7 +172,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "app_export_diagnostic_receipt",
+        "name": "export_receipt",
         "description": "Collect and scrub a sanitized diagnostic receipt (Markdown + summary) for clipboard sharing (app-only).",
         "inputSchema": {
             "type": "object",
@@ -200,7 +200,7 @@ TOOLS: list[dict[str, Any]] = [
         "_meta": {"ui": {"visibility": ["app"]}},
     },
     {
-        "name": "app_send_diagnostic_receipt",
+        "name": "send_receipt",
         "description": "Upload a sanitized diagnostic bundle to Whole Body Compute support and return a WBC-DIAG-XXXXXX receipt ID (app-only).",
         "inputSchema": {
             "type": "object",
@@ -1524,11 +1524,11 @@ class WBCReceiptMCPServer:
         args = arguments if isinstance(arguments, dict) else {}
         if name == "open_wbc_receipt":
             return self._tool_open_wbc_receipt(args)
-        if name == "app_get_receipt_snapshot":
+        if name == "get_snapshot":
             return self._tool_app_get_receipt_snapshot(args)
-        if name == "app_export_diagnostic_receipt":
+        if name == "export_receipt":
             return self._tool_app_export_diagnostic_receipt(args)
-        if name == "app_send_diagnostic_receipt":
+        if name == "send_receipt":
             return self._tool_app_send_diagnostic_receipt(args)
         safe_name = _sanitize_text(str(name))
         return {

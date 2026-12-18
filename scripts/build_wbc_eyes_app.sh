@@ -227,6 +227,7 @@ fi
 # Build AppIcon.icns from canonical WBC brand mark if available
 ICON_SRC=""
 for candidate in \
+    "${REPO_ROOT}/assets/wbc-app-icon-1024.png" \
     "${REPO_ROOT}/assets/wbc-github-avatar-dark.png" \
     "${REPO_ROOT}/assets/wbc-github-avatar-light.png"; do
     if [[ -f "${candidate}" ]]; then

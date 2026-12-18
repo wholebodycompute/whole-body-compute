@@ -824,6 +824,11 @@ def capture_active_window_image(output_path: Optional[str] = None) -> Optional[s
             window_id = None
 
         try:
+            import Quartz
+
+            preflight = getattr(Quartz, "CGPreflightScreenCaptureAccess", None)
+            if callable(preflight) and not bool(preflight()):
+                return None
             cmd = ["screencapture", "-x", "-o"]
             if window_id:
                 cmd.extend(["-l", str(window_id)])

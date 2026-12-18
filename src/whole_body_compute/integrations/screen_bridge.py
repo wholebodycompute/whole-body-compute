@@ -332,16 +332,25 @@ class ScreenBridgeManager:
 
             captured_ok = False
             if sys.platform == "darwin":
+                has_screen_access = False
                 try:
-                    res = subprocess.run(
-                        capture_cmd,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=2.0,
-                    )
-                    captured_ok = res.returncode == 0 and target_path.is_file() and target_path.stat().st_size > 0
-                except Exception as e:
-                    logger.warning("[ScreenBridge] screencapture failed: %s", e)
+                    import Quartz
+
+                    preflight = getattr(Quartz, "CGPreflightScreenCaptureAccess", None)
+                    has_screen_access = bool(preflight()) if callable(preflight) else False
+                except Exception:
+                    has_screen_access = False
+                if has_screen_access:
+                    try:
+                        res = subprocess.run(
+                            capture_cmd,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=2.0,
+                        )
+                        captured_ok = res.returncode == 0 and target_path.is_file() and target_path.stat().st_size > 0
+                    except Exception as e:
+                        logger.warning("[ScreenBridge] screencapture failed: %s", e)
 
             # Fallback if testing or non-darwin
             if not captured_ok:

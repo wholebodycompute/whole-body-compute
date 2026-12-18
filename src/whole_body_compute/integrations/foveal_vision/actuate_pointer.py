@@ -399,12 +399,20 @@ class FovealPointerMixin:
             cx = round(element.bbox[0] + element.bbox[2] / 2.0, 1)  # type: ignore[union-attr]
             cy = round(element.bbox[1] + element.bbox[3] / 2.0, 1)  # type: ignore[union-attr]
 
-        res = cls.click_xy(cx, cy)
+        res = cls.click_xy(
+            cx,
+            cy,
+            pid=target_pid,
+            snapshot=snapshot,
+            allow_focus_steal=allow_focus_steal,
+            no_cursor=no_cursor,
+        )
         res["element_id"] = element.id  # type: ignore[union-attr]
         res["role"] = element.role  # type: ignore[union-attr]
         res["label"] = element.label  # type: ignore[union-attr]
-        res["method"] = "CGEvent_fallback"
-        res["summary"] = f"Clicked [{element.id or element.role}] '{element.label}' at ({cx}, {cy}) (AXPress err: {err_code})"  # type: ignore[union-attr]
+        if res.get("status") == "success":
+            res["method"] = "CGEvent_fallback"
+            res["summary"] = f"Clicked [{element.id or element.role}] '{element.label}' at ({cx}, {cy}) (AXPress err: {err_code})"  # type: ignore[union-attr]
         return res
 
     @classmethod

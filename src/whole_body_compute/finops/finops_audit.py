@@ -1569,6 +1569,7 @@ def audit_historical_spend(
     import_paths: list[Any] | None = None,
     include_benchmarks: bool = False,
     grok_dir: Path | None = None,
+    grok_build_dir: Path | None = None,
     opencode_db_path: Path | None = None,
     pi_sessions_dir: Path | None = None,
     omp_sessions_dir: Path | None = None,
@@ -1598,6 +1599,7 @@ def audit_historical_spend(
             home_dir,
             import_paths,
             grok_dir,
+            grok_build_dir,
             opencode_db_path,
             pi_sessions_dir,
             omp_sessions_dir,
@@ -1629,6 +1631,7 @@ def audit_historical_spend(
             import_paths=import_paths,
             include_benchmarks=include_benchmarks,
             grok_dir=grok_dir,
+            grok_build_dir=grok_build_dir,
             opencode_db_path=opencode_db_path,
             pi_sessions_dir=pi_sessions_dir,
             omp_sessions_dir=omp_sessions_dir,
@@ -1718,6 +1721,7 @@ def _audit_historical_spend_uncached(
     import_paths: list[Any] | None = None,
     include_benchmarks: bool = False,
     grok_dir: Path | None = None,
+    grok_build_dir: Path | None = None,
     opencode_db_path: Path | None = None,
     pi_sessions_dir: Path | None = None,
     omp_sessions_dir: Path | None = None,
@@ -2175,28 +2179,46 @@ def _audit_historical_spend_uncached(
                 else (list(top_tools.keys())[0] if top_tools else "none")  # noqa: RUF015
             )
 
+            primary_model_key, primary_model_lbl = "", ""
+            if conv_model_usage:
+                _pm_key, _pm_val = max(
+                    conv_model_usage.items(),
+                    key=lambda kv: (float(kv[1].get("spend_usd", 0.0)), int(kv[1].get("turns", 0))),
+                )
+                primary_model_key = str(_pm_key)
+                primary_model_lbl = str(_pm_val.get("label") or "")
+
+            eff_in_price, eff_out_price = in_price_per_m, out_price_per_m
+            if primary_model_key or primary_model_lbl:
+                eff_in_price, eff_out_price, _ = standalone_mod._resolve_model_rates(
+                    primary_model_key or primary_model_lbl,
+                    in_price_per_m,
+                    out_price_per_m,
+                    False,
+                )
+
             conv_cons_frontier_usd = (conv_actual_input_tok / 1_000_000.0) * (
-                in_price_per_m * 0.19
-            ) + (conv_output_tok / 1_000_000.0) * out_price_per_m
-            conv_cons_bbb_usd = (conv_bbb_opt_tok / 1_000_000.0) * (in_price_per_m * 0.19) + (
+                eff_in_price * 0.19
+            ) + (conv_output_tok / 1_000_000.0) * eff_out_price
+            conv_cons_bbb_usd = (conv_bbb_opt_tok / 1_000_000.0) * (eff_in_price * 0.19) + (
                 conv_bbb_opt_out_tok / 1_000_000.0
-            ) * out_price_per_m
+            ) * eff_out_price
             conv_cons_saved_usd = max(0.0, conv_cons_frontier_usd - conv_cons_bbb_usd)
 
             conv_real_frontier_usd = (conv_actual_input_tok / 1_000_000.0) * (
-                in_price_per_m * 0.32
-            ) + (conv_output_tok / 1_000_000.0) * out_price_per_m
-            conv_real_bbb_usd = (conv_bbb_opt_tok / 1_000_000.0) * (in_price_per_m * 0.19) + (
+                eff_in_price * 0.32
+            ) + (conv_output_tok / 1_000_000.0) * eff_out_price
+            conv_real_bbb_usd = (conv_bbb_opt_tok / 1_000_000.0) * (eff_in_price * 0.19) + (
                 conv_bbb_opt_out_tok / 1_000_000.0
-            ) * out_price_per_m
+            ) * eff_out_price
             conv_real_saved_usd = max(0.0, conv_real_frontier_usd - conv_real_bbb_usd)
 
             conv_uncached_frontier_usd = (
                 conv_actual_input_tok / 1_000_000.0
-            ) * in_price_per_m + (conv_output_tok / 1_000_000.0) * out_price_per_m
+            ) * eff_in_price + (conv_output_tok / 1_000_000.0) * eff_out_price
             conv_uncached_bbb_usd = (conv_bbb_opt_tok / 1_000_000.0) * (
-                in_price_per_m * 0.32
-            ) + (conv_bbb_opt_out_tok / 1_000_000.0) * out_price_per_m
+                eff_in_price * 0.32
+            ) + (conv_bbb_opt_out_tok / 1_000_000.0) * eff_out_price
             conv_uncached_saved_usd = max(
                 0.0, conv_uncached_frontier_usd - conv_uncached_bbb_usd
             )
@@ -2220,14 +2242,6 @@ def _audit_historical_spend_uncached(
                 round(conv_fresh_usd + conv_cache_usd + conv_out_usd, 2)
                 if conv_metered_turns > 0
                 else round(conv_cons_frontier_usd, 2)
-            )
-            primary_model_lbl = (
-                max(
-                    conv_model_usage.values(),
-                    key=lambda mu: (float(mu.get("spend_usd", 0.0)), int(mu.get("turns", 0))),
-                )["label"]
-                if conv_model_usage
-                else ""
             )
 
             thread_records.append(
@@ -2359,6 +2373,7 @@ def _audit_historical_spend_uncached(
     continue_records: list[dict[str, Any]] = []
     zed_records: list[dict[str, Any]] = []
     grok_records: list[dict[str, Any]] = []
+    grok_build_records: list[dict[str, Any]] = []
     opencode_records: list[dict[str, Any]] = []
     pi_records: list[dict[str, Any]] = []
     omp_records: list[dict[str, Any]] = []
@@ -2383,6 +2398,7 @@ def _audit_historical_spend_uncached(
             continue_dir,
             zed_dir,
             grok_dir,
+            grok_build_dir,
             opencode_db_path,
             pi_sessions_dir,
             omp_sessions_dir,
@@ -2403,6 +2419,8 @@ def _audit_historical_spend_uncached(
             "ZED_THREADS_DIR",
             "GEMINI_CLI_DIR",
             "GROK_BOT_DIR",
+            "GROK_BUILD_DIR",
+            "WBC_GROK_BUILD_DIR",
             "GROKBOT_DIR",
             "WBC_OPENCODE_DB",
             "PI_CODING_AGENT_DIR",
@@ -2692,6 +2710,23 @@ def _audit_historical_spend_uncached(
                         )
                     if (
                         not is_selective_custom
+                        or grok_build_dir is not None
+                        or os.environ.get("GROK_BUILD_DIR")
+                        or os.environ.get("WBC_GROK_BUILD_DIR")
+                    ):
+                        from whole_body_compute.finops.grok_build_audit import (
+                            scan_grok_build_spend,
+                        )
+
+                        grok_build_records = scan_grok_build_spend(
+                            grok_build_dir=grok_build_dir,
+                            window_seconds=window_seconds,
+                            now=now,
+                            in_price_per_m=in_price_per_m,
+                            out_price_per_m=out_price_per_m,
+                        )
+                    if (
+                        not is_selective_custom
                         or hermes_dir is not None
                         or os.environ.get("HERMES_HOME")
                         or os.environ.get("WBC_HERMES_DIR")
@@ -2719,6 +2754,7 @@ def _audit_historical_spend_uncached(
                         + continue_records
                         + zed_records
                         + grok_records
+                        + grok_build_records
                         + opencode_records
                         + pi_records
                         + omp_records
@@ -2858,6 +2894,7 @@ def _audit_historical_spend_uncached(
         "continue_dev": _summarize_h("Continue.dev", continue_records),
         "zed": _summarize_h("Zed AI", zed_records),
         "grok_bot": _summarize_h("xAI Grok Bot", grok_records),
+        "grok_build": _summarize_h("xAI Grok Build", grok_build_records),
         "opencode": _summarize_h("OpenCode", opencode_records),
         "pi": _summarize_h("Pi Coding Agent", pi_records),
         "omp": _summarize_h("Oh My Pi (omp)", omp_records),
@@ -3635,6 +3672,7 @@ def format_finops_audit_receipt(audit: dict[str, Any]) -> str:
             "continue_dev",
             "zed",
             "grok_bot",
+            "grok_build",
             "opencode",
             "pi",
             "omp",
@@ -3894,6 +3932,7 @@ def format_finops_markdown_receipt(audit: dict[str, Any]) -> str:
             "continue_dev",
             "zed",
             "grok_bot",
+            "grok_build",
             "opencode",
             "pi",
             "omp",

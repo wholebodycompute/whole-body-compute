@@ -141,10 +141,10 @@ def handle_mcp_call(ctx: PreToolContext) -> None:
     v_args = effective_args if isinstance(effective_args, dict) else {}
     v_res = VascularTrafficMonitor.inspect_tool_event(mcp_tool, v_args)
     if not v_res.get("allowed", True):
-        strict_deny = (
-            wbc_bool_env("WBC_IMMUNE_STRICT_DENY")
-            or v_res.get("violation_type") == "inline_secret_exposure"
-        )
+        is_inline_secret = v_res.get("violation_type") == "inline_secret_exposure"
+        strict_deny = wbc_bool_env("WBC_IMMUNE_STRICT_DENY") or is_inline_secret
+        if is_inline_secret:
+            ctx.secrets_blocked_in_airlock = max(1, ctx.secrets_blocked_in_airlock + 1)
         ctx.decision = "deny" if strict_deny else "ask"
         ctx.stage_triggered = 3
         ctx.reason = f"🛡️ Blood-Brain Barrier {v_res.get('reason')}"
@@ -203,10 +203,10 @@ def handle_slack_or_mcp_prefix(ctx: PreToolContext) -> None:
 
     v_res = VascularTrafficMonitor.inspect_tool_event(tool_name, ctx.overwrite_args or args)
     if not v_res.get("allowed", True):
-        strict_deny = (
-            wbc_bool_env("WBC_IMMUNE_STRICT_DENY")
-            or v_res.get("violation_type") == "inline_secret_exposure"
-        )
+        is_inline_secret = v_res.get("violation_type") == "inline_secret_exposure"
+        strict_deny = wbc_bool_env("WBC_IMMUNE_STRICT_DENY") or is_inline_secret
+        if is_inline_secret:
+            ctx.secrets_blocked_in_airlock = max(1, ctx.secrets_blocked_in_airlock + 1)
         ctx.decision = "deny" if strict_deny else "ask"
         ctx.stage_triggered = 3
         ctx.reason = f"🛡️ Blood-Brain Barrier {v_res.get('reason')}"

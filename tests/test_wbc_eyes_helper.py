@@ -399,7 +399,7 @@ def test_launchd_daemon_wires_wbc_eyes_app_bundle(
     resolved = resolve_wbc_eyes_app_executable()
     assert resolved == (wbc_eyes_bundle / "Contents" / "MacOS" / "WholeBodyCompute").resolve()
 
-    specs = build_launchd_plist_specs(logs_dir=tmp_path / "logs", include_pro=True)
+    specs = build_launchd_plist_specs(logs_dir=tmp_path / "logs", include_pro=True, include_ears=True)
     foveal_spec = specs["com.wholebodycompute.foveal"]
     assert foveal_spec["AssociatedBundleIdentifiers"] == "com.wholebodycompute.app"
     assert foveal_spec["LimitLoadToSessionType"] == "Aqua"

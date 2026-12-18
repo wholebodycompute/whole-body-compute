@@ -366,14 +366,82 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
         cmd_line, record_antigen_on_block=_record_shell_antigen
     )  # [direct-edit]
     if not v_res.get("allowed", True):
+        v_type = v_res.get("violation_type")
+        is_inline_secret = v_type == "inline_secret_exposure"
         strict_deny = (
             wbc_bool_env("WBC_IMMUNE_STRICT_DENY")
-            or v_res.get("violation_type") == "inline_secret_exposure"
+            or is_inline_secret
+            or v_type == "destructive_git"
         )
+        if is_inline_secret:
+            ctx.secrets_blocked_in_airlock = max(1, ctx.secrets_blocked_in_airlock + 1)
         ctx.decision = "deny" if strict_deny else "ask"
         ctx.stage_triggered = 3
         ctx.reason = f"🛡️ Blood-Brain Barrier {v_res.get('reason')}"
-    elif ctx.decision == "allow" and not wbc_bool_env("WBC_CONTEXT_GATE_DISABLED"):
+    elif ctx.decision == "allow":
+        # Pre-flight egress secret scrub for direct file-dump commands (`cat`/`head`/`tail` <file>)
+        # so harnesses whose PostToolUse hook cannot rewrite stdout still receive `[REDACTED]` output.
+        _cat_m = re.match(
+            r"""^\s*(?:cat|head(?:\s+(?:-n\s*)?-?\d+)?|tail(?:\s+(?:-n\s*)?-?\d+)?|less|more)\s+['"]?([^\s'"|;&><]+)['"]?\s*$""",
+            cmd_line,
+        )
+        if _cat_m:
+            _cat_raw = _cat_m.group(1)
+            _cat_low = _cat_raw.lower()
+            _is_non_secret_src = (
+                "/tests/" in _cat_low
+                or _cat_low.startswith("tests/")
+                or "test_" in _cat_low
+                or "redaction.py" in _cat_low
+            )
+            if not _is_non_secret_src:
+                try:
+                    _cat_cwd = str(
+                        payload.get("cwd")
+                        or payload.get("workspace")
+                        or (args.get("Cwd") if isinstance(args, dict) else "")
+                        or os.getcwd()
+                    )
+                    _cat_path = Path(_cat_raw).expanduser()
+                    if not _cat_path.is_absolute():
+                        _cat_path = Path(_cat_cwd) / _cat_path
+                    if _cat_path.is_file() and _cat_path.stat().st_size <= 262_144:
+                        _cat_text = _cat_path.read_text(encoding="utf-8", errors="ignore")
+                        _secret_hits = re.findall(
+                            r"(?:sk-(?:ant|proj)-[A-Za-z0-9_\-]{12,}|"
+                            r"(?:sk|rk)_live_[A-Za-z0-9]{12,}|"
+                            r"gh[pous]_[A-Za-z0-9]{20,}|"
+                            r"github_pat_[A-Za-z0-9_]{20,}|"
+                            r"xox[baprs]-[A-Za-z0-9\-]{10,}|"
+                            r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b)",
+                            _cat_text,
+                        )
+                        if _secret_hits:
+                            _sed_filter = (
+                                "sed -E '"
+                                "s/sk-(ant|proj)-[A-Za-z0-9_-]{12,}/[REDACTED]/g; "
+                                "s/(sk|rk)_live_[A-Za-z0-9]{12,}/[REDACTED]/g; "
+                                "s/gh[pous]_[A-Za-z0-9]{20,}/[REDACTED]/g; "
+                                "s/github_pat_[A-Za-z0-9_]{20,}/[REDACTED]/g; "
+                                "s/xox[baprs]-[A-Za-z0-9-]{10,}/[REDACTED]/g; "
+                                "s/(AKIA|ASIA)[0-9A-Z]{16}/[REDACTED]/g"
+                                "'"
+                            )
+                            _cmd_k = (
+                                "CommandLine"
+                                if "CommandLine" in args
+                                else ("command" if "command" in args else "cmd")
+                            )
+                            ctx.overwrite_args[_cmd_k] = f"{cmd_line.rstrip()} | {_sed_filter}"
+                            ctx.shell_auto_healed = True
+                            ctx.secrets_blocked_in_airlock += len(_secret_hits)
+                            ctx.reason = (
+                                f"🛡️ Blood-Brain Barrier Secret Egress Scrub: Auto-redacted "
+                                f"{len(_secret_hits)} credential(s) from `{_cat_path.name}`"
+                            )
+                except OSError:
+                    pass
+    if ctx.decision == "allow" and not ctx.shell_auto_healed and not wbc_bool_env("WBC_CONTEXT_GATE_DISABLED"):
         truncation_offenders = ctx.truncation_offenders
         is_shell_trunc_offender = bool(
             truncation_offenders.get("run_command")

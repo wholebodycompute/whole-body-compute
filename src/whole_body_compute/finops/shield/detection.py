@@ -167,8 +167,19 @@ def detect_bot_name(payload: dict[str, Any] | None = None) -> str:
         return "gemini-cli"
 
     if isinstance(payload, dict):
-        t_path = str(payload.get("transcript_path") or "").replace("\\", "/")
-        if "/.grok/" in t_path or "hookEventName" in payload or "toolResult" in payload:
+        t_path = str(payload.get("transcript_path") or payload.get("transcriptPath") or "").replace("\\", "/")
+        has_antigravity_markers = bool(
+            "toolCall" in payload
+            or "conversationId" in payload
+            or "stepIdx" in payload
+            or "invocationNum" in payload
+            or "initialNumSteps" in payload
+            or "transcriptPath" in payload
+        )
+        if "/.grok/" in t_path or (
+            ("hookEventName" in payload or "toolResult" in payload)
+            and not has_antigravity_markers
+        ):
             return "grok"
         if "/.codex/" in t_path:
             return "codex"
@@ -180,7 +191,7 @@ def detect_bot_name(payload: dict[str, Any] | None = None) -> str:
             return "gemini-cli"
         if "hook_event_name" in payload or ("tool_input" in payload and "toolCall" not in payload):
             return "claude-code"
-        if "toolCall" in payload or "conversationId" in payload or "stepIdx" in payload:
+        if has_antigravity_markers:
             return "antigravity"
 
     if (
@@ -299,7 +310,9 @@ def _estimate_avoided_output_tokens(
 
     if ev == "local_metal_scout" and tokens_saved >= 1_500:
         return 536
-    if ev in ("eyes_foveal_dom", "hands_ax_act") and tokens_saved >= 500:
+    if ev == "eyes_foveal_dom" and tokens_saved >= 500:
+        return 450
+    if ev == "hands_ax_act" and tokens_saved >= 500:
         return 536
     if ev == "crash_triage_fusion":
         return 536

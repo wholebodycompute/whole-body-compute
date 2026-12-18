@@ -515,7 +515,8 @@ class _ShieldLedgerSummaryMixin:
                 hands_tokens_saved += eff_saved
                 hands_time_sec += ev_time_sec
             else:
-                shield_lats.append(lat_v)
+                if ev_t != "local_metal_scout":
+                    shield_lats.append(lat_v)
                 shield_tokens_saved += eff_saved
                 shield_time_sec += ev_time_sec
 

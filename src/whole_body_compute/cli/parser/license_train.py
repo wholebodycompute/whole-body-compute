@@ -26,6 +26,12 @@ def register_license_and_train(subparsers: argparse._SubParsersAction[argparse.A
         help=argparse.SUPPRESS,
     )
     p_lic.add_argument(
+        "--status",
+        dest="show_status",
+        action="store_true",
+        help="Show active license tier and activation status (default)",
+    )
+    p_lic.add_argument(
         "--set-tier",
         dest="set_tier",
         choices=["community", "pro", "team", "enterprise"],

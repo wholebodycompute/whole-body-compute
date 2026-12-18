@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Docs, Tools &amp; Pro Tips - Whole Body Compute</title>
-  <meta name="description" content="Practical tool reference, copy-paste workflows, and high-leverage Pro Tips for getting the most out of Whole Body Compute (body) with Claude Code, Antigravity, and Cursor.">
+  <meta name="description" content="Practical tool reference, copy-paste workflows, and high-leverage Pro Tips for getting the most out of Whole Body Compute (body) across Claude Code, Antigravity, Cursor, Codex, Grok Build, and Hermes.">
   <meta property="og:title" content="Docs, Tools &amp; Pro Tips - Whole Body Compute">
   <meta property="og:description" content="Practical tool reference, copy-paste workflows, and high-leverage Pro Tips for getting 10x leverage from Whole Body Compute on your Mac.">
   <meta property="og:type" content="website">
@@ -894,14 +894,14 @@
           <li>
             <a href="#pro-tips" data-toc="pro-tips">02. 8 Pro Tips</a>
             <ul class="toc-sub">
-              <li><a href="#tip-card-1" data-toc="tip-card-1">1. Git fast-path</a></li>
+              <li><a href="#tip-card-1" data-toc="tip-card-1">1. Hygiene &amp; split-context</a></li>
               <li><a href="#tip-card-2" data-toc="tip-card-2">2. Prune Turn-0 bloat</a></li>
               <li><a href="#tip-card-3" data-toc="tip-card-3">3. Session hygiene</a></li>
               <li><a href="#tip-card-4" data-toc="tip-card-4">4. Airlock log recovery</a></li>
               <li><a href="#tip-card-5" data-toc="tip-card-5">5. Voice dictation</a></li>
               <li><a href="#tip-card-6" data-toc="tip-card-6">6. Desktop &amp; Chrome</a></li>
               <li><a href="#tip-card-7" data-toc="tip-card-7">7. Local log triage</a></li>
-              <li><a href="#tip-card-8" data-toc="tip-card-8">8. Reusable workflows</a></li>
+              <li><a href="#tip-card-8" data-toc="tip-card-8">8. Lower &amp; automate</a></li>
             </ul>
           </li>
           <li><a href="#explorer" data-toc="explorer">03. CLI Explorer</a></li>
@@ -924,7 +924,7 @@
       </div>
 
       <p class="hero-sub">
-        <strong>Whole Body Compute</strong> (<code>body</code>) gives Claude Code, Antigravity, Cursor, and Windsurf fast local reflexes on your Mac.
+        <strong>Whole Body Compute</strong> (<code>body</code>, v0.1.23) gives Claude Code, Antigravity, Cursor, Codex, Grok Build, Hermes, OpenCode, Pi, Amp, Windsurf, Cline, and Goose fast local reflexes on your Mac.
       </p>
 
       <div class="mode-grid">
@@ -932,7 +932,7 @@
           <div class="mode-kicker green">&#10003; Layer 1 &bull; Passive Autopilot</div>
           <h2>Runs automatically after <code>body begin</code></h2>
           <p>
-            Repo hooks slice oversized files in &lt;3ms, compact noisy test/git logs, and redact secrets across 23 vendors before tokens hit the cloud.
+            Repo hooks slice oversized files in &lt;3ms, compact noisy <code>pytest</code>/<code>git</code>/<code>rg</code> logs, redact secrets across 23 vendors, and block reward-hacking or prompt-injection attempts before tokens hit the cloud.
           </p>
         </div>
 
@@ -940,7 +940,7 @@
           <div class="mode-kicker red">&#9889; Layer 2 &bull; Active Power Moves</div>
           <h2>Commands you or your agent call on demand</h2>
           <p>
-            Reach for <code>body commit</code>, <code>body eyes</code>/<code>hands</code>, <code>body ears</code>, <code>body flush</code>, and <code>body scout</code> whenever you want deterministic local speed.
+            Reach for <code>body connect</code>, <code>body spend</code>, <code>body hygiene</code>, <code>body eyes</code>/<code>hands</code>, <code>body ears</code>, <code>body memo</code>, <code>body flush</code>, and <code>body scout</code> whenever you want deterministic local speed.
           </p>
         </div>
       </div>
@@ -959,7 +959,7 @@
           <div>
             <div class="step-num">Step 1 &bull; Awaken Repo</div>
             <h3>Wire hooks + 30-day spend audit</h3>
-            <p>Auto-configures Claude Code, Antigravity, Cursor, Windsurf, Cline &amp; Goose hooks while keeping <code>git status</code> clean.</p>
+            <p>Auto-configures Claude Code, Antigravity, Cursor, Codex, Grok Build, Windsurf, Cline &amp; Goose hooks while keeping <code>git status</code> clean. Run <code>body connect all</code> to also wire Hermes, OpenCode, Pi, Amp &amp; headless runners.</p>
           </div>
           <div class="term-snip">
             <div class="term-body">
@@ -986,12 +986,13 @@
         <div class="step-card">
           <div>
             <div class="step-num">Step 3 &bull; Watch Live ROI</div>
-            <h3>See tokens &amp; dollars saved</h3>
-            <p>Shows ranked token, USD, and latency savings across organs, monster files, and coding agents.</p>
+            <h3>See spend, runway &amp; dollars saved</h3>
+            <p>Shows universal AI spend, 3-tier savings range, and ranked token, USD, and latency savings across organs, files, and coding agents.</p>
           </div>
           <div class="term-snip">
             <div class="term-body">
-              <pre id="qs-3"><span class="term-hl">body savings --leaderboard</span></pre>
+              <pre id="qs-3"><span class="term-hl">body spend --window 30d</span>
+<span class="term-hl">body savings --leaderboard</span></pre>
               <button class="copy-btn" type="button" onclick="copyEl('qs-3', this)">Copy</button>
             </div>
           </div>
@@ -1011,17 +1012,17 @@
         <!-- Tip 1 -->
         <article class="tip-card" id="tip-card-1">
           <div class="tip-top">
-            <span class="tip-num">PRO TIP #1 &bull; GIT FAST-PATH</span>
+            <span class="tip-num">PRO TIP #1 &bull; HYGIENE &amp; CONTEXT SPLIT</span>
           </div>
-          <h3>Never ask your cloud agent to &ldquo;just git commit&rdquo;</h3>
+          <h3>Audit repo hygiene in &lt;500ms &amp; split bloated <code>CLAUDE.md</code></h3>
           <div class="tip-compare">
-            <div class="old-way"><strong>OLD WAY</strong> Multi-turn <code>git status</code> / <code>git diff</code> / <code>git add</code> loops burn +12k tokens and trigger <code>index.lock</code> collisions.</div>
-            <div class="wbc-way"><strong>WBC WAY</strong> <code>body commit</code> stages in a shadow index, runs secret + AST + <code>ruff</code> checks, and commits atomically in 0.8s.</div>
+            <div class="old-way"><strong>OLD WAY</strong> Re-send a 35 KB <code>CLAUDE.md</code> / <code>AGENTS.md</code> on every turn and leave local MCP/harness wiring half-configured.</div>
+            <div class="wbc-way"><strong>WBC WAY</strong> <code>body hygiene --fix</code> audits &amp; repairs wiring in &lt;500ms, and <code>body split-context</code> splits oversized instruction files into a &lt;15 KB index + topic docs for $0.</div>
           </div>
           <div class="term-snip">
             <div class="term-body">
-              <pre id="tip-1">body checkpoint before-auth-refactor
-body commit</pre>
+              <pre id="tip-1">body hygiene --fix
+body split-context CLAUDE.md --dry-run</pre>
               <button class="copy-btn" type="button" onclick="copyEl('tip-1', this)">Copy</button>
             </div>
           </div>
@@ -1078,7 +1079,7 @@ body flush --auto</pre>
           </div>
           <div class="term-snip">
             <div class="term-body">
-              <pre id="tip-4">body bbb --window 24h --tools
+              <pre id="tip-4">body bbb --bot all --window 24h --tools
 body bbb --blob &lt;blob_id&gt; --lines 120:180</pre>
               <button class="copy-btn" type="button" onclick="copyEl('tip-4', this)">Copy</button>
             </div>
@@ -1146,17 +1147,17 @@ body scout --slice src/auth.py:verify_token src/db.py:Session</pre>
         <!-- Tip 8 -->
         <article class="tip-card" id="tip-card-8">
           <div class="tip-top">
-            <span class="tip-num">PRO TIP #8 &bull; TURN HABITS INTO $0 SKILLS</span>
+            <span class="tip-num">PRO TIP #8 &bull; LOWER LOOPS INTO $0 SKILLS</span>
           </div>
-          <h3>Compile repeated cross-app chores into deterministic recipes</h3>
+          <h3>Compile repeated Bash loops &amp; chores into deterministic runners</h3>
           <div class="tip-compare">
-            <div class="old-way"><strong>OLD WAY</strong> Pay a cloud browser agent 60 seconds and $0.40 every morning to run the same triage or export routine.</div>
-            <div class="wbc-way"><strong>WBC WAY</strong> WBC spots recurring 3+ step habits and lets you promote them into $0 skills (or pull signed recipes with <code>body hub search</code>).</div>
+            <div class="old-way"><strong>OLD WAY</strong> Pay a cloud agent 60 seconds and $0.40 every morning to run the same triage, Bash loop, or export routine.</div>
+            <div class="wbc-way"><strong>WBC WAY</strong> Lower recurring Bash loops into Tier 0/1 Python runners with <code>body lower --from-audit</code>, or promote 3+ step desktop habits via <code>body candidates</code> &amp; <code>body hub</code>.</div>
           </div>
           <div class="term-snip">
             <div class="term-body">
-              <pre id="tip-8">body candidates --discover
-body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
+              <pre id="tip-8">body lower --from-audit --dry-run
+body candidates --discover</pre>
               <button class="copy-btn" type="button" onclick="copyEl('tip-8', this)">Copy</button>
             </div>
           </div>
@@ -1178,19 +1179,18 @@ body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
             type="search"
             id="cmdSearch"
             class="search-input"
-            placeholder="Search commands or goals (e.g. commit, chrome, dictate, spend, flush, blob, mcp)..."
+            placeholder="Search commands or goals (e.g. connect, hygiene, chrome, dictate, spend, flush, blob, mcp)..."
             oninput="filterCommands()"
           >
         </div>
         <div class="filter-tabs" id="catPills">
           <button type="button" class="filter-btn active" data-cat="popular" onclick="setCat('popular', this)">Most Used</button>
-          <button type="button" class="filter-btn" data-cat="setup" onclick="setCat('setup', this)">Setup &amp; Health</button>
-          <button type="button" class="filter-btn" data-cat="git" onclick="setCat('git', this)">Git</button>
+          <button type="button" class="filter-btn" data-cat="setup" onclick="setCat('setup', this)">Setup, Harnesses &amp; Hygiene</button>
           <button type="button" class="filter-btn" data-cat="desktop" onclick="setCat('desktop', this)">Desktop &amp; Voice</button>
-          <button type="button" class="filter-btn" data-cat="finops" onclick="setCat('finops', this)">FinOps &amp; Context</button>
+          <button type="button" class="filter-btn" data-cat="finops" onclick="setCat('finops', this)">FinOps, Proxy &amp; Context</button>
           <button type="button" class="filter-btn" data-cat="metal" onclick="setCat('metal', this)">Local Metal &amp; Skills</button>
-          <button type="button" class="filter-btn" data-cat="pro" onclick="setCat('pro', this)">Memory &amp; Pro</button>
-          <button type="button" class="filter-btn" data-cat="all" onclick="setCat('all', this)">All (28)</button>
+          <button type="button" class="filter-btn" data-cat="pro" onclick="setCat('pro', this)">Memory, Obsidian &amp; Pro</button>
+          <button type="button" class="filter-btn" data-cat="all" id="catAllBtn" onclick="setCat('all', this)">All (38)</button>
         </div>
       </div>
 
@@ -1216,10 +1216,11 @@ body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
           </div>
           <div class="term-body">
             <pre id="agent-rules-snippet"># Whole Body Compute (`body`) Power-User Rules
-- **Commits &amp; Checkpoints**: Prefer `body commit` (or `body commit &lt;paths&gt; -m "..."`) instead of multi-turn `git status` + `git diff` + `git add` + `git commit` loops. Before risky refactors, run `body checkpoint &lt;label&gt;`.
 - **Read Code Natively (Zero-RAM AST Shield)**: Call native `Read` / `read_file` directly on source files instead of `cat`/`head`/`sed` shell loops. The `&lt;3ms` Blood-Brain Barrier hook automatically slices oversized files with `0 GB` local LLM RAM.
 - **Compacted Logs (`[BLOB:&lt;id&gt;]`)**: When a test or CLI log shows `[BLOB:&lt;id&gt;]`, recover exact lines locally via `body bbb --blob &lt;id&gt; --lines START:END` instead of re-running the full test suite.
-- **Live macOS Apps &amp; Logged-In Chrome (macOS)**: Prefer `body eyes --app "..."` and `body hands --app "..." --no-cursor` over full-screen screenshots (`screencapture`) or AppleScript.</pre>
+- **Hygiene &amp; Context Bloat**: Run `body hygiene` for a `&lt;500ms` repo audit, `body split-context &lt;file&gt;` when `CLAUDE.md`/`AGENTS.md` exceeds `15 KB`, and `body plan check &lt;plan.md&gt;` before large builds.
+- **Live macOS Apps &amp; Logged-In Chrome (macOS)**: Prefer `body eyes --app "..."` and `body hands --app "..." --no-cursor` over full-screen screenshots (`screencapture`) or AppleScript.
+- **Local Metal Pre-Digest**: Use `body scout &lt;log_or_dir&gt; -q "..."` (or `body scout --slice file.py:Symbol`) on multi-MB logs and monster files before pulling them into cloud context.</pre>
             <button class="copy-btn" type="button" onclick="copyEl('agent-rules-snippet', this)">Copy Rules</button>
           </div>
         </div>
@@ -1251,14 +1252,14 @@ body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
         <div class="faq-card">
           <h3>How do I check if hooks are actually active in my repo?</h3>
           <p>
-            Run <code>body shield --status</code> to verify Claude Code, Antigravity, Cursor, and Codex hook wiring, then run <code>body bbb --window 1h --tools</code> to inspect live tool interceptions.
+            Run <code>body hygiene</code> for a <code>&lt;500ms</code> wiring &amp; bloat audit, <code>body shield --status</code> to verify Claude Code, Antigravity, Cursor, and Codex hooks, or <code>body bbb --bot all --window 1h --tools --hooks</code> to inspect live tool interceptions.
           </p>
         </div>
 
         <div class="faq-card">
           <h3>My Mac feels warm or low on Unified RAM with local models loaded</h3>
           <p>
-            Run <code>body heart</code> to inspect thermal state and swap pressure, then run <code>body perfusion --evict</code> to evict idle 14B-70B local weights back to Darwin&rsquo;s Inactive File Cache in <code>&lt;50ms</code>.
+            Run <code>body heart</code> to inspect thermal state, Unified RAM headroom, and swap pressure, then run <code>body memo unload</code> to release the local recall daemon if loaded.
           </p>
         </div>
       </div>
@@ -1291,7 +1292,14 @@ body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
         title: "60-Second Workspace Awakening",
         tier: "free",
         cat: "setup",
-        desc: "Wires PreToolUse/PostToolUse hooks across Claude Code, Antigravity, Cursor, Windsurf, Cline & Goose and prints your 30-day FinOps ROI receipt."
+        desc: "Wires PreToolUse/PostToolUse hooks across Claude Code, Antigravity, Cursor, Codex, Grok Build, Windsurf, Cline & Goose and prints your 30-day FinOps ROI receipt."
+      },
+      {
+        cmd: "body connect all",
+        title: "Turn-Key Harness & Headless Shield Wiring",
+        tier: "free",
+        cat: "setup",
+        desc: "Wires wbc-local-agents MCP (+ optional `--local-metal`) across Hermes (`connect hermes`), OpenCode, Pi, omp, OpenClaw, Amp, Vercel fx, and `headless` (`codex exec`, `claude -p`, `grok`)."
       },
       {
         cmd: "body doctor --exercise",
@@ -1301,11 +1309,18 @@ body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
         desc: "Audits Heart, Brainstem, Eyes/Hands/Ears, Hippocampus, and Blood-Brain Barrier in <1s (`--chaos` runs adversarial fuzzing)."
       },
       {
-        cmd: "body tips",
-        title: "Terminal Pro-Tips & Rules Cheat Sheet",
+        cmd: "body hygiene --fix",
+        title: "Sub-500ms Repo Hygiene & Optimization Scorecard",
         tier: "free",
         cat: "setup",
-        desc: "Prints curated power-user tips right in your terminal (`body tips git`, `body tips --rules`, `body tips --open`)."
+        desc: "Detects oversized `CLAUDE.md`/`AGENTS.md` files, repeated monster-file reads, and missing MCP wiring (`--fix` auto-repairs, `--prompt` emits an agent cleanup prompt)."
+      },
+      {
+        cmd: "body split-context CLAUDE.md",
+        title: "Zero-Cost Instruction File Splitter",
+        tier: "free",
+        cat: "setup",
+        desc: "Deterministically splits an oversized `CLAUDE.md` or `AGENTS.md` into a <15 KB index plus `docs/context/` topic files at $0.00 (`--dry-run` previews savings)."
       },
       {
         cmd: "body shield --status",
@@ -1315,25 +1330,46 @@ body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
         desc: "Checks or installs (`--install --all`) Blood-Brain Barrier hooks across workspace or user configs without Turn-0 MCP schema overhead."
       },
       {
+        cmd: "body heart",
+        title: "Apple Silicon Thermals & Unified RAM Vitals",
+        tier: "free",
+        cat: "setup",
+        desc: "Checks thermal pressure, free Unified RAM, swap usage, and runaway tachycardic processes in <2ms."
+      },
+      {
         cmd: "body daemon status",
         title: "macOS LaunchAgent Manager",
         tier: "free",
         cat: "setup",
-        desc: "Inspects, installs, or tails logs (`install`, `status`, `logs`) for warm Foveal Vision, Ears dictation, and nocturnal REM daemons."
+        desc: "Inspects, installs, or tails logs (`install`, `status`, `logs`) for warm Foveal Vision, Ears dictation, and background daemons."
       },
       {
-        cmd: "body commit",
-        title: "Shadow-Index Atomic $0 Git Commit",
+        cmd: "body tips",
+        title: "Terminal Pro-Tips & Rules Cheat Sheet",
         tier: "free",
-        cat: "git",
-        desc: "Stages session-touched files in a private shadow index, runs secret + AST + ruff checks, synthesizes a commit message locally, and updates HEAD via CAS in ~0.8s."
+        cat: "setup",
+        desc: "Prints curated power-user tips right in your terminal (`body tips context`, `body tips --rules`, `body tips --open`)."
       },
       {
-        cmd: "body checkpoint pre-refactor",
-        title: "Zero-Lock Working-Tree Snapshot",
+        cmd: "body update",
+        title: "In-Place CLI Self-Updater",
         tier: "free",
-        cat: "git",
-        desc: "Saves an instant <30ms snapshot to `refs/checkpoints/*` (`--list`, `--restore <ref>`) without touching `.git/index` or `HEAD`."
+        cat: "setup",
+        desc: "Checks PyPI for a newer release of `whole-body-compute` and upgrades your local `body` CLI in place."
+      },
+      {
+        cmd: "body telemetry show",
+        title: "Zero-PII Outbound Payload Inspector",
+        tier: "free",
+        cat: "setup",
+        desc: "Prints the exact anonymous JSON vitals payload or disables outbound telemetry completely (`body telemetry disable`)."
+      },
+      {
+        cmd: "body support-bundle",
+        title: "Scrubbed 0600 Diagnostic Support Bundle",
+        tier: "free",
+        cat: "setup",
+        desc: "Generates an opt-in, secret-redacted Markdown + JSON diagnostic bundle (`0600` permissions) for fast troubleshooting."
       },
       {
         cmd: 'body eyes --app "Google Chrome" --max-elements 40',
@@ -1357,6 +1393,13 @@ body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
         desc: "Hold `Fn` (or `Fn+Space` hands-free) to dictate prompts & code for $0; snaps spoken phrases directly to your repo's real `symbols.db` identifiers."
       },
       {
+        cmd: "body train",
+        title: "Teach-by-Showing Zero-Token Desktop Flows",
+        tier: "free",
+        cat: "desktop",
+        desc: "Compiles, exports, and runs deterministic zero-token desktop workflows or opens the Teach-by-Showing notepad."
+      },
+      {
         cmd: "body meeting status",
         title: "Local Call & Mic Meeting Notes",
         tier: "free",
@@ -1364,18 +1407,46 @@ body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
         desc: "Captures local call & mic transcripts (`start`, `stop`, `list`, `show latest`) directly into `~/.whole_body_compute/meetings` with zero bots joining your call."
       },
       {
+        cmd: "body brief --speak",
+        title: "30-Second Local Metal Morning Briefing",
+        tier: "free",
+        cat: "desktop",
+        desc: "Synthesizes active focus, git branch state, staged workflow candidates, and 24h FinOps savings into a crisp <=75-word briefing."
+      },
+      {
+        cmd: "body claude-desktop-mcp",
+        title: "Claude Desktop Quota Bouncer MCP Server",
+        tier: "free",
+        cat: "desktop",
+        desc: "Runs the <450-token stdio MCP server that keeps Claude Desktop off full-file dumps and bloated tool outputs."
+      },
+      {
+        cmd: "body spend --window 30d",
+        title: "Universal AI Spend & Conditioning Receipt",
+        tier: "free",
+        cat: "finops",
+        desc: "Tracks universal AI spend, 3-tier savings range, and subscription runway across local harnesses (`--sync-providers` pulls Anthropic, OpenAI & OpenRouter usage)."
+      },
+      {
         cmd: "body savings --leaderboard",
         title: "Live Shield Savings & 4-Board Leaderboard",
         tier: "free",
         cat: "finops",
-        desc: "Shows exact tokens, USD, and wall-clock seconds saved across organs, files, coding agents, and sessions (`--today`, `--window 7d`)."
+        desc: "Shows exact tokens, USD, and wall-clock seconds saved across organs, files, coding agents, and sessions (`--today`, `--window 7d`, `body savings full`)."
+      },
+      {
+        cmd: "body leaderboard --24h",
+        title: "Ranked Savings Leaderboard by Bot & Project",
+        tier: "free",
+        cat: "finops",
+        desc: "Ranks token and dollar savings across organs, monster files, bots (`--bot claude-code`), and workspaces (`--project`)."
       },
       {
         cmd: "body audit-spend --days 30",
         title: "30-Day Multi-Agent Spend & Waste Invoice",
         tier: "free",
         cat: "finops",
-        desc: "Scans local transcripts across Claude Code, Antigravity, Cursor, Windsurf, Goose & Cline to quantify preventable context tax and model ROI."
+        desc: "Scans local transcripts across Claude Code, Antigravity, Cursor, Codex, Grok CLI, Windsurf, Goose & Cline to quantify preventable context tax and model ROI."
       },
       {
         cmd: "body scorecard --by-model",
@@ -1396,7 +1467,35 @@ body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
         title: "Blood-Brain Barrier Audit & Lossless Blob Recovery",
         tier: "free",
         cat: "finops",
-        desc: "Audits intercepted tools (`--window 24h --tools --blocked`) or recovers secret-redacted raw lines from compacted CLI outputs in <5ms."
+        desc: "Audits intercepted tools (`--bot all --window 24h --tools --blocked`), streams live events (`--watch`), or recovers secret-redacted raw lines in <5ms."
+      },
+      {
+        cmd: "body proxy --chore-router",
+        title: "Local FinOps API Proxy (`127.0.0.1:9381`)",
+        tier: "free",
+        cat: "finops",
+        desc: "Inspects or starts the local Anthropic/OpenAI FinOps proxy (`--daemon` for LaunchAgent, `--chore-router` for Pro Haiku / $0 Metal routing)."
+      },
+      {
+        cmd: "body hud --open",
+        title: "Living Health Telemetry Dashboard (`:9383`)",
+        tier: "free",
+        cat: "finops",
+        desc: "Launches the local WebSocket telemetry dashboard (`127.0.0.1:9383`) or prints historical Readiness & Biometric state logs (`--logs`)."
+      },
+      {
+        cmd: "body coach",
+        title: "Adaptive Progress & Coach Scorecard",
+        tier: "free",
+        cat: "finops",
+        desc: "Evaluates Trial vs Power Builder habits and highlights high-leverage shield coverage gaps (`--window 7d`)."
+      },
+      {
+        cmd: "body subagent-stats",
+        title: "Subagent Context-Offload & Snowball ROI",
+        tier: "free",
+        cat: "finops",
+        desc: "Measures context offloaded to subagents (`wbc-scout`, `wbc-builder`, `wbc-auditor`) and cumulative snowball token savings."
       },
       {
         cmd: 'body scout server.log -q "Summarize errors"',
@@ -1411,6 +1510,20 @@ body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
         tier: "free",
         cat: "metal",
         desc: "Slices target symbols locally, applies the edit on Metal GPU, checks AST syntax, and returns a clean unified diff."
+      },
+      {
+        cmd: "body lower --from-audit",
+        title: "Deterministic Tier 0/1 Bash Loop Lowering",
+        tier: "free",
+        cat: "metal",
+        desc: "Scans transcripts via `audit-spend --lowering` and compiles recurring Claude Code Bash loops into a deterministic Python runner (`scripts/<workflow>_runner.py`)."
+      },
+      {
+        cmd: "body plan check plan.md",
+        title: "T0-T3 Right-Sized Plan Validator",
+        tier: "free",
+        cat: "metal",
+        desc: "Validates plan markdown against the WBC Right-Sized Planning Standard (T0-T3) and registers milestones (`body plan register`)."
       },
       {
         cmd: "body skills audit",
@@ -1434,13 +1547,6 @@ body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
         desc: "Searches, verifies, and pulls (`body hub pull <org/recipe>`) Ed25519-signed deterministic workflow recipes."
       },
       {
-        cmd: "body heart",
-        title: "Apple Silicon Thermals & Unified RAM Vitals",
-        tier: "free",
-        cat: "setup",
-        desc: "Checks thermal pressure, free Unified RAM, swap usage, and runaway tachycardic processes in <2ms."
-      },
-      {
         cmd: "body flush --auto",
         title: "Zero-Click StateCapsule Thread Handoff",
         tier: "pro",
@@ -1455,56 +1561,52 @@ body candidates --promote &lt;candidate_id&gt; --as-skill</pre>
         desc: "Stores durable repo facts (`--remember`), searches past fixes via FTS5 + Metal embeddings (`--recall`), and matches recurring bugs (`--deja-vu`)."
       },
       {
-        cmd: "body perfusion --evict",
-        title: "Selective Vascular RAM Hygiene & Pre-Warm",
+        cmd: 'body memo ask "How does auth refresh work?"',
+        title: "MeMo v1 Parametric & Local RAG Recall",
         tier: "pro",
         cat: "pro",
-        desc: "Reclaims 4-18 GB of Unified RAM from idle 14B-70B local models in <50ms (`--evict`) or pre-warms weights (`--prewarm`)."
+        desc: "Queries your curated repo corpus via Fast Local Search (BM25 + local Gemma-4-E4B RAG); manage with `status`, `sync`, `unload`, and `rollback`."
       },
       {
-        cmd: "body brief --speak",
-        title: "30-Second Local Metal Morning Briefing",
-        tier: "free",
-        cat: "desktop",
-        desc: "Synthesizes active focus, git branch state, staged workflow candidates, and 24h FinOps savings into a crisp <=75-word briefing."
-      },
-      {
-        cmd: "body sleep",
-        title: "Nocturnal REM Consolidation & Prefix Cache",
+        cmd: "body obsidian sync",
+        title: "Two-Way Obsidian <-> WBC Memory Bridge",
         tier: "pro",
         cat: "pro",
-        desc: "Deduplicates Hippocampus memories overnight and distills golden error-free turns on local Metal gated by LocalBench."
+        desc: "Projects WBC Hippocampus memories into your Obsidian vault (`install`, `sync`, `status`, `benchmark`)."
       },
       {
-        cmd: "body telemetry show",
-        title: "Zero-PII Outbound Payload Inspector",
+        cmd: "body license",
+        title: "Pro / Team / Enterprise License Manager",
         tier: "free",
-        cat: "setup",
-        desc: "Prints the exact anonymous JSON vitals payload or disables outbound telemetry completely (`body telemetry disable`)."
+        cat: "pro",
+        desc: "Inspects your active tier or activates a Polar license key (`body license --activate <KEY>`)."
       }
     ];
 
     const POPULAR_CMDS = new Set([
       "body begin",
+      "body connect all",
       "body doctor --exercise",
-      "body commit",
+      "body hygiene --fix",
+      "body spend --window 30d",
+      "body savings --leaderboard",
       'body eyes --app "Google Chrome" --max-elements 40',
       "body ears --install",
-      "body savings --leaderboard",
-      "body context --insights",
       "body flush --auto"
     ]);
 
     const CAT_LABELS = {
-      setup: "Setup & Health",
-      git: "Git & Multi-Agent",
+      setup: "Setup, Harnesses & Hygiene",
       desktop: "Desktop, Chrome & Voice",
-      finops: "FinOps & Context",
-      metal: "Local Metal & Skills",
-      pro: "Memory & Pro"
+      finops: "FinOps, Proxy & Context",
+      metal: "Local Metal, Lowering & Skills",
+      pro: "Memory, Obsidian & Pro"
     };
 
-    const CAT_ORDER = ["setup", "git", "desktop", "finops", "metal", "pro"];
+    const CAT_ORDER = ["setup", "desktop", "finops", "metal", "pro"];
+
+    const catAllBtn = document.getElementById("catAllBtn");
+    if (catAllBtn) catAllBtn.textContent = "All (" + COMMANDS.length + ")";
 
     let activeCat = "popular";
 

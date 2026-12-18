@@ -394,11 +394,17 @@ def _check_and_mark_csi_bucket(
     steps: int = 0,
     min_bucket: int = 1,
     compaction_count: int = 0,
+    live_ctx_tokens: int = 0,
 ) -> int:
-    """Return new 320KB/step saturation bucket index (>=min_bucket) once per compaction-epoch crossing."""
+    """Return new 320KB/step/token saturation bucket index (>=min_bucket) once per compaction-epoch crossing."""
     byte_bucket = int(transcript_kb // bucket_kb) if transcript_kb >= bucket_kb else 0
     step_bucket = 3 if steps >= 350 else (2 if steps >= 280 else (1 if steps >= 150 else 0))
-    csi_bucket = max(byte_bucket, step_bucket)
+    tok_bucket = (
+        3
+        if live_ctx_tokens >= 180_000
+        else (2 if live_ctx_tokens >= 140_000 else (1 if live_ctx_tokens >= 80_000 else 0))
+    )
+    csi_bucket = max(byte_bucket, step_bucket, tok_bucket)
     if csi_bucket < min_bucket:
         return 0
     cur_epoch = max(0, int(compaction_count))

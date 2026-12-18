@@ -223,7 +223,12 @@ def _record_shield_telemetry(ctx: PreToolContext) -> None:
                 raw_tok_est = comp_tok_est + saved_wait_tok
             else:
                 raw_tok_est = max(comp_tok_est + int(ctx.direct_tokens_saved or 0), int(ctx.direct_tokens_saved or 0))
-            if tool_name in READ_TOOL_NAMES and target_path_str:
+            if ctx.read_dedup_hit and int(ctx.direct_tokens_saved or 0) > 0:
+                raw_tok_est = min(
+                    harness_ceiling,
+                    max(comp_tok_est, int(ctx.direct_tokens_saved or 0)),
+                )
+            elif tool_name in READ_TOOL_NAMES and target_path_str:
                 try:
                     fp_check = Path(target_path_str)
                     if fp_check.is_file():
@@ -546,6 +551,33 @@ def finalize_pre_tool_hook(ctx: PreToolContext) -> dict[str, Any]:
             "updatedInput": merged_input,
         }
 
+    _rw_update = ctx.read_window_update if ctx.decision == "allow" else None
+    if (
+        ctx.read_auto_sliced
+        and isinstance(_rw_update, dict)
+        and isinstance(_rw_update.get("entry"), dict)
+    ):
+        _entry = dict(_rw_update["entry"])
+        _ow = ctx.overwrite_args if isinstance(ctx.overwrite_args, dict) else {}
+        _s = _ow.get("StartLine") or _ow.get("offset")
+        _e = _ow.get("EndLine")
+        if _e is None and _s is not None and _ow.get("limit"):
+            _e = int(_s) + int(_ow["limit"]) - 1
+        if isinstance(_ow.get("view_range"), (list, tuple)) and len(_ow["view_range"]) >= 2:
+            _s, _e = _ow["view_range"][0], _ow["view_range"][1]
+        if _s is not None and _e is not None:
+            _entry["start_line"] = int(_s)
+            _entry["end_line"] = int(_e)
+            _canon = str(_entry.get("canon_path") or "")
+            if _canon:
+                _rw_update = {
+                    "key": f"{_canon}:{int(_s)}:{int(_e)}",
+                    "entry": _entry,
+                }
+        _entry["auto_sliced_pass_through"] = True
+        _entry["ts"] = time.time()
+        _rw_update = {**_rw_update, "entry": _entry}
+
     session_counts = _update_bbb_streak_and_file_counts(
         conv_id=ctx.conv_id,
         tool_name=tool_name,
@@ -564,7 +596,7 @@ def finalize_pre_tool_hook(ctx: PreToolContext) -> dict[str, Any]:
         is_qa_cmd=ctx.is_qa_cmd_for_state,
         qa_nudge_emitted=ctx.qa_nudge_emitted_next,
         allow_browser_once=ctx.allow_browser_once_next,
-        read_window_update=ctx.read_window_update if ctx.decision == "allow" else None,
+        read_window_update=_rw_update,
     )  # [direct-edit]
     _emit_debounced_shield_pulse(ctx)
 

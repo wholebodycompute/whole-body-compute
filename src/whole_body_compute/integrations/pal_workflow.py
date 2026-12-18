@@ -1332,41 +1332,129 @@ class PalWorkflowRunner:
             or target.end_y is None
         ):
             return False, "Missing drag coordinates"
+        mouse_down_posted = False
+        mouse_up_posted = False
+        quartz_mod = None
+        last_pt = None
         try:
             import Quartz
             from Quartz import CGPoint
 
+            quartz_mod = Quartz
             sx, sy = float(target.x), float(target.y)
             ex, ey = float(target.end_x), float(target.end_y)
             start_pt = CGPoint(sx, sy)
             end_pt = CGPoint(ex, ey)
+            last_pt = start_pt
+            last_xy = (sx, sy)
+
+            def _drag_aborted_reason() -> str | None:
+                if os.environ.get("WBC_KILL_SWITCH", "").strip().lower() in ("1", "true", "yes", "on"):
+                    return "KillSwitch active (WBC_KILL_SWITCH)"
+                if isinstance(variables, dict):
+                    if variables.get("kill_switch") is True:
+                        return "KillSwitch active"
+                    abort_ev = variables.get("abort_event")
+                    if abort_ev is not None and hasattr(abort_ev, "is_set"):
+                        try:
+                            if abort_ev.is_set() is True:
+                                return "Abort requested"
+                        except Exception:
+                            pass
+                try:
+                    if (Path.home() / ".whole_body" / "kill_switch").exists():
+                        return "KillSwitch file active"
+                except Exception:
+                    pass
+                try:
+                    hid_state = getattr(Quartz, "kCGEventSourceStateHIDSystemState", 1)
+                    if hasattr(Quartz, "CGEventSourceKeyState"):
+                        esc_down = Quartz.CGEventSourceKeyState(hid_state, 53)
+                        if isinstance(esc_down, bool) and esc_down:
+                            return "Escape key pressed"
+                except Exception:
+                    pass
+                return None
+
+            def _cursor_diverged_px(expected_xy: tuple[float, float]) -> float | None:
+                try:
+                    if hasattr(Quartz, "CGEventCreate") and hasattr(Quartz, "CGEventGetLocation"):
+                        cur_ev = Quartz.CGEventCreate(None)
+                        cur_pt = Quartz.CGEventGetLocation(cur_ev)
+                        cx = getattr(cur_pt, "x", None)
+                        cy = getattr(cur_pt, "y", None)
+                        if (
+                            isinstance(cx, (int, float))
+                            and not isinstance(cx, bool)
+                            and isinstance(cy, (int, float))
+                            and not isinstance(cy, bool)
+                        ):
+                            dx = float(cx) - expected_xy[0]
+                            dy = float(cy) - expected_xy[1]
+                            return (dx * dx + dy * dy) ** 0.5
+                except Exception:
+                    pass
+                return None
+
+            pre_abort = _drag_aborted_reason()
+            if pre_abort:
+                return False, f"Drag aborted before start: {pre_abort}"
 
             down_event = Quartz.CGEventCreateMouseEvent(
                 None, Quartz.kCGEventLeftMouseDown, start_pt, Quartz.kCGMouseButtonLeft
             )
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, down_event)
+            mouse_down_posted = True
             time.sleep(0.04)
 
             steps = 10
             for i in range(1, steps + 1):
+                abort_reason = _drag_aborted_reason()
+                if abort_reason:
+                    return False, f"Drag aborted mid-flight: {abort_reason}"
+
+                if i > 1:
+                    dist_px = _cursor_diverged_px(last_xy)
+                    if dist_px is not None and dist_px > 100.0:
+                        return (
+                            False,
+                            f"Drag yielded to human cursor movement ({dist_px:.0f}px divergence > 100px)",
+                        )
+
                 ix = sx + (ex - sx) * (i / steps)
                 iy = sy + (ey - sy) * (i / steps)
+                step_pt = CGPoint(ix, iy)
                 drag_event = Quartz.CGEventCreateMouseEvent(
                     None,
                     Quartz.kCGEventLeftMouseDragged,
-                    CGPoint(ix, iy),
+                    step_pt,
                     Quartz.kCGMouseButtonLeft,
                 )
                 Quartz.CGEventPost(Quartz.kCGHIDEventTap, drag_event)
+                last_pt = step_pt
+                last_xy = (ix, iy)
                 time.sleep(0.015)
 
             up_event = Quartz.CGEventCreateMouseEvent(
                 None, Quartz.kCGEventLeftMouseUp, end_pt, Quartz.kCGMouseButtonLeft
             )
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, up_event)
+            mouse_up_posted = True
             return True, f"Dragged ({sx}, {sy}) -> ({ex}, {ey})"
         except Exception as e:
             return False, f"Failed coordinate drag: {e}"
+        finally:
+            if mouse_down_posted and not mouse_up_posted and quartz_mod is not None and last_pt is not None:
+                try:
+                    cleanup_up = quartz_mod.CGEventCreateMouseEvent(
+                        None,
+                        quartz_mod.kCGEventLeftMouseUp,
+                        last_pt,
+                        quartz_mod.kCGMouseButtonLeft,
+                    )
+                    quartz_mod.CGEventPost(quartz_mod.kCGHIDEventTap, cleanup_up)
+                except Exception:
+                    pass
 
     @classmethod
     def _unwind_failure(cls) -> None:

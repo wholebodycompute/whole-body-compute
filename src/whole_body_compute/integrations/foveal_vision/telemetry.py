@@ -144,6 +144,9 @@ def check_non_gui_cli_skip(
     return None
 
 
+_LAST_EYES_POLL: dict[int, tuple[float, tuple[Any, ...]]] = {}
+
+
 def _record_foveal_shield_telemetry(snap: FovealWindowSnapshot) -> None:
     """Record Organ 07 (The Eyes) Foveal DOM compression and Organ 09 (The Hands) actuation in ShieldTelemetryLedger."""
     if getattr(snap, "_shield_recorded", False):
@@ -162,19 +165,50 @@ def _record_foveal_shield_telemetry(snap: FovealWindowSnapshot) -> None:
         if has_actuation:
             ev_type = "hands_ax_act"
             ev_target = f"{snap.app_name or 'Window'}:actuate"
-            ev_raw_tok = 2400
-            ev_comp_tok = max(25, len(elems) * 12)
-            ev_success = True
-            record_shield_event(
-                event_type=ev_type,
-                target=ev_target,
-                raw_tokens_est=ev_raw_tok,
-                compressed_tokens_est=ev_comp_tok,
-                tokens_saved=max(0, ev_raw_tok - ev_comp_tok),
-                secrets_blocked=sec_cnt,
-                latency_ms=float(snap.latency_ms or 0.0),
-                action_mode="ax_actuate",
+            act_dict = snap.actuation if isinstance(snap.actuation, dict) else {}
+            act_status = str(act_dict.get("status") or "").strip().lower()
+            act_actions = act_dict.get("actions") or []
+            act_failed = (
+                act_status in ("failed", "error", "blocked")
+                or bool(act_dict.get("error"))
+                or (
+                    isinstance(act_actions, list)
+                    and len(act_actions) > 0
+                    and all(
+                        isinstance(a, dict) and str(a.get("status") or "").lower() in ("failed", "error")
+                        for a in act_actions
+                    )
+                )
             )
+            if act_failed:
+                ev_raw_tok = 0
+                ev_comp_tok = 0
+                ev_success = False
+                record_shield_event(
+                    event_type=ev_type,
+                    target=ev_target,
+                    raw_tokens_est=0,
+                    compressed_tokens_est=0,
+                    tokens_saved=0,
+                    secrets_blocked=sec_cnt,
+                    latency_ms=float(snap.latency_ms or 0.0),
+                    action_mode="ax_actuate_failed",
+                )
+            else:
+                n_acts = max(1, len(act_actions)) if isinstance(act_actions, list) else 1
+                ev_raw_tok = min(3200, 1600 + 350 * (n_acts - 1))
+                ev_comp_tok = max(25, len(elems) * 12)
+                ev_success = True
+                record_shield_event(
+                    event_type=ev_type,
+                    target=ev_target,
+                    raw_tokens_est=ev_raw_tok,
+                    compressed_tokens_est=ev_comp_tok,
+                    tokens_saved=max(0, ev_raw_tok - ev_comp_tok),
+                    secrets_blocked=sec_cnt,
+                    latency_ms=float(snap.latency_ms or 0.0),
+                    action_mode="ax_actuate",
+                )
         elif len(elems) == 0 and sec_cnt == 0:
             # Empty/failed headless or Electron AX poll: 0 counterfactual savings, honest latency recorded
             ev_type = "eyes_foveal_dom"
@@ -195,19 +229,43 @@ def _record_foveal_shield_telemetry(snap: FovealWindowSnapshot) -> None:
         else:
             ev_type = "eyes_foveal_dom"
             ev_target = f"foveal:{snap.app_name or 'Window'}"
-            ev_raw_tok = min(3200, max(1200, len(elems) * 45))
-            ev_comp_tok = max(25, len(elems) * 12)
-            ev_success = True
-            record_shield_event(
-                event_type=ev_type,
-                target=ev_target,
-                raw_tokens_est=ev_raw_tok,
-                compressed_tokens_est=ev_comp_tok,
-                tokens_saved=max(0, ev_raw_tok - ev_comp_tok),
-                secrets_blocked=sec_cnt,
-                latency_ms=float(snap.latency_ms or 0.0),
-                action_mode="foveal_dom",
+            now_mono = time.monotonic()
+            sig = (
+                str(snap.app_name or ""),
+                str(snap.window_title or ""),
+                len(elems),
+                tuple(str(getattr(e, "label", "") or "") for e in elems[:8]),
             )
+            prev_poll = _LAST_EYES_POLL.get(int(snap.pid or 0))
+            _LAST_EYES_POLL[int(snap.pid or 0)] = (now_mono, sig)
+            if prev_poll is not None and (now_mono - prev_poll[0]) < 3.0 and prev_poll[1] == sig:
+                ev_raw_tok = 0
+                ev_comp_tok = 0
+                ev_success = False
+                record_shield_event(
+                    event_type=ev_type,
+                    target=ev_target,
+                    raw_tokens_est=0,
+                    compressed_tokens_est=0,
+                    tokens_saved=0,
+                    secrets_blocked=sec_cnt,
+                    latency_ms=float(snap.latency_ms or 0.0),
+                    action_mode="unchanged_poll",
+                )
+            else:
+                ev_raw_tok = min(2200, max(1000, len(elems) * 30))
+                ev_comp_tok = max(25, len(elems) * 12)
+                ev_success = True
+                record_shield_event(
+                    event_type=ev_type,
+                    target=ev_target,
+                    raw_tokens_est=ev_raw_tok,
+                    compressed_tokens_est=ev_comp_tok,
+                    tokens_saved=max(0, ev_raw_tok - ev_comp_tok),
+                    secrets_blocked=sec_cnt,
+                    latency_ms=float(snap.latency_ms or 0.0),
+                    action_mode="foveal_dom",
+                )
         try:
             from whole_body_compute.local.reflex_gate import (
                 record_foveal_hands_chain_observation,

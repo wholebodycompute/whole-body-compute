@@ -250,6 +250,20 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
             p_org.add_argument("--read-last", dest="read_last", action="store_true", help="Extract latest meaningful text blocks from window")
             p_org.add_argument("--wait-reply", dest="wait_reply", type=float, default=None, help="Wait up to TIMEOUT seconds for target app response stream to settle")
             p_org.add_argument(
+                "--highlight",
+                dest="highlight",
+                type=str,
+                default=None,
+                help="Draw transient local HUD callout rings around elements (e.g. 'e1,e2', 'top5', 'all')",
+            )
+            p_org.add_argument(
+                "--highlight-ms",
+                dest="highlight_ms",
+                type=int,
+                default=1600,
+                help="Duration in milliseconds for --highlight HUD callout rings (default: 1600)",
+            )
+            p_org.add_argument(
                 "--no-cursor",
                 "--background",
                 dest="no_cursor",

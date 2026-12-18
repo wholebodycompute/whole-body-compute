@@ -1480,6 +1480,18 @@ VASCULAR_SHELL_RULES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
         ),
     ),
     (
+        "destructive_git",
+        (
+            "Destructive Git working-tree or history wipe (git reset --hard, git clean -fd,"
+            " or git checkout -- .)"
+        ),
+        lazy_compile(
+            r"(?im)(?:^|[;&|]\s*)git\s+(?:-C\s+\S+\s+)?"
+            r"(?:reset\s+--hard\b|clean\s+-[a-zA-Z]*f[a-zA-Z]*d|clean\s+-[a-zA-Z]*d[a-zA-Z]*f|"
+            r"checkout\s+--\s+\.(?:\s|$))"
+        ),
+    ),
+    (
         "harness_introspection",
         (
             "Inspection of harness control plane, parent PIDs, or daemon environment"

@@ -398,6 +398,18 @@ def _estimate_event_time_saved_sec(
         # Eliminates 1 full exploratory `read_file` LLM round-trip (~5.2s TTFT + tool decode) after a crash/test failure
         return 5.2 + (saved_tok / 75_000.0) - actual_sec
 
+    if ev == "local_qa_loop":
+        if saved_tok <= 0:
+            return -actual_sec
+        # Avoids cloud pytest/ruff triage round-trip (~2.5s) + prefill savings
+        return 2.5 + (saved_tok / 75_000.0) - actual_sec
+
+    if ev in ("local_edit_offload", "local_metal_implement", "local_dev_offload"):
+        if saved_tok <= 0:
+            return -actual_sec
+        # Avoids cloud 1-file edit generation round-trip (~4.0s) + prefill savings
+        return 4.0 + (saved_tok / 75_000.0) - actual_sec
+
     if ev == "command_reflex":
         if saved_tok <= 0:
             return -actual_sec

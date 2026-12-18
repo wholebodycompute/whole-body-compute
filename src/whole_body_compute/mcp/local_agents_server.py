@@ -152,7 +152,9 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Warm <30ms in-process local code/log scout and multi-file batch AST symbol slicer. "
             "Pass `slices` (e.g. ['file.py:Symbol', 'file.py:10-50']) for exact AST slices, or "
-            "`target` + optional `query`/`budget`/`max_tokens` for a compact token-saving digest."
+            "`target` + optional `query`/`budget`/`max_tokens` for a compact token-saving digest. "
+            "Stop scouting once a traceback or first slice locates the exact file:line — cap at "
+            "1-2 calls per file and edit directly instead of looping on semantic queries."
         ),
         "inputSchema": {
             "type": "object",

@@ -303,4 +303,92 @@ final class WholeBodyComputeTests: XCTestCase {
         XCTAssertFalse(deduped)
         XCTAssertEqual(invocations.count, 1)
     }
+
+    func testFovealEngineStrictZeroCursorDefaultBlocksWithoutOptIn() {
+        let origAllow = getenv("WBC_ALLOW_PHYSICAL_CURSOR").map { String(cString: $0) }
+        unsetenv("WBC_ALLOW_PHYSICAL_CURSOR")
+        defer {
+            if let origAllow {
+                setenv("WBC_ALLOW_PHYSICAL_CURSOR", origAllow, 1)
+            } else {
+                unsetenv("WBC_ALLOW_PHYSICAL_CURSOR")
+            }
+        }
+
+        let emptyAXSnap = FovealSnapshotRecord(
+            appName: "CanvasApp",
+            bundleID: "com.example.canvas",
+            pid: 99999,
+            windowTitle: "Canvas",
+            windowBBox: (0, 0, 1440, 900),
+            focusedElement: nil,
+            interactiveElements: [],
+            timestamp: Date().timeIntervalSince1970,
+            latencyMs: 1.0,
+            headlessRoute: "",
+            filterQuery: nil
+        )
+
+        // Default (no WBC_ALLOW_PHYSICAL_CURSOR): blocked even with allowFocusSteal=true & empty AX
+        let (canDefault, guardDefault) = FovealEngine.canUseGlobalCursor(
+            snapshot: emptyAXSnap,
+            pid: 99999,
+            allowFocusSteal: true,
+            noCursor: false
+        )
+        XCTAssertFalse(canDefault)
+        XCTAssertEqual(guardDefault["physical_cursor_opt_in"] as? Bool, false)
+
+        // With WBC_ALLOW_PHYSICAL_CURSOR=1, still blocked if noCursor=true or allowFocusSteal=false or backgrounded
+        setenv("WBC_ALLOW_PHYSICAL_CURSOR", "1", 1)
+        let (canNoCursor, _) = FovealEngine.canUseGlobalCursor(
+            snapshot: emptyAXSnap,
+            pid: 99999,
+            allowFocusSteal: true,
+            noCursor: true
+        )
+        XCTAssertFalse(canNoCursor)
+
+        let (canNoSteal, _) = FovealEngine.canUseGlobalCursor(
+            snapshot: emptyAXSnap,
+            pid: 99999,
+            allowFocusSteal: false,
+            noCursor: false
+        )
+        XCTAssertFalse(canNoSteal)
+
+        let (canBackgrounded, guardBg) = FovealEngine.canUseGlobalCursor(
+            snapshot: emptyAXSnap,
+            pid: 99999,
+            allowFocusSteal: true,
+            noCursor: false
+        )
+        XCTAssertFalse(canBackgrounded)
+        XCTAssertEqual(guardBg["physical_cursor_opt_in"] as? Bool, true)
+    }
+
+    func testDoubleEscapePanicReflexTripsKillSwitch() {
+        let ks = KillSwitch(initiallyPaused: false, initiallyEarsPaused: false)
+        ks.setEarsPaused(false, persist: false)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // Single Esc does not trip
+        XCTAssertFalse(ks.handleEscapeKeyPress(at: t0, isRepeat: false, persist: false))
+        XCTAssertFalse(ks.isPaused)
+        XCTAssertFalse(ks.isEarsPaused)
+
+        // Key-repeat Esc does not trip
+        XCTAssertFalse(ks.handleEscapeKeyPress(at: t0.addingTimeInterval(0.05), isRepeat: true, persist: false))
+        XCTAssertFalse(ks.isPaused)
+
+        // Slow second Esc (> 0.45s) resets window instead of tripping
+        XCTAssertFalse(ks.handleEscapeKeyPress(at: t0.addingTimeInterval(0.8), isRepeat: false, persist: false))
+        XCTAssertFalse(ks.isPaused)
+
+        // Rapid double Esc (<= 0.45s) trips KillSwitch for both Eyes/Hands and Ears
+        XCTAssertTrue(ks.handleEscapeKeyPress(at: t0.addingTimeInterval(1.0), isRepeat: false, persist: false))
+        XCTAssertTrue(ks.isPaused)
+        XCTAssertTrue(ks.isEarsPaused)
+        XCTAssertEqual(ks.snapshot().lastCallerSummary, "Double-Esc Panic Reflex")
+    }
 }

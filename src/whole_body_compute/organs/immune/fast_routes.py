@@ -196,9 +196,14 @@ def route_stop_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
     detected = pkg.detect_host_harness(in_payload) if isinstance(in_payload, dict) else "generic"
     if detected in ("claude_code", "hermes", "grok"):
         return {}
-    if isinstance(res_obj, dict) and "injectSteps" in res_obj:
-        return {"injectSteps": res_obj["injectSteps"]}
-    return {"injectSteps": []}
+    # Antigravity StopHookResult protojson accepts only `{}` or `{"decision": ..., "reason": ...}`
+    # (unknown keys such as `injectSteps` fail strict protojson unmarshaling).
+    if isinstance(res_obj, dict) and res_obj.get("decision"):
+        out: dict[str, Any] = {"decision": str(res_obj["decision"])}
+        if res_obj.get("reason"):
+            out["reason"] = str(res_obj["reason"])
+        return out
+    return {}
 
 
 def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]:

@@ -52,7 +52,11 @@ class SpinalReflexGateObserveMixin:
 
         if not self.read_only and decision.reason != "graduated_escalate":
             blob = np.asarray(features, dtype=np.float32).tobytes()
-            pred_int = (1 if decision.use_local else 0) if decision.state == STATE_GRADUATED else -1
+            pred_int = (
+                (1 if decision.use_local else 0)
+                if (decision.state == STATE_GRADUATED and decision.reason != "uncertain_margin")
+                else -1
+            )
             now = time.time()
 
             def _insert_pending_scout() -> None:

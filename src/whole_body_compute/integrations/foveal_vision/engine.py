@@ -77,9 +77,17 @@ class FovealVisionEngine(
         if can_cursor:
             cx, cy = click_action.get("center", [0.0, 0.0])
             if (cx, cy) != (0.0, 0.0) and (cx != 0 or cy != 0):
-                esc_res = cls.click_xy(cx, cy)
-                click_action["escalated_to_cgevent"] = True
-                click_action["summary"] += f" -> Escalated to Quartz CGEvent ({cx}, {cy})"
+                esc_res = cls.click_xy(
+                    cx,
+                    cy,
+                    pid=target_pid,
+                    snapshot=snapshot,
+                    allow_focus_steal=allow_focus_steal,
+                    no_cursor=no_cursor,
+                )
+                click_action["escalated_to_cgevent"] = esc_res.get("status") == "success"
+                if esc_res.get("status") == "success":
+                    click_action["summary"] += f" -> Escalated to Quartz CGEvent ({cx}, {cy})"
                 actions_taken.append(esc_res)
                 time.sleep(0.06)
                 post_snap = cls.capture_snapshot(
@@ -193,12 +201,16 @@ class FovealVisionEngine(
             if len(parts) == 2:
                 try:
                     x, y = float(parts[0]), float(parts[1])
-                    if snapshot is not None or target_pid is not None or cursor_kwargs:
-                        actions_taken.append(
-                            cls.click_xy(x, y, pid=target_pid, snapshot=snapshot, **cursor_kwargs)
+                    actions_taken.append(
+                        cls.click_xy(
+                            x,
+                            y,
+                            pid=target_pid,
+                            snapshot=snapshot,
+                            allow_focus_steal=allow_focus_steal,
+                            no_cursor=no_cursor,
                         )
-                    else:
-                        actions_taken.append(cls.click_xy(x, y))
+                    )
                 except Exception as e:
                     actions_taken.append({"status": "error", "action": "click_xy", "error": str(e)})
 

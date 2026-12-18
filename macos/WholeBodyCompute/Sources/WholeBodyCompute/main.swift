@@ -40,7 +40,7 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
                 minimized.makeKeyAndOrderFront(nil)
             } else {
                 MainActor.assumeIsolated {
-                    DashboardWindowController.shared.showWindow()
+                    StatusBarController.openDashboardWindow()
                 }
             }
         }
@@ -49,7 +49,20 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            DoubleEscapePanicMonitor.shared.stop()
+        }
+        FirstRunCoordinator.clearSetupHostPIDIfOwned()
         socketServer?.stop()
+        if !headlessMode {
+            let bundleID = Bundle.main.bundleIdentifier ?? "com.wholebodycompute.app"
+            let currentPID = ProcessInfo.processInfo.processIdentifier
+            let hasSiblingInstance = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .contains { $0.processIdentifier != currentPID && !$0.isTerminated }
+            if !hasSiblingInstance {
+                StatusBarController.stopBackgroundLaunchAgents(removePlists: false)
+            }
+        }
     }
 
     func startServices() {
@@ -61,6 +74,9 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
                 exit(0)
             }
             if socketPathOverride == nil {
+                if yieldToActiveSetupHostIfNeeded() {
+                    exit(0)
+                }
                 terminateOlderInstances()
             }
         }
@@ -87,6 +103,7 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
         if !headlessMode {
             EarsHighlightOverlay.shared.installKillSwitchObserver(killSwitch: .shared)
             MainActor.assumeIsolated {
+                DoubleEscapePanicMonitor.shared.start(killSwitch: .shared)
                 let statusBar = StatusBarController(killSwitch: .shared)
                 self.statusBarController = statusBar
                 AppUpdater.shared.attachMenuItems(to: statusBar)
@@ -124,6 +141,29 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
                 break
             }
         }
+    }
+
+    private func yieldToActiveSetupHostIfNeeded() -> Bool {
+        let currentPID = ProcessInfo.processInfo.processIdentifier
+        guard let hostPID = FirstRunCoordinator.activeSetupHostPID(excluding: currentPID) else {
+            return false
+        }
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.wholebodycompute.app"
+        guard let hostApp = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+            .first(where: { $0.processIdentifier == hostPID && !$0.isTerminated })
+        else {
+            return false
+        }
+        // Only yield when the existing Setup host is the exact same app bundle binary;
+        // upgrading from /Volumes or a new Sparkle path should still replace the older instance.
+        if let myExec = Bundle.main.executableURL?.standardizedFileURL,
+           let hostExec = hostApp.executableURL?.standardizedFileURL,
+           myExec != hostExec
+        {
+            return false
+        }
+        hostApp.activate()
+        return true
     }
 
     private func terminateOlderInstances() {

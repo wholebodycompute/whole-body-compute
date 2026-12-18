@@ -175,6 +175,14 @@ public final class StatusBarController: NSObject {
 
         menu.addItem(.separator())
 
+        let uninstallItem = NSMenuItem(
+            title: "Stop & Uninstall Background Services...",
+            action: #selector(uninstallBackgroundServices(_:)),
+            keyEquivalent: ""
+        )
+        uninstallItem.target = self
+        menu.addItem(uninstallItem)
+
         let quitItem = NSMenuItem(title: "Quit Whole Body Compute", action: #selector(quitApp(_:)), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -514,7 +522,29 @@ public final class StatusBarController: NSObject {
         launchBodyCommand(["hud"], logFileName: "hud_launch.log")
     }
 
+    /// Boot out `com.wholebodycompute.*` LaunchAgents so quitting the app actually
+    /// stops all supervised helpers (allowing `/Applications/Whole Body Compute.app`
+    /// to be dragged to the Trash without `launchd` respawning it).
+    public nonisolated static func stopBackgroundLaunchAgents(removePlists: Bool) {
+        DaemonSupervisor.stopBackgroundLaunchAgents(removePlists: removePlists)
+    }
+
+    @objc private func uninstallBackgroundServices(_ sender: Any?) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Stop & Uninstall Background Services?"
+        alert.informativeText =
+            "This stops all Whole Body Compute background daemons, removes their LaunchAgents, and quits the app so you can cleanly move Whole Body Compute.app to the Trash."
+        alert.addButton(withTitle: "Stop & Quit")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Self.stopBackgroundLaunchAgents(removePlists: true)
+        NSApp.terminate(nil)
+    }
+
     @objc private func quitApp(_ sender: Any?) {
+        Self.stopBackgroundLaunchAgents(removePlists: false)
         NSApp.terminate(nil)
     }
 

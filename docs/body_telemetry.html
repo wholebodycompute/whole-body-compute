@@ -1497,7 +1497,268 @@
       50%      { opacity: 0.85; }
     }
 
+    /* ================= MINT FOR AI COMPUTE (#tab-spend 4-View UI) ================= */
+    .mint-subnav {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      padding-top: 10px;
+      margin-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .mint-view-tab {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      border-radius: 7px;
+      padding: 6px 11px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    }
+    .mint-view-tab:hover {
+      color: var(--text);
+      background: var(--surface-subtle);
+    }
+    .mint-view-tab.active {
+      background: var(--text);
+      color: #FFFFFF;
+      font-weight: 600;
+    }
+    .mint-view-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .mint-view-panel.hidden {
+      display: none !important;
+    }
+    .mint-split-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      align-items: start;
+    }
+    .mint-gauges-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .mint-outcome-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .mint-outcome-card {
+      appearance: none;
+      width: 100%;
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      transition: border-color 0.14s ease, background 0.14s ease;
+      font-family: inherit;
+      color: var(--text);
+    }
+    .mint-outcome-card:hover {
+      border-color: var(--blue-bar);
+      background: var(--surface);
+    }
+    .mint-outcome-bar {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--bar-track);
+      overflow: hidden;
+      display: flex;
+    }
+    .mint-outcome-clean {
+      height: 100%;
+      background: var(--blue-bar);
+      transition: width 0.25s ease;
+    }
+    .mint-outcome-clean.over {
+      background: var(--red);
+    }
+    .mint-outcome-cut {
+      height: 100%;
+      background: repeating-linear-gradient(-45deg, #D97706, #D97706 3px, rgba(217, 119, 6, 0.22) 3px, rgba(217, 119, 6, 0.22) 6px);
+      transition: width 0.25s ease;
+    }
+    .mint-gauge-card {
+      padding: 10px 11px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .mint-gauge-card.simulated {
+      border-color: rgba(22, 163, 74, 0.35);
+      background: rgba(22, 163, 74, 0.04);
+    }
+    .mint-gauge-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--bar-track);
+      overflow: hidden;
+    }
+    .mint-gauge-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.25s ease;
+    }
+    .mint-fixes-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 8px;
+    }
+    .mint-fix-card {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .mint-stack-bar {
+      width: 100%;
+      height: 30px;
+      border-radius: 8px;
+      overflow: hidden;
+      display: flex;
+      border: 1px solid var(--border);
+      font-size: 11px;
+      font-weight: 600;
+      color: #FFFFFF;
+    }
+    .mint-stack-seg {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0 6px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mint-tx-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr);
+      gap: 12px;
+      align-items: start;
+    }
+    .mint-tx-layout.drawer-collapsed {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .mint-tx-row {
+      cursor: pointer;
+      transition: background 0.12s ease;
+    }
+    .mint-tx-row:hover {
+      background: var(--surface-subtle);
+    }
+    .mint-tx-row.selected {
+      background: rgba(2, 132, 199, 0.06);
+    }
+    .mint-cat-select {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 999px;
+      padding: 3px 8px;
+      outline: none;
+      cursor: pointer;
+      max-width: 170px;
+    }
+    .mint-cat-select:focus {
+      border-color: var(--blue-bar);
+    }
+    .mint-receipt-drawer {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .mint-subs-grid,
+    .mint-projects-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .mint-entity-card {
+      padding: 13px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .mint-entity-box {
+      padding: 9px 10px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11.5px;
+    }
+    details.mint-drawer > summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-weight: 600;
+    }
+    details.mint-drawer > summary::-webkit-details-marker {
+      display: none;
+    }
+    .mint-inline-form {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 9px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+    }
+
     @media (max-width: 900px) {
+      .mint-split-grid,
+      .mint-tx-layout,
+      .mint-subs-grid,
+      .mint-projects-grid,
+      .mint-gauges-grid {
+        grid-template-columns: 1fr;
+      }
       .summary-grid,
       .bottom-grid,
       .coach-hero-card,
@@ -1858,23 +2119,44 @@
       </section>
     </div>
 
-    <!-- ==================== TAB 2: SPEND & SAVINGS ==================== -->
+    <!-- ==================== TAB 2: SPEND & SAVINGS (MINT FOR AI COMPUTE) ==================== -->
     <div id="tab-spend" class="tab-panel hidden" data-tab-panel="spend" role="tabpanel">
-      <!-- Top Controls Bar -->
-      <section class="card" style="padding: 10px 14px;">
+      <!-- Top Controls Bar + Scope Toggle + 4 Mint Sub-Views -->
+      <section class="card" style="padding: 12px 14px;">
         <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
-          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <div class="view-toggle" role="group" aria-label="Spend time window">
               <button id="spend-window-7d" type="button" data-window="7d" onclick="setSpendWindow('7d')">7d</button>
               <button id="spend-window-30d" type="button" data-window="30d" onclick="setSpendWindow('30d')">30d</button>
               <button id="spend-window-all" type="button" data-window="all" class="active" onclick="setSpendWindow('all')">All</button>
             </div>
+            <div id="mint-scope-group" class="view-toggle" role="group" aria-label="Compute scope">
+              <button type="button" data-mint-scope="all" class="active" onclick="setMintScope('all')">All Compute</button>
+              <button type="button" data-mint-scope="dev" onclick="setMintScope('dev')">Dev &amp; IDEs</button>
+              <button type="button" data-mint-scope="prod" onclick="setMintScope('prod')">Prod Apps</button>
+            </div>
+            <span id="mint-month-pill" class="pill mono">MTD --</span>
           </div>
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <button id="btn-sync-providers" type="button" class="btn" onclick="syncAllProviders()">Sync Usage APIs</button>
             <button id="btn-open-finops-drawer" type="button" class="btn btn-primary" onclick="openFinopsModal()">Subscriptions &amp; API Keys</button>
           </div>
         </div>
+
+        <nav class="mint-subnav" role="tablist" aria-label="Spend ledger views">
+          <button id="mint-tab-overview" type="button" class="mint-view-tab active" data-mint-view="overview" onclick="switchMintView('overview')">
+            1. Overview &amp; Pace
+          </button>
+          <button id="mint-tab-transactions" type="button" class="mint-view-tab" data-mint-view="transactions" onclick="switchMintView('transactions')">
+            2. Transactions Feed <span id="mint-tx-badge" class="pill mono" style="padding:0 6px; font-size:10px;">0</span>
+          </button>
+          <button id="mint-tab-subscriptions" type="button" class="mint-view-tab" data-mint-view="subscriptions" onclick="switchMintView('subscriptions')">
+            3. Subscriptions &amp; ROI <span id="mint-subs-zombie-badge" class="pill bad mono hidden" style="padding:0 6px; font-size:10px;">0 Zombie</span>
+          </button>
+          <button id="mint-tab-projects" type="button" class="mint-view-tab" data-mint-view="projects" onclick="switchMintView('projects')">
+            4. Projects (Dev + Prod P&amp;L)
+          </button>
+        </nav>
       </section>
 
       <!-- 4 Spend KPI Cards -->
@@ -1901,215 +2183,407 @@
         </div>
       </section>
 
-      <!-- Charts: Cumulative/Daily Spend Fan + Day-0 Bloat/Steps Trend -->
-      <section class="summary-grid">
-        <div class="card">
-          <div class="card-header" style="flex-wrap:wrap; gap:8px;">
-            <div style="display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;">
-              <h2 id="spend-fan-title" class="card-title">Cumulative Spend</h2>
-              <span id="spend-fan-rate-pill" class="mono" style="display:none; font-size:10.5px; font-weight:600; color:#15803D; background:#DCFCE7; border:1px solid #BBF7D0; border-radius:999px; padding:2px 8px;"></span>
-            </div>
-            <div class="view-toggle" role="group" aria-label="Spend chart mode">
-              <button id="spend-fan-mode-cumulative" type="button" class="active" onclick="setSpendFanMode('cumulative')">Cumulative</button>
-              <button id="spend-fan-mode-daily" type="button" onclick="setSpendFanMode('daily')">Daily</button>
-            </div>
-          </div>
-          <div id="spend-fan-chart-wrap" class="chart-wrap">
-            <svg id="spend-fan-svg" class="chart-svg" viewBox="0 0 480 200" preserveAspectRatio="xMidYMid meet"></svg>
-          </div>
-          <div class="chart-legend mono">
-            <span><span class="legend-dot" style="background:#0284C7;"></span>API-Equiv</span>
-            <span><span class="legend-dot" style="background:#16A34A;"></span>Realistic Saved</span>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header" style="flex-wrap:wrap; gap:8px;">
-            <h2 class="card-title">Daily steps &amp; bloat:</h2>
-            <div style="display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap;">
-              <div class="view-toggle" role="group" aria-label="Daily bloat metric mode">
-                <button id="day0-mode-normalized" type="button" class="active" onclick="setDay0BloatMode('normalized')">Bloat %</button>
-                <button id="day0-mode-raw" type="button" onclick="setDay0BloatMode('raw')">Raw Tokens</button>
-              </div>
-              <label class="mono" style="display:inline-flex; align-items:center; gap:5px; font-size:11px; color:var(--text-secondary); cursor:pointer; user-select:none;">
-                <input id="day0-show-spend-checkbox" type="checkbox" onchange="toggleDay0SpendOverlay(this.checked)">
-                <span>Daily Spend ($)</span>
-              </label>
-            </div>
-          </div>
-          <div id="day0-trend-chart-wrap" class="chart-wrap">
-            <svg id="day0-trend-svg" class="chart-svg" viewBox="0 0 480 200" preserveAspectRatio="xMidYMid meet"></svg>
-          </div>
-          <div class="chart-legend mono">
-            <span><span class="legend-dot" style="background:#D97706;"></span><span id="day0-bloat-legend-text">Bloat % (Normalized)</span></span>
-            <span><span class="legend-dot" style="background:#0284C7;"></span>Avg Steps</span>
-            <span id="day0-spend-legend" class="hidden"><span class="legend-dot" style="background:rgba(22,163,74,0.32); border:1px solid #16A34A;"></span><span id="day0-spend-legend-text">Daily Spend</span></span>
-          </div>
-        </div>
-      </section>
-
-      <!-- 4 Breakdown Panels: By Agent, By Model, By Repo, Core vs Bloat -->
-      <section class="summary-grid">
-        <div class="card">
+      <!-- ==================== MINT VIEW 1: OVERVIEW & PACE ==================== -->
+      <div id="mint-view-overview" class="mint-view-panel">
+        <!-- Monthly Pace vs. Budget + Value Stack -->
+        <section class="card">
           <div class="card-header">
-            <h2 class="card-title">By Agent / App</h2>
-            <span id="spend-agent-count" class="metric-sub mono" style="margin:0;">--</span>
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <h2 id="mint-pace-title" class="card-title">Monthly Spend Pace vs. Budget</h2>
+                <span id="mint-pace-status-pill" class="pill good mono">On track</span>
+              </div>
+              <div id="mint-pace-subtitle" class="metric-sub mono">Projected -- vs -- budget · Hover points for daily pace</div>
+            </div>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <div style="display:inline-flex; align-items:center; gap:6px;">
+                <label for="mint-budget-slider" class="mono" style="font-size:11px; color:var(--text-muted);">Budget $</label>
+                <input id="mint-budget-slider" type="range" min="50" max="2000" step="25" value="400" style="width:96px; accent-color:var(--blue-bar);" oninput="onMintBudgetInput(this.value)">
+                <input id="mint-budget-input" class="input-sm mono" type="number" min="0" step="10" value="400" style="width:74px;" onchange="onMintBudgetInput(this.value)">
+                <button id="mint-budget-save-btn" type="button" class="btn btn-xs btn-primary" onclick="saveMonthlyBudget()">Save</button>
+              </div>
+              <div class="view-toggle" role="group" aria-label="Pace or Value Stack">
+                <button id="mint-btn-chart-pace" type="button" class="active" onclick="setMintChartMode('pace')">Pace ($)</button>
+                <button id="mint-btn-chart-stack" type="button" onclick="setMintChartMode('stack')">Value Stack</button>
+              </div>
+            </div>
           </div>
-          <div class="tier-table-wrap">
-            <table class="tier-table mono">
-              <thead>
-                <tr>
-                  <th>Agent / Surface</th>
-                  <th class="num">Vol</th>
-                  <th class="num">API-Equiv</th>
-                  <th class="num">Billed</th>
-                </tr>
-              </thead>
-              <tbody id="spend-by-agent-tbody">
-                <tr><td colspan="4" class="empty-state">Loading agents...</td></tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
 
-        <div class="card">
+          <div id="mint-pace-svg-wrap" class="chart-wrap">
+            <svg id="mint-pace-svg" class="chart-svg" viewBox="0 0 680 185" preserveAspectRatio="xMidYMid meet"></svg>
+          </div>
+
+          <div id="mint-stack-wrap" class="hidden" style="padding:8px 0;">
+            <div id="mint-stack-summary" style="font-size:12px; color:var(--text-secondary); margin-bottom:8px;">--</div>
+            <div id="mint-stack-bar" class="mint-stack-bar"></div>
+            <div id="mint-stack-legend" class="chart-legend mono" style="margin-top:8px;"></div>
+          </div>
+
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-top:8px; border-top:1px solid var(--border); font-size:11px; color:var(--text-muted);" class="mono">
+            <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
+              <span><span class="legend-dot" style="background:var(--blue-bar);"></span>Actual MTD</span>
+              <span><span class="legend-dot" style="background:var(--green-bar);"></span>Projected Close</span>
+              <span><span class="legend-dot" style="background:var(--text-muted);"></span>Linear Budget Pace</span>
+            </div>
+            <span id="mint-chart-hover-readout">--</span>
+          </div>
+        </section>
+
+        <!-- 1-Click Bill Reducers -->
+        <section id="mint-fixes-panel" class="card">
           <div class="card-header">
-            <h2 class="card-title">By Model</h2>
-            <span id="spend-model-count" class="metric-sub mono" style="margin:0;">--</span>
+            <div>
+              <h2 class="card-title">1-Click Bill Reducers</h2>
+              <div class="metric-sub">Ranked actions tied directly to the 6 cuttable compute gauges below</div>
+            </div>
+            <span id="mint-fixes-total-pill" class="pill warn mono">$0.00/mo reclaimable</span>
           </div>
-          <div class="tier-table-wrap">
-            <table class="tier-table mono">
-              <thead>
-                <tr>
-                  <th>Model</th>
-                  <th class="num">Turns</th>
-                  <th class="num">API-Equiv</th>
-                  <th class="num">Share</th>
-                </tr>
-              </thead>
-              <tbody id="spend-by-model-tbody">
-                <tr><td colspan="4" class="empty-state">Loading models...</td></tr>
-              </tbody>
-            </table>
+          <div id="mint-fixes-list" class="mint-fixes-grid">
+            <div class="empty-state mono">Scanning optimization levers...</div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <section class="summary-grid">
-        <div class="card">
+        <!-- SPLIT PANEL: Left = Where Compute Went (100%) | Right = What WBC Can Cut or Adjust (6 Gauges) -->
+        <section class="mint-split-grid">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Where Compute Went — 100%</h2>
+                <div class="metric-sub">Click any category to filter Transactions · Solid = clean, striped = cuttable</div>
+              </div>
+              <button id="mint-btn-add-custom-tag" type="button" class="btn btn-xs" onclick="toggleMintCustomTagForm()">+ Custom Tag</button>
+            </div>
+
+            <div id="mint-custom-tag-form" class="mint-inline-form hidden" style="margin-bottom:10px;">
+              <input id="mint-custom-tag-icon" class="input-sm" type="text" value="🏷️" style="width:42px; text-align:center;" aria-label="Category icon">
+              <input id="mint-custom-tag-label" class="input-sm" type="text" placeholder="Label (e.g. Client: Acme)" style="flex:1; min-width:130px;">
+              <select id="mint-custom-tag-scope" class="input-sm">
+                <option value="dev">Dev &amp; IDEs</option>
+                <option value="prod">Prod Apps</option>
+              </select>
+              <input id="mint-custom-tag-budget" class="input-sm mono" type="number" min="0" step="10" placeholder="Budget $" style="width:82px;">
+              <button type="button" class="btn btn-xs btn-primary" onclick="submitMintCustomTag()">Create</button>
+            </div>
+
+            <div class="chart-legend mono" style="margin-top:0; margin-bottom:8px; padding-bottom:6px; border-bottom:1px solid var(--border);">
+              <span><span class="legend-dot" style="background:var(--blue-bar);"></span>Solid = Clean Compute</span>
+              <span><span class="legend-dot" style="background:var(--amber);"></span>Striped Tip = Cuttable Overhead</span>
+            </div>
+
+            <div id="mint-outcome-list" class="mint-outcome-list">
+              <div class="empty-state mono">Loading work-outcome categories...</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">What WBC Can Cut or Adjust — $ Reclaimable → $0</h2>
+                <div class="metric-sub">6 independent overhead gauges vs. healthy targets · Toggle to simulate savings</div>
+              </div>
+              <span id="mint-reclaimed-readout" class="pill good mono">$0.00 / mo simulated</span>
+            </div>
+            <div id="mint-gauges-list" class="mint-gauges-grid">
+              <div class="empty-state mono">Loading cuttable gauges...</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Existing Historical Fan + Daily Bloat/Steps Charts -->
+        <section class="summary-grid">
+          <div class="card">
+            <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+              <div style="display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <h2 id="spend-fan-title" class="card-title">Cumulative Spend</h2>
+                <span id="spend-fan-rate-pill" class="mono" style="display:none; font-size:10.5px; font-weight:600; color:#15803D; background:#DCFCE7; border:1px solid #BBF7D0; border-radius:999px; padding:2px 8px;"></span>
+              </div>
+              <div class="view-toggle" role="group" aria-label="Spend chart mode">
+                <button id="spend-fan-mode-cumulative" type="button" class="active" onclick="setSpendFanMode('cumulative')">Cumulative</button>
+                <button id="spend-fan-mode-daily" type="button" onclick="setSpendFanMode('daily')">Daily</button>
+              </div>
+            </div>
+            <div id="spend-fan-chart-wrap" class="chart-wrap">
+              <svg id="spend-fan-svg" class="chart-svg" viewBox="0 0 480 200" preserveAspectRatio="xMidYMid meet"></svg>
+            </div>
+            <div class="chart-legend mono">
+              <span><span class="legend-dot" style="background:#0284C7;"></span>API-Equiv</span>
+              <span><span class="legend-dot" style="background:#16A34A;"></span>Realistic Saved</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+              <h2 class="card-title">Daily steps &amp; bloat:</h2>
+              <div style="display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                <div class="view-toggle" role="group" aria-label="Daily bloat metric mode">
+                  <button id="day0-mode-normalized" type="button" class="active" onclick="setDay0BloatMode('normalized')">Bloat %</button>
+                  <button id="day0-mode-raw" type="button" onclick="setDay0BloatMode('raw')">Raw Tokens</button>
+                </div>
+                <label class="mono" style="display:inline-flex; align-items:center; gap:5px; font-size:11px; color:var(--text-secondary); cursor:pointer; user-select:none;">
+                  <input id="day0-show-spend-checkbox" type="checkbox" onchange="toggleDay0SpendOverlay(this.checked)">
+                  <span>Daily Spend ($)</span>
+                </label>
+              </div>
+            </div>
+            <div id="day0-trend-chart-wrap" class="chart-wrap">
+              <svg id="day0-trend-svg" class="chart-svg" viewBox="0 0 480 200" preserveAspectRatio="xMidYMid meet"></svg>
+            </div>
+            <div class="chart-legend mono">
+              <span><span class="legend-dot" style="background:#D97706;"></span><span id="day0-bloat-legend-text">Bloat % (Normalized)</span></span>
+              <span><span class="legend-dot" style="background:#0284C7;"></span>Avg Steps</span>
+              <span id="day0-spend-legend" class="hidden"><span class="legend-dot" style="background:rgba(22,163,74,0.32); border:1px solid #16A34A;"></span><span id="day0-spend-legend-text">Daily Spend</span></span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 1-Click Shareable Compute Conditioning Receipt Card -->
+        <section class="card">
           <div class="card-header">
-            <h2 class="card-title">By Repo</h2>
-            <span id="spend-repo-count" class="metric-sub mono" style="margin:0;">--</span>
+            <h2 class="card-title">Shareable Compute Conditioning Receipt</h2>
+            <div class="receipt-actions">
+              <button id="btn-download-receipt-svg" type="button" class="btn" onclick="downloadReceiptSVG()">Download SVG</button>
+              <button id="btn-download-receipt-png" type="button" class="btn" onclick="downloadReceiptPNG()">Download PNG</button>
+              <button id="btn-copy-receipt-summary" type="button" class="btn btn-primary" onclick="copyReceiptSummary()">Copy Summary</button>
+            </div>
           </div>
-          <div class="tier-table-wrap">
-            <table class="tier-table mono">
-              <thead>
-                <tr>
-                  <th>Repo</th>
-                  <th class="num">Threads</th>
-                  <th class="num">Bloat</th>
-                  <th class="num">API-Equiv</th>
-                </tr>
-              </thead>
-              <tbody id="spend-by-repo-tbody">
-                <tr><td colspan="4" class="empty-state">Loading repos...</td></tr>
-              </tbody>
-            </table>
+          <div id="shareable-receipt-card" class="receipt-plate">
+            <div class="receipt-plate-top">
+              <div>
+                <div style="font-size:11px; text-transform:uppercase; letter-spacing:0.08em; color:#9CA3AF;">Whole Body Compute · Universal FinOps Receipt</div>
+                <div id="receipt-headline-saved" class="mono" style="font-size:28px; font-weight:700; color:#4ADE80; margin-top:2px;">$0.00 Saved</div>
+                <div id="receipt-range-line" class="mono" style="font-size:12px; color:#D1D5DB;">$0.00 floor - $0.00 ceiling · 30d window</div>
+              </div>
+              <div style="text-align:right;">
+                <div id="receipt-zone-badge" class="pill good mono" style="background:rgba(74,222,128,0.16); color:#4ADE80; border-color:rgba(74,222,128,0.35);">CONDITIONED</div>
+                <div id="receipt-timestamp" class="mono" style="font-size:11px; color:#9CA3AF; margin-top:6px;">--</div>
+              </div>
+            </div>
+            <div class="receipt-plate-grid mono">
+              <div>
+                <div class="receipt-stat-label">Quota Runway</div>
+                <div id="receipt-runway" class="receipt-stat-val">1.0x</div>
+              </div>
+              <div>
+                <div class="receipt-stat-label">Conditioning Score</div>
+                <div id="receipt-score" class="receipt-stat-val">0 / 100</div>
+              </div>
+              <div>
+                <div class="receipt-stat-label">Clean-Context Streak</div>
+                <div id="receipt-streak" class="receipt-stat-val">0d · 0 threads</div>
+              </div>
+              <div>
+                <div class="receipt-stat-label">Day-0 Lift</div>
+                <div id="receipt-day0-lift" class="receipt-stat-val">+0.0%</div>
+              </div>
+            </div>
           </div>
-        </div>
+        </section>
+      </div>
 
-        <div class="card">
+      <!-- ==================== MINT VIEW 2: TRANSACTIONS FEED ==================== -->
+      <div id="mint-view-transactions" class="mint-view-panel hidden">
+        <section class="card">
           <div class="card-header">
-            <h2 class="card-title">Core vs. Bloat Token Hygiene</h2>
-            <span id="spend-core-bloat-pct" class="pill mono">--% bloat</span>
-          </div>
-          <div id="spend-core-vs-bloat">
-            <div class="split-box" style="margin-bottom:10px;">
-              <div class="split-head">
-                <span class="split-label">Token Composition</span>
-                <span id="core-bloat-label" class="split-values mono">--</span>
-              </div>
-              <div class="seg-bar">
-                <div id="bar-core-tokens" class="seg-l1" style="width: 70%;"></div>
-                <div id="bar-local-offload" class="seg-l2" style="width: 15%;"></div>
-                <div id="bar-bloat-tokens" class="seg-red" style="width: 15%;"></div>
-              </div>
+            <div>
+              <h2 class="card-title">Session &amp; Endpoint Transactions Ledger</h2>
+              <div class="metric-sub">Auto-tagged locally at $0 · Edit any row's category pill or create an "Always tag" repo rule</div>
             </div>
-            <div class="kv-list" style="margin-top:0; border-top:none; padding-top:0;">
-              <div class="kv-row">
-                <span class="kv-label">Core Productive Tokens</span>
-                <span id="cb-core-tokens" class="kv-val mono good">--</span>
-              </div>
-              <div class="kv-row">
-                <span class="kv-label">Local Metal Offload ($0 cash)</span>
-                <span id="cb-local-tokens" class="kv-val mono blue">--</span>
-              </div>
-              <div class="kv-row">
-                <span class="kv-label">Captureable Bloat (Quota/Token Tax)</span>
-                <span id="cb-bloat-tokens" class="kv-val mono bad">--</span>
-              </div>
-              <div class="kv-row" style="font-size:11px; opacity:0.86; padding-left:10px;">
-                <span class="kv-label">↳ Marathon Tail (&gt;45 steps)</span>
-                <span id="cb-bloat-marathon" class="kv-val mono">--</span>
-              </div>
-              <div class="kv-row" style="font-size:11px; opacity:0.86; padding-left:10px;">
-                <span class="kv-label">↳ Unbounded Shell Dumps</span>
-                <span id="cb-bloat-shell" class="kv-val mono">--</span>
-              </div>
-              <div class="kv-row" style="font-size:11px; opacity:0.86; padding-left:10px;">
-                <span class="kv-label">↳ Monster File Reads (&gt;8 KB)</span>
-                <span id="cb-bloat-read" class="kv-val mono">--</span>
-              </div>
-            </div>
-            <div style="font-size:11px; color:var(--muted); margin-top:8px; line-height:1.4;">
-              Calibrated captureable token/quota bloat (normal &lt;8 KB reads &amp; reasoning = 0% bloat). Cash impact is lower where prompt caching discounts repeated prefixes.
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <input id="mint-tx-search" class="input-sm" type="search" placeholder="Search repo, harness, title..." style="width:190px;" oninput="onMintTxSearch(this.value)">
+              <select id="mint-tx-cat-filter" class="input-sm" onchange="onMintTxCatFilter(this.value)">
+                <option value="all">All Categories</option>
+              </select>
+              <button type="button" class="btn btn-xs" onclick="fetchUniversalBundle({ force: true, includeThreads: true })">Refresh</button>
             </div>
           </div>
-        </div>
-      </section>
 
-      <!-- 1-Click Shareable Compute Conditioning Receipt Card -->
-      <section class="card">
-        <div class="card-header">
-          <h2 class="card-title">Shareable Compute Conditioning Receipt</h2>
-          <div class="receipt-actions">
-            <button id="btn-download-receipt-svg" type="button" class="btn" onclick="downloadReceiptSVG()">Download SVG</button>
-            <button id="btn-download-receipt-png" type="button" class="btn" onclick="downloadReceiptPNG()">Download PNG</button>
-            <button id="btn-copy-receipt-summary" type="button" class="btn btn-primary" onclick="copyReceiptSummary()">Copy Summary</button>
+          <div class="mint-tx-layout">
+            <div class="tier-table-wrap">
+              <table class="tier-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Surface / Project</th>
+                    <th>Work-Outcome Tag (Editable)</th>
+                    <th class="num">Billed / Equiv</th>
+                    <th class="num">Cuttable</th>
+                  </tr>
+                </thead>
+                <tbody id="mint-tx-tbody">
+                  <tr><td colspan="5" class="empty-state mono">Open Transactions to load session ledger...</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <aside id="mint-receipt-drawer" class="mint-receipt-drawer">
+              <div class="empty-state mono">Select a transaction row to inspect its itemized WBC Receipt &amp; rule controls.</div>
+            </aside>
           </div>
-        </div>
-        <div id="shareable-receipt-card" class="receipt-plate">
-          <div class="receipt-plate-top">
+        </section>
+      </div>
+
+      <!-- ==================== MINT VIEW 3: SUBSCRIPTIONS & ROI ==================== -->
+      <div id="mint-view-subscriptions" class="mint-view-panel hidden">
+        <section class="card">
+          <div class="card-header">
             <div>
-              <div style="font-size:11px; text-transform:uppercase; letter-spacing:0.08em; color:#9CA3AF;">Whole Body Compute · Universal FinOps Receipt</div>
-              <div id="receipt-headline-saved" class="mono" style="font-size:28px; font-weight:700; color:#4ADE80; margin-top:2px;">$0.00 Saved</div>
-              <div id="receipt-range-line" class="mono" style="font-size:12px; color:#D1D5DB;">$0.00 floor - $0.00 ceiling · 30d window</div>
+              <h2 class="card-title">Subscriptions, Metered APIs &amp; Local Silicon ROI</h2>
+              <div class="metric-sub">Monthly flat-rate plans vs. API-equivalent value extracted — spot zombie plans &amp; metered spillover</div>
             </div>
-            <div style="text-align:right;">
-              <div id="receipt-zone-badge" class="pill good mono" style="background:rgba(74,222,128,0.16); color:#4ADE80; border-color:rgba(74,222,128,0.35);">CONDITIONED</div>
-              <div id="receipt-timestamp" class="mono" style="font-size:11px; color:#9CA3AF; margin-top:6px;">--</div>
-            </div>
-          </div>
-          <div class="receipt-plate-grid mono">
-            <div>
-              <div class="receipt-stat-label">Quota Runway</div>
-              <div id="receipt-runway" class="receipt-stat-val">1.0x</div>
-            </div>
-            <div>
-              <div class="receipt-stat-label">Conditioning Score</div>
-              <div id="receipt-score" class="receipt-stat-val">0 / 100</div>
-            </div>
-            <div>
-              <div class="receipt-stat-label">Clean-Context Streak</div>
-              <div id="receipt-streak" class="receipt-stat-val">0d · 0 threads</div>
-            </div>
-            <div>
-              <div class="receipt-stat-label">Day-0 Lift</div>
-              <div id="receipt-day0-lift" class="receipt-stat-val">+0.0%</div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span id="mint-subs-roi-summary" class="pill mono">--</span>
+              <button type="button" class="btn btn-xs btn-primary" onclick="openFinopsModal()">Manage Plans &amp; Keys</button>
             </div>
           </div>
-        </div>
-      </section>
+          <div id="mint-subs-grid" class="mint-subs-grid">
+            <div class="empty-state mono">Loading subscription ROI cards...</div>
+          </div>
+        </section>
+      </div>
+
+      <!-- ==================== MINT VIEW 4: PROJECTS (DEV + PROD P&L) ==================== -->
+      <div id="mint-view-projects" class="mint-view-panel hidden">
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Projects P&amp;L — Unified Dev Build + Prod App API</h2>
+              <div class="metric-sub">Unifies local IDE transcripts with live <code>add-wbc</code> cloud endpoint spend, Local Metal share &amp; bloat rate</div>
+            </div>
+            <span id="mint-projects-count" class="pill mono">0 projects</span>
+          </div>
+          <div id="mint-projects-grid" class="mint-projects-grid">
+            <div class="empty-state mono">Loading project P&amp;L cards...</div>
+          </div>
+        </section>
+
+        <!-- Collapsible Power-User Breakdown Drawer (preserves By Agent, By Model, By Repo, Core vs Bloat) -->
+        <details id="mint-power-user-drawer" class="card mint-drawer" open>
+          <summary>
+            <span>Power-User Breakdowns (By Agent, By Model, By Repo &amp; Token Hygiene)</span>
+            <span class="pill mono">Toggle Detail Tables</span>
+          </summary>
+          <div style="display:flex; flex-direction:column; gap:12px; margin-top:12px;">
+            <section class="summary-grid">
+              <div class="card">
+                <div class="card-header">
+                  <h2 class="card-title">By Agent / App</h2>
+                  <span id="spend-agent-count" class="metric-sub mono" style="margin:0;">--</span>
+                </div>
+                <div class="tier-table-wrap">
+                  <table class="tier-table mono">
+                    <thead>
+                      <tr>
+                        <th>Agent / Surface</th>
+                        <th class="num">Vol</th>
+                        <th class="num">API-Equiv</th>
+                        <th class="num">Billed</th>
+                      </tr>
+                    </thead>
+                    <tbody id="spend-by-agent-tbody">
+                      <tr><td colspan="4" class="empty-state">Loading agents...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <h2 class="card-title">By Model</h2>
+                  <span id="spend-model-count" class="metric-sub mono" style="margin:0;">--</span>
+                </div>
+                <div class="tier-table-wrap">
+                  <table class="tier-table mono">
+                    <thead>
+                      <tr>
+                        <th>Model</th>
+                        <th class="num">Turns</th>
+                        <th class="num">API-Equiv</th>
+                        <th class="num">Share</th>
+                      </tr>
+                    </thead>
+                    <tbody id="spend-by-model-tbody">
+                      <tr><td colspan="4" class="empty-state">Loading models...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+
+            <section class="summary-grid">
+              <div class="card">
+                <div class="card-header">
+                  <h2 class="card-title">By Repo</h2>
+                  <span id="spend-repo-count" class="metric-sub mono" style="margin:0;">--</span>
+                </div>
+                <div class="tier-table-wrap">
+                  <table class="tier-table mono">
+                    <thead>
+                      <tr>
+                        <th>Repo</th>
+                        <th class="num">Threads</th>
+                        <th class="num">Bloat</th>
+                        <th class="num">API-Equiv</th>
+                      </tr>
+                    </thead>
+                    <tbody id="spend-by-repo-tbody">
+                      <tr><td colspan="4" class="empty-state">Loading repos...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <h2 class="card-title">Core vs. Bloat Token Hygiene</h2>
+                  <span id="spend-core-bloat-pct" class="pill mono">--% bloat</span>
+                </div>
+                <div id="spend-core-vs-bloat">
+                  <div class="split-box" style="margin-bottom:10px;">
+                    <div class="split-head">
+                      <span class="split-label">Token Composition</span>
+                      <span id="core-bloat-label" class="split-values mono">--</span>
+                    </div>
+                    <div class="seg-bar">
+                      <div id="bar-core-tokens" class="seg-l1" style="width: 70%;"></div>
+                      <div id="bar-local-offload" class="seg-l2" style="width: 15%;"></div>
+                      <div id="bar-bloat-tokens" class="seg-red" style="width: 15%;"></div>
+                    </div>
+                  </div>
+                  <div class="kv-list" style="margin-top:0; border-top:none; padding-top:0;">
+                    <div class="kv-row">
+                      <span class="kv-label">Core Productive Tokens</span>
+                      <span id="cb-core-tokens" class="kv-val mono good">--</span>
+                    </div>
+                    <div class="kv-row">
+                      <span class="kv-label">Local Metal Offload ($0 cash)</span>
+                      <span id="cb-local-tokens" class="kv-val mono blue">--</span>
+                    </div>
+                    <div class="kv-row">
+                      <span class="kv-label">Captureable Bloat (Quota/Token Tax)</span>
+                      <span id="cb-bloat-tokens" class="kv-val mono bad">--</span>
+                    </div>
+                    <div class="kv-row" style="font-size:11px; opacity:0.86; padding-left:10px;">
+                      <span class="kv-label">↳ Marathon Tail (&gt;45 steps)</span>
+                      <span id="cb-bloat-marathon" class="kv-val mono">--</span>
+                    </div>
+                    <div class="kv-row" style="font-size:11px; opacity:0.86; padding-left:10px;">
+                      <span class="kv-label">↳ Unbounded Shell Dumps</span>
+                      <span id="cb-bloat-shell" class="kv-val mono">--</span>
+                    </div>
+                    <div class="kv-row" style="font-size:11px; opacity:0.86; padding-left:10px;">
+                      <span class="kv-label">↳ Monster File Reads (&gt;8 KB)</span>
+                      <span id="cb-bloat-read" class="kv-val mono">--</span>
+                    </div>
+                  </div>
+                  <div style="font-size:11px; color:var(--muted); margin-top:8px; line-height:1.4;">
+                    Calibrated captureable token/quota bloat (normal &lt;8 KB reads &amp; reasoning = 0% bloat). Cash impact is lower where prompt caching discounts repeated prefixes.
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </details>
+      </div>
     </div>
 
     <!-- ==================== TAB 3: READINESS & CONDITIONING ==================== -->
@@ -2516,10 +2990,16 @@
           }, 150);
           return;
         }
+        const viewParam = (params.get('view') || '').toLowerCase();
+        if (['overview', 'transactions', 'subscriptions', 'projects'].includes(viewParam)) {
+          mintState.view = viewParam;
+        }
         if (['coach', 'spend', 'readiness'].includes(tabParam)) {
           switchTab(tabParam);
+          if (tabParam === 'spend') switchMintView(mintState.view);
         } else if (['coach', 'spend', 'readiness'].includes(hash)) {
           switchTab(hash);
+          if (hash === 'spend') switchMintView(mintState.view);
         }
       } catch (_) {}
     }
@@ -2564,6 +3044,20 @@
     }
 
     const universalBundleByWindow = {};
+    const threadsLoadedByWindow = {};
+    const mintState = {
+      view: 'overview',
+      scope: 'all',
+      chartMode: 'pace',
+      budgetDraftUsd: null,
+      simulatedGaugeIds: new Set(),
+      txCategoryFilter: 'all',
+      txSearch: '',
+      selectedTxId: null,
+      receiptCollapsed: false,
+      alwaysTagRepo: false,
+      loadingThreads: false,
+    };
 
     function setSpendKpisLoading() {
       setText('coach-api-equiv-usd', '-');
@@ -2604,6 +3098,10 @@
         const el = document.getElementById(id);
         if (el) el.innerHTML = retryHtml;
       });
+      const txBody = document.getElementById('mint-tx-tbody');
+      if (txBody) {
+        txBody.innerHTML = `<tr><td colspan="5" class="empty-state">Unable to load spend data (${escapeHtml(msg)}). <button type="button" class="btn btn-xs" onclick="fetchUniversalBundle({ force: true, refresh: true, includeThreads: true })">Retry</button></td></tr>`;
+      }
       setText('spend-agent-count', 'retry');
     }
 
@@ -2623,11 +3121,20 @@
         setLoadingSignal(reason, true, opts.windowSwitch ? `Loading ${reqWin}…` : (!universalBundle ? 'Loading…' : 'Syncing…'));
       }
       try {
+        const wantThreads = Boolean(opts.includeThreads || mintState.view === 'transactions');
         const qs = new URLSearchParams({ window: reqWin });
         if (opts.sync) qs.set('sync', '1');
         if (opts.refresh) qs.set('refresh', '1');
+        if (wantThreads) qs.set('include_threads', '1');
         const data = await fetchJson(`/api/finops/universal?${qs.toString()}`, {}, 30000);
         if (data && reqWin === activeSpendWindow) {
+          const prevThreads = (universalBundleByWindow[reqWin]?.spend || {}).threads;
+          if (!wantThreads && Array.isArray(prevThreads) && prevThreads.length && data.spend && !(data.spend.threads || []).length) {
+            data.spend.threads = prevThreads;
+          }
+          if (wantThreads) {
+            threadsLoadedByWindow[reqWin] = true;
+          }
           universalBundleByWindow[reqWin] = data;
           universalBundle = data;
           renderUniversalBundle(data);
@@ -4006,6 +4513,860 @@
       }
     }
 
+    /* ================= MINT FOR AI COMPUTE RENDERERS ================= */
+    function switchMintView(viewName) {
+      const normalized = ['overview', 'transactions', 'subscriptions', 'projects'].includes(viewName)
+        ? viewName
+        : 'overview';
+      mintState.view = normalized;
+      ['overview', 'transactions', 'subscriptions', 'projects'].forEach((v) => {
+        document.getElementById(`mint-view-${v}`)?.classList.toggle('hidden', v !== normalized);
+      });
+      document.querySelectorAll('.mint-view-tab').forEach((btn) => {
+        btn.classList.toggle('active', btn.getAttribute('data-mint-view') === normalized);
+      });
+      if (normalized === 'transactions') {
+        ensureMintThreadsLoaded();
+      }
+      if (universalBundle) {
+        renderMintSpendAll(universalBundle);
+      }
+    }
+
+    function setMintScope(scopeName) {
+      const normalized = ['all', 'dev', 'prod'].includes(scopeName) ? scopeName : 'all';
+      mintState.scope = normalized;
+      document.querySelectorAll('[data-mint-scope]').forEach((btn) => {
+        btn.classList.toggle('active', btn.getAttribute('data-mint-scope') === normalized);
+      });
+      if (universalBundle) {
+        renderMintSpendAll(universalBundle);
+      }
+    }
+
+    function setMintChartMode(mode) {
+      mintState.chartMode = mode === 'stack' ? 'stack' : 'pace';
+      document.getElementById('mint-btn-chart-pace')?.classList.toggle('active', mintState.chartMode === 'pace');
+      document.getElementById('mint-btn-chart-stack')?.classList.toggle('active', mintState.chartMode === 'stack');
+      document.getElementById('mint-pace-svg-wrap')?.classList.toggle('hidden', mintState.chartMode !== 'pace');
+      document.getElementById('mint-stack-wrap')?.classList.toggle('hidden', mintState.chartMode !== 'stack');
+      if (universalBundle) {
+        renderMintPaceAndStack(universalBundle.spend || {});
+      }
+    }
+
+    async function ensureMintThreadsLoaded() {
+      const reqWin = activeSpendWindow;
+      const existing = (universalBundle?.spend || {}).threads;
+      if (threadsLoadedByWindow[reqWin] && Array.isArray(existing) && existing.length > 0) return;
+      if (mintState.loadingThreads) return;
+      mintState.loadingThreads = true;
+      const tbody = document.getElementById('mint-tx-tbody');
+      if (tbody && (!Array.isArray(existing) || !existing.length)) {
+        tbody.innerHTML = '<tr><td colspan="5" class="empty-state mono">Loading transactions ledger...</td></tr>';
+      }
+      try {
+        await fetchUniversalBundle({ force: true, includeThreads: true });
+      } finally {
+        mintState.loadingThreads = false;
+      }
+    }
+
+    function getMintTaxonomy(spend) {
+      const raw = Array.isArray(spend.categories_taxonomy) ? spend.categories_taxonomy : [];
+      if (raw.length) return raw;
+      return [
+        { id: 'new_features', label: 'New Features', icon: '✨', scope: 'dev', budget_usd: 180 },
+        { id: 'ops_gtm_admin', label: 'Ops / GTM / Admin', icon: '📣', scope: 'dev', budget_usd: 80 },
+        { id: 'bugs_hardening', label: 'Bugs & Hardening', icon: '🛡️', scope: 'dev', budget_usd: 90 },
+        { id: 'process_rework', label: 'Process Rework', icon: '♻️', scope: 'dev', budget_usd: 50 },
+      ];
+    }
+
+    function getSimulatedReclaimedUsd(spend) {
+      const gauges = Object.values(spend.cuttable_gauges || {});
+      return gauges.reduce((sum, g) => {
+        if (g && mintState.simulatedGaugeIds.has(String(g.id))) {
+          return sum + Math.max(0, Number(g.reclaimable_usd || 0));
+        }
+        return sum;
+      }, 0);
+    }
+
+    function getTotalReclaimableUsd(spend) {
+      const gauges = Object.values(spend.cuttable_gauges || {});
+      return gauges.reduce((sum, g) => sum + Math.max(0, Number((g && g.reclaimable_usd) || 0)), 0);
+    }
+
+    function onMintBudgetInput(val) {
+      const num = Math.max(0, Math.round(Number(val || 0)));
+      mintState.budgetDraftUsd = num;
+      const slider = document.getElementById('mint-budget-slider');
+      const input = document.getElementById('mint-budget-input');
+      if (slider && Number(slider.value) !== num) slider.value = String(Math.min(Number(slider.max || 2000), num));
+      if (input && Number(input.value) !== num) input.value = String(num);
+      if (universalBundle) {
+        renderMintPaceAndStack(universalBundle.spend || {});
+      }
+    }
+
+    async function postFinopsCategoryAction(payload) {
+      const res = await fetchJson('/api/finops/categories', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...payload, window: activeSpendWindow }),
+      }, 15000);
+      if (res && res.ok) {
+        if (!universalBundle) universalBundle = { window: activeSpendWindow, spend: {} };
+        if (!universalBundle.spend) universalBundle.spend = {};
+        const s = universalBundle.spend;
+        if (Array.isArray(res.by_category)) s.by_category = res.by_category;
+        if (res.pace_vs_budget) s.pace_vs_budget = res.pace_vs_budget;
+        if (res.cuttable_gauges) s.cuttable_gauges = res.cuttable_gauges;
+        if (Array.isArray(res.subscription_roi)) s.subscription_roi = res.subscription_roi;
+        if (Array.isArray(res.projects_pnl)) s.projects_pnl = res.projects_pnl;
+        if (Array.isArray(res.actionable_fixes)) s.actionable_fixes = res.actionable_fixes;
+        if (Array.isArray(res.taxonomy)) s.categories_taxonomy = res.taxonomy;
+      }
+      return res;
+    }
+
+    async function saveMonthlyBudget() {
+      const input = document.getElementById('mint-budget-input');
+      const btn = document.getElementById('mint-budget-save-btn');
+      const budgetVal = Math.max(0, Number(input ? input.value : (mintState.budgetDraftUsd ?? 400)));
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
+      try {
+        await postFinopsCategoryAction({ action: 'set_budgets', monthly_budget_usd: budgetVal });
+        mintState.budgetDraftUsd = budgetVal;
+        renderMintSpendAll(universalBundle);
+        showToast(`Monthly budget saved ($${budgetVal.toFixed(0)})`);
+      } catch (err) {
+        showToast(`Could not save budget (${err.message || 'error'})`);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
+      }
+    }
+
+    function toggleMintCustomTagForm() {
+      const form = document.getElementById('mint-custom-tag-form');
+      if (!form) return;
+      const hidden = form.classList.toggle('hidden');
+      if (!hidden) document.getElementById('mint-custom-tag-label')?.focus();
+    }
+
+    async function submitMintCustomTag(labelOverride, scopeOverride, budgetOverride, assignConvId) {
+      const labelEl = document.getElementById('mint-custom-tag-label');
+      const scopeEl = document.getElementById('mint-custom-tag-scope');
+      const budgetEl = document.getElementById('mint-custom-tag-budget');
+      const iconEl = document.getElementById('mint-custom-tag-icon');
+      const label = String(labelOverride ?? (labelEl ? labelEl.value : '')).trim();
+      if (!label) return showToast('Enter a custom category name');
+      const id = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'custom_tag';
+      const scope = String(scopeOverride ?? (scopeEl ? scopeEl.value : 'dev')).toLowerCase() === 'prod' ? 'prod' : 'dev';
+      const rawBudget = budgetOverride !== undefined ? budgetOverride : (budgetEl ? budgetEl.value : '');
+      const budgetUsd = rawBudget !== '' && rawBudget !== null ? Math.max(0, Number(rawBudget)) : 50;
+      const icon = String((iconEl && iconEl.value) || '🏷️').trim() || '🏷️';
+      try {
+        await postFinopsCategoryAction({
+          action: 'upsert_custom_category',
+          id,
+          label,
+          scope,
+          budget_usd: budgetUsd,
+          icon,
+        });
+        if (assignConvId) {
+          await applyTxCategoryOverride(assignConvId, id, mintState.alwaysTagRepo);
+        }
+        if (!labelOverride && labelEl) labelEl.value = '';
+        if (!labelOverride && budgetEl) budgetEl.value = '';
+        document.getElementById('mint-custom-tag-form')?.classList.add('hidden');
+        renderMintSpendAll(universalBundle);
+        showToast(`Category "${label}" saved`);
+      } catch (err) {
+        showToast(`Failed to create category (${err.message || 'error'})`);
+      }
+    }
+
+    function renderMintPaceAndStack(spend) {
+      const pace = spend.pace_vs_budget || {};
+      const dm = spend.dual_metric || {};
+      const sr = spend.savings_range || {};
+      const series = Array.isArray(pace.series) ? pace.series : [];
+      const activeBudget = mintState.budgetDraftUsd !== null
+        ? Number(mintState.budgetDraftUsd)
+        : Number(pace.monthly_budget_usd || 400);
+
+      const slider = document.getElementById('mint-budget-slider');
+      const input = document.getElementById('mint-budget-input');
+      if (slider && document.activeElement !== slider) slider.value = String(Math.min(Number(slider.max || 2000), Math.round(activeBudget)));
+      if (input && document.activeElement !== input) input.value = String(Math.round(activeBudget));
+
+      const daysInM = Math.max(1, Number(pace.days_in_month || 30));
+      const daysEl = Math.max(1, Number(pace.days_elapsed || series.length || 1));
+      const monthLabel = String(pace.month || 'Current Month');
+      setText('mint-month-pill', `${monthLabel} · Day ${daysEl}/${daysInM}`);
+
+      const simCut = getSimulatedReclaimedUsd(spend);
+      const rawMtd = Number(pace.mtd_billed_usd || dm.actual_billed_usd || 0);
+      const rawProj = Number(pace.projected_month_end_usd || rawMtd);
+      const scopeFactor = mintState.scope === 'prod'
+        ? Math.max(0.05, Number((spend.projects_pnl || []).reduce((s, p) => s + Number(p.prod_billed_usd || 0), 0)) / Math.max(1, rawMtd || 1))
+        : (mintState.scope === 'dev'
+            ? Math.max(0.1, 1 - Number((spend.projects_pnl || []).reduce((s, p) => s + Number(p.prod_billed_usd || 0), 0)) / Math.max(1, rawMtd || 1))
+            : 1);
+
+      const mtd = Math.max(0, rawMtd * (mintState.scope === 'all' ? 1 : scopeFactor) - simCut * 0.35);
+      const projected = Math.max(mtd, rawProj * (mintState.scope === 'all' ? 1 : scopeFactor) - simCut);
+      const underOver = activeBudget - projected;
+
+      const statusPill = document.getElementById('mint-pace-status-pill');
+      if (statusPill) {
+        if (underOver >= 0) {
+          statusPill.textContent = `On track · $${underOver.toFixed(0)} under`;
+          statusPill.className = 'pill good mono';
+        } else {
+          statusPill.textContent = `Over pace · +$${Math.abs(underOver).toFixed(0)}`;
+          statusPill.className = 'pill bad mono';
+        }
+      }
+      setText(
+        'mint-pace-subtitle',
+        `MTD $${mtd.toFixed(2)} · Projected $${projected.toFixed(2)} vs $${activeBudget.toFixed(0)} budget${simCut > 0 ? ` (-$${simCut.toFixed(2)} simulated)` : ''}`
+      );
+
+      // Value Stack bar (Subs Coverage + Free Local Metal + BBB/Cache Saved + Metered API)
+      const subsCoverage = Math.max(0, Number(dm.api_equiv_usd || 0) - Number(dm.metered_api_usd || 0) - Number(dm.local_metal_value_usd || 0));
+      const localMetal = Math.max(0, Number(dm.local_metal_value_usd || 0));
+      const bbbSaved = Math.max(0, Number(sr.direct_realistic_usd ?? sr.realistic_usd ?? 0));
+      const meteredApi = Math.max(0, Number(dm.metered_api_usd || pace.mtd_metered_usd || 0));
+      const stackSegs = [
+        { label: 'Subs Coverage', val: subsCoverage, color: '#0284C7' },
+        { label: 'Free Local Metal', val: localMetal, color: '#16A34A' },
+        { label: 'BBB / Cache Saved', val: bbbSaved, color: '#7C3AED' },
+        { label: 'Metered API', val: meteredApi, color: '#D97706' },
+      ];
+      const stackTot = stackSegs.reduce((s, x) => s + x.val, 0);
+      setText('mint-stack-summary', `Total compute & savings value stack in window: ${fmtUsd(stackTot)}`);
+      const barEl = document.getElementById('mint-stack-bar');
+      const legEl = document.getElementById('mint-stack-legend');
+      if (barEl && legEl) {
+        if (stackTot <= 0) {
+          barEl.innerHTML = `<div class="mint-stack-seg" style="width:100%; background:var(--surface-subtle); color:var(--text-muted);">No value stack data yet</div>`;
+          legEl.innerHTML = '';
+        } else {
+          barEl.innerHTML = stackSegs.map((seg) => {
+            const pct = (seg.val / stackTot) * 100;
+            if (pct <= 0.5) return '';
+            return `<div class="mint-stack-seg" style="width:${pct.toFixed(1)}%; background:${seg.color};" title="${escapeHtml(seg.label)}: ${fmtUsd(seg.val)}">${pct >= 12 ? `${escapeHtml(seg.label)} ${fmtUsd(seg.val)}` : fmtUsd(seg.val)}</div>`;
+          }).join('');
+          legEl.innerHTML = stackSegs.map((seg) => (
+            `<span><span class="legend-dot" style="background:${seg.color};"></span>${escapeHtml(seg.label)}: ${fmtUsd(seg.val)}</span>`
+          )).join('');
+        }
+      }
+
+      // Pace SVG Chart
+      const svg = document.getElementById('mint-pace-svg');
+      if (!svg) return;
+      if (!series.length) {
+        svg.innerHTML = `<text x="340" y="96" text-anchor="middle" fill="#6B7280" font-size="12" font-family="JetBrains Mono, monospace">No MTD daily series yet — set a monthly budget above.</text>`;
+        setText('mint-chart-hover-readout', `Budget $${activeBudget.toFixed(0)}/mo`);
+        return;
+      }
+
+      const W = 680, H = 185, padL = 48, padR = 20, padT = 16, padB = 26;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const pts = series.map((pt) => {
+        const d = Number(pt.day_of_month || 1);
+        const val = Math.max(0, Number(pt.cum_billed_usd || 0) * (mintState.scope === 'all' ? 1 : scopeFactor));
+        return { day: d, label: String(pt.day || `Day ${d}`), val };
+      });
+      const lastPt = pts[pts.length - 1];
+      const maxVal = Math.max(activeBudget * 1.15, projected * 1.12, lastPt.val * 1.15, 50);
+      const xForDay = (d) => padL + ((Math.max(1, d) - 1) / Math.max(1, daysInM - 1)) * plotW;
+      const yForVal = (v) => padT + plotH - (Math.min(Math.max(0, v), maxVal) / maxVal) * plotH;
+
+      let html = '';
+      [0, 0.33, 0.66, 1].forEach((f) => {
+        const val = maxVal * f;
+        const y = yForVal(val);
+        html += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#E5E7EB" stroke-width="1" />`;
+        html += `<text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#6B7280" font-size="10.5" font-family="JetBrains Mono, monospace">$${Math.round(val)}</text>`;
+      });
+
+      const xTicks = Array.from(new Set([1, Math.max(1, Math.round(daysEl / 2)), daysEl, daysInM])).sort((a, b) => a - b);
+      xTicks.forEach((d) => {
+        html += `<text x="${xForDay(d).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#6B7280" font-size="10.5" font-family="JetBrains Mono, monospace">Day ${d}</text>`;
+      });
+
+      const yBudget = yForVal(activeBudget);
+      html += `<line x1="${padL}" y1="${yBudget.toFixed(1)}" x2="${W - padR}" y2="${yBudget.toFixed(1)}" stroke="#D97706" stroke-width="1.2" stroke-dasharray="3,3" opacity="0.75" />`;
+      html += `<line x1="${xForDay(1).toFixed(1)}" y1="${yForVal(0).toFixed(1)}" x2="${xForDay(daysInM).toFixed(1)}" y2="${yBudget.toFixed(1)}" stroke="#9CA3AF" stroke-width="1.4" opacity="0.55" />`;
+
+      const linePath = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${xForDay(p.day).toFixed(1)},${yForVal(p.val).toFixed(1)}`).join(' ');
+      if (pts.length > 1) {
+        html += `<path d="${linePath} L${xForDay(lastPt.day).toFixed(1)},${yForVal(0).toFixed(1)} L${xForDay(pts[0].day).toFixed(1)},${yForVal(0).toFixed(1)} Z" fill="rgba(2, 132, 199, 0.11)" />`;
+      }
+      html += `<path d="${linePath}" fill="none" stroke="#0284C7" stroke-width="2.4" stroke-linecap="round" />`;
+
+      const projColor = projected <= activeBudget ? '#16A34A' : '#B91C1C';
+      html += `<line x1="${xForDay(lastPt.day).toFixed(1)}" y1="${yForVal(lastPt.val).toFixed(1)}" x2="${xForDay(daysInM).toFixed(1)}" y2="${yForVal(projected).toFixed(1)}" stroke="${projColor}" stroke-width="2.2" stroke-dasharray="5,4" />`;
+      html += `<circle cx="${xForDay(daysInM).toFixed(1)}" cy="${yForVal(projected).toFixed(1)}" r="4.2" fill="${projColor}"><title>Projected Day ${daysInM}: $${projected.toFixed(2)}</title></circle>`;
+
+      pts.forEach((p) => {
+        const paceAtDay = (p.day / daysInM) * activeBudget;
+        const isLast = p.day === lastPt.day;
+        html += `<circle cx="${xForDay(p.day).toFixed(1)}" cy="${yForVal(p.val).toFixed(1)}" r="${isLast ? 4.5 : 2.8}" fill="#0284C7" style="cursor:pointer;" data-mint-day="${p.day}" data-mint-val="${p.val.toFixed(2)}" data-mint-pace="${paceAtDay.toFixed(2)}"><title>${escapeHtml(p.label)}: $${p.val.toFixed(2)} MTD vs $${paceAtDay.toFixed(2)} linear pace</title></circle>`;
+      });
+
+      svg.innerHTML = html;
+      const latestPace = (lastPt.day / daysInM) * activeBudget;
+      setText('mint-chart-hover-readout', `Day ${lastPt.day}: $${lastPt.val.toFixed(2)} MTD vs $${latestPace.toFixed(2)} pace`);
+      svg.querySelectorAll('circle[data-mint-day]').forEach((dot) => {
+        dot.addEventListener('mouseenter', () => {
+          setText(
+            'mint-chart-hover-readout',
+            `Day ${dot.getAttribute('data-mint-day')}: $${dot.getAttribute('data-mint-val')} MTD vs $${dot.getAttribute('data-mint-pace')} pace`
+          );
+        });
+      });
+    }
+
+    function renderMintActionableFixes(spend) {
+      const wrap = document.getElementById('mint-fixes-list');
+      if (!wrap) return;
+      const fixes = Array.isArray(spend.actionable_fixes) ? spend.actionable_fixes : [];
+      const totalRec = getTotalReclaimableUsd(spend);
+      const simCut = getSimulatedReclaimedUsd(spend);
+      const rem = Math.max(0, totalRec - simCut);
+      setText('mint-fixes-total-pill', `$${rem.toFixed(2)}/mo remaining`);
+
+      if (!fixes.length) {
+        wrap.innerHTML = `<div class="empty-state good mono">No high-overhead leaks flagged — all 6 gauges are near healthy targets.</div>`;
+        return;
+      }
+      wrap.innerHTML = fixes.map((f) => {
+        const gid = String(f.gauge_id || '');
+        const isSim = mintState.simulatedGaugeIds.has(gid);
+        const cmd = escapeHtml(f.cli_command || '');
+        return `
+          <div class="mint-fix-card">
+            <div>
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                <span style="font-size:12px; font-weight:600;">${escapeHtml(f.title || '')}</span>
+                <span class="pill ${isSim ? 'good' : 'warn'} mono">${isSim ? 'Simulated' : `-$${Number(f.reclaimable_usd || 0).toFixed(2)}/mo`}</span>
+              </div>
+              <div style="font-size:11.5px; color:var(--text-secondary); margin-top:4px; line-height:1.4;">${escapeHtml(f.description || '')}</div>
+            </div>
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; margin-top:4px;">
+              ${cmd ? `<code class="action-cmd mono" style="font-size:10.5px;">${cmd}</code>` : '<span></span>'}
+              <div style="display:inline-flex; gap:5px;">
+                ${cmd ? `<button type="button" class="btn btn-xs" data-cmd="${cmd}" onclick="copyCmd(this)">Copy</button>` : ''}
+                ${gid ? `<button type="button" class="btn btn-xs ${isSim ? 'btn-green' : 'btn-primary'}" onclick="toggleMintGaugeSim('${escapeHtml(gid)}')">${isSim ? '✓ Simulated' : escapeHtml(f.cta_label || 'Simulate')}</button>` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderMintOutcomes(spend) {
+      const wrap = document.getElementById('mint-outcome-list');
+      if (!wrap) return;
+      const rawCats = Array.isArray(spend.by_category) ? spend.by_category : [];
+      const cats = rawCats.filter((c) => {
+        if (mintState.scope === 'all') return true;
+        if (mintState.scope === 'prod') return c.scope === 'prod' || (Array.isArray(c.subcategories) && c.subcategories.length > 0);
+        return c.scope !== 'prod' || Number(c.threads || 0) > 0;
+      });
+      if (!cats.length) {
+        wrap.innerHTML = `<div class="empty-state mono">No categories match the selected scope.</div>`;
+        return;
+      }
+
+      const simCut = getSimulatedReclaimedUsd(spend);
+      const totRec = getTotalReclaimableUsd(spend);
+      const cutFactor = totRec > 0 ? Math.max(0, 1 - (simCut / totRec)) : 1;
+
+      wrap.innerHTML = cats.map((c) => {
+        const billed = Number(c.pro_rated_billed_usd || 0);
+        const budget = Math.max(0, Number(c.budget_usd || 0));
+        const cuttable = Number(c.cuttable_usd || 0) * cutFactor;
+        const clean = Math.max(0, billed - cuttable);
+        const barCap = budget > 0 ? Math.min(100, (billed / budget) * 100) : (billed > 0 ? 100 : 0);
+        const cleanW = billed > 0 ? (clean / billed) * barCap : 0;
+        const cutW = Math.max(0, barCap - cleanW);
+        const subsHtml = Array.isArray(c.subcategories) && c.subcategories.length
+          ? `<div style="display:flex; flex-wrap:wrap; gap:4px;">${c.subcategories.slice(0, 4).map((sc) => `<span class="pill blue mono" style="font-size:10px; padding:1px 6px;">${escapeHtml(sc.slug)}: ${fmtUsd(sc.billed_usd)}</span>`).join('')}</div>`
+          : '';
+        return `
+          <button type="button" class="mint-outcome-card" onclick="drillIntoCategoryTransactions('${escapeHtml(c.category)}')">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+              <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+                <span>${escapeHtml(c.icon || '🏷️')}</span>
+                <span style="font-size:12.5px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(c.label || c.category)}</span>
+                <span class="pill mono" style="font-size:10px; padding:0 6px;">${Number(c.share_pct || 0).toFixed(0)}%</span>
+                ${c.scope === 'prod' ? '<span class="pill blue mono" style="font-size:10px; padding:0 6px;">prod</span>' : ''}
+              </div>
+              <div class="mono" style="font-size:11.5px; flex-shrink:0;">
+                <span style="font-weight:700;">$${billed.toFixed(2)}</span>
+                <span style="color:var(--text-muted);"> / $${budget.toFixed(0)}</span>
+              </div>
+            </div>
+            <div class="mint-outcome-bar">
+              <div class="mint-outcome-clean${c.over_budget ? ' over' : ''}" style="width:${cleanW.toFixed(1)}%;"></div>
+              <div class="mint-outcome-cut" style="width:${cutW.toFixed(1)}%;" title="Cuttable overhead: $${cuttable.toFixed(2)}"></div>
+            </div>
+            <div class="mono" style="display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:10.5px; color:var(--text-muted);">
+              <span>Clean $${clean.toFixed(2)} · <span class="${cuttable > 5 ? 'warn' : ''}">Cuttable $${cuttable.toFixed(2)}</span> · ${Number(c.local_offload_pct || 0).toFixed(0)}% Local</span>
+              <span class="blue">${Number(c.threads || 0)} items →</span>
+            </div>
+            ${subsHtml}
+          </button>
+        `;
+      }).join('');
+    }
+
+    function drillIntoCategoryTransactions(catId) {
+      mintState.txCategoryFilter = String(catId || 'all');
+      const sel = document.getElementById('mint-tx-cat-filter');
+      if (sel) sel.value = mintState.txCategoryFilter;
+      switchMintView('transactions');
+    }
+
+    function toggleMintGaugeSim(gaugeId) {
+      if (mintState.simulatedGaugeIds.has(gaugeId)) {
+        mintState.simulatedGaugeIds.delete(gaugeId);
+      } else {
+        mintState.simulatedGaugeIds.add(gaugeId);
+      }
+      if (universalBundle) {
+        renderMintSpendAll(universalBundle);
+      }
+    }
+
+    function renderMintGauges(spend) {
+      const wrap = document.getElementById('mint-gauges-list');
+      if (!wrap) return;
+      const gauges = Object.values(spend.cuttable_gauges || {});
+      const simCut = getSimulatedReclaimedUsd(spend);
+      setText('mint-reclaimed-readout', `$${simCut.toFixed(2)} / mo simulated`);
+      if (!gauges.length) {
+        wrap.innerHTML = `<div class="empty-state mono">No cuttable gauge telemetry yet.</div>`;
+        return;
+      }
+
+      wrap.innerHTML = gauges.map((g) => {
+        const gid = String(g.id || '');
+        const isSim = mintState.simulatedGaugeIds.has(gid);
+        const rec = Number(g.reclaimable_usd || 0);
+        const curVal = Number(g.current_value || 0);
+        const tgtVal = Number(g.target_value || 0);
+        const unit = String(g.unit || '');
+        const fillW = isSim ? 0 : (unit === '%' ? Math.min(100, Math.max(8, curVal * 2.2)) : (curVal > 0 ? Math.min(100, Math.max(20, curVal * 15)) : 4));
+        const statusCls = isSim ? 'good' : (rec >= 10 || g.status === 'cuttable' ? 'warn' : (g.over_target ? 'warn' : 'good'));
+        return `
+          <div class="mint-gauge-card${isSim ? ' simulated' : ''}">
+            <div style="display:flex; flex-direction:column; gap:4px;">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                <span style="font-size:12px; font-weight:600;">${escapeHtml(g.label || gid)}</span>
+                <span class="mono ${statusCls}" style="font-size:11.5px; font-weight:700;">${isSim ? '$0' : `$${rec.toFixed(2)}/mo`}</span>
+              </div>
+              <div class="mono" style="display:flex; justify-content:space-between; font-size:10.5px; color:var(--text-muted);">
+                <span>${isSim ? `0 ${escapeHtml(unit)} (Simulated)` : `${curVal} ${escapeHtml(unit)}`}</span>
+                <span>Target ${tgtVal} ${escapeHtml(unit)}</span>
+              </div>
+              <div class="mint-gauge-track">
+                <div class="mint-gauge-fill" style="width:${fillW.toFixed(1)}%; background:${isSim || !g.over_target ? 'var(--green-bar)' : '#D97706'};"></div>
+              </div>
+              <div style="font-size:11px; color:var(--text-secondary); line-height:1.35; margin-top:2px;">${escapeHtml(g.detail || '')}</div>
+            </div>
+            <button type="button" class="btn btn-xs ${isSim ? 'btn-green' : (rec > 0 ? 'btn-primary' : '')}" onclick="toggleMintGaugeSim('${escapeHtml(gid)}')">
+              ${isSim ? `✓ Reclaimed $${rec.toFixed(2)}/mo` : (rec > 0 ? `Simulate -$${rec.toFixed(2)}/mo` : 'Healthy ✓')}
+            </button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function onMintTxSearch(val) {
+      mintState.txSearch = String(val || '');
+      if (universalBundle) renderMintTransactions(universalBundle.spend || {});
+    }
+
+    function onMintTxCatFilter(val) {
+      mintState.txCategoryFilter = String(val || 'all');
+      if (universalBundle) renderMintTransactions(universalBundle.spend || {});
+    }
+
+    function formatTxDate(th) {
+      if (th.last_modified_str) return String(th.last_modified_str).slice(0, 16);
+      const ts = Number(th.timestamp || 0);
+      if (ts > 0) {
+        try {
+          return new Date(ts * 1000).toISOString().slice(0, 16).replace('T', ' ');
+        } catch (_) {}
+      }
+      return '--';
+    }
+
+    function selectMintTransaction(convId) {
+      if (mintState.selectedTxId === convId && !mintState.receiptCollapsed) {
+        mintState.receiptCollapsed = true;
+      } else {
+        mintState.selectedTxId = convId;
+        mintState.receiptCollapsed = false;
+      }
+      if (universalBundle) renderMintTransactions(universalBundle.spend || {});
+    }
+
+    function closeMintReceiptDrawer() {
+      mintState.receiptCollapsed = true;
+      if (universalBundle) renderMintTransactions(universalBundle.spend || {});
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && mintState.view === 'transactions' && !mintState.receiptCollapsed) {
+        closeMintReceiptDrawer();
+      }
+    });
+
+    async function applyTxCategoryOverride(convId, nextCategory, alwaysTagRepo, explicitRepo) {
+      if (!convId || !nextCategory) return;
+      const threads = Array.isArray((universalBundle?.spend || {}).threads) ? universalBundle.spend.threads : [];
+      const row = threads.find((t) => String(t.conv_id || '') === convId);
+      const repoName = explicitRepo || (row && (row.repo || row.project)) || '';
+      try {
+        await postFinopsCategoryAction({
+          action: 'set_override',
+          conv_id: convId,
+          category: nextCategory,
+          project: row ? row.project : undefined,
+          create_rule: Boolean(alwaysTagRepo && repoName),
+          match_repo: alwaysTagRepo && repoName ? repoName : undefined,
+        });
+        if (row) {
+          const tax = getMintTaxonomy(universalBundle.spend || {});
+          const meta = tax.find((c) => c.id === nextCategory);
+          row.category = nextCategory;
+          row.category_label = meta ? meta.label : nextCategory;
+          row.category_source = alwaysTagRepo ? 'rule' : 'override';
+        }
+        renderMintSpendAll(universalBundle);
+        showToast(alwaysTagRepo && repoName ? `Tagged & always tagging "${repoName}"` : 'Transaction category saved');
+      } catch (err) {
+        showToast(`Failed to save category (${err.message || 'error'})`);
+      }
+    }
+
+    function onInlineTxCategoryChange(selectEl, convId) {
+      const val = selectEl.value;
+      if (val === '__new_custom__') {
+        const customName = window.prompt('New custom category name (e.g. Client: Acme):');
+        if (customName && customName.trim()) {
+          submitMintCustomTag(customName.trim(), 'dev', 50, convId);
+        } else if (universalBundle) {
+          renderMintTransactions(universalBundle.spend || {});
+        }
+        return;
+      }
+      const rowEl = selectEl.closest('tr');
+      const cb = rowEl ? rowEl.querySelector('.mint-always-tag-cb') : null;
+      const alwaysTag = Boolean(cb ? cb.checked : mintState.alwaysTagRepo);
+      applyTxCategoryOverride(convId, val, alwaysTag);
+    }
+
+    function renderMintTransactions(spend) {
+      const taxonomy = getMintTaxonomy(spend);
+      const catSel = document.getElementById('mint-tx-cat-filter');
+      if (catSel) {
+        const prev = mintState.txCategoryFilter;
+        catSel.innerHTML = `<option value="all">All Categories</option>` + taxonomy.map((c) => (
+          `<option value="${escapeHtml(c.id)}">${escapeHtml(c.icon || '🏷️')} ${escapeHtml(c.label || c.id)}</option>`
+        )).join('');
+        catSel.value = taxonomy.some((c) => c.id === prev) || prev === 'all' ? prev : 'all';
+      }
+
+      const threads = Array.isArray(spend.threads) ? spend.threads : [];
+      const q = mintState.txSearch.trim().toLowerCase();
+      const filtered = threads.filter((th) => {
+        const sc = String(th.scope || 'dev');
+        if (mintState.scope !== 'all' && sc !== mintState.scope) return false;
+        if (mintState.txCategoryFilter !== 'all' && th.category !== mintState.txCategoryFilter) return false;
+        if (q) {
+          const hay = `${th.title || ''} ${th.first_prompt || ''} ${th.project || ''} ${th.repo || ''} ${th.harness || ''} ${th.primary_model || ''} ${th.conv_id || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      setText('mint-tx-badge', String(filtered.length || threads.length));
+
+      const tbody = document.getElementById('mint-tx-tbody');
+      const drawer = document.getElementById('mint-receipt-drawer');
+      if (!tbody || !drawer) return;
+      const collapsed = Boolean(mintState.receiptCollapsed);
+      drawer.classList.toggle('hidden', collapsed);
+      drawer.closest('.mint-tx-layout')?.classList.toggle('drawer-collapsed', collapsed);
+
+      if (!threads.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="empty-state mono">${mintState.loadingThreads ? 'Loading session ledger...' : 'No session transactions found in this window.'}</td></tr>`;
+        drawer.innerHTML = `<div class="empty-state mono">No transactions to inspect yet.</div>`;
+        return;
+      }
+
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="empty-state mono">No transactions match current filters.</td></tr>`;
+        drawer.innerHTML = `<div class="empty-state mono">Clear filters to inspect a session receipt.</div>`;
+        return;
+      }
+
+      if (!filtered.some((t) => String(t.conv_id || '') === mintState.selectedTxId)) {
+        mintState.selectedTxId = String(filtered[0].conv_id || '');
+      }
+
+      tbody.innerHTML = filtered.slice(0, 120).map((th, idx) => {
+        const cid = String(th.conv_id || '');
+        const active = cid === mintState.selectedTxId;
+        const billed = Number(th.pro_rated_billed_usd || 0);
+        const equiv = Number(th.exact_api_spend_usd || th.estimated_spend_usd || 0);
+        const cut = Number(th.cuttable_usd || 0);
+        const repo = String(th.repo || th.project || 'workspace');
+        const title = String(th.title || th.first_prompt || cid || 'Session').slice(0, 56);
+        const optsHtml = taxonomy.map((c) => (
+          `<option value="${escapeHtml(c.id)}"${c.id === th.category ? ' selected' : ''}>${escapeHtml(c.icon || '🏷️')} ${escapeHtml(c.label || c.id)}</option>`
+        )).join('') + `<option value="__new_custom__">+ Custom category...</option>`;
+
+        return `
+          <tr class="mint-tx-row${active ? ' selected' : ''}" data-tx-idx="${idx}">
+            <td class="mono" style="color:var(--text-muted); font-size:11px;">${escapeHtml(formatTxDate(th))}</td>
+            <td style="white-space:normal; min-width:170px;">
+              <div style="font-weight:600; color:var(--text);">${escapeHtml(th.harness_label || th.harness || 'Agent')} · ${escapeHtml(th.project || repo)}</div>
+              <div style="font-size:11px; color:var(--text-muted);">${escapeHtml(title)} <span class="pill mono" style="padding:0 5px; font-size:9.5px;">${escapeHtml(th.category_source || 'auto')}</span></div>
+            </td>
+            <td data-stop-row-click="1">
+              <div style="display:flex; flex-direction:column; gap:4px;">
+                <select class="mint-cat-select" data-retag-idx="${idx}">
+                  ${optsHtml}
+                </select>
+                <label style="display:inline-flex; align-items:center; gap:4px; font-size:10px; color:var(--text-muted); cursor:pointer;">
+                  <input type="checkbox" class="mint-always-tag-cb"${mintState.alwaysTagRepo ? ' checked' : ''}>
+                  <span>Always tag ${escapeHtml(repo.slice(0, 20))}</span>
+                </label>
+              </div>
+            </td>
+            <td class="num mono">
+              <div style="font-weight:600; color:var(--text);">${fmtUsd(billed)}</div>
+              <div style="font-size:10px; color:var(--text-muted);">${fmtUsd(equiv)} eq</div>
+            </td>
+            <td class="num mono ${cut >= 5 ? 'warn' : ''}" style="font-weight:${cut >= 5 ? '700' : '500'};">${fmtUsd(cut)}</td>
+          </tr>
+        `;
+      }).join('');
+
+      tbody.querySelectorAll('tr[data-tx-idx]').forEach((tr) => {
+        tr.addEventListener('click', () => {
+          const row = filtered[Number(tr.getAttribute('data-tx-idx'))];
+          if (row) selectMintTransaction(String(row.conv_id || ''));
+        });
+      });
+      tbody.querySelectorAll('td[data-stop-row-click]').forEach((td) => {
+        td.addEventListener('click', (e) => e.stopPropagation());
+      });
+      tbody.querySelectorAll('.mint-always-tag-cb').forEach((cb) => {
+        cb.addEventListener('change', (e) => {
+          mintState.alwaysTagRepo = Boolean(e.target.checked);
+        });
+      });
+      tbody.querySelectorAll('select[data-retag-idx]').forEach((selEl) => {
+        selEl.addEventListener('change', () => {
+          const row = filtered[Number(selEl.getAttribute('data-retag-idx'))];
+          if (row) onInlineTxCategoryChange(selEl, String(row.conv_id || ''));
+        });
+      });
+
+      if (collapsed) return;
+
+      const sel = filtered.find((t) => String(t.conv_id || '') === mintState.selectedTxId) || filtered[0];
+      const selCid = String(sel.conv_id || '');
+      const selRepo = String(sel.repo || sel.project || 'workspace');
+      const inTok = Number(sel.actual_cumulative_input_tokens || 0);
+      const outTok = Number(sel.output_tokens || 0);
+      const wasteTok = Number(sel.wasted_bloat_tokens || 0);
+      const localTok = Number(sel.bicameral_local_offload_tokens || 0);
+      const cacheTok = Number(sel.cache_read_tokens || 0);
+      const selOpts = taxonomy.map((c) => (
+        `<option value="${escapeHtml(c.id)}"${c.id === sel.category ? ' selected' : ''}>${escapeHtml(c.icon || '🏷️')} ${escapeHtml(c.label || c.id)}</option>`
+      )).join('');
+
+      drawer.innerHTML = `
+        <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:8px; border-bottom:1px solid var(--border); padding-bottom:8px;">
+          <div style="min-width:0;">
+            <div class="mono" style="font-size:10px; color:var(--text-muted); text-transform:uppercase;">WBC Itemized Receipt</div>
+            <div style="font-size:13.5px; font-weight:700; margin-top:2px;">${escapeHtml(sel.harness_label || sel.harness || 'Agent')}</div>
+            <div class="mono" style="font-size:10.5px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis;">${escapeHtml(sel.primary_model || '--')}</div>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
+            <span class="pill mono">${escapeHtml(sel.project || selRepo)}</span>
+            <button id="mint-drawer-close-btn" type="button" class="btn btn-xs" aria-label="Close receipt drawer" title="Close receipt (Esc)">✕</button>
+          </div>
+        </div>
+
+        <div class="kv-list" style="margin-top:0; border-top:none; padding-top:0;">
+          <div class="kv-row"><span class="kv-label">Pro-Rated Billed</span><span class="kv-val mono">${fmtUsd(sel.pro_rated_billed_usd)}</span></div>
+          <div class="kv-row"><span class="kv-label">API-Equiv Value</span><span class="kv-val mono">${fmtUsd(sel.exact_api_spend_usd || sel.estimated_spend_usd)}</span></div>
+          <div class="kv-row"><span class="kv-label">Input + Output</span><span class="kv-val mono">${fmtCompact(inTok + outTok)}</span></div>
+          <div class="kv-row"><span class="kv-label">Prompt Cache Read</span><span class="kv-val mono good">${fmtCompact(cacheTok)}</span></div>
+          <div class="kv-row"><span class="kv-label">Local Metal Shielded</span><span class="kv-val mono blue">${fmtCompact(localTok)}</span></div>
+          <div class="kv-row"><span class="kv-label">Cuttable Overhead</span><span class="kv-val mono warn">${fmtUsd(sel.cuttable_usd)} (${fmtCompact(wasteTok)})</span></div>
+        </div>
+
+        <div class="mint-entity-box">
+          <div style="font-size:11px; font-weight:600;">Re-Tag &amp; Mint Auto-Rule</div>
+          <select id="mint-drawer-cat-select" class="input-sm">${selOpts}</select>
+          <label style="display:flex; align-items:center; gap:6px; font-size:11px; color:var(--text-secondary); cursor:pointer;">
+            <input id="mint-drawer-always-tag" type="checkbox">
+            <span>Always tag <code>${escapeHtml(selRepo)}</code> like this</span>
+          </label>
+          <button id="mint-drawer-save-btn" type="button" class="btn btn-xs btn-primary">Save Tag / Rule</button>
+          <div style="display:flex; gap:5px; padding-top:4px; border-top:1px solid var(--border);">
+            <input id="mint-drawer-custom-cat" class="input-sm" type="text" placeholder="Or new custom category..." style="flex:1; min-width:0;">
+            <button id="mint-drawer-custom-btn" type="button" class="btn btn-xs">+ Tag</button>
+          </div>
+        </div>
+
+        <div class="mint-entity-box">
+          <div style="font-size:11px; font-weight:600;">FinOps Diagnosis</div>
+          <div style="font-size:11.5px; color:var(--text-secondary); line-height:1.45;">
+            ${escapeHtml(sel.bloat_trigger ? `Primary bloat driver: ${sel.bloat_trigger}. ` : '')}${Number(sel.cuttable_usd || 0) >= 5 ? 'High cuttable overhead — apply BBB/local_scout slicing or flush long loops.' : 'Clean session — good local/cache discipline.'}
+          </div>
+        </div>
+      `;
+
+      document.getElementById('mint-drawer-close-btn')?.addEventListener('click', () => {
+        closeMintReceiptDrawer();
+      });
+      document.getElementById('mint-drawer-save-btn')?.addEventListener('click', () => {
+        const catVal = document.getElementById('mint-drawer-cat-select')?.value;
+        const alwaysVal = Boolean(document.getElementById('mint-drawer-always-tag')?.checked);
+        applyTxCategoryOverride(selCid, catVal, alwaysVal, selRepo);
+      });
+      document.getElementById('mint-drawer-custom-btn')?.addEventListener('click', () => {
+        const customVal = document.getElementById('mint-drawer-custom-cat')?.value;
+        submitMintCustomTag(customVal, sel.scope === 'prod' ? 'prod' : 'dev', 50, selCid);
+      });
+    }
+
+    function renderMintSubscriptions(spend) {
+      const grid = document.getElementById('mint-subs-grid');
+      if (!grid) return;
+      const cards = Array.isArray(spend.subscription_roi) ? spend.subscription_roi : [];
+      const zombies = cards.filter((c) => c.verdict === 'zombie').length;
+      const zBadge = document.getElementById('mint-subs-zombie-badge');
+      if (zBadge) {
+        zBadge.textContent = `${zombies} Zombie`;
+        zBadge.classList.toggle('hidden', zombies === 0);
+      }
+
+      const fixedSubs = cards.filter((c) => c.kind === 'subscription');
+      const fixedCost = fixedSubs.reduce((s, c) => s + Number(c.monthly_cost_usd || 0), 0);
+      const fixedEq = fixedSubs.reduce((s, c) => s + Number(c.api_equiv_extracted_usd || 0), 0);
+      const overallRoi = fixedCost > 0 ? (fixedEq / fixedCost).toFixed(1) : '0.0';
+      setText('mint-subs-roi-summary', `Subs $${fixedCost.toFixed(0)}/mo → $${fixedEq.toFixed(0)} equiv (${overallRoi}x ROI)`);
+
+      if (!cards.length) {
+        grid.innerHTML = `<div class="empty-state mono">No subscriptions or connectors detected yet — click "Manage Plans &amp; Keys" above.</div>`;
+        return;
+      }
+
+      const verdictMeta = {
+        high_roi: { cls: 'good', label: 'High ROI' },
+        healthy: { cls: 'good', label: 'Healthy' },
+        underused: { cls: 'warn', label: 'Underused' },
+        zombie: { cls: 'bad', label: 'Zombie Plan' },
+        metered_spillover: { cls: 'warn', label: 'Metered Spillover' },
+      };
+
+      grid.innerHTML = cards.map((c) => {
+        const vm = verdictMeta[c.verdict] || { cls: '', label: String(c.verdict || 'Active') };
+        const roiTxt = c.kind === 'local_metal'
+          ? '∞ Free'
+          : `${Number(c.roi_mult || 0).toFixed(1)}x ROI`;
+        return `
+          <div class="mint-entity-card">
+            <div>
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                <span class="mono" style="font-size:10.5px; color:var(--text-muted); text-transform:uppercase;">${escapeHtml(c.kind || 'plan')} · ${escapeHtml(c.provider || '')}</span>
+                <span class="pill ${vm.cls} mono">${escapeHtml(vm.label)}</span>
+              </div>
+              <div style="font-size:13.5px; font-weight:700; margin-top:4px;">${escapeHtml(c.name || c.id)}</div>
+            </div>
+            <div class="mint-entity-box mono">
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Monthly Cost</span><span style="font-weight:700;">$${Number(c.monthly_cost_usd || 0).toFixed(2)}</span></div>
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">API-Equiv Extracted</span><span class="good" style="font-weight:700;">$${Number(c.api_equiv_extracted_usd || 0).toFixed(2)}</span></div>
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Leverage / Sessions</span><span>${roiTxt} · ${Number(c.sessions_30d || 0)} sessions</span></div>
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Cost / Session</span><span>$${Number(c.effective_cost_per_session_usd || 0).toFixed(2)}</span></div>
+            </div>
+            <button type="button" class="btn btn-xs" onclick="openFinopsModal()">Edit in Plans &amp; Keys</button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderMintProjects(spend) {
+      const grid = document.getElementById('mint-projects-grid');
+      if (!grid) return;
+      const projects = Array.isArray(spend.projects_pnl) ? spend.projects_pnl : [];
+      const scoped = projects.filter((p) => {
+        if (mintState.scope === 'prod') return Number(p.prod_billed_usd || 0) > 0 || Number(p.prod_calls || 0) > 0;
+        if (mintState.scope === 'dev') return Number(p.dev_billed_usd || 0) > 0 || Number(p.threads || 0) > 0;
+        return true;
+      });
+      setText('mint-projects-count', `${scoped.length} projects`);
+      if (!scoped.length) {
+        grid.innerHTML = `<div class="empty-state mono">No project P&amp;L entries in this scope yet.</div>`;
+        return;
+      }
+
+      grid.innerHTML = scoped.map((p) => {
+        const bloat = Number(p.bloat_pct || 0);
+        const catEntries = Object.entries(p.categories || {}).filter(([, v]) => Number(v || 0) > 0);
+        const catPills = catEntries.slice(0, 4).map(([k, v]) => (
+          `<span class="pill mono" style="font-size:10px; padding:1px 6px;">${escapeHtml(k)}: $${Number(v).toFixed(2)}</span>`
+        )).join('');
+        return `
+          <div class="mint-entity-card">
+            <div>
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                <span style="font-size:13.5px; font-weight:700;">${escapeHtml(p.project || 'workspace')}</span>
+                <span class="pill mono">${Number(p.threads || 0)} dev · ${Number(p.prod_calls || 0)} prod</span>
+              </div>
+              <div class="metric-primary mono" style="margin-top:6px;">$${Number(p.total_billed_usd || 0).toFixed(2)} <span class="metric-unit">MTD billed</span></div>
+            </div>
+            <div class="mint-entity-box mono">
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Dev Build Spend</span><span>$${Number(p.dev_billed_usd || 0).toFixed(2)} ($${Number(p.dev_api_equiv_usd || 0).toFixed(0)} eq)</span></div>
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Prod App API (add-wbc)</span><span>$${Number(p.prod_billed_usd || 0).toFixed(2)}</span></div>
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Local Metal Share</span><span class="good">${Number(p.local_offload_pct || 0).toFixed(1)}% free</span></div>
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Context Bloat Rate</span><span class="${bloat > 25 ? 'warn' : 'good'}" style="font-weight:700;">${bloat.toFixed(1)}%</span></div>
+            </div>
+            ${catPills ? `<div style="display:flex; flex-wrap:wrap; gap:4px;">${catPills}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderMintSpendAll(bundle) {
+      const spend = (bundle && bundle.spend) || {};
+      renderMintPaceAndStack(spend);
+      renderMintActionableFixes(spend);
+      renderMintOutcomes(spend);
+      renderMintGauges(spend);
+      renderMintTransactions(spend);
+      renderMintSubscriptions(spend);
+      renderMintProjects(spend);
+    }
+
     function renderUniversalBundle(bundle) {
       if (!bundle) return;
       const spend = bundle.spend || {};
@@ -4022,6 +5383,7 @@
       renderDay0TrendChart((spend.timeseries || {}).daily || [], bundle.origin_baseline);
       renderBreakdowns(spend);
       renderShareableReceipt(bundle);
+      renderMintSpendAll(bundle);
       renderSubscriptionsModal(spend.subscriptions || []);
       renderProvidersConnectors(((spend.providers || {}).connectors) || {});
       if (activeBicameralSlice !== 'ops') {

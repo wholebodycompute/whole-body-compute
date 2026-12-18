@@ -427,6 +427,76 @@ def _discover_sibling_nodeids(
     return [nid for _, _, nid in candidates[:max_passing]]
 
 
+def _discover_neighbor_file_nodeids(
+    test_files: list[tuple[Path, str]],
+    repo_root: Path,
+    exclude_nodeids: set[str],
+    max_candidates: int,
+) -> list[str]:
+    """Discover up to ``max_candidates`` test nodeids from neighboring test files."""
+    if max_candidates <= 0 or not test_files:
+        return []
+
+    target_paths = {abs_f.resolve() for abs_f, _ in test_files}
+    target_tokens: set[str] = set()
+    search_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+    for abs_f, _ in test_files:
+        target_tokens.update(_split_ident_tokens(abs_f.stem))
+        pdir = abs_f.parent.resolve()
+        if pdir not in seen_dirs and pdir.is_dir():
+            seen_dirs.add(pdir)
+            search_dirs.append(pdir)
+    tests_root = (repo_root / "tests").resolve()
+    if tests_root.is_dir() and tests_root not in seen_dirs:
+        seen_dirs.add(tests_root)
+        search_dirs.append(tests_root)
+
+    neighbor_files: list[tuple[int, int, Path, str]] = []
+    seen_files: set[Path] = set(target_paths)
+    for sdir in search_dirs:
+        try:
+            entries = sorted(sdir.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_file():
+                continue
+            name = entry.name
+            if not ((name.startswith(("test_", "tests_")) or name.endswith("_test.py")) and name.endswith(".py")):
+                continue
+            stem_tokens = _split_ident_tokens(entry.stem)
+            if stem_tokens & {"perf", "bench", "benchmark", "stress", "slow"}:
+                continue
+            resolved = entry.resolve()
+            if resolved in seen_files:
+                continue
+            seen_files.add(resolved)
+            rel = _normalize_rel_path(str(resolved), repo_root)
+            if not rel:
+                continue
+            overlap = len(stem_tokens & target_tokens)
+            neighbor_files.append((overlap, len(name), resolved, rel))
+            if len(neighbor_files) >= 30:
+                break
+        if len(neighbor_files) >= 30:
+            break
+
+    neighbor_files.sort(key=lambda row: (-row[0], row[1], row[3]))
+    collected: list[str] = []
+    seen_nids = set(exclude_nodeids)
+    for _, _, abs_f, rel_f in neighbor_files[:6]:
+        per_file_cap = min(3, max_candidates - len(collected))
+        if per_file_cap <= 0:
+            break
+        nids = _discover_sibling_nodeids(abs_f, rel_f, seen_nids, per_file_cap)
+        collected.extend(nids)
+        seen_nids.update(nids)
+        if len(collected) >= max_candidates:
+            break
+    return collected[:max_candidates]
+
+
 def _extract_pytest_args(tokens: list[str]) -> list[str]:
     if not tokens:
         return []
@@ -740,6 +810,26 @@ def _collect_pytest_spectra(
                 if sib_to:
                     timed_out = True
                 _ingest_tests(sib_tests, allow_fail=False, allow_pass=True)
+
+        if (
+            pass_cmd is None
+            and len(passing_runs) <= 1
+            and failing_runs
+            and test_files
+            and max_passing > len(passing_runs)
+            and not timed_out
+        ):
+            seen_nids = set(main_tests.keys()) | set(nodeids)
+            neigh_cap = min(6, max_passing - len(passing_runs))
+            neighbors = _discover_neighbor_file_nodeids(test_files, repo_root, seen_nids, neigh_cap)
+            if neighbors:
+                out_neigh = td_path / "neighbors.json"
+                neigh_tests, _, neigh_to = _run_pytest_with_plugin(
+                    neighbors, repo_root, env, out_neigh, timeout_sec, runner_prefix=runner_prefix
+                )
+                if neigh_to:
+                    timed_out = True
+                _ingest_tests(neigh_tests, allow_fail=False, allow_pass=True)
 
         if pass_cmd is not None and not timed_out:
             pass_list = [pass_cmd] if isinstance(pass_cmd, str) else list(pass_cmd)
@@ -2408,7 +2498,7 @@ def run_inline_sbfl_for_pytest_failure(
     raw_output: str,
     *,
     repo_root: str | Path | None = None,
-    budget_ms: float = 2500.0,
+    budget_ms: float = 6000.0,
     top_k: int = 3,
 ) -> dict[str, Any] | None:
     """Run inline SBFL within `budget_ms` on <=5 pytest failures and format top-k AST slices."""
@@ -2428,12 +2518,18 @@ def run_inline_sbfl_for_pytest_failure(
         direct_cmd,
         repo_root=root,
         top_k=max(1, top_k),
-        max_passing=4,
+        max_passing=2,
         timeout_sec=max(0.1, float(budget_ms) / 1000.0),
     )
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
     if not report.suspects:
-        return None
+        return {
+            "block": "",
+            "suspects_count": 0,
+            "elapsed_ms": elapsed_ms,
+            "slice_specs": [],
+            "skipped_reason": "timeout_or_no_suspects",
+        }
 
     top_suspects = report.suspects[: max(1, top_k)]
     slices_text = "\n".join(_format_suspect_ast_slice(root, s) for s in top_suspects)

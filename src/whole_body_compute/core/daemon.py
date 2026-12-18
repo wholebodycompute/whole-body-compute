@@ -60,7 +60,6 @@ DAEMON_LABELS: tuple[str, ...] = (
 COMMUNITY_DAEMON_LABELS: tuple[str, ...] = (
     "com.wholebodycompute.foveal",
     "com.wholebodycompute.foveal-memory",
-    "com.wholebodycompute.ears",
     "com.wholebodycompute.hermes-observer",
 )
 
@@ -903,12 +902,22 @@ def _supervise_daemon_program_args(
 def build_launchd_plist_specs(
     logs_dir: Path | None = None,
     include_pro: bool | None = None,
+    include_ears: bool | None = None,
     auto_build_eyes_app: bool = False,
     launch_agents_dir: Path | str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Construct clean, portable macOS `launchd` plist dictionaries."""
     resolved_logs = resolve_daemon_logs_dir(logs_dir)
     pro_enabled = _is_pro_daemon_unlocked() if include_pro is None else bool(include_pro)
+    if include_ears is None:
+        ears_enabled = os.environ.get("WBC_ENABLE_EARS_DAEMON", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+    else:
+        ears_enabled = bool(include_ears)
     env_vars = {
         "PATH": _default_daemon_path_env(),
         "PYTHONUNBUFFERED": "1",
@@ -933,7 +942,7 @@ def build_launchd_plist_specs(
             "ProgramArguments": foveal_args,
             "EnvironmentVariables": dict(env_vars),
             "RunAtLoad": True,
-            "KeepAlive": True,
+            "KeepAlive": {"SuccessfulExit": False},
             "ProcessType": "Interactive",
             "StandardOutPath": str(resolved_logs / "foveal_daemon.log"),
             "StandardErrorPath": str(resolved_logs / "foveal_daemon.log"),
@@ -955,19 +964,6 @@ def build_launchd_plist_specs(
             "StandardOutPath": str(resolved_logs / "foveal_http.log"),
             "StandardErrorPath": str(resolved_logs / "foveal_http.log"),
         },
-        "com.wholebodycompute.ears": {
-            "Label": "com.wholebodycompute.ears",
-            "AssociatedBundleIdentifiers": WBC_EYES_BUNDLE_ID,
-            "ProgramArguments": _supervise_daemon_program_args(
-                resolve_ears_daemon_program_args(), wbc_app_exec
-            ),
-            "EnvironmentVariables": dict(env_vars),
-            "RunAtLoad": True,
-            "KeepAlive": True,
-            "ProcessType": "Interactive",
-            "StandardOutPath": str(resolved_logs / "ears_daemon.log"),
-            "StandardErrorPath": str(resolved_logs / "ears_daemon.log"),
-        },
         "com.wholebodycompute.hermes-observer": {
             "Label": "com.wholebodycompute.hermes-observer",
             "AssociatedBundleIdentifiers": WBC_EYES_BUNDLE_ID,
@@ -983,6 +979,21 @@ def build_launchd_plist_specs(
             "StandardErrorPath": str(resolved_logs / "hermes_observer.log"),
         },
     }
+
+    if ears_enabled:
+        specs["com.wholebodycompute.ears"] = {
+            "Label": "com.wholebodycompute.ears",
+            "AssociatedBundleIdentifiers": WBC_EYES_BUNDLE_ID,
+            "ProgramArguments": _supervise_daemon_program_args(
+                resolve_ears_daemon_program_args(), wbc_app_exec
+            ),
+            "EnvironmentVariables": dict(env_vars),
+            "RunAtLoad": True,
+            "KeepAlive": {"SuccessfulExit": False},
+            "ProcessType": "Interactive",
+            "StandardOutPath": str(resolved_logs / "ears_daemon.log"),
+            "StandardErrorPath": str(resolved_logs / "ears_daemon.log"),
+        }
 
     if pro_enabled:
         from whole_body_compute.port_registry import resolve_service_port
@@ -1173,6 +1184,11 @@ def manage_launchd_daemon(
             if skip_launchctl:
                 loaded_labels.append(label)
                 msgs.append(f"✅ Generated {plist_path.name} (launchctl skipped in isolated/test mode)")
+            elif label == "com.wholebodycompute.foveal" and os.environ.get("WBC_INSTALL_SURFACE") == "macos_app":
+                loaded_labels.append(label)
+                msgs.append(
+                    f"✅ Installed {plist_path.name} (deferred launchctl load while macOS app hosts setup)"
+                )
             elif plist_unchanged and already_running:
                 loaded_labels.append(label)
                 msgs.append(f"✅ Verified {plist_path.name} (already active, PID={active_map.get(label)})")

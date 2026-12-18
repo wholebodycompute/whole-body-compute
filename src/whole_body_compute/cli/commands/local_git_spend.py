@@ -254,6 +254,43 @@ def _handle_by_model_leaderboard(args: argparse.Namespace) -> int:
     return 0
 
 
+def _format_spend_category_summary(spend: dict[str, Any]) -> str:
+    """Render concise Mint work-outcome category & budget pace lines for `body spend`."""
+    by_cat = spend.get("by_category") or []
+    pace = spend.get("pace_vs_budget") or {}
+    fixes = spend.get("actionable_fixes") or []
+    lines: list[str] = []
+
+    active_cats = [
+        c
+        for c in by_cat
+        if isinstance(c, dict)
+        and (float(c.get("pro_rated_billed_usd", 0.0) or 0.0) > 0.0 or float(c.get("api_equiv_usd", 0.0) or 0.0) > 0.0)
+    ]
+    if active_cats:
+        parts = [
+            f"{c.get('icon', '')} {c.get('label', c.get('category'))} "
+            f"${float(c.get('pro_rated_billed_usd', 0.0) or 0.0):,.2f} ({float(c.get('share_pct', 0.0) or 0.0):.0f}%)"
+            for c in active_cats[:4]
+        ]
+        lines.append("Categories: " + " · ".join(parts))
+
+    if isinstance(pace, dict) and pace.get("monthly_budget_usd") is not None:
+        mtd = float(pace.get("mtd_billed_usd", 0.0) or 0.0)
+        budget = float(pace.get("monthly_budget_usd", 0.0) or 0.0)
+        proj = float(pace.get("projected_month_end_usd", 0.0) or 0.0)
+        delta = float(pace.get("under_over_usd", 0.0) or 0.0)
+        status = f"Over +${delta:,.2f}" if delta > 0.0 else f"Under ${abs(delta):,.2f}"
+        lines.append(f"Budget Pace: ${mtd:,.2f} MTD / ${budget:,.2f} target (Proj ${proj:,.2f} · {status})")
+
+    if fixes and isinstance(fixes[0], dict):
+        top_fix = fixes[0]
+        lines.append(
+            f"Top Cuttable: {top_fix.get('title')} (${float(top_fix.get('reclaimable_usd', 0.0) or 0.0):,.2f} reclaimable · {top_fix.get('cli_command')})"
+        )
+    return "\n".join(lines)
+
+
 def _open_spend_dashboard(url: str) -> bool:
     """Open Spend dashboard URL unless headless/test suppression env vars are set."""
     if wbc_is_headless() or wbc_is_testing():
@@ -397,6 +434,9 @@ def cmd_spend(args: argparse.Namespace) -> int:
         f"Day-0 Lift {lift_pct:+.1f}%"
     )
     print("\n" + receipt)
+    cat_summary = _format_spend_category_summary(spend)
+    if cat_summary:
+        print(cat_summary)
     print(footer)
     if pulse.get("has_unread") and pulse.get("menu_title"):
         print(f"Check-In: {pulse['menu_title']}")

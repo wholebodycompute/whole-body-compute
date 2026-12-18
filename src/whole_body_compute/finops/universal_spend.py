@@ -107,6 +107,7 @@ _HARNESS_PROVIDER_MAP: dict[str, str] = {
     "continue_dev": "anthropic",
     "zed": "zed",
     "grok_bot": "xai",
+    "grok_build": "xai",
 }
 
 
@@ -190,6 +191,8 @@ _HARNESS_ENV_OVERRIDES: tuple[str, ...] = (
     "GEMINI_CLI_DIR",
     "GROK_BOT_DIR",
     "GROKBOT_DIR",
+    "GROK_BUILD_DIR",
+    "WBC_GROK_BUILD_DIR",
     "HERMES_HOME",
     "WBC_HERMES_DIR",
 )
@@ -2053,6 +2056,7 @@ def get_universal_spend_report(
     cursor_dir: Path | str | None = None,
     codex_dir: Path | str | None = None,
     grok_dir: Path | str | None = None,
+    grok_build_dir: Path | str | None = None,
     hermes_dir: Path | str | None = None,
     claude_desktop_dir: Path | str | None = None,
     config_dir: Path | str | None = None,
@@ -2077,6 +2081,7 @@ def get_universal_spend_report(
             cursor_dir,
             codex_dir,
             grok_dir,
+            grok_build_dir,
             hermes_dir,
             claude_desktop_dir,
             transport,
@@ -2132,6 +2137,7 @@ def get_universal_spend_report(
             cursor_dir=cursor_dir,
             codex_dir=codex_dir,
             grok_dir=grok_dir,
+            grok_build_dir=grok_build_dir,
             hermes_dir=hermes_dir,
             claude_desktop_dir=claude_desktop_dir,
             config_dir=config_dir,
@@ -2180,6 +2186,7 @@ def _collect_universal_spend_report(
     use_cache: bool,
     has_custom_paths: bool,
     cache_key: tuple[Any, ...],
+    grok_build_dir: Path | str | None = None,
     hermes_dir: Path | str | None = None,
     home_dir: Path | str | None = None,
     fleet_dir: Path | str | None = None,
@@ -2196,6 +2203,7 @@ def _collect_universal_spend_report(
         cursor_dir=cursor_dir,
         codex_dir=codex_dir,
         grok_dir=grok_dir,
+        grok_build_dir=grok_build_dir,
         hermes_dir=hermes_dir,
     ):
         try:
@@ -2207,6 +2215,7 @@ def _collect_universal_spend_report(
                 cursor_dir=Path(cursor_dir) if cursor_dir is not None else None,
                 codex_dir=Path(codex_dir) if codex_dir is not None else None,
                 grok_dir=Path(grok_dir) if grok_dir is not None else None,
+                grok_build_dir=Path(grok_build_dir) if grok_build_dir is not None else None,
                 hermes_dir=Path(hermes_dir) if hermes_dir is not None else None,
             )
         except (OSError, ValueError, RuntimeError) as exc:
@@ -2802,6 +2811,22 @@ def _collect_universal_spend_report(
         config_dir=config_dir,
     )
 
+    from whole_body_compute.finops.spend_categories import (
+        build_spend_categories_and_rollups,
+    )
+
+    category_rollups = build_spend_categories_and_rollups(
+        threads=threads,
+        proxy_rows=proxy_rows,
+        net_api_buckets=net_api_buckets,
+        local_offload=local_offload,
+        desktop_data=desktop_data,
+        subscriptions=subscriptions,
+        by_agent=by_agent,
+        failed_retry_sessions=failed_retry_sessions,
+        window_days=window_days,
+    )
+
     report: dict[str, Any] = {
         "window": window_label,
         "window_days": window_days,
@@ -2819,6 +2844,13 @@ def _collect_universal_spend_report(
         "headless_fleet": headless_fleet,
         "headless_alerts": headless_alerts,
         "by_repo": by_repo,
+        "by_category": category_rollups["by_category"],
+        "cuttable_gauges": category_rollups["cuttable_gauges"],
+        "pace_vs_budget": category_rollups["pace_vs_budget"],
+        "subscription_roi": category_rollups["subscription_roi"],
+        "projects_pnl": category_rollups["projects_pnl"],
+        "actionable_fixes": category_rollups["actionable_fixes"],
+        "categories_taxonomy": category_rollups["taxonomy"],
         "core_vs_bloat": core_vs_bloat,
         "timeseries": timeseries,
         "subscriptions": subscriptions,
@@ -2828,6 +2860,7 @@ def _collect_universal_spend_report(
             "sync_result": sync_result,
         },
         "proxy_summary": proxy_summary,
+        "proxy_rows": proxy_rows,
         "local_offload": {
             "events": int(local_offload["events"]),
             "tokens": int(local_offload["tokens"]),

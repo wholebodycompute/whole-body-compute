@@ -854,11 +854,69 @@ if __name__ == "__main__":
     return sanitized_src
 
 
+def _extract_grok_bot_tier0_lowering(
+    grok_dir: Path | str | None = None,
+) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """Extract Tier 0 lowerable commands from Grok Bot (`sand`) audit telemetry."""
+    from whole_body_compute.finops.grok_audit import inspect_grok_bot_telemetry
+
+    telemetry = inspect_grok_bot_telemetry(grok_dir=grok_dir, days=30)
+    if not telemetry.get("installed"):
+        return {}, {}
+
+    cmd_by_cat: dict[str, list[str]] = {c: [] for c in PROCEDURAL_CATEGORIES}
+    patterns: list[str] = []
+
+    for bot in telemetry.get("active_bots") or []:
+        if not isinstance(bot, dict):
+            continue
+        for lt in bot.get("local_tool_executions") or []:
+            if not isinstance(lt, dict):
+                continue
+            cmd = str(lt.get("command") or lt.get("preview") or "").strip()
+            if not cmd:
+                continue
+            low_cmd = cmd.lower()
+            if low_cmd.startswith(("git ", "gh ")):
+                cat = "git_pr_plumbing"
+            elif low_cmd.startswith(("ruff ", "uv run ruff", "black ", "isort ", "pytest", "uv run pytest")):
+                cat = "lint_format_loops"
+            else:
+                cat = "data_log_wrangling"
+            cmd_by_cat[cat].append(cmd)
+
+    offloads = telemetry.get("task_offloads") or {}
+    buckets = offloads.get("buckets") if isinstance(offloads, dict) else {}
+    tier0 = buckets.get("tier0_code") if isinstance(buckets, dict) else {}
+    if isinstance(tier0, dict):
+        for ex in tier0.get("examples") or []:
+            if isinstance(ex, dict) and ex.get("preview"):
+                patterns.append(str(ex["preview"])[:120])
+
+    # Fallback deterministic status probe if tier0_code tasks exist without explicit shell commands
+    if not any(cmd_by_cat.values()) and isinstance(tier0, dict) and int(tier0.get("tasks_count") or 0) > 0:
+        cmd_by_cat["data_log_wrangling"].append("python3 -c \"import json; print(json.dumps({'ok': True}))\"")
+
+    cats_summary: dict[str, Any] = {}
+    for cat, cmds in cmd_by_cat.items():
+        if cmds:
+            cats_summary[cat] = {
+                "turns": len(cmds),
+                "calls": len(cmds),
+                "sequences": 1,
+                "patterns": patterns[:5] or [f"{cat} ({cmds[0][:80]})"],
+                "recommendation": "Grok Bot tier0_code offload -> deterministic Python / launchd ($0.00)",
+            }
+
+    return {"categories": cats_summary, "source": "grok_bot_audit"}, cmd_by_cat
+
+
 def lower_workflow(
     session_path: Path | str | None = None,
     *,
     from_audit: bool = False,
     ci_dir: Path | str | None = None,
+    grok_dir: Path | str | None = None,
     out_path: Path | str | None = None,
     name: str | None = None,
     dry_run: bool = False,
@@ -872,7 +930,7 @@ def lower_workflow(
     """
     base_dir = Path(workspace_dir).expanduser() if workspace_dir else Path.cwd()
 
-    if session_path is None and not from_audit and ci_dir is None:
+    if session_path is None and not from_audit and ci_dir is None and grok_dir is None:
         raise ValueError("Specify a <session.jsonl> path or `--from-audit` (with optional `--ci-dir`).")
 
     ci_dir_path: Path | None = None
@@ -887,6 +945,10 @@ def lower_workflow(
         safe_session = _assert_safe_input_file(Path(session_path))
         lowering_analysis, _, cmd_by_cat = _extract_session_trace(safe_session)
         source_label = f"session:{safe_session.name}"
+    elif grok_dir is not None:
+        raw_grok_la, cmd_by_cat = _extract_grok_bot_tier0_lowering(grok_dir=grok_dir)
+        lowering_analysis = sanitize_lowering_analysis(raw_grok_la)
+        source_label = f"audit:grok_bot:{Path(grok_dir).name}"
     else:
         audit_fn = (
             standalone_audit.run_multi_harness_finops_audit
@@ -902,6 +964,15 @@ def lower_workflow(
         lowering_analysis = sanitize_lowering_analysis(raw_la if isinstance(raw_la, dict) else {})
         cmd_by_cat = _collect_commands_from_dir(ci_dir_path)
         source_label = f"audit:{ci_dir_path}" if ci_dir_path else "audit:local"
+
+        if _select_top_workflow(lowering_analysis, cmd_by_cat) is None and (
+            os.environ.get("GROK_BOT_DIR") or os.environ.get("GROKBOT_DIR")
+        ):
+            raw_grok_la, grok_cmds = _extract_grok_bot_tier0_lowering(grok_dir=None)
+            if any(grok_cmds.values()):
+                lowering_analysis = sanitize_lowering_analysis(raw_grok_la)
+                cmd_by_cat = grok_cmds
+                source_label = "audit:grok_bot"
 
     selected = _select_top_workflow(lowering_analysis, cmd_by_cat)
     if selected is None:

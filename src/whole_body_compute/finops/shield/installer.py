@@ -310,6 +310,14 @@ class ShieldInstaller:
                     ]
                     gate_block["PreToolUse"] = [pre_entry]
                     gate_block["PostToolUse"] = [post_entry]
+                    gate_block["Stop"] = [
+                        {
+                            "type": "command",
+                            "command": f"{self.hook_cmd} --phase stop",
+                            "timeout": 5,
+                        }
+                    ]
+                    gate_block.pop("SubagentStop", None)
                     agy_hooks_path.parent.mkdir(parents=True, exist_ok=True)
                     agy_hooks_path.write_text(json.dumps(agy_existing, indent=2) + "\n", encoding="utf-8")
 

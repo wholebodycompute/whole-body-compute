@@ -338,17 +338,102 @@ step_done 15 "Environment ready (${DETECTED_TOOLS:-minimal POSIX})"
 
 INSTALLED_VIA=""
 
+upgrade_existing_body() {
+  _body_path="$1"
+  _body_target="$_body_path"
+  if command -v readlink >/dev/null 2>&1; then
+    _rl="$(readlink "$_body_path" 2>/dev/null || true)"
+    if [ -n "$_rl" ]; then
+      _body_target="$_rl"
+    fi
+  fi
+  _body_shebang="$(head -n 1 "$_body_path" 2>/dev/null | sed -n 's/^#![[:space:]]*//p' | awk '{print $1}' || true)"
+
+  # 1. Isolated WBC user venv (~/.whole_body_compute/venv)
+  case "$_body_path:$_body_target:$_body_shebang" in
+    *"/.whole_body_compute/venv/"*)
+      if [ -x "$HOME/.whole_body_compute/venv/bin/python" ]; then
+        if run_with_progress "Upgrading CLI in isolated venv" 45 80 "$HOME/.whole_body_compute/venv/bin/python" -m pip install --upgrade --quiet whole-body-compute; then
+          step_done 80 "CLI up to date in isolated venv (${LAST_ELAPSED}s)"
+          return 0
+        elif run_with_progress "Syncing latest CLI in isolated venv via GitHub" 60 80 "$HOME/.whole_body_compute/venv/bin/python" -m pip install --upgrade --quiet "$GIT_REPO_URL"; then
+          step_done 80 "Synced latest CLI in isolated venv (${LAST_ELAPSED}s)"
+          return 0
+        fi
+      fi
+      ;;
+  esac
+
+  # 2. Homebrew (/opt/homebrew, /usr/local/Cellar, linuxbrew)
+  case "$_body_path:$_body_target:$_body_shebang" in
+    *"/opt/homebrew/"*|*"/Cellar/whole-body-compute/"*|*"/linuxbrew/"*)
+      if command -v brew >/dev/null 2>&1; then
+        if run_with_progress "Checking for CLI updates via Homebrew" 45 80 brew upgrade wholebodycompute/tap/whole-body-compute; then
+          step_done 80 "CLI up to date via Homebrew (${LAST_ELAPSED}s)"
+          return 0
+        fi
+      fi
+      ;;
+  esac
+
+  # 3. pipx venv
+  case "$_body_path:$_body_target:$_body_shebang" in
+    *"/pipx/venvs/whole-body-compute/"*)
+      if command -v pipx >/dev/null 2>&1; then
+        if run_with_progress "Checking for CLI updates via pipx" 45 80 pipx upgrade whole-body-compute; then
+          step_done 80 "CLI up to date via pipx (${LAST_ELAPSED}s)"
+          return 0
+        fi
+      fi
+      ;;
+  esac
+
+  # 4. uv tool (explicit match or general uv fallback)
+  if command -v uv >/dev/null 2>&1; then
+    if run_with_progress "Checking for CLI updates via uv" 45 80 uv tool upgrade whole-body-compute; then
+      if [ -x "$HOME/.local/bin/body" ]; then
+        PATH="$HOME/.local/bin:$PATH"
+        export PATH
+      fi
+      step_done 80 "CLI up to date via uv (${LAST_ELAPSED}s)"
+      return 0
+    elif run_with_progress "Installing latest CLI via uv" 55 80 uv tool install --upgrade whole-body-compute; then
+      if [ -x "$HOME/.local/bin/body" ]; then
+        PATH="$HOME/.local/bin:$PATH"
+        export PATH
+      fi
+      step_done 80 "CLI up to date via uv (${LAST_ELAPSED}s)"
+      return 0
+    elif run_with_progress "Syncing latest CLI via GitHub source" 65 80 uv tool install --force "$GIT_REPO_URL"; then
+      if [ -x "$HOME/.local/bin/body" ]; then
+        PATH="$HOME/.local/bin:$PATH"
+        export PATH
+      fi
+      step_done 80 "Synced latest CLI from GitHub (${LAST_ELAPSED}s)"
+      return 0
+    fi
+  fi
+
+  # 5. Direct Python / pip --user / custom venv shebang fallback (when uv is unavailable)
+  if [ -n "$_body_shebang" ] && [ -x "$_body_shebang" ]; then
+    if run_with_progress "Checking for CLI updates via pip" 45 80 "$_body_shebang" -m pip install --upgrade --quiet whole-body-compute; then
+      step_done 80 "CLI up to date via pip (${LAST_ELAPSED}s)"
+      return 0
+    elif run_with_progress "Checking for user CLI updates via pip" 55 80 "$_body_shebang" -m pip install --user --upgrade --quiet whole-body-compute; then
+      step_done 80 "CLI up to date via pip --user (${LAST_ELAPSED}s)"
+      return 0
+    fi
+  fi
+
+  step_done 80 "Using existing CLI installation"
+  return 0
+}
+
 if command -v body >/dev/null 2>&1; then
   BODY_FOUND="$(command -v body)"
   step_done 40 "Found existing 'body' CLI: $BODY_FOUND"
-  if [ -z "$LOCAL_SRC" ] && [ "${WBC_SKIP_UPGRADE:-0}" != "1" ] && command -v uv >/dev/null 2>&1; then
-    if run_with_progress "Checking for CLI updates via uv" 45 80 uv tool upgrade whole-body-compute; then
-      step_done 80 "CLI up to date via uv (${LAST_ELAPSED}s)"
-    elif run_with_progress "Syncing latest CLI via GitHub source" 60 80 uv tool install --force "$GIT_REPO_URL"; then
-      step_done 80 "Synced latest CLI from GitHub (${LAST_ELAPSED}s)"
-    else
-      step_done 80 "Using existing CLI installation"
-    fi
+  if [ -z "$LOCAL_SRC" ] && [ "${WBC_SKIP_UPGRADE:-0}" != "1" ]; then
+    upgrade_existing_body "$BODY_FOUND"
   else
     step_done 80 "Using existing CLI installation"
   fi
@@ -384,13 +469,9 @@ else
     fi
   fi
 
-  if ! command -v body >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/body" ] && command -v brew >/dev/null 2>&1 && [ "$OS_NAME" = "Darwin" ] && [ -z "$LOCAL_SRC" ]; then
-    if run_with_progress "Installing via Homebrew tap" 30 80 brew install wholebodycompute/tap/whole-body-compute; then
-      INSTALLED_VIA="Homebrew"
-    else
-      step_note "Homebrew tap unavailable - trying Python package managers..."
-    fi
-  fi
+  # Note: Homebrew tap formula is strictly opt-in via WBC_PREFER_BREW=1 above;
+  # default macOS installs prefer uv / pipx / isolated venv so users always get
+  # the latest PyPI release instead of a lagging Homebrew formula.
 
   if ! command -v body >/dev/null 2>&1 && [ ! -x "$HOME/.local/bin/body" ]; then
     if command -v pipx >/dev/null 2>&1; then

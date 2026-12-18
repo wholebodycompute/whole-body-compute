@@ -346,6 +346,42 @@ def _refresh_global_hooks_after_update(
         return False
 
 
+def _restart_daemons_after_update(*, ignore_test_env: bool = False) -> bool:
+    """Spawn detached `body daemon install` on macOS if WBC LaunchAgents are installed.
+
+    Prevents long-running daemons (e.g. `telemetry_server`) from staying pinned on an
+    older in-memory `__version__` and looping `maybe_auto_update_cli()` every 6 hours.
+    """
+    try:
+        if sys.platform != "darwin":
+            return False
+        for env_var in ("WBC_SKIP_LAUNCHCTL", "CI", "GITHUB_ACTIONS"):
+            if _is_env_var_truthy(env_var):
+                return False
+        if not ignore_test_env:
+            for env_var in _AUTO_UPDATE_TEST_ENV_VARS:
+                if _is_env_var_truthy(env_var):
+                    return False
+
+        agents_dir = Path.home() / "Library" / "LaunchAgents"
+        if not agents_dir.is_dir() or not any(agents_dir.glob("com.wholebodycompute.*.plist")):
+            return False
+
+        body_cmd = _resolve_body_cmd()
+        subprocess.Popen(
+            [*body_cmd, "daemon", "install"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("Auto-update daemon restart skipped: %s", exc)
+        return False
+
+
 def _get_auto_update_config_path() -> Path:
     return get_wbc_data_dir() / "auto_update.json"
 
@@ -548,6 +584,32 @@ def maybe_auto_update_cli(
                 "install_method": install_method,
             }
 
+        prev_to_ver = str(state.get("to_version") or "").strip()
+        if (
+            not force
+            and state.get("last_upgrade_success") is True
+            and prev_to_ver
+            and not is_newer_version(latest_ver, prev_to_ver)
+        ):
+            _save_auto_update_state(
+                state_path,
+                {
+                    "last_auto_update_check_ts": check_ts,
+                    "last_check_status": "already_upgraded_pending_restart",
+                },
+            )
+            daemons_restarted = _restart_daemons_after_update(ignore_test_env=ignore_test_env)
+            return {
+                "attempted": False,
+                "updated": False,
+                "reason": "already_upgraded_pending_restart",
+                "current_version": current_ver,
+                "latest_version": latest_ver,
+                "to_version": prev_to_ver,
+                "install_method": install_method,
+                "daemons_restarted": daemons_restarted,
+            }
+
         _save_auto_update_state(state_path, {"last_auto_update_check_ts": check_ts})
 
         upgrade = run_self_update(timeout=90)
@@ -562,6 +624,10 @@ def maybe_auto_update_cli(
                 timeout=15.0,
                 target_version=to_ver,
             )
+
+        daemons_restarted = False
+        if success:
+            daemons_restarted = _restart_daemons_after_update(ignore_test_env=ignore_test_env)
 
         _save_auto_update_state(
             state_path,
@@ -599,6 +665,7 @@ def maybe_auto_update_cli(
             "install_method": final_method,
             "returncode": returncode,
             "hooks_refreshed": hooks_refreshed,
+            "daemons_restarted": daemons_restarted,
         }
     except Exception as exc:  # noqa: BLE001
         return {

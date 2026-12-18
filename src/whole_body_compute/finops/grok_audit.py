@@ -1,5 +1,5 @@
 """
-Read-only Local Grok Bot (`sand v1.4.0`) Spend, Weekly Quota & Task-Offload Audit Engine.
+Read-only Local Grok Bot (`sand v1.4.0–v1.9.0+`) Spend, Weekly Quota & Task-Offload Audit Engine.
 
 Strictly local, zero-network, zero-Keychain-prompt analyzer for Grok Bot desktop
 persistence (`sand-client-persistence/*.blob`) and `~/.grokbot` daemon metadata.
@@ -260,9 +260,9 @@ def _safe_read_json(path: Path, max_bytes: int = 32 * 1024 * 1024) -> Any | None
     """Read a JSON file strictly read-only without following sensitive secret stores."""
     try:
         low_name = path.name.lower()
-        if "secret" in low_name or "credential" in low_name:
+        if any(tok in low_name for tok in ("secret", "credential", "auth", "token")):
             return None
-        if not path.is_file():
+        if not path.is_file() or path.is_symlink():
             return None
         if path.stat().st_size > max_bytes:
             return None
@@ -524,11 +524,27 @@ def inspect_grok_bot_telemetry(
             if isinstance(mcp_box, (list, dict))
             else 0
         )
+        raw_custom_instr = settings_raw.get("mcpCustomInstructions")
+        custom_instr = _redact_structure(raw_custom_instr) if isinstance(raw_custom_instr, dict) else {}
+        raw_custom_by_id = settings_raw.get("mcpCustomInstructionsByServerId")
+        custom_by_id = _redact_structure(raw_custom_by_id) if isinstance(raw_custom_by_id, dict) else {}
+        raw_disabled_by_id = settings_raw.get("mcpDisabledToolsByServerId")
+        disabled_by_id = _redact_structure(raw_disabled_by_id) if isinstance(raw_disabled_by_id, dict) else {}
+        wbc_tuned = any(
+            "wbc" in str(k).lower() or "local-agents" in str(k).lower()
+            for k in (*custom_by_id.keys(), *custom_instr.keys())
+        )
         settings_info = {
+            "version": int(settings_raw.get("version") or 1),
             "localToolPermission": _scrub_text(settings_raw.get("localToolPermission") or "default", 48),
             "localEgressAllowed": bool(settings_raw.get("localEgressAllowed", False)),
+            "egressTunnelEnabled": bool(settings_raw.get("egressTunnelEnabled", False)),
             "mcpBoxServers": mcp_box if mcp_box is not None else [],
             "mcpBoxServersCount": mcp_box_count,
+            "mcpCustomInstructions": custom_instr,
+            "mcpCustomInstructionsByServerId": custom_by_id,
+            "mcpDisabledToolsByServerId": disabled_by_id,
+            "wbcMcpInstructionsTuned": wbc_tuned,
             "messagesEnabled": bool(settings_raw.get("messagesEnabled", False)),
             "macMailSendEnabled": bool(settings_raw.get("macMailSendEnabled", False)),
         }
@@ -551,6 +567,8 @@ def inspect_grok_bot_telemetry(
     weekly_read_ts = -1.0
     roster_by_id: dict[str, dict[str, Any]] = {}
     mcp_connected_app_count = 0
+    host_capabilities: list[str] = []
+    schema_versions: dict[str, int] = {}
     replica_blobs: list[tuple[str, Path, dict[str, Any]]] = []
     blobs_scanned = 0
     skipped_outside_window = 0
@@ -567,6 +585,9 @@ def inspect_grok_bot_telemetry(
             if not isinstance(payload, dict):
                 continue
             blobs_scanned += 1
+            if isinstance(payload.get("schemaVersion"), int):
+                short_slice = decoded_key.rsplit(".", 2)[-1]
+                schema_versions[short_slice] = int(payload["schemaVersion"])
             val = payload.get("value") if "value" in payload else payload
 
             if _match_slice_suffix(decoded_key, "weekly-usage.cache") and isinstance(val, dict):
@@ -629,6 +650,13 @@ def inspect_grok_bot_telemetry(
                         mcp_connected_app_count = max(mcp_connected_app_count, len(ca))
                     elif isinstance(val.get("count"), (int, float)):
                         mcp_connected_app_count = max(mcp_connected_app_count, int(val["count"]))
+
+            elif _match_slice_suffix(decoded_key, "connection.last-host-capabilities") and isinstance(val, dict):
+                caps = val.get("capabilities")
+                if isinstance(caps, list):
+                    host_capabilities = sorted(
+                        {_scrub_text(c, 64) for c in caps[:40] if str(c or "").strip()}
+                    )
 
             elif "transcript.replicas." in decoded_key and isinstance(val, dict):
                 bot_id = decoded_key.split("transcript.replicas.", 1)[1].strip()
@@ -1001,6 +1029,8 @@ def inspect_grok_bot_telemetry(
             "skipped_outside_window": skipped_outside_window,
         },
         "desktop_status": desktop_status,
+        "host_capabilities": host_capabilities,
+        "schema_versions": schema_versions,
         "weekly_usage": weekly_usage,
         "daemon": daemon_status,
         "settings": settings_info,

@@ -594,8 +594,111 @@ class FovealChainMixin:
             if (arg.startswith('"') and arg.endswith('"')) or (arg.startswith("'") and arg.endswith("'")):
                 arg = arg[1:-1]
 
-            if act_type in ("click", "act"):
+            if act_type in ("click", "act", "click_label", "click-label"):
                 actions_taken.append(cls.click_element(arg, snapshot=current_snap, **cursor_kwargs))  # type: ignore[attr-defined]
+            elif act_type in ("set", "set_value", "set-value"):
+                if "=" in arg:
+                    set_tgt, set_val = [p.strip() for p in arg.split("=", 1)]
+                else:
+                    set_tgt, set_val = "", arg
+                target_elem = (
+                    cls._resolve_element(set_tgt, current_snap)  # type: ignore[attr-defined]
+                    if (set_tgt and current_snap is not None and hasattr(cls, "_resolve_element"))
+                    else None
+                )
+                ax_ok = bool(
+                    target_elem is not None
+                    and getattr(target_elem, "raw_element", None) is not None
+                    and cls._try_set_ax_value(target_elem.raw_element, set_val)  # type: ignore[attr-defined]
+                )
+                if ax_ok:
+                    actions_taken.append({
+                        "status": "success",
+                        "action": "set",
+                        "method": "AXSetValue",
+                        "value": set_val,
+                        "summary": f"Set [{set_tgt}] via background AXSetValue (0 focus steal)",
+                    })
+                else:
+                    type_res = cls.type_text(  # type: ignore[attr-defined]
+                        set_val,
+                        target=target_elem or set_tgt or None,
+                        snapshot=current_snap,
+                        **cursor_kwargs,
+                    )
+                    if isinstance(type_res, dict) and type_res.get("status") == "success":
+                        actions_taken.append(type_res)
+                    else:
+                        actions_taken.append(
+                            cls.paste_element(  # type: ignore[attr-defined]
+                                set_val,
+                                target=target_elem or set_tgt or None,
+                                snapshot=current_snap,
+                                submit=False,
+                                allow_focus_steal=allow_focus_steal,
+                            )
+                        )
+            elif act_type in ("select", "select_label", "select-label"):
+                if "=" in arg:
+                    sel_tgt, sel_opt = [p.strip() for p in arg.split("=", 1)]
+                else:
+                    sel_tgt, sel_opt = arg, ""
+                target_elem = (
+                    cls._resolve_element(sel_tgt, current_snap)  # type: ignore[attr-defined]
+                    if (sel_opt and current_snap is not None and hasattr(cls, "_resolve_element"))
+                    else None
+                )
+                ax_sel_ok = False
+                if (
+                    sel_opt
+                    and target_elem is not None
+                    and getattr(target_elem, "raw_element", None) is not None
+                    and cls._try_set_ax_value(target_elem.raw_element, sel_opt)  # type: ignore[attr-defined]
+                ):
+                    try:
+                        import ApplicationServices as AS
+
+                        err_v, cur_v = AS.AXUIElementCopyAttributeValue(target_elem.raw_element, "AXValue", None)
+                        if err_v == 0 and str(cur_v or "").strip() == sel_opt:
+                            ax_sel_ok = True
+                    except Exception:
+                        pass
+                if ax_sel_ok:
+                    actions_taken.append({
+                        "status": "success",
+                        "action": "select",
+                        "method": "AXSetValue",
+                        "value": sel_opt,
+                        "summary": f"Selected '{sel_opt}' on [{sel_tgt}] via background AXSetValue",
+                    })
+                else:
+                    open_res = cls.click_element(sel_tgt, snapshot=current_snap, **cursor_kwargs)  # type: ignore[attr-defined]
+                    actions_taken.append(open_res)
+                    if sel_opt:
+                        time.sleep(0.15)
+                        opt_snap = None
+                        try:
+                            opt_snap = cls.capture_snapshot(  # type: ignore[attr-defined]
+                                pid=target_pid,
+                                app_name=target_app,
+                                window_title_query=target_win,
+                                record_telemetry=False,
+                            )
+                        except Exception:
+                            pass
+                        opt_res = cls.click_element(sel_opt, snapshot=opt_snap or current_snap, **cursor_kwargs)  # type: ignore[attr-defined]
+                        if opt_res.get("status") != "success":
+                            actions_taken.append(cls.type_text(sel_opt, snapshot=opt_snap or current_snap, **cursor_kwargs))  # type: ignore[attr-defined]
+                            actions_taken.append(
+                                cls.dispatch_hotkey(  # type: ignore[attr-defined]
+                                    "return",
+                                    pid=target_pid,
+                                    app_name=target_app,
+                                    allow_focus_steal=allow_focus_steal,
+                                )
+                            )
+                        else:
+                            actions_taken.append(opt_res)
             elif act_type in ("click-xy", "click_xy"):
                 parts = [p.strip() for p in arg.split(",")]
                 if len(parts) == 2:

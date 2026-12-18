@@ -395,6 +395,8 @@ def redact_secrets(text: str, placeholder: str = REDACTION_PLACEHOLDER) -> str:
                 or _is_benign_code_or_path_value(inner, is_quoted=False)
             ):
                 return m.group(0)
+        if not is_quoted and re.fullmatch(r"[A-Z]{2,6}-\d{3,6}", val_str):
+            return m.group(0)
         if _is_benign_code_or_path_value(val_str, is_quoted=is_quoted):
             return m.group(0)
         return f"{m.group(1)}{placeholder}"

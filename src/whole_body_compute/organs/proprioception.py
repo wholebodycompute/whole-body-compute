@@ -675,13 +675,23 @@ def detect_host_harness(
 
     # 5b. xAI Grok CLI / Grok Bot markers (checked before Claude Code because Grok
     #     emits Claude-compatible snake_case aliases alongside camelCase `hookEventName`
-    #     and sets `CLAUDE_PROJECT_DIR` for compatibility)
+    #     and sets `CLAUDE_PROJECT_DIR` for compatibility).
+    #     Exclude Antigravity payloads, which also carry camelCase `hookEventName` / `toolResult`
+    #     alongside `conversationId`, `stepIdx`, `transcriptPath`, or `toolCall`.
     t_path_norm = str(p.get("transcript_path") or p.get("transcriptPath") or "").replace("\\", "/")
+    has_antigravity_markers = bool(
+        t_name in _ANTIGRAVITY_TOOLS
+        or "toolCall" in p
+        or "conversationId" in p
+        or "stepIdx" in p
+        or "invocationNum" in p
+        or "initialNumSteps" in p
+        or "transcriptPath" in p
+    )
     if (
-        "hookEventName" in p
-        or "toolResult" in p
-        or "/.grok/" in t_path_norm
+        "/.grok/" in t_path_norm
         or "grok" in client_ua
+        or (("hookEventName" in p or "toolResult" in p) and not has_antigravity_markers)
         or (
             "PYTEST_CURRENT_TEST" not in os.environ
             and bool(
@@ -703,16 +713,8 @@ def detect_host_harness(
     ):
         return "claude_code"
 
-    # 6. Antigravity IDE / CLI markers
-    if (
-        t_name in _ANTIGRAVITY_TOOLS
-        or "toolCall" in p
-        or "conversationId" in p
-        or "stepIdx" in p
-        or "invocationNum" in p
-        or "initialNumSteps" in p
-        or "transcriptPath" in p
-    ):
+    # 7. Antigravity IDE / CLI markers
+    if has_antigravity_markers:
         return "antigravity"
 
     # 7. Generic fallback

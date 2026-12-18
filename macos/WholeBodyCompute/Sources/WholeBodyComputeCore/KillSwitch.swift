@@ -1,3 +1,5 @@
+import AppKit
+import CoreGraphics
 import Foundation
 import os.lock
 
@@ -25,6 +27,7 @@ public final class KillSwitch: @unchecked Sendable {
     private var _requestsBlocked: UInt64 = 0
     private var _lastCallerSummary: String = "None"
     private var _lastUpdated: Date = Date()
+    private var _lastEscapePressAt: Date? = nil
     private var observers: [UUID: @Sendable (Snapshot) -> Void] = [:]
 
     public init(initiallyPaused: Bool = false, initiallyEarsPaused: Bool = false) {
@@ -106,6 +109,54 @@ public final class KillSwitch: @unchecked Sendable {
     }
 
     @discardableResult
+    public func pauseAll(callerSummary: String? = nil, persist: Bool = true) -> Snapshot {
+        if persist {
+            EarsEngine.persistEarsPausedState(true)
+        }
+        var cbs: [@Sendable (Snapshot) -> Void] = []
+        let snap: Snapshot
+        os_unfair_lock_lock(&lock)
+        _isPaused = true
+        _isEarsPaused = true
+        if let callerSummary, !callerSummary.isEmpty {
+            _lastCallerSummary = callerSummary
+        }
+        _lastUpdated = Date()
+        snap = makeUnlockedSnapshot()
+        cbs = Array(observers.values)
+        os_unfair_lock_unlock(&lock)
+        for cb in cbs { cb(snap) }
+        return snap
+    }
+
+    /// Double-`Esc` panic reflex: two non-repeat Escape key presses within `windowSeconds`
+    /// immediately pause both Eyes/Hands and Ears (and dismiss floating overlays via observers).
+    @discardableResult
+    public func handleEscapeKeyPress(
+        at timestamp: Date = Date(),
+        isRepeat: Bool = false,
+        windowSeconds: TimeInterval = 0.45,
+        persist: Bool = true
+    ) -> Bool {
+        if isRepeat {
+            return false
+        }
+        var tripped = false
+        os_unfair_lock_lock(&lock)
+        if let prev = _lastEscapePressAt, timestamp.timeIntervalSince(prev) <= windowSeconds, timestamp.timeIntervalSince(prev) >= 0 {
+            _lastEscapePressAt = nil
+            tripped = true
+        } else {
+            _lastEscapePressAt = timestamp
+        }
+        os_unfair_lock_unlock(&lock)
+        if tripped {
+            _ = pauseAll(callerSummary: "Double-Esc Panic Reflex", persist: persist)
+        }
+        return tripped
+    }
+
+    @discardableResult
     public func toggleAll(persist: Bool = true) -> Snapshot {
         let shouldPauseAll = !(isPaused && isEarsPaused)
         if persist {
@@ -165,5 +216,59 @@ public final class KillSwitch: @unchecked Sendable {
         os_unfair_lock_lock(&lock)
         observers.removeValue(forKey: id)
         os_unfair_lock_unlock(&lock)
+    }
+}
+
+/// Passive read-only `NSEvent` monitor that trips `KillSwitch.shared` on double-`Esc`
+/// without intercepting, swallowing, or blocking keyboard events.
+///
+/// Only installs the global `.keyDown` monitor when Input Monitoring
+/// (`CGPreflightListenEventAccess()`) is already granted so cold launches never
+/// trigger an unprompted macOS Input Monitoring TCC alert over First-Run Setup.
+@MainActor
+public final class DoubleEscapePanicMonitor {
+    public static let shared = DoubleEscapePanicMonitor()
+    private var globalMonitor: Any?
+    private var localMonitor: Any?
+
+    public func start(
+        killSwitch: KillSwitch = .shared,
+        canListenGlobally: () -> Bool = { CGPreflightListenEventAccess() }
+    ) {
+        stop()
+        if canListenGlobally() {
+            globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
+                guard event.keyCode == 53, !event.isARepeat else { return }
+                _ = killSwitch.handleEscapeKeyPress(isRepeat: false)
+            }
+        }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53, !event.isARepeat {
+                _ = killSwitch.handleEscapeKeyPress(isRepeat: false)
+            }
+            return event
+        }
+    }
+
+    public func refreshGlobalMonitorIfAuthorized(
+        killSwitch: KillSwitch = .shared,
+        canListenGlobally: () -> Bool = { CGPreflightListenEventAccess() }
+    ) {
+        guard globalMonitor == nil, canListenGlobally() else { return }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
+            guard event.keyCode == 53, !event.isARepeat else { return }
+            _ = killSwitch.handleEscapeKeyPress(isRepeat: false)
+        }
+    }
+
+    public func stop() {
+        if let gm = globalMonitor {
+            NSEvent.removeMonitor(gm)
+            globalMonitor = nil
+        }
+        if let lm = localMonitor {
+            NSEvent.removeMonitor(lm)
+            localMonitor = nil
+        }
     }
 }

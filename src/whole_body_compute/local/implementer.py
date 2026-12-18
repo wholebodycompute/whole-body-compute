@@ -29,6 +29,19 @@ MLX_8080_SERVER_URL = "http://127.0.0.1:8080/v1/chat/completions"
 PRIMARY_FAST_MLX_CODER = "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit"
 HEAVY_FALLBACK_MLX_CODER = "mlx-community/Qwen2.5-Coder-32B-Instruct-4bit"
 SPECULATIVE_DRAFT_MLX_CODER = "mlx-community/Qwen2.5-Coder-1.5B-Instruct-4bit"
+QWEN4_FABLE5_LOCAL_CODER = "Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-IQ4_XS.gguf"
+QWEN4_FABLE5_GGUF_DEFAULT = (
+    Path.home()
+    / ".local/share/inferssd/models/"
+    "banyohavlusu23--Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF/"
+    "Qwen4-35B-A3B-Fable-5-Coding-Distilled-GGUF-IQ4_XS.gguf"
+)
+QWEN4_FABLE5_PLE_DEFAULT = (
+    Path.home()
+    / ".local/share/inferssd/models/"
+    "unsloth--Qwen4-35B-A3B-GGUF/UD-IQ4_XS/"
+    "Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"
+)
 
 
 def resolve_mlx_coder_cascade(total_ram_gb: float = 64.0) -> Dict[str, Any]:
@@ -734,6 +747,8 @@ def is_8080_served_model(model_name: Optional[str]) -> bool:
         or m_low.endswith(".gguf")
         or "qwen3.8" in m_low
         or "qwen4" in m_low
+        or "fable-5" in m_low
+        or "fable5" in m_low
         or "inferssd" in m_low
     )
 
@@ -756,6 +771,8 @@ def build_8080_chat_payload(
         model_name.lower().endswith(".gguf")
         or "qwen3.8" in model_name.lower()
         or "qwen4" in model_name.lower()
+        or "fable-5" in model_name.lower()
+        or "fable5" in model_name.lower()
     )
 
     if is_gguf_8080:

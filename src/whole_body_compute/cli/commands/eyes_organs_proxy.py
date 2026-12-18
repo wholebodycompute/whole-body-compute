@@ -89,6 +89,7 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
             or getattr(args, "submit", False)
             or getattr(args, "read_last", False)
             or getattr(args, "wait_reply", None) is not None
+            or bool(getattr(args, "highlight", None))
         )
         if has_target:
             from whole_body_compute.integrations.foveal_vision import (
@@ -183,11 +184,25 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
                         print(f"[WBC Eyes Blocked] {socket_resp.get('error', 'Request refused')}")
                     return 1
                 if socket_resp.get("status") != "error":
+                    highlight_spec = getattr(args, "highlight", None)
+                    hl_res = None
+                    if highlight_spec:
+                        from whole_body_compute.organs.hud_overlay import (
+                            highlight_elements,
+                        )
+
+                        hl_res = highlight_elements(
+                            socket_resp,
+                            spec=str(highlight_spec),
+                            duration_ms=int(getattr(args, "highlight_ms", 1600) or 1600),
+                        )
                     if getattr(args, "json", False):
                         socket_resp["organ_num"] = organ_num
                         socket_resp["name"] = organ_name
                         socket_resp["subsystem"] = organ_sub
                         socket_resp["status"] = "pass"
+                        if hl_res is not None:
+                            socket_resp["highlight"] = hl_res
                         print(json.dumps(socket_resp, indent=2))
                     else:
                         max_show = getattr(args, "max_elements", None) or 40
@@ -231,12 +246,24 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
                 read_last=getattr(args, "read_last", False),
                 **capture_kwargs,
             )
+            highlight_spec = getattr(args, "highlight", None)
+            hl_res = None
+            if highlight_spec:
+                from whole_body_compute.organs.hud_overlay import highlight_elements
+
+                hl_res = highlight_elements(
+                    snap,
+                    spec=str(highlight_spec),
+                    duration_ms=int(getattr(args, "highlight_ms", 1600) or 1600),
+                )
             if getattr(args, "json", False):
                 res = snap.to_dict()
                 res["organ_num"] = organ_num
                 res["name"] = organ_name
                 res["subsystem"] = organ_sub
                 res["status"] = "pass"
+                if hl_res is not None:
+                    res["highlight"] = hl_res
                 print(json.dumps(res, indent=2))
                 return 0
             max_show = getattr(args, "max_elements", None) or 40

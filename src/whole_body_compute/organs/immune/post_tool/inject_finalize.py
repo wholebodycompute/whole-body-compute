@@ -187,6 +187,20 @@ def _maybe_emit_adaptive_sbfl_nudge(
     prev_ctx = out_dict.get("additionalContext")
     out_dict["additionalContext"] = f"{prev_ctx}\n\n{sbfl_nudge}" if prev_ctx else sbfl_nudge
     out_dict["injectSteps"].append({"ephemeralMessage": sbfl_nudge})
+    with contextlib.suppress(Exception):
+        from whole_body_compute.shield import record_shield_event
+
+        record_shield_event(
+            event_type="sbfl_nudge",
+            target=cmd_preview or "pytest",
+            raw_tokens_est=0,
+            compressed_tokens_est=0,
+            tokens_saved=0,
+            secrets_blocked=0,
+            latency_ms=0.0,
+            action_mode="sbfl_nudge",
+            payload=payload,
+        )
 
 
 def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
@@ -321,6 +335,13 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
                     payload=payload,
                 )  # [direct-edit]
                 _pure_redact_logged = True
+        if _ledger_secrets_cnt > 0:
+            _secret_alert = (
+                f"🛡️ Blood-Brain Barrier Secret Egress Alert: Redacted {_ledger_secrets_cnt} "
+                f"credential/secret token(s) from `{tool_name or 'tool'}` output in BBB airlock/telemetry. "
+                "Do not echo, log, or commit raw credentials."
+            )
+            out_dict["injectSteps"].append({"systemMessage": {"systemMessage": _secret_alert}})
     if post_slice_info and post_slice_info.get("sliced"):
         out_dict["toolResponse"] = post_slice_info["content"]
         out_dict["postOutputSliced"] = True
@@ -487,7 +508,7 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
                 _qa_shell_cmd,
                 raw_resp_text,
                 repo_root=(Path(_sbfl_ws) if _sbfl_ws else None),
-                budget_ms=float(os.environ.get("WBC_INLINE_SBFL_BUDGET_MS", "2500.0") or 2500.0),
+                budget_ms=float(os.environ.get("WBC_INLINE_SBFL_BUDGET_MS", "6000.0") or 6000.0),
                 top_k=3,
             )
             if inline_sbfl_res and inline_sbfl_res.get("block"):
@@ -513,6 +534,21 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
                         secrets_blocked=0,
                         latency_ms=float(inline_sbfl_res.get("elapsed_ms", 0.0)),
                         action_mode="inline_sbfl",
+                        payload=payload,
+                    )
+            elif inline_sbfl_res and inline_sbfl_res.get("skipped_reason"):
+                with contextlib.suppress(Exception):
+                    from whole_body_compute.shield import record_shield_event
+
+                    record_shield_event(
+                        event_type="sbfl_inline_skip",
+                        target=str(inline_sbfl_res.get("skipped_reason") or "timeout_or_no_suspects"),
+                        raw_tokens_est=0,
+                        compressed_tokens_est=0,
+                        tokens_saved=0,
+                        secrets_blocked=0,
+                        latency_ms=float(inline_sbfl_res.get("elapsed_ms", 0.0)),
+                        action_mode="inline_sbfl_skip",
                         payload=payload,
                     )
     gate_rec = _detect_and_record_deterministic_gate(

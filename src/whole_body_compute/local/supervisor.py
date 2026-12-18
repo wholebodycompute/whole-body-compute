@@ -917,14 +917,18 @@ class ThermalSupervisor:
                 eff_cores = host_cores
             eff_supervisor_load_ceiling = max(self.max_load_avg, max(14.0, eff_cores * 1.15))
 
+        eff_min_free_ram_gb = self.min_free_ram_gb
+        if 0 < total_ram_gb <= 10.0:
+            eff_min_free_ram_gb = min(self.min_free_ram_gb, max(0.75, round(total_ram_gb * 0.12, 2)))
+
         if thermal_state in ("SERIOUS", "CRITICAL") and self.pause_on_serious:
             is_safe = False
             reason = f"{os_label} thermal state is {thermal_state} ({thermal_raw})"
-        elif free_ram_gb > 0 and free_ram_gb < self.min_free_ram_gb:
+        elif free_ram_gb > 0 and free_ram_gb < eff_min_free_ram_gb:
             is_safe = False
             ram_kind = "cgroup RAM" if cgroup_limit_gb is not None else "unified RAM"
             reason = (
-                f"Free {ram_kind} ({free_ram_gb} GB) below threshold ({self.min_free_ram_gb} GB)"
+                f"Free {ram_kind} ({free_ram_gb} GB) below threshold ({eff_min_free_ram_gb} GB)"
             )
         elif load_1m > eff_supervisor_load_ceiling:
             is_safe = False

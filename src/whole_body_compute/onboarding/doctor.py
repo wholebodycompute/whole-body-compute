@@ -1378,6 +1378,8 @@ def run_diagnostics(full: bool = False, socket_path: str | None = None) -> dict[
         checks.append(check_hook_latency())
         checks.append(check_privacy_and_airgap())
         checks.append(check_headless_fleet_guardrail())
+        checks.append(check_grok_build_native())
+        checks.append(check_grok_bot_health())
 
     has_failures = any(c["status"] == "fail" for c in checks)
     has_warnings = any(c["status"] == "warn" for c in checks)
@@ -2015,6 +2017,132 @@ def _check_macos_accessibility_trusted() -> bool:
         return False
 
 
+def _validate_antigravity_hooks_schema(data: dict[str, Any]) -> str | None:
+    """Return an error string if an Antigravity `hooks.json` has invalid flat-event handler entries."""
+    flat_events = ("SessionStart", "PreInvocation", "PostInvocation", "Stop")
+    for hook_name, spec in data.items():
+        if not isinstance(spec, dict):
+            continue
+        for ev in flat_events:
+            entries = spec.get(ev)
+            if not isinstance(entries, list):
+                continue
+            for idx, entry in enumerate(entries):
+                if not isinstance(entry, dict) or not str(entry.get("command") or "").strip():
+                    return f'{hook_name}.{ev}[{idx}]: command hook must specify "command"'
+    return None
+
+
+def _check_antigravity_hook_health(
+    *,
+    agy_cli_log: Path | None = None,
+    audit_log_path: Path | None = None,
+    agy_activity_ts: float | None = None,
+    hooks_json_mtime: float | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """
+    Inspect Antigravity `cli.log` tail for `hooks.json` parse / protojson unmarshal errors
+    and verify live Antigravity `pre`/`post` hook heartbeat in `immune_audit.jsonl`.
+    """
+    now = time.time() if now_ts is None else float(now_ts)
+    cli_log = agy_cli_log if agy_cli_log is not None else (Path.home() / ".gemini" / "antigravity" / "cli.log")
+    if audit_log_path is not None:
+        audit_path = audit_log_path
+    else:
+        from whole_body_compute.core.env import wbc_data_dir
+
+        audit_path = wbc_data_dir(legacy_fallback=True) / "immune_audit.jsonl"
+
+    parse_error: str | None = None
+    protojson_error: str | None = None
+    if cli_log.is_file():
+        try:
+            size = cli_log.stat().st_size
+            with cli_log.open("rb") as fh:
+                if size <= 98304:
+                    tail_lines = fh.read().decode("utf-8", errors="replace").splitlines()
+                else:
+                    head_bytes = fh.read(32768)
+                    fh.seek(size - 65536)
+                    tail_bytes = fh.read(65536)
+                    tail_lines = (head_bytes + b"\n" + tail_bytes).decode("utf-8", errors="replace").splitlines()
+            for ln in reversed(tail_lines):
+                if parse_error is None and "Failed to parse hooks file" in ln and (
+                    "whole-body-immune-gate" in ln or "hooks.json" in ln
+                ):
+                    parse_error = ln.strip()[:220]
+                if protojson_error is None and "whole-body-immune-gate" in ln and (
+                    "failed to unmarshal result from hook" in ln or "unknown field" in ln
+                ):
+                    protojson_error = ln.strip()[:220]
+                if parse_error and protojson_error:
+                    break
+        except OSError:
+            pass
+
+    last_agy_hook_ts = 0.0
+    if audit_path.is_file():
+        try:
+            size = audit_path.stat().st_size
+            with audit_path.open("rb") as fh:
+                if size > 65536:
+                    fh.seek(size - 65536)
+                tail_lines = fh.read().decode("utf-8", errors="replace").splitlines()
+            for ln in reversed(tail_lines):
+                if '"phase"' not in ln:
+                    continue
+                try:
+                    ev = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                phase = str(ev.get("phase") or "").lower()
+                harness = str(ev.get("harness_name") or "").lower()
+                if phase in ("pre", "post", "pre-invocation", "pre_invocation") and harness in (
+                    "",
+                    "antigravity",
+                    "generic",
+                ):
+                    ts_val = float(ev.get("timestamp") or 0.0)
+                    if ts_val > last_agy_hook_ts:
+                        last_agy_hook_ts = ts_val
+                        break
+        except OSError:
+            pass
+
+    if agy_activity_ts is None:
+        conv_db = Path.home() / ".gemini" / "antigravity" / "conversation_summaries.db"
+        if conv_db.is_file():
+            try:
+                agy_activity_ts = conv_db.stat().st_mtime
+            except OSError:
+                agy_activity_ts = 0.0
+        else:
+            agy_activity_ts = 0.0
+
+    # If a fresh Antigravity hook fired after hooks.json was repaired, clear startup parse warning.
+    if parse_error and hooks_json_mtime and last_agy_hook_ts >= hooks_json_mtime:
+        parse_error = None
+
+    agy_active_recently = agy_activity_ts > 0.0 and (now - agy_activity_ts) <= 6 * 3600.0
+    agy_hooks_silent = bool(
+        agy_active_recently
+        and (last_agy_hook_ts <= 0.0 or (agy_activity_ts - last_agy_hook_ts) > 6 * 3600.0)
+    )
+
+    healthy = not parse_error and not protojson_error and not agy_hooks_silent
+    return {
+        "healthy": healthy,
+        "parse_error": parse_error,
+        "protojson_error": protojson_error,
+        "agy_hooks_silent": agy_hooks_silent,
+        "last_agy_hook_ts": last_agy_hook_ts,
+        "agy_activity_ts": agy_activity_ts,
+    }
+
+
 def _check_workspace_hooks_wired(workspace: Path | None = None) -> dict[str, Any]:
     """Check whether `.agents/hooks.json` (and `.claude/settings.local.json` if present) is wired in CWD."""
     cwd = (workspace or Path.cwd()).resolve()
@@ -2022,16 +2150,19 @@ def _check_workspace_hooks_wired(workspace: Path | None = None) -> dict[str, Any
     claude_settings_path = cwd / ".claude" / "settings.local.json"
 
     agents_wired = False
+    agents_schema_error: str | None = None
     if agents_hooks_path.is_file():
         try:
             data = json.loads(agents_hooks_path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and (
                 "whole-body-immune-gate" in data or "PreToolUse" in data
             ):
-                agents_wired = True
+                agents_schema_error = _validate_antigravity_hooks_schema(data)
+                if not agents_schema_error:
+                    agents_wired = True
         except Exception:
             pass
-    if not agents_wired and workspace is None:
+    if not agents_wired and not agents_schema_error and workspace is None:
         global_hooks_path = Path.home() / ".gemini" / "config" / "hooks.json"
         if global_hooks_path.is_file():
             try:
@@ -2039,7 +2170,9 @@ def _check_workspace_hooks_wired(workspace: Path | None = None) -> dict[str, Any
                 if isinstance(gdata, dict) and (
                     "whole-body-immune-gate" in gdata or "PreToolUse" in gdata
                 ):
-                    agents_wired = True
+                    agents_schema_error = _validate_antigravity_hooks_schema(gdata)
+                    if not agents_schema_error:
+                        agents_wired = True
             except Exception:
                 pass
 
@@ -2082,19 +2215,143 @@ def _check_workspace_hooks_wired(workspace: Path | None = None) -> dict[str, Any
     grok_build_detected = (
         Path("/Applications/Grok Build.app").exists()
         or (Path.home() / "Applications" / "Grok Build.app").exists()
+        or (Path.home() / ".grok" / "build-desktop").is_dir()
+        or (Path.home() / ".grok" / "agent-host-daemon").is_dir()
         or shutil.which("grok-build") is not None
     )
+    grok_bot_detected = (Path.home() / ".grokbot" / "settings.json").is_file()
 
     hooks_wired = agents_wired or claude_wired or cursor_wired
+    hooks_tag = (
+        "hooks:invalid_schema"
+        if agents_schema_error
+        else ("hooks:wired" if hooks_wired else "hooks:unwired")
+    )
     return {
         "hooks_wired": hooks_wired,
         "agents_hooks_wired": agents_wired,
+        "agents_hooks_schema_error": agents_schema_error,
         "claude_hooks_wired": claude_wired,
         "cursor_hooks_wired": cursor_wired,
         "cursor_mcp_wired": cursor_mcp_wired,
         "grok_build_detected": grok_build_detected,
-        "hooks_tag": "hooks:wired" if hooks_wired else "hooks:unwired",
+        "grok_bot_detected": grok_bot_detected,
+        "hooks_tag": hooks_tag,
     }
+
+
+def check_grok_build_native(home_dir: Path | None = None) -> dict[str, Any]:
+    """Inspect native `~/.grok/build-desktop` & `~/.grok/agent-host-daemon` wiring and health."""
+    from whole_body_compute.finops.grok_build_audit import inspect_grok_build_native
+
+    info = inspect_grok_build_native(home_dir=home_dir, days=30)
+    if not info.get("installed"):
+        return {
+            "name": "Grok Build Native",
+            "category": "Harness Integration",
+            "status": "pass",
+            "details": "Not installed (~/.grok not present)",
+            "installed": False,
+        }
+
+    mcp = info.get("mcp") or {}
+    skills = info.get("host_skills") or {}
+    totals = info.get("totals") or {}
+    daemon = info.get("daemon") or {}
+
+    issues: list[str] = []
+    if not mcp.get("wbc_local_agents_approved"):
+        issues.append("wbc-local-agents missing from mcp-approvals.json")
+    if not mcp.get("wbc_receipt_approved"):
+        issues.append("wbc-receipt missing from mcp-approvals.json")
+    if mcp.get("origin_mcp_disabled"):
+        issues.append("plugin-mcp/origin-mcp.json is disabled")
+    if not skills.get("wbc_skills_present"):
+        issues.append("WBC skills missing from host-skills.json")
+
+    status = "warn" if issues else "pass"
+    ver = daemon.get("cursor_version") or "unknown"
+    summary = (
+        f"daemon v{ver}, {totals.get('sessions', 0)} sessions (30d), "
+        f"approvals={mcp.get('approved_count', 0)}, skills={skills.get('total_skills', 0)}"
+    )
+    if issues:
+        summary = f"{summary} — {', '.join(issues)}"
+    out: dict[str, Any] = {
+        "name": "Grok Build Native",
+        "category": "Harness Integration",
+        "status": status,
+        "details": summary,
+        "installed": True,
+        "issues": issues,
+        "telemetry": {
+            "daemon": daemon,
+            "mcp": mcp,
+            "host_skills": skills,
+            "byok": info.get("byok") or {},
+            "totals": totals,
+        },
+    }
+    if issues:
+        out["recommended_action"] = "Run `body begin` to wire ~/.grok/build-desktop skills & MCP approvals."
+    return out
+
+
+def check_grok_bot_health(home_dir: Path | None = None) -> dict[str, Any]:
+    """Inspect Grok Bot (`~/.grokbot/settings.json` & `sand` persistence) health & MCP tuning."""
+    from whole_body_compute.finops.grok_audit import inspect_grok_bot_telemetry
+
+    info = inspect_grok_bot_telemetry(home_dir=home_dir, days=30)
+    if not info.get("installed"):
+        return {
+            "name": "Grok Bot (sand)",
+            "category": "Harness Integration",
+            "status": "pass",
+            "details": "Not installed (~/.grokbot not present)",
+            "installed": False,
+        }
+
+    ds = info.get("desktop_status") or {}
+    settings = info.get("settings") or {}
+    paths_meta = info.get("paths") or {}
+    totals = info.get("totals") or {}
+
+    issues: list[str] = []
+    if not settings.get("wbcMcpInstructionsTuned"):
+        issues.append("mcpCustomInstructionsByServerId missing wbc-local-agents tuning")
+    disabled_map = settings.get("mcpDisabledToolsByServerId") or {}
+    disabled_wbc: list[str] = []
+    if isinstance(disabled_map, dict):
+        for srv_id, tools in disabled_map.items():
+            if ("wbc" in str(srv_id).lower() or "local-agents" in str(srv_id).lower()) and isinstance(tools, list):
+                disabled_wbc.extend(str(t) for t in tools if str(t or "").strip())
+    if disabled_wbc:
+        issues.append(f"disabled WBC tools: {', '.join(disabled_wbc)}")
+
+    app_ver = ds.get("appVersion") or "unknown"
+    status = "warn" if issues else "pass"
+    summary = (
+        f"sand v{app_ver}, blobs={paths_meta.get('blobs_scanned', 0)}, "
+        f"turns={totals.get('turns', 0)}, voice={totals.get('voice_call_minutes', 0.0)}m, "
+        f"mcpBoxServers={settings.get('mcpBoxServersCount', 0)}"
+    )
+    if issues:
+        summary = f"{summary} — {', '.join(issues)}"
+    out: dict[str, Any] = {
+        "name": "Grok Bot (sand)",
+        "category": "Harness Integration",
+        "status": status,
+        "details": summary,
+        "installed": True,
+        "app_version": app_ver,
+        "issues": issues,
+        "settings": settings,
+        "host_capabilities": info.get("host_capabilities") or [],
+        "schema_versions": info.get("schema_versions") or {},
+    }
+    if issues:
+        out["recommended_action"] = "Run `body begin` to tune ~/.grokbot/settings.json MCP instructions."
+    return out
 
 
 def check_developer_toolchain(
@@ -2747,6 +3004,17 @@ def check_organ_immune_system(workspace: Path | None = None) -> dict[str, Any]:
     hooks_info = _check_workspace_hooks_wired(workspace=workspace)
     hooks_wired = bool(hooks_info.get("hooks_wired"))
     hooks_tag = hooks_info["hooks_tag"]
+    agy_hook_health: dict[str, Any] = {"healthy": True}
+    if workspace is None and hooks_info.get("agents_hooks_wired"):
+        global_hooks_path = Path.home() / ".gemini" / "config" / "hooks.json"
+        hj_mtime = global_hooks_path.stat().st_mtime if global_hooks_path.is_file() else 0.0
+        agy_hook_health = _check_antigravity_hook_health(hooks_json_mtime=hj_mtime)
+        if agy_hook_health.get("parse_error"):
+            hooks_tag = "hooks:agy_parse_err(reload_agy)"
+        elif agy_hook_health.get("protojson_error"):
+            hooks_tag = "hooks:agy_protojson_err"
+        elif agy_hook_health.get("agy_hooks_silent"):
+            hooks_tag = "hooks:agy_silent"
     reflex_tag = "reflex:standby"
     reflex_summary: dict[str, Any] = {}
     try:
@@ -2759,7 +3027,7 @@ def check_organ_immune_system(workspace: Path | None = None) -> dict[str, Any]:
     lat = round((time.perf_counter() - t0) * 1000.0, 2)
     status = (
         "pass"
-        if (cow_ok and sec_ok and vascular_ok and hooks_wired)
+        if (cow_ok and sec_ok and vascular_ok and hooks_wired and bool(agy_hook_health.get("healthy", True)))
         else ("warn" if sec_ok else "fail")
     )
     details = (
@@ -2785,6 +3053,7 @@ def check_organ_immune_system(workspace: Path | None = None) -> dict[str, Any]:
             "hooks_wired": hooks_info["hooks_wired"],
             "claude_hooks_wired": hooks_info["claude_hooks_wired"],
             "hooks_status": hooks_tag,
+            "antigravity_hook_health": agy_hook_health,
         },
     }
 

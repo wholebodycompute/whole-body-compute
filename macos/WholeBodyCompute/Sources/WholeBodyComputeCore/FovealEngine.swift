@@ -439,22 +439,22 @@ public enum FovealEngine {
         }
 
         let axApp = AXUIElementCreateApplication(targetPid)
-        // Track Chromium browsers so we restore AXEnhancedUserInterface=false after snapshot:
-        // leaving it permanently true forces Blink's synchronous AX serializer on every DOM mutation
-        // (causing heavy CPU spikes & post-drop stalls in Gmail/Sheets/heavy SPAs).
-        let lowAppBundle = "\(resolvedApp) \(bundleID)".lowercased()
-        let isChromiumBrowser = [
-            "chrome", "chromium", "brave", "edgemac", "microsoft edge",
-            "company.thebrowser", "arc", "vivaldi", "opera", "comet",
-        ].contains(where: { lowAppBundle.contains($0) })
-        let shouldRestoreChromiumAX = isChromiumBrowser && !getAXBool(
+        // Track whether AXEnhancedUserInterface was already enabled on the target app or
+        // windows so we ALWAYS restore AXEnhancedUserInterface=false after snapshot.
+        // Leaving it permanently true forces Chromium/Electron/AppKit synchronous AX
+        // serialization on every DOM/UI mutation (causing CPU spikes & cursor/scroll stalls).
+        let shouldRestoreAppEnhancedAX = !getAXBool(
             axApp,
             attribute: "AXEnhancedUserInterface",
             defaultValue: false,
             killSwitch: killSwitch
         )
+        var windowsToRestoreEnhancedAX: [AXUIElement] = []
         defer {
-            if shouldRestoreChromiumAX {
+            for w in windowsToRestoreEnhancedAX {
+                _ = AXUIElementSetAttributeValue(w, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+            }
+            if shouldRestoreAppEnhancedAX {
                 _ = AXUIElementSetAttributeValue(axApp, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
             }
         }
@@ -471,6 +471,9 @@ public enum FovealEngine {
             killSwitch: killSwitch
         )
         for w in targetWins {
+            if !getAXBool(w, attribute: "AXEnhancedUserInterface", defaultValue: false, killSwitch: killSwitch) {
+                windowsToRestoreEnhancedAX.append(w)
+            }
             unlockAccessibilityTree(w, killSwitch: killSwitch)
         }
 
@@ -904,7 +907,7 @@ public enum FovealEngine {
         let rawIdle = wbc_CGEventSourceSecondsSinceLastEventType(0, UInt32.max)
         let idleSec = (rawIdle.isFinite && rawIdle >= 0) ? rawIdle : 999.0
         let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        let humanActive = idleSec < 1.5
+        let humanActive = idleSec < 2.0
         let isFront = (targetPid != nil && frontPid != nil && targetPid == frontPid)
         return [
             "human_idle_seconds": (idleSec * 1000.0).rounded() / 1000.0,
@@ -917,19 +920,40 @@ public enum FovealEngine {
         ]
     }
 
-    private static func canUseGlobalCursor(
+    private static func isPhysicalCursorOptInEnabled() -> Bool {
+        let raw = (ProcessInfo.processInfo.environment["WBC_ALLOW_PHYSICAL_CURSOR"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
+    }
+
+    static func canUseGlobalCursor(
         snapshot: FovealSnapshotRecord,
         pid: pid_t?,
         allowFocusSteal: Bool,
         noCursor: Bool
     ) -> (Bool, [String: Any]) {
         var guardInfo = checkHumanHIDGuard(targetPid: pid, allowFocusSteal: allowFocusSteal)
-        guardInfo["no_cursor"] = noCursor
-        if noCursor {
+        let envNoCursorRaw = (ProcessInfo.processInfo.environment["WBC_HANDS_NO_CURSOR"] ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let noCursorLocked = noCursor || envNoCursorRaw == "1" || envNoCursorRaw == "true" || envNoCursorRaw == "yes" || envNoCursorRaw == "on"
+        let physicalCursorOptIn = isPhysicalCursorOptInEnabled()
+        guardInfo["no_cursor"] = noCursorLocked
+        guardInfo["physical_cursor_opt_in"] = physicalCursorOptIn
+        if noCursorLocked || !physicalCursorOptIn {
             return (false, guardInfo)
         }
-        let hasLiveAX = snapshot.interactiveElements.contains(where: { $0.rawElement != nil }) || snapshot.focusedElement?.rawElement != nil
-        if hasLiveAX && !allowFocusSteal {
+        if !allowFocusSteal {
+            return (false, guardInfo)
+        }
+        if (guardInfo["human_active_recently"] as? Bool) == true {
+            return (false, guardInfo)
+        }
+        if pid != nil,
+           guardInfo["frontmost_pid"] as? Int != nil,
+           (guardInfo["is_target_frontmost"] as? Bool) != true
+        {
             return (false, guardInfo)
         }
         return (true, guardInfo)
@@ -1080,15 +1104,17 @@ public enum FovealEngine {
             y: elem.center.1,
             pid: targetPid,
             snapshot: snapshot,
-            allowFocusSteal: true,
-            noCursor: false,
+            allowFocusSteal: allowFocusSteal,
+            noCursor: noCursor,
             killSwitch: killSwitch
         )
         res["element_id"] = elem.id
         res["role"] = elem.role
         res["label"] = elem.label
-        res["method"] = "CGEvent_fallback"
-        res["summary"] = "Clicked [\(elem.id)] '\(elem.label)' at (\(elem.center.0), \(elem.center.1))"
+        if (res["status"] as? String) == "success" {
+            res["method"] = "CGEvent_fallback"
+            res["summary"] = "Clicked [\(elem.id)] '\(elem.label)' at (\(elem.center.0), \(elem.center.1))"
+        }
         return res
     }
 

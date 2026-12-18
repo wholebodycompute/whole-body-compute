@@ -254,7 +254,7 @@ class FovealBlindfoldMixin:
         except Exception as exc:
             logger.debug("_check_human_hid_guard NSWorkspace check failed: %s", exc)
 
-        human_active = idle_sec < 1.5
+        human_active = idle_sec < 2.0
         is_target_frontmost = bool(
             target_pid is not None and frontmost_pid is not None and int(target_pid) == int(frontmost_pid)
         )
@@ -301,22 +301,33 @@ class FovealBlindfoldMixin:
         no_cursor: bool = False,
     ) -> tuple[bool, dict[str, Any]]:
         """
-        Determine whether global kCGHIDEventTap mouse/cursor/scroll events may be posted.
-        Blocks physical cursor takeover whenever:
-          1. `no_cursor=True` or `WBC_HANDS_NO_CURSOR=1`, OR
-          2. On live AX snapshots (`has_live_ax=True`), target app is in the background
-             (`not is_target_frontmost` and `not can_focus_steal`) or human HID was active
-             within 1.5s (`human_active_recently` and `not allow_focus_steal`).
+        Strict Zero-Cursor Default gate for global `kCGHIDEventTap` mouse/cursor/scroll events.
+
+        Physical cursor takeover is BLOCKED by default for all windows (including non-AX/canvas
+        windows with `has_live_ax=False`) unless ALL of the following hold:
+          1. Explicit opt-in env `WBC_ALLOW_PHYSICAL_CURSOR=1` is set,
+          2. `no_cursor=False` and `WBC_HANDS_NO_CURSOR` is not set,
+          3. Caller explicitly passed `allow_focus_steal=True`,
+          4. Human HID has been idle for >= 2.0s (`not human_active_recently`), AND
+          5. Target app is frontmost when both `eff_pid` and `frontmost_pid` are known.
         """
         eff_pid = pid if pid is not None else (snapshot.pid if snapshot else None)
         guard = cls._check_human_hid_guard(target_pid=eff_pid, allow_focus_steal=allow_focus_steal)
         no_cursor_locked = cls._is_no_cursor_env(no_cursor)
+        physical_cursor_opt_in = wbc_bool_env("WBC_ALLOW_PHYSICAL_CURSOR")
         guard["no_cursor"] = no_cursor_locked
-        if no_cursor_locked:
+        guard["physical_cursor_opt_in"] = physical_cursor_opt_in
+        if no_cursor_locked or not physical_cursor_opt_in:
             return False, guard
-
-        has_live_ax = cls._snapshot_has_live_ax(snapshot=snapshot, element=element)
-        if has_live_ax and not allow_focus_steal:
+        if not allow_focus_steal:
+            return False, guard
+        if guard.get("human_active_recently", False):
+            return False, guard
+        if (
+            eff_pid is not None
+            and guard.get("frontmost_pid") is not None
+            and not guard.get("is_target_frontmost", False)
+        ):
             return False, guard
         return True, guard
 

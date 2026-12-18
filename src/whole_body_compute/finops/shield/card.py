@@ -318,6 +318,12 @@ def format_savings_card(summary: dict[str, Any], *, color: bool | None = None) -
         metric_rows.append(
             _metric("Tokens Saved", _format_card_tokens(display_tok, with_unit=True), tok_note)
         )
+        if saved_tok > 0 and cum_tok > saved_tok:
+            sub_tok = (
+                f"{_format_card_tokens(saved_tok, with_unit=True)} direct cut"
+                " · compounded across prompt re-sends"
+            )
+            metric_rows.append(_row(f"{DIM}{sub_tok}{RESET}"))
     if raw_time_sec >= 1.0:
         metric_rows.append(
             _metric("Time Saved", _format_card_duration(raw_time_sec), "of agent wait avoided")

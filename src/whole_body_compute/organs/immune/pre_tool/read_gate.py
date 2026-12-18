@@ -290,8 +290,14 @@ def _evaluate_sha256_read_dedup(
     }
 
     force_read = _has_force_read_flag(ctx)
+    _is_auto_slice_redispatch = bool(
+        isinstance(prev_entry, dict)
+        and prev_entry.get("auto_sliced_pass_through")
+        and (time.time() - float(prev_entry.get("ts") or 0.0)) < 10.0
+    )
     if (
         not force_read
+        and not _is_auto_slice_redispatch
         and isinstance(prev_entry, dict)
         and (
             prev_entry.get("sha256") == file_sha256

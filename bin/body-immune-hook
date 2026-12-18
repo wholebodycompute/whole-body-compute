@@ -220,6 +220,7 @@ csi_marker_crossed() {
 csi_bucket_crossed() {
   if [ -n "$TP_VAL" ] && [ -f "$TP_VAL" ] && [ ! -L "$TP_VAL" ]; then
     CSI_BUCKET=0
+    _LIVE_CTX_TOK=0
     TP_BYTES="$(wc -c < "$TP_VAL" 2>/dev/null | tr -d ' ')"
     compute_tp_active_metrics 1
     if [ "${ACTIVE_BYTES:-0}" -ge 327680 ] 2>/dev/null; then
@@ -237,8 +238,64 @@ csi_bucket_crossed() {
         CSI_BUCKET=1
       fi
     fi
+    if [ "${TP_BYTES:-0}" -ge 32768 ] 2>/dev/null; then
+      _LIVE_CTX_TOK="$(tail -n 40 "$TP_VAL" 2>/dev/null | awk '
+        /"type"[[:space:]]*:[[:space:]]*"CHECKPOINT"/ || /"subtype"[[:space:]]*:[[:space:]]*"compact_boundary"/ {
+          last_tok = 0
+          next
+        }
+        /"PLANNER_RESPONSE"|"usage"/ {
+          tok = 0
+          if (match($0, /"input_tokens"[[:space:]]*:[[:space:]]*[0-9]+/)) {
+            s = substr($0, RSTART, RLENGTH); sub(/.*:/, "", s); gsub(/[^0-9]/, "", s); tok += s + 0
+          }
+          if (match($0, /"cache_read_tokens"[[:space:]]*:[[:space:]]*[0-9]+/)) {
+            s = substr($0, RSTART, RLENGTH); sub(/.*:/, "", s); gsub(/[^0-9]/, "", s); tok += s + 0
+          }
+          if (match($0, /"cache_read_input_tokens"[[:space:]]*:[[:space:]]*[0-9]+/)) {
+            s = substr($0, RSTART, RLENGTH); sub(/.*:/, "", s); gsub(/[^0-9]/, "", s); tok += s + 0
+          }
+          if (match($0, /"cache_creation_input_tokens"[[:space:]]*:[[:space:]]*[0-9]+/)) {
+            s = substr($0, RSTART, RLENGTH); sub(/.*:/, "", s); gsub(/[^0-9]/, "", s); tok += s + 0
+          }
+          if (tok > 0) last_tok = tok
+        }
+        END { printf "%d", last_tok + 0 }
+      ' 2>/dev/null || printf '0')"
+      _TOK_BUCKET=0
+      if [ "${_LIVE_CTX_TOK:-0}" -ge 180000 ] 2>/dev/null; then
+        _TOK_BUCKET=3
+      elif [ "${_LIVE_CTX_TOK:-0}" -ge 140000 ] 2>/dev/null; then
+        _TOK_BUCKET=2
+      elif [ "${_LIVE_CTX_TOK:-0}" -ge 80000 ] 2>/dev/null; then
+        _TOK_BUCKET=1
+      fi
+      if [ "$_TOK_BUCKET" -gt "$CSI_BUCKET" ] 2>/dev/null; then
+        CSI_BUCKET="$_TOK_BUCKET"
+      fi
+    fi
     if [ "$CSI_BUCKET" -ge 1 ] 2>/dev/null; then
       if csi_marker_crossed "$CSI_BUCKET" "$COMPACT_CNT"; then
+        return 0
+      fi
+    fi
+    if [ -n "$CID_VAL" ] && [ -f "$WBC_RUN_DIR/wbc_snowball_pending_${CID_VAL}.json" ] && [ ! -L "$WBC_RUN_DIR/wbc_snowball_pending_${CID_VAL}.json" ]; then
+      return 0
+    fi
+    if [ "${_LIVE_CTX_TOK:-0}" -ge 100000 ] 2>/dev/null; then
+      _SB_TIER=1
+      [ "${_LIVE_CTX_TOK:-0}" -ge 140000 ] 2>/dev/null && _SB_TIER=2
+      _SB_WARN="$WBC_RUN_DIR/wbc_snowball_warned_${CID_VAL:-local}"
+      if [ ! -f "$_SB_WARN" ]; then
+        return 0
+      fi
+      _SB_RAW="$(tr -d ' \n\r\t' < "$_SB_WARN" 2>/dev/null || true)"
+      _SB_COMP="${_SB_RAW%%:*}"
+      _SB_REST="${_SB_RAW#*:}"
+      _SB_PTIER="${_SB_REST%%:*}"
+      case "$_SB_COMP" in ''|*[!0-9]*) _SB_COMP=-1 ;; esac
+      case "$_SB_PTIER" in ''|*[!0-9]*) _SB_PTIER=0 ;; esac
+      if [ "$COMPACT_CNT" != "$_SB_COMP" ] || [ "$_SB_TIER" -gt "$_SB_PTIER" ] 2>/dev/null; then
         return 0
       fi
     fi
@@ -332,7 +389,9 @@ if [ "${WBC_BENCHMARK_VANILLA_PASSTHROUGH:-0}" = "1" ]; then
   REAL_CWD="$(pwd -P 2>/dev/null || pwd)"
   case "$REAL_CWD" in
     /tmp/*/wbc_vanilla_arm/*|/private/tmp/*/wbc_vanilla_arm/*)
-      if [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ] || [ "$PHASE" = "stop" ] || [ "$PHASE" = "subagent-stop" ] || [ "$PHASE" = "subagent_stop" ]; then
+      if [ "$PHASE" = "stop" ] || [ "$PHASE" = "subagent-stop" ] || [ "$PHASE" = "subagent_stop" ]; then
+        printf '{}\n'
+      elif [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ]; then
         if [ "$IS_HERMES" = "1" ] || [ "$IS_CLAUDE" = "1" ]; then
           printf '{}\n'
         else
@@ -365,7 +424,9 @@ if [ -f "$VANILLA_CID_FILE" ] && [ ! -L "$VANILLA_CID_FILE" ]; then
   esac
   VAN_CID="$(printf '%s' "$VAN_CID" | tr -cd 'A-Za-z0-9_-' | cut -c 1-64)"
   if [ -n "$VAN_CID" ] && grep -Fxq -- "$VAN_CID" "$VANILLA_CID_FILE" 2>/dev/null; then
-    if [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ] || [ "$PHASE" = "stop" ] || [ "$PHASE" = "subagent-stop" ] || [ "$PHASE" = "subagent_stop" ]; then
+    if [ "$PHASE" = "stop" ] || [ "$PHASE" = "subagent-stop" ] || [ "$PHASE" = "subagent_stop" ]; then
+      printf '{}\n'
+    elif [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ]; then
       if [ "$IS_HERMES" = "1" ] || [ "$IS_CLAUDE" = "1" ]; then
         printf '{}\n'
       else
@@ -390,7 +451,9 @@ if [ -z "$PYTEST_CURRENT_TEST" ] && [ -z "${WBC_IMMUNE_AUDIT_PATH:-$VOICEFI_IMMU
     if [ "$LAST_TS" = "$TS" ] && [ "$LAST_PHASE" = "$PHASE" ] && [ -n "$LAST_RES" ]; then
       LAST_PAYLOAD="$(sed -n '2,$p' "$DEDUP_FILE" 2>/dev/null || true)"
       if [ "$LAST_PAYLOAD" = "$PAYLOAD" ]; then
-        if [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ] || [ "$PHASE" = "pre_invocation" ] || [ "$PHASE" = "stop" ] || [ "$PHASE" = "subagent-stop" ] || [ "$PHASE" = "subagent_stop" ]; then
+        if [ "$PHASE" = "stop" ] || [ "$PHASE" = "subagent-stop" ] || [ "$PHASE" = "subagent_stop" ]; then
+          printf '{}\n'
+        elif [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ] || [ "$PHASE" = "pre_invocation" ]; then
           if [ "$IS_HERMES" = "1" ] || [ "$IS_CLAUDE" = "1" ]; then
             printf '{}\n'
           else

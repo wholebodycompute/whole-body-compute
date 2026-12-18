@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from typing import Any
 
 from .roi import (
@@ -10,6 +11,45 @@ from .roi import (
     format_reflex_gate_roi_table,
 )
 from .targets import _format_duration_compact
+
+ORGAN_DISPLAY_NAMES: dict[str, str] = {
+    "ast_slice_gate": "AST Code Slicer",
+    "local_metal_scout": "Local Metal Scout",
+    "command_reflex": "Shell Output Compactor",
+    "context_snowball_guard": "Context Snowball Guard",
+    "eyes_foveal_dom": "Eyes (UI / DOM Vision)",
+    "hands_ax_act": "Hands (AX UI Actions)",
+    "hands_tactile": "Hands (Tactile Input)",
+    "hands_apfs_sandbox": "Hands (APFS Sandbox)",
+    "crash_triage_fusion": "Crash & Log Triage",
+    "scout_path_cache_served": "Scout Path Cache",
+    "symbol_where_served": "Symbol Index Lookup",
+    "doc_section_served": "Doc Section Cache",
+    "structured_next_served": "Structured Next Cache",
+    "local_qa_loop": "Local QA Fix Loop",
+    "local_edit_offload": "Local 1-File Edit Offload",
+    "local_metal_implement": "Local Metal Implement",
+    "local_dev_offload": "Local Dev Offload",
+    "pal_workflow_replay": "PAL Workflow Replay",
+    "proxy_subscription_quota_shift": "Proxy Quota Router",
+    "proxy_prompt_cache": "Proxy Prompt Cache",
+    "secret_redaction": "Secret Redaction",
+    "vascular_block": "Vascular Guard (Block)",
+    "screen_local_digest": "Screen Local Digest",
+}
+
+
+def _vis_len(text: str) -> int:
+    """Compute approximate terminal display width accounting for wide emojis and variation selectors."""
+    total = 0
+    for ch in text:
+        if ch == "\ufe0f":
+            continue
+        if unicodedata.east_asian_width(ch) in ("W", "F"):
+            total += 2
+        else:
+            total += 1
+    return total
 
 
 def format_savings_receipt(summary: dict[str, Any]) -> str:
@@ -52,20 +92,19 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
     else:
         scout_line_val = f"{scout_lat:.1f} ms (cold load - prewarm recommended)"
 
-    organs = summary.get("organs") or {}
-    eyes_st = organs.get("eyes") or {"events": 0, "tokens_saved": 0, "avg_latency_ms": 0.0}
-    hands_st = organs.get("hands") or {"events": 0, "tokens_saved": 0, "avg_latency_ms": 0.0}
-    shield_st = organs.get("shield") or {"events": 0, "tokens_saved": 0, "avg_latency_ms": 0.0}
-
     bots = summary.get("bots_protected") or []
     bots_str = ", ".join(bots) if bots else "antigravity, claude-code (ready)"
 
     width = 80
 
     def _box_line(text: str = "") -> str:
-        if len(text) > width - 4:
-            text = text[: width - 7] + "..."
-        return f"│  {text:<{width - 4}}│"
+        inner_w = width - 4
+        if _vis_len(text) > inner_w:
+            while text and _vis_len(text) > inner_w - 3:
+                text = text[:-1]
+            text = text + "..."
+        pad = max(0, inner_w - _vis_len(text))
+        return f"│  {text}{' ' * pad}│"
 
     wf_stats = summary.get("deterministic_workflows") or {}
     wf_runs = int(wf_stats.get("total_runs", 0) or 0)
@@ -132,12 +171,12 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
             f"🧼 Flushes (Separate):   {flush_runs:>3} runs  | "
             f"{flush_auto} auto-spawn | {flush_mb:.2f} MB cleared | {flush_reclaimed:.1f}s/step"
         )
-        if len(flush_line) > width - 4:
+        if _vis_len(flush_line) > width - 4:
             flush_line = (
                 f"🧼 Flushes (Separate): {flush_runs} runs | "
                 f"{flush_auto} auto-spawn | {flush_mb:.2f} MB cleared | {flush_reclaimed:.1f}s/step"
             )
-        if len(flush_line) > width - 4:
+        if _vis_len(flush_line) > width - 4:
             flush_line = (
                 f"🧼 Flushes (Separate): {flush_runs} runs|"
                 f"{flush_auto} auto-spawn|{flush_mb:.2f} MB cleared|{flush_reclaimed:.1f}s/step"
@@ -150,7 +189,7 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
             return f"{n / 1_000:.1f}k"
         return str(n)
 
-    cum_label = f"Cumulative Saved ({actual_turns} turns):"
+    cum_label = "Cumulative Saved:      "
     usd_out = float(summary.get("api_dollars_saved_output", 0.0) or 0.0)
     usd_reingest = max(0.0, usd_est - usd_direct - usd_out)
     if usd_out > 0.005 and not summary.get("price_override_active"):
@@ -183,23 +222,28 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
         *([_box_line(f"Project Filter:         {proj_filter}")] if proj_filter else []),
         _box_line(f"Bots Protected:         {bots_str}"),
         *([_box_line(f"Price Override:         ${price_rate:.2f}/1M")] if summary.get("price_override_active") else []),
+        *(
+            [
+                _box_line(
+                    f"Unified Dollars Saved:  ${unified_usd:,.2f} (Shield + Proxy + Local/Hermes)"
+                )
+            ]
+            if unified_usd > usd_est + 0.005
+            else []
+        ),
+        _box_line(usd_line),
+        *range_lines,
+        _box_line(f"Wall-Clock Time Saved:  {time_disp} net agent wait avoided"),
+        _box_line(f"Subscription Runway:    {mult:.1f}x longer before 5-hour cap"),
+        f"├{'─' * (width - 2)}┤",
         _box_line(f"Shield Interceptions:   {total_events:,} events ({actual_turns:,} turns)"),
         _box_line(f"Raw Tokens Shielded:    {raw_tok:,} tok"),
         _box_line(f"Compressed AST Sent:    {comp_tok:,} tok ({comp_pct:.1f}% reduction)"),
         _box_line(f"Direct Tokens Saved:    {saved_tok:,} tok (${usd_direct:,.2f} direct)"),
-        _box_line(f"{cum_label} {cum_tok:,} tok"),
-        f"├{'─' * (width - 2)}┤",
         _box_line(
-            f"👁️  Eyes (Foveal/Screen): {int(eyes_st['events']):>3} snaps | "
-            f"{float(eyes_st['avg_latency_ms']):>5.1f} ms avg | saved {int(eyes_st['tokens_saved']):,} tok"
-        ),
-        _box_line(
-            f"🖐️  Hands (AX/Tactile):   {int(hands_st['events']):>3} acts  | "
-            f"{float(hands_st['avg_latency_ms']):>5.1f} ms avg | saved {int(hands_st['tokens_saved']):,} tok"
-        ),
-        _box_line(
-            f"🛡️  Shield (AST/Secrets): {int(shield_st['events']):>3} gates | "
-            f"{float(shield_st['avg_latency_ms']):>5.1f} ms avg | saved {int(shield_st['tokens_saved']):,} tok"
+            f"{cum_label} {cum_tok:,} tok (+${usd_reingest:,.2f} cache)"
+            if usd_reingest > 0.005
+            else f"{cum_label} {cum_tok:,} tok"
         ),
         *(
             [
@@ -243,19 +287,6 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
             else []
         ),
         f"├{'─' * (width - 2)}┤",
-        *range_lines,
-        _box_line(usd_line),
-        *(
-            [
-                _box_line(
-                    f"Unified Dollars Saved:  ${unified_usd:,.2f} (Shield + Proxy + Local/Hermes)"
-                )
-            ]
-            if unified_usd > usd_est + 0.005
-            else []
-        ),
-        _box_line(f"Wall-Clock Time Saved:  {time_disp} net agent wait avoided"),
-        _box_line(f"Subscription Runway:    {mult:.1f}x longer before 5-hour cap"),
         _box_line(f"Secrets Scrubbed:       {sec_blocked:,} leaked keys blocked"),
         _box_line(f"Hook Reflex Latency:    {hook_lat:.1f} ms ($0.00 local compute)"),
         *(
@@ -276,21 +307,52 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
     by_event = summary.get("by_event_type") or {}
     if by_event:
         lines.append("")
-        lines.append("📊 Breakdown by Shield Organ Gate:")
+        lines.append("📊 Savings by Organ & Tool:")
+        active_rows: list[tuple[str, dict[str, Any], float]] = []
+        sec_only_rows: list[tuple[str, dict[str, Any]]] = []
         for etype, stats in by_event.items():
+            disp_name = ORGAN_DISPLAY_NAMES.get(str(etype), str(etype))
+            ev_usd = float(stats.get("est_usd_saved", stats.get("usd_saved", 0.0)) or 0.0)
+            if int(stats.get("tokens_saved", 0) or 0) <= 0 and ev_usd <= 0.0:
+                sec_only_rows.append((disp_name, stats))
+            else:
+                active_rows.append((disp_name, stats, ev_usd))
+        active_rows.sort(key=lambda item: (-item[2], -int(item[1].get("tokens_saved", 0) or 0)))
+
+        lines.extend(
+            [
+                "┌───────────────────────────┬────────┬──────────────┬─────────┬────────────┬─────────┐",
+                "│ Organ / Tool              │   Hits │ Tokens Saved │ $ Saved │ Time Saved │ Secrets │",
+                "├───────────────────────────┼────────┼──────────────┼─────────┼────────────┼─────────┤",
+            ]
+        )
+        for disp_name, stats, ev_usd in active_rows:
             ev_time_sec = max(0.0, float(stats.get("time_saved_sec", 0.0) or 0.0))
             ev_time_disp = str(stats.get("time_saved_display") or "").strip()
             if ev_time_disp.startswith("-"):
                 ev_time_disp = ""
-            if ev_time_disp and ev_time_sec > 0.0:
-                t_str = ev_time_disp
-            else:
-                t_str = _format_duration_compact(ev_time_sec)
+            t_str = ev_time_disp if (ev_time_disp and ev_time_sec > 0.0) else _format_duration_compact(ev_time_sec)
+            lbl = disp_name[:24] + "…" if len(disp_name) > 25 else disp_name
+            hits_s = f"{int(stats.get('events', 0) or 0):,}x"
+            tok_s = f"{int(stats.get('tokens_saved', 0) or 0):,}"
+            usd_s = f"${ev_usd:.2f}"
+            sec_s = str(int(stats.get("secrets_blocked", 0) or 0))
             lines.append(
-                f"  • {etype:<22} | {stats['events']:>4}x | "
-                f"saved {stats['tokens_saved']:>9,} tok | "
-                f"time {t_str:>6} | secrets={stats['secrets_blocked']}"
+                f"│ {lbl:<25} │ {hits_s:>6} │ {tok_s:>12} │ {usd_s:>7} │ {t_str:>10} │ {sec_s:>7} │"
             )
+        lines.append(
+            "└───────────────────────────┴────────┴──────────────┴─────────┴────────────┴─────────┘"
+        )
+        if sec_only_rows:
+            sec_parts = []
+            for nm, st in sec_only_rows:
+                ev_cnt = int(st.get("events", 0) or 0)
+                sec_cnt = int(st.get("secrets_blocked", 0) or 0)
+                if sec_cnt > 0:
+                    sec_parts.append(f"{ev_cnt:,}x {nm} ({sec_cnt} secrets)")
+                else:
+                    sec_parts.append(f"{ev_cnt:,}x {nm}")
+            lines.append(f"  🔒 Security Gates (0 tok): {' | '.join(sec_parts)}")
         lines.append("  💡 Tip: Run `body leaderboard` (or `body leaderboard --today`) for full file/app rankings.")
 
     roi_payload = summary.get("reflex_gate_roi")

@@ -543,6 +543,26 @@ def is_mouse_button_down() -> bool:
     return False
 
 
+def _has_screen_capture_access() -> bool:
+    """Non-prompting macOS Screen Recording preflight check.
+
+    Returns False whenever Screen Recording permission is not already granted so
+    background Python processes (`python3.12`) never trigger macOS's
+    'bypass the system private window picker' TCC alert.
+    """
+    if sys.platform != "darwin":
+        return False
+    try:
+        import Quartz
+
+        preflight = getattr(Quartz, "CGPreflightScreenCaptureAccess", None)
+        if callable(preflight):
+            return bool(preflight())
+    except Exception:
+        pass
+    return False
+
+
 def capture_apple_vision_ocr(fast_level: int = 1) -> Optional[Tuple[str, str, str]]:
     """
     Capture the main macOS display silently (`screencapture -x -m`) without stealing focus
@@ -551,6 +571,8 @@ def capture_apple_vision_ocr(fast_level: int = 1) -> Optional[Tuple[str, str, st
     Returns `(app_name, window_name, ocr_text)` or None.
     """
     if sys.platform != "darwin" or os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
+    if not _has_screen_capture_access():
         return None
 
     try:
@@ -1306,11 +1328,28 @@ def serve_local_foveal_http(
                         continue
 
                     changed = False
-                    for app_n, win_n, txt in capture_headless_window_text():
-                        if txt and last_seen.get(app_n) != txt:
-                            last_seen[app_n] = txt
-                            changed = True
-                            record_foveal_ocr_snapshot(txt, app_name=app_n, window_name=win_n, db_path=resolved_db)
+                    allow_bg_ambient_polling = os.environ.get("WBC_ENABLE_AMBIENT_POLLING", "").strip().lower() in (
+                        "1",
+                        "true",
+                        "yes",
+                        "on",
+                    )
+                    allow_bg_vision_ocr = os.environ.get("WBC_ENABLE_VISION_OCR_POLLING", "").strip().lower() in (
+                        "1",
+                        "true",
+                        "yes",
+                        "on",
+                    )
+                    if allow_bg_ambient_polling or allow_bg_vision_ocr:
+                        for app_n, win_n, txt in capture_headless_window_text(
+                            include_vision_ocr=allow_bg_vision_ocr
+                        ):
+                            if txt and last_seen.get(app_n) != txt:
+                                last_seen[app_n] = txt
+                                changed = True
+                                record_foveal_ocr_snapshot(
+                                    txt, app_name=app_n, window_name=win_n, db_path=resolved_db
+                                )
 
                     if cur_sig != last_window_sig or changed:
                         last_window_sig = cur_sig
@@ -1349,14 +1388,16 @@ def perform_ax_action(
         from whole_body_compute.shield import record_shield_event
 
         sec_blocked = 1 if "Security violation" in str(res.get("error", "")) else 0
+        ax_ok = bool(res.get("success", False))
         record_shield_event(
             event_type="hands_ax_act",
             target=f"{app_name or 'app'}:{action}",
-            raw_tokens_est=3600,
-            compressed_tokens_est=35,
-            tokens_saved=3565,
+            raw_tokens_est=1600 if ax_ok else 0,
+            compressed_tokens_est=35 if ax_ok else 0,
+            tokens_saved=1565 if ax_ok else 0,
             secrets_blocked=sec_blocked,
             latency_ms=float(res.get("latency_ms", 0.0)),
+            action_mode="ax_actuate" if ax_ok else "ax_actuate_failed",
         )
     except Exception:
         pass

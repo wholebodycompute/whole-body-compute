@@ -247,6 +247,18 @@ def _format_cv_flr_compact(cv_accuracy: float, false_local_rate: float) -> str:
     return f"{cv_s}/{flr_s}"
 
 
+GATE_DISPLAY_NAMES: dict[str, str] = {
+    "monolith_read_recon_gate": "AST Monolith Recon",
+    "read_autoslice_window": "AST Read Auto-Slice",
+    "recon_scout_sufficiency": "Scout Sufficiency",
+    "stdout_compaction": "Shell Output Compactor",
+    "foveal_hands_chain": "Eyes + Hands Chain",
+    "context_snowball_guard": "Context Snowball Guard",
+    "local_edit_test_promotion": "Local QA Loop Promoter",
+    "single_file_edit_offload": "Local 1-File Edit Offload",
+}
+
+
 def format_reflex_gate_roi_table(
     roi_payload: dict[str, Any],
     *,
@@ -265,28 +277,42 @@ def format_reflex_gate_roi_table(
         f"{indent}│ Gate                      │ State     │ Samples │ CV / FLR   │   Hits │ Direct Tok │ Time Saved │ $ Saved │",
         f"{indent}├───────────────────────────┼───────────┼─────────┼────────────┼────────┼────────────┼────────────┼─────────┤",
     ]
+    seen_shared_organs: set[str] = set()
     if rows:
         for row in rows:
             raw_gid = str(row.get("gate_id") or "unknown")
-            star = "*" if row.get("shared_organ") else ""
+            base_gid = raw_gid.split("@", 1)[0]
+            disp_gid = GATE_DISPLAY_NAMES.get(base_gid, raw_gid)
+            is_shared = bool(row.get("shared_organ"))
+            organ_key = str(row.get("organ") or "")
+            is_dup_shared = is_shared and bool(organ_key) and (organ_key in seen_shared_organs)
+            if is_shared and organ_key:
+                seen_shared_organs.add(organ_key)
+            star = "*" if is_shared else ""
             max_name = 25 - len(star)
-            gate_lbl = (raw_gid[: max_name - 1] + "…" if len(raw_gid) > max_name else raw_gid) + star
+            gate_lbl = (disp_gid[: max_name - 1] + "…" if len(disp_gid) > max_name else disp_gid) + star
             state_lbl = str(row.get("state") or "SHADOW")[:9]
             samples = int(row.get("sample_count", 0) or 0)
             cv_flr = _format_cv_flr_compact(
                 float(row.get("cv_accuracy", 0.0) or 0.0),
                 float(row.get("false_local_rate", 0.0) or 0.0),
             )
-            hits = int(row.get("interceptions", 0) or 0)
-            hits_lbl = f"{hits:,}x"
-            direct_tok = int(row.get("direct_tokens_saved", 0) or 0)
-            time_disp = str(row.get("time_saved_display") or "0.0s")
-            usd_val = float(row.get("est_usd_saved", 0.0) or 0.0)
-            usd_lbl = f"${usd_val:.2f}"
-            lines.append(
-                f"{indent}│ {gate_lbl:<25} │ {state_lbl:<9} │ {samples:>7,} │ {cv_flr:>10} │ "
-                f"{hits_lbl:>6} │ {direct_tok:>10,} │ {time_disp:>10} │ {usd_lbl:>7} │"
-            )
+            if is_dup_shared:
+                lines.append(
+                    f"{indent}│ {gate_lbl:<25} │ {state_lbl:<9} │ {samples:>7,} │ {cv_flr:>10} │ "
+                    f"{'shared':>6} │ {'↳ above':>10} │ {'↳ above':>10} │ {'↳ above':>7} │"
+                )
+            else:
+                hits = int(row.get("interceptions", 0) or 0)
+                hits_lbl = f"{hits:,}x"
+                direct_tok = int(row.get("direct_tokens_saved", 0) or 0)
+                time_disp = str(row.get("time_saved_display") or "0.0s")
+                usd_val = float(row.get("est_usd_saved", 0.0) or 0.0)
+                usd_lbl = f"${usd_val:.2f}"
+                lines.append(
+                    f"{indent}│ {gate_lbl:<25} │ {state_lbl:<9} │ {samples:>7,} │ {cv_flr:>10} │ "
+                    f"{hits_lbl:>6} │ {direct_tok:>10,} │ {time_disp:>10} │ {usd_lbl:>7} │"
+                )
     else:
         lines.append(
             f"{indent}│ (no reflex gates)         │ SHADOW    │       0 │     0%/0%  │     0x │          0 │       0.0s │   $0.00 │"

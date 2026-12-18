@@ -501,7 +501,11 @@ class FovealWindowSnapshot:
         if self.focused_element:
             lines.append(f"Active Focus: {self.focused_element.format_line()}")
         if self.headless_route:
-            lines.append(f"Direct Route: {self.headless_route}")
+            hr = str(self.headless_route)
+            is_status = hr.startswith(("BLOCKED:", "PAUSED:", "SKIPPED:"))
+            is_generic_fallback = hr.startswith("DIRECT ROUTE (Tier 0/1 Headless):")
+            if is_status or (not self.actuation and not is_generic_fallback):
+                lines.append(f"Direct Route: {hr}")
         if self.actuation:
             act_summary = self.actuation.get("summary") or str(self.actuation)
             lines.append(f"Actuation: {act_summary}")
@@ -509,7 +513,9 @@ class FovealWindowSnapshot:
             v_str = "verified" if self.tactile_delta.get("verified") else "unverified"
             added = self.tactile_delta.get("elements_added_count", 0)
             removed = self.tactile_delta.get("elements_removed_count", 0)
-            lines.append(f"Tactile Delta: {v_str} (+{added}/-{removed} elements)")
+            added_lbls = self.tactile_delta.get("added_labels") or []
+            lbl_suffix = f" ({', '.join(repr(str(x)) for x in added_lbls[:4])})" if added_lbls else ""
+            lines.append(f"Tactile Delta: {v_str} (+{added}/-{removed} elements){lbl_suffix}")
         if self.last_messages:
             lines.append("Latest Messages:")
             for msg in self.last_messages[-5:]:
@@ -522,4 +528,8 @@ class FovealWindowSnapshot:
                 lines.append(f"  - {el.format_line()}")
             if len(self.interactive_elements) > max_elements:
                 lines.append(f"  ... (+{len(self.interactive_elements) - max_elements} more)")
+        if not self.actuation and len(self.interactive_elements) >= 3:
+            lines.append(
+                f'Batch tip: `body hands --pid {self.pid} --chain "set:e1=<txt>,click:e2" --no-cursor`'
+            )
         return "\n".join(lines)
