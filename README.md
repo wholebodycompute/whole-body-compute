@@ -1,6 +1,6 @@
 # 📊 `wholebodycompute/whole-body-compute` - Permanent Clone, Traffic & Adoption Archive
 
-_Last updated: `2026-12-18T12:33:34Z` (automated daily snapshot preventing GitHub's 14-day traffic wipe)_
+_Last updated: `2026-12-19T11:55:09Z` (automated daily snapshot preventing GitHub's 14-day traffic wipe)_
 
 | Metric | Value | Source |
 | :--- | ---: | :--- |
@@ -9,8 +9,8 @@ _Last updated: `2026-12-18T12:33:34Z` (automated daily snapshot preventing GitHu
 | **Cumulative GitHub Page Views** | **0** | `views_daily.csv` (0 days archived) |
 | **Cumulative Daily Unique Visitors** | **0** | `views_daily.csv` |
 | **GitHub Stars / Forks** | **5 ⭐ / 1 🍴** | `adoption_daily.csv` |
-| **GitHub Release Asset Downloads** | **196** | `adoption_daily.csv` |
-| **PyPI Downloads (Last 30d / 7d)** | **2,470 / 528** | `pypistats.org` |
+| **GitHub Release Asset Downloads** | **214** | `adoption_daily.csv` |
+| **PyPI Downloads (Last 30d / 7d)** | **2,589 / 610** | `pypistats.org` |
 
 > **Setup Note (`TRAFFIC_PAT`):** GitHub's `/traffic/clones` & `/traffic/views` endpoints require a Fine-Grained PAT
 > with `Administration: Read-only` (or `Contents: Read`) added under **Settings → Secrets and variables → Actions → `TRAFFIC_PAT`**.
