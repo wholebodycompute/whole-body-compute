@@ -39,6 +39,7 @@ CHEAP_MODEL_MARKERS: tuple[str, ...] = (
     "flash",
     "fast",
     "hydrogen",
+    "helium",
     "local-metal",
     "local_metal",
     "qwen",

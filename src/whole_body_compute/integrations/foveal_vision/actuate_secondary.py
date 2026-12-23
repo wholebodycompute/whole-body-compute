@@ -1,5 +1,5 @@
 # ruff: noqa: BLE001, S110
-"""Secondary pointer actions (`hover`, `right_click`) and nested SPA `scroll`."""
+"""Secondary pointer actions (`hover`, `right_click`, `double_click`) and nested SPA `scroll`."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from .models import FovealUIElement, FovealWindowSnapshot, logger
 
 
 class FovealSecondaryPointerMixin:
-    """Hover, context-menu right-click, and deep AXScrollArea / DOM / Quartz scrolling."""
+    """Hover, context-menu right-click, double-click, and deep AXScrollArea / DOM / Quartz scrolling."""
 
     @classmethod
     def _pointer_secondary_action(
@@ -26,13 +26,27 @@ class FovealSecondaryPointerMixin:
         allow_focus_steal: bool,
         no_cursor: bool,
     ) -> dict[str, Any]:
-        """Shared zero-cursor-safe implementation for `hover` and `right_click`."""
+        """Shared zero-cursor-safe implementation for `hover`, `right_click`, and `double_click`."""
         is_hover = action_name == "hover"
-        dom_op = "hover" if is_hover else "contextmenu"
-        bg_dom_method = "ChromeBackgroundDOM_hover" if is_hover else "ChromeBackgroundDOM_contextmenu"
-        blocked_method = "hover_blocked_focus_steal" if is_hover else "right_click_blocked_focus_steal"
-        verb_past = "Hovered over" if is_hover else "Right-clicked"
-        verb_lower = "hover" if is_hover else "right-click"
+        is_double = action_name == "double_click"
+        if is_hover:
+            dom_op = "hover"
+            bg_dom_method = "ChromeBackgroundDOM_hover"
+            blocked_method = "hover_blocked_focus_steal"
+            verb_past = "Hovered over"
+            verb_lower = "hover"
+        elif is_double:
+            dom_op = "dblclick"
+            bg_dom_method = "ChromeBackgroundDOM_dblclick"
+            blocked_method = "double_click_blocked_focus_steal"
+            verb_past = "Double-clicked"
+            verb_lower = "double-click"
+        else:
+            dom_op = "contextmenu"
+            bg_dom_method = "ChromeBackgroundDOM_contextmenu"
+            blocked_method = "right_click_blocked_focus_steal"
+            verb_past = "Right-clicked"
+            verb_lower = "right-click"
 
         target_pid = snapshot.pid if snapshot and snapshot.pid else pid
         target_app = snapshot.app_name if snapshot and snapshot.app_name else app_name
@@ -124,7 +138,11 @@ class FovealSecondaryPointerMixin:
             allow_focus_steal=allow_focus_steal,
             no_cursor=no_cursor,
         )
-        method_used = "CGEvent_mouse_moved" if is_hover else "CGEvent_right_click"
+        method_used = (
+            "CGEvent_mouse_moved"
+            if is_hover
+            else ("CGEvent_double_click" if is_double else "CGEvent_right_click")
+        )
         if not can_cursor:
             if is_hover:
                 ax_ok = False
@@ -147,6 +165,19 @@ class FovealSecondaryPointerMixin:
                 dom_ok = bool(dom_res.get("ok"))
                 dom_hint = dom_res.get("hint", "")
                 method_used = bg_dom_method if dom_ok else "AXFocused_hover"
+            elif is_double:
+                ax_ok = False
+                dom_res = cls._chrome_background_dom_actuate(  # type: ignore[attr-defined]
+                    "dblclick",
+                    element=elem,
+                    snapshot=current_snap,
+                    app_name=target_app,
+                    window_title=target_win,
+                    label_override=None if elem else str(target),
+                )
+                dom_ok = bool(dom_res.get("ok"))
+                dom_hint = dom_res.get("hint", "")
+                method_used = bg_dom_method
             else:
                 ax_ok = False
                 if elem is not None and elem.raw_element is not None:
@@ -194,6 +225,18 @@ class FovealSecondaryPointerMixin:
                 if is_hover:
                     move_event = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventMouseMoved, pt, 0)
                     Quartz.CGEventPost(Quartz.kCGHIDEventTap, move_event)
+                    time.sleep(settle_ms / 1000.0)
+                elif is_double:
+                    for click_state in (1, 2):
+                        down = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseDown, pt, Quartz.kCGMouseButtonLeft)
+                        up = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventLeftMouseUp, pt, Quartz.kCGMouseButtonLeft)
+                        Quartz.CGEventSetIntegerValueField(down, Quartz.kCGMouseEventClickState, click_state)
+                        Quartz.CGEventSetIntegerValueField(up, Quartz.kCGMouseEventClickState, click_state)
+                        Quartz.CGEventPost(Quartz.kCGHIDEventTap, down)
+                        time.sleep(0.02)
+                        Quartz.CGEventPost(Quartz.kCGHIDEventTap, up)
+                        if click_state == 1:
+                            time.sleep(0.04)
                     time.sleep(settle_ms / 1000.0)
                 else:
                     down = Quartz.CGEventCreateMouseEvent(None, Quartz.kCGEventRightMouseDown, pt, Quartz.kCGMouseButtonRight)
@@ -275,6 +318,31 @@ class FovealSecondaryPointerMixin:
         """Right-click element ID ('e1') or coordinates 'x,y' to open context menu."""
         return cls._pointer_secondary_action(
             "right_click",
+            target,
+            snapshot=snapshot,
+            app_name=app_name,
+            pid=pid,
+            window_title=window_title,
+            settle_ms=settle_ms,
+            allow_focus_steal=allow_focus_steal,
+            no_cursor=no_cursor,
+        )
+
+    @classmethod
+    def double_click(
+        cls,
+        target: str,
+        snapshot: FovealWindowSnapshot | None = None,
+        app_name: str | None = None,
+        pid: int | None = None,
+        window_title: str | None = None,
+        settle_ms: int = 80,
+        allow_focus_steal: bool = False,
+        no_cursor: bool = False,
+    ) -> dict[str, Any]:
+        """Double-click element ID ('e1'), label, or coordinates 'x,y' (e.g. Figma cards, Finder items)."""
+        return cls._pointer_secondary_action(
+            "double_click",
             target,
             snapshot=snapshot,
             app_name=app_name,

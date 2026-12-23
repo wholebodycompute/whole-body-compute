@@ -156,7 +156,42 @@ def build_shield_pulse_anchor_props(
             anchors[f"estimated_usd_saved_{win}"] = round(
                 float(sav.get("api_dollars_saved_est", 0.0) or 0.0), 4
             )
-        if cooldown_sec > 0:
+            if win == "all":
+                by_ev = sav.get("by_event_type")
+                if isinstance(by_ev, dict) and by_ev:
+                    ranked = sorted(
+                        (
+                            (str(k), v)
+                            for k, v in by_ev.items()
+                            if isinstance(v, dict) and int(v.get("events", 0) or 0) > 0
+                        ),
+                        key=lambda kv: (
+                            -int(kv[1].get("tokens_saved", kv[1].get("direct_tokens_saved", 0)) or 0),
+                            -int(kv[1].get("events", 0) or 0),
+                        ),
+                    )
+                    if ranked:
+                        anchors["top_category_all"] = ranked[0][0]
+                        anchors["by_event_type_all"] = {
+                            k: {
+                                "events": int(v.get("events", 0) or 0),
+                                "tokens_saved": int(
+                                    v.get("tokens_saved", v.get("direct_tokens_saved", 0)) or 0
+                                ),
+                                "usd_saved": round(
+                                    float(v.get("est_usd_saved", v.get("usd_saved", 0.0)) or 0.0), 4
+                                ),
+                            }
+                            for k, v in ranked[:6]
+                        }
+                if sav.get("compression_pct") is not None:
+                    anchors["compression_pct_all"] = round(float(sav.get("compression_pct") or 0.0), 1)
+                offload = sav.get("local_hermes_offload")
+                if isinstance(offload, dict) and float(offload.get("total_usd_saved", 0.0) or 0.0) > 0:
+                    anchors["local_offload_usd_all"] = round(
+                        float(offload.get("total_usd_saved", 0.0) or 0.0), 4
+                    )
+        if cooldown_sec > 0 and int(anchors.get("events_all", 0) or 0) > 0:
             try:
                 ts_path.parent.mkdir(parents=True, exist_ok=True)
                 ts_path.write_text(f"{now:.3f}\n", encoding="utf-8")

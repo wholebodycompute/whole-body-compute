@@ -305,7 +305,7 @@ class ShieldInstaller:
                         {
                             "type": "command",
                             "command": f"{self.hook_cmd} --phase pre-invocation",
-                            "timeout": 5,
+                            "timeout": 15,
                         }
                     ]
                     gate_block["PreToolUse"] = [pre_entry]

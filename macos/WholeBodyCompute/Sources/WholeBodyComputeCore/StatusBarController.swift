@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
+import Darwin
 import Foundation
 
 public struct FinOpsPulseState: Equatable, Sendable {
@@ -59,14 +60,22 @@ public final class StatusBarController: NSObject {
     private var finopsPulse = FinOpsPulseState()
     private var lastPulseFetchAt: Date = .distantPast
     private var pulseFetchInFlight = false
+    private var didTriggerUnlinkedSelfHeal = false
 
     private nonisolated static let earsKickLock = NSLock()
     private nonisolated(unsafe) static var lastEarsKickAt: Date = .distantPast
 
+    public static let statusItemAutosaveName = "com.wholebodycompute.statusitem"
+    public static let defaultPreferredMenuBarPosition: Double = 360.0
+
     public init(killSwitch: KillSwitch = .shared) {
         self.killSwitch = killSwitch
+        UserDefaults.standard.register(defaults: [
+            "NSStatusItem Preferred Position \(Self.statusItemAutosaveName)": Self.defaultPreferredMenuBarPosition,
+            "NSStatusItem Visible \(Self.statusItemAutosaveName)": true,
+        ])
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        self.statusItem.autosaveName = "com.wholebodycompute.statusitem"
+        self.statusItem.autosaveName = Self.statusItemAutosaveName
         self.statusItem.isVisible = true
         super.init()
         configureStatusButton()
@@ -82,6 +91,15 @@ public final class StatusBarController: NSObject {
         axPollTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                if !self.didTriggerUnlinkedSelfHeal
+                    && Self.shouldSelfHealUnlinkedExecutable(headlessMode: false)
+                {
+                    self.didTriggerUnlinkedSelfHeal = true
+                    DispatchQueue.global(qos: .utility).async {
+                        Self.relaunchFromUnlinkedExecutable()
+                    }
+                    return
+                }
                 self.refreshUI(snapshot: self.killSwitch.snapshot())
                 self.refreshFinOpsPulseIfNeeded()
             }
@@ -192,7 +210,7 @@ public final class StatusBarController: NSObject {
         let event = NSApp.currentEvent
         let isOptionClick = event?.modifierFlags.contains(.option) == true
         if isOptionClick {
-            _ = killSwitch.toggleAll()
+            _ = killSwitch.toggleAll(reason: "menu_bar_option_click")
             return
         }
         refreshUI(snapshot: killSwitch.snapshot())
@@ -203,15 +221,84 @@ public final class StatusBarController: NSObject {
     }
 
     @objc private func toggleAllOrgans(_ sender: Any?) {
-        _ = killSwitch.toggleAll()
+        _ = killSwitch.toggleAll(reason: "menu_bar_toggle_all")
     }
 
     @objc private func toggleEyes(_ sender: Any?) {
-        _ = killSwitch.toggle()
+        _ = killSwitch.toggle(reason: "menu_bar_toggle_eyes")
     }
 
     @objc private func toggleEars(_ sender: Any?) {
-        _ = killSwitch.toggleEars()
+        _ = killSwitch.toggleEars(reason: "menu_bar_toggle_ears")
+    }
+
+    /// Returns the kernel-resolved executable path for the current process via `proc_pidpath`,
+    /// or `nil` when the running binary's inode has been unlinked (e.g. `.app` replaced in place).
+    /// On macOS 26+, an unlinked executable causes ControlCenter to ignore the `NSStatusItem`
+    /// (`Ignoring host with no bundle id or path`) and `tccd` to reject Accessibility checks.
+    public nonisolated static func currentProcessExecutablePath(pid: pid_t = getpid()) -> String? {
+        var buf = [CChar](repeating: 0, count: 4096)
+        let len = Darwin.proc_pidpath(pid, &buf, UInt32(buf.count))
+        guard len > 0 else { return nil }
+        let path = String(cString: buf).trimmingCharacters(in: .whitespacesAndNewlines)
+        return path.isEmpty ? nil : path
+    }
+
+    /// Returns `true` when this `.app` process is running from an unlinked binary inode while
+    /// a replacement executable exists on disk at `executableURL` (so relaunching restores
+    /// ControlCenter menu-bar registration and TCC identity).
+    public nonisolated static func shouldSelfHealUnlinkedExecutable(
+        procPath: String? = currentProcessExecutablePath(),
+        bundleURL: URL = Bundle.main.bundleURL,
+        executableURL: URL? = Bundle.main.executableURL,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        headlessMode: Bool = false
+    ) -> Bool {
+        if headlessMode
+            || environment["WBC_TESTING"] == "1"
+            || environment["WBC_HEADLESS"] == "1"
+            || environment["WBC_EYES_HEADLESS"] == "1"
+        {
+            return false
+        }
+        guard bundleURL.pathExtension.lowercased() == "app" else {
+            return false
+        }
+        if let procPath, !procPath.isEmpty {
+            return false
+        }
+        guard let execURL = executableURL else {
+            return false
+        }
+        return FileManager.default.isExecutableFile(atPath: execURL.path)
+    }
+
+    /// Cleanly relaunches the fresh `.app` binary after a brief settle delay so any in-flight
+    /// bundle replacement completes before `launchd` / LaunchServices respawns the process.
+    public nonisolated static func relaunchFromUnlinkedExecutable(
+        bundleURL: URL = Bundle.main.bundleURL,
+        uid: uid_t = getuid()
+    ) -> Never {
+        Thread.sleep(forTimeInterval: 0.35)
+        let plistPath = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/com.wholebodycompute.foveal.plist")
+            .path
+        if FileManager.default.fileExists(atPath: plistPath) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            proc.arguments = ["kickstart", "-k", "gui/\(uid)/com.wholebodycompute.foveal"]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+        } else {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            proc.arguments = ["-n", bundleURL.path]
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+        }
+        exit(0)
     }
 
     /// Request macOS Accessibility permission from the bundled `Whole Body Compute.app`
@@ -522,6 +609,12 @@ public final class StatusBarController: NSObject {
         launchBodyCommand(["hud"], logFileName: "hud_launch.log")
     }
 
+    /// Re-bootstrap existing `com.wholebodycompute.*` LaunchAgents on app launch so
+    /// daemons stopped during a previous normal Quit come back online automatically.
+    public nonisolated static func bootstrapBackgroundLaunchAgents() {
+        DaemonSupervisor.bootstrapBackgroundLaunchAgents()
+    }
+
     /// Boot out `com.wholebodycompute.*` LaunchAgents so quitting the app actually
     /// stops all supervised helpers (allowing `/Applications/Whole Body Compute.app`
     /// to be dragged to the Trash without `launchd` respawning it).
@@ -558,21 +651,30 @@ public final class StatusBarController: NSObject {
         let anyPaused = snapshot.isPaused || snapshot.isEarsPaused
         let bothPaused = snapshot.isPaused && snapshot.isEarsPaused
 
+        if !statusItem.isVisible {
+            statusItem.isVisible = true
+        }
         if let button = statusItem.button {
             button.image = Self.makeMenuBarIcon(
-                paused: snapshot.isPaused,
+                paused: anyPaused,
                 needsAttention: (!axTrusted || finopsPulse.hasUnread) && !anyPaused
             )
+            // Keep the menu-bar item compact (icon-only) so paused states never expand
+            // the status item behind the MacBook notch.
+            button.title = ""
+            let pauseNote: String
             if bothPaused {
-                button.title = " Paused"
+                pauseNote = "Paused"
             } else if snapshot.isPaused {
-                button.title = " Eyes Off"
+                pauseNote = "Eyes Off"
             } else if snapshot.isEarsPaused {
-                button.title = " Mic Off"
+                pauseNote = "Mic Off"
             } else {
-                button.title = ""
+                pauseNote = ""
             }
-            if finopsPulse.hasUnread {
+            if !pauseNote.isEmpty {
+                button.toolTip = "Whole Body Compute (\(pauseNote)) — Option-click to toggle"
+            } else if finopsPulse.hasUnread {
                 let pulseLabel = !finopsPulse.menuTitle.isEmpty
                     ? finopsPulse.menuTitle
                     : "Weekly Check-In Ready · Score \(finopsPulse.score) (\(Self.formatLiftPct(finopsPulse.liftVsDay0Pct)) vs Day 0)"

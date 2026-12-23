@@ -15,8 +15,8 @@ _FILE_REF_RE = re.compile(
 )
 
 _PHASE_HEADER_RE = re.compile(r"(?im)^#{2,4}\s+Phase\b")
-_EXPLICIT_TIER_RE = re.compile(r"(?i)\*{0,2}Tier\*{0,2}\s*[:=]\s*`?(T[0-3])`?\b")
-_T2_T3_DECL_RE = re.compile(r"(?i)(?:\*{0,2}Tier\*{0,2}\s*[:=]\s*`?T[23]`?\b|\bTier\s+`?T[23]`?\b)")
+_EXPLICIT_TIER_RE = re.compile(r"(?i)\*{0,2}Tier\*{0,2}\s*[:=]\*{0,2}\s*`?(T[0-3])`?\b")
+_T2_T3_DECL_RE = re.compile(r"(?i)(?:\*{0,2}Tier\*{0,2}\s*[:=]\*{0,2}\s*`?T[23]`?\b|\bTier\s+`?T[23]`?\b)")
 _ALLOWED_FILES_RE = re.compile(r"(?i)\bAllowed[- ]?Files?\b")
 _SUBAGENT_RE = re.compile(r"(?i)\bSubagent\b")
 _MODEL_RE = re.compile(r"(?i)\bModel\b")

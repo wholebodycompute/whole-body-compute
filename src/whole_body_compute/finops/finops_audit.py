@@ -1574,6 +1574,7 @@ def audit_historical_spend(
     pi_sessions_dir: Path | None = None,
     omp_sessions_dir: Path | None = None,
     hermes_dir: Path | None = None,
+    since_ts: float | None = None,
 ) -> dict[str, Any]:
     """
     Scan historical conversation transcripts over the given days window and compute
@@ -1636,6 +1637,7 @@ def audit_historical_spend(
             pi_sessions_dir=pi_sessions_dir,
             omp_sessions_dir=omp_sessions_dir,
             hermes_dir=hermes_dir,
+            since_ts=since_ts,
         )
 
     cache_key = (
@@ -1646,6 +1648,7 @@ def audit_historical_spend(
         int(top),
         flush_step_interval,
         bool(include_benchmarks),
+        int(since_ts) if since_ts is not None else None,
     )
     wait_event: threading.Event | None = None
     now_mono = time.monotonic()
@@ -1678,6 +1681,7 @@ def audit_historical_spend(
                 top=top,
                 flush_step_interval=flush_step_interval,
                 include_benchmarks=include_benchmarks,
+                since_ts=since_ts,
             )
         elapsed = time.monotonic() - t0
         if acquired_leader:
@@ -1726,6 +1730,7 @@ def _audit_historical_spend_uncached(
     pi_sessions_dir: Path | None = None,
     omp_sessions_dir: Path | None = None,
     hermes_dir: Path | None = None,
+    since_ts: float | None = None,
 ) -> dict[str, Any]:
     """
     Scan historical conversation transcripts over the given days window and compute
@@ -1742,7 +1747,10 @@ def _audit_historical_spend_uncached(
     )
     in_price_per_m = float(price_per_m)
     now = time.time()
-    window_seconds = max(1, int(days)) * 86400.0 if days > 0 else 0.0
+    if since_ts is not None:
+        window_seconds = max(1.0, now - float(since_ts))
+    else:
+        window_seconds = max(1, int(days)) * 86400.0 if days > 0 else 0.0
 
     conv_dirs: list[tuple[float, Path, Path, Path | None]] = []
     if target_brain.is_dir():
@@ -2718,12 +2726,17 @@ def _audit_historical_spend_uncached(
                             scan_grok_build_spend,
                         )
 
+                        explicit_grok_build_price = (
+                            float(price_per_m) != 5.0 or output_price_per_m is not None
+                        )
                         grok_build_records = scan_grok_build_spend(
                             grok_build_dir=grok_build_dir,
                             window_seconds=window_seconds,
                             now=now,
                             in_price_per_m=in_price_per_m,
                             out_price_per_m=out_price_per_m,
+                            explicit_price_override=explicit_grok_build_price,
+                            since_ts=since_ts,
                         )
                     if (
                         not is_selective_custom

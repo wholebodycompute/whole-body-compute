@@ -41,6 +41,8 @@ def _extract_title_and_phases(content: str, fallback_name: str) -> tuple[str, li
         for match in _PHASE_TABLE_RE.finditer(content):
             label = re.sub(r"\*+", "", match.group(1)).strip()
             key = label.lower()
+            if key == "phase" or key.startswith(("phase /", "phase/")):
+                continue
             if label and key not in seen:
                 seen.add(key)
                 phases.append(label)

@@ -2143,6 +2143,232 @@ def _check_antigravity_hook_health(
     }
 
 
+_CURSOR_WBC_MARKERS: tuple[str, ...] = (
+    "body-immune-hook",
+    "body_immune_hook",
+    "immune-hook",
+    "whole_body_compute.organs.immune",
+    "whole-body-compute.organs.immune",
+)
+
+
+def _cursor_val_has_wbc(val: Any) -> bool:
+    if isinstance(val, dict):
+        cmd = str(val.get("command", ""))
+        if cmd and any(m in cmd for m in _CURSOR_WBC_MARKERS):
+            return True
+        return any(_cursor_val_has_wbc(v) for v in val.values())
+    if isinstance(val, list):
+        return any(_cursor_val_has_wbc(item) for item in val)
+    return False
+
+
+def _inspect_cursor_hooks_file(path: Path) -> tuple[bool, bool]:
+    """Return `(has_wbc_hooks, has_mixed_legacy_and_modern)` for a Cursor `hooks.json`."""
+    if not path.is_file():
+        return False, False
+    try:
+        cdata = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return False, False
+    if not isinstance(cdata, dict):
+        return False, False
+    hooks_obj = cdata.get("hooks")
+    has_modern = isinstance(hooks_obj, dict) and (
+        _cursor_val_has_wbc(hooks_obj.get("preToolUse"))
+        or _cursor_val_has_wbc(hooks_obj.get("postToolUse"))
+    )
+    has_legacy = (
+        ("whole-body-immune-gate" in cdata and _cursor_val_has_wbc(cdata.get("whole-body-immune-gate")))
+        or any(_cursor_val_has_wbc(cdata.get(k)) for k in ("PreToolUse", "PostToolUse", "beforeReadFile", "beforeShellExecution"))
+    )
+    return (has_modern or has_legacy), (has_modern and has_legacy)
+
+
+def _strip_wbc_from_cursor_item(item: Any) -> tuple[Any | None, int]:
+    """Strip WBC entries from a single hook item, preserving custom nested hooks."""
+    if isinstance(item, dict) and isinstance(item.get("hooks"), list):
+        kept_sub: list[Any] = []
+        removed = 0
+        for sub in item["hooks"]:
+            if _cursor_val_has_wbc(sub):
+                removed += 1
+            else:
+                kept_sub.append(sub)
+        if removed:
+            if not kept_sub:
+                return None, removed
+            updated = dict(item)
+            updated["hooks"] = kept_sub
+            return updated, removed
+        return item, 0
+    if _cursor_val_has_wbc(item):
+        return None, 1
+    return item, 0
+
+
+def _strip_wbc_from_cursor_list(items: list[Any]) -> tuple[list[Any], int]:
+    kept: list[Any] = []
+    removed = 0
+    for item in items:
+        cleaned, item_removed = _strip_wbc_from_cursor_item(item)
+        removed += item_removed
+        if cleaned is not None:
+            kept.append(cleaned)
+    return kept, removed
+
+
+def _strip_wbc_cursor_entries(
+    data: dict[str, Any],
+    *,
+    remove_modern: bool,
+    remove_legacy: bool,
+) -> int:
+    """Remove duplicate WBC hook entries from a Cursor hooks dict in place, preserving custom hooks."""
+    removed_count = 0
+    legacy_keys = ("PreToolUse", "PostToolUse", "beforeReadFile", "beforeShellExecution")
+
+    if remove_legacy:
+        gate_val = data.get("whole-body-immune-gate")
+        if gate_val is not None and (not gate_val or _cursor_val_has_wbc(gate_val)):
+            data.pop("whole-body-immune-gate", None)
+            removed_count += 1
+        for lk in legacy_keys:
+            if lk not in data:
+                continue
+            val = data[lk]
+            if isinstance(val, list):
+                kept, rem = _strip_wbc_from_cursor_list(val)
+                removed_count += rem
+                if kept:
+                    data[lk] = kept
+                else:
+                    data.pop(lk, None)
+            elif _cursor_val_has_wbc(val):
+                data.pop(lk, None)
+                removed_count += 1
+
+    hooks_obj = data.get("hooks")
+    if isinstance(hooks_obj, dict):
+        target_keys = list(hooks_obj.keys()) if remove_modern else [k for k in legacy_keys if k in hooks_obj]
+        for hk in target_keys:
+            hval = hooks_obj.get(hk)
+            if isinstance(hval, list):
+                kept, rem = _strip_wbc_from_cursor_list(hval)
+                removed_count += rem
+                if kept:
+                    hooks_obj[hk] = kept
+                else:
+                    hooks_obj.pop(hk, None)
+            elif _cursor_val_has_wbc(hval):
+                hooks_obj.pop(hk, None)
+                removed_count += 1
+        if not hooks_obj and remove_modern:
+            data.pop("hooks", None)
+
+    return removed_count
+
+
+def dedupe_cursor_hooks(
+    workspace_root: Path | None = None,
+    home_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Safely remove duplicate WBC `body-immune-hook` entries from workspace `.cursor/hooks.json`."""
+    import tempfile
+
+    ws_root = (workspace_root or Path.cwd()).resolve()
+    home_root = (home_dir or Path.home()).resolve()
+    ws_cursor_path = ws_root / ".cursor" / "hooks.json"
+    global_cursor_path = home_root / ".cursor" / "hooks.json"
+
+    if not ws_cursor_path.is_file():
+        return {
+            "status": "skipped",
+            "removed_count": 0,
+            "path": str(ws_cursor_path),
+            "message": f"No workspace .cursor/hooks.json found at {ws_cursor_path}.",
+        }
+
+    try:
+        same_cursor_file = ws_cursor_path.resolve() == global_cursor_path.resolve()
+    except OSError:
+        same_cursor_file = False
+
+    if same_cursor_file:
+        return {
+            "status": "skipped",
+            "removed_count": 0,
+            "path": str(ws_cursor_path),
+            "message": "Workspace and global .cursor/hooks.json resolve to the same file.",
+        }
+
+    try:
+        cdata = json.loads(ws_cursor_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {
+            "status": "skipped",
+            "removed_count": 0,
+            "path": str(ws_cursor_path),
+            "message": f"Could not parse workspace .cursor/hooks.json at {ws_cursor_path}.",
+        }
+
+    if not isinstance(cdata, dict):
+        return {
+            "status": "skipped",
+            "removed_count": 0,
+            "path": str(ws_cursor_path),
+            "message": f"Workspace .cursor/hooks.json at {ws_cursor_path} is not a JSON object.",
+        }
+
+    ws_has_wbc, ws_mixed = _inspect_cursor_hooks_file(ws_cursor_path)
+    global_has_wbc, _ = _inspect_cursor_hooks_file(global_cursor_path)
+
+    if not ((ws_has_wbc and global_has_wbc) or ws_mixed):
+        return {
+            "status": "ok",
+            "removed_count": 0,
+            "path": str(ws_cursor_path),
+            "message": "No duplicate Cursor WBC hooks found.",
+        }
+
+    removed_count = _strip_wbc_cursor_entries(
+        cdata,
+        remove_modern=bool(ws_has_wbc and global_has_wbc),
+        remove_legacy=True,
+    )
+    if removed_count <= 0:
+        return {
+            "status": "ok",
+            "removed_count": 0,
+            "path": str(ws_cursor_path),
+            "message": "No duplicate Cursor WBC hooks found.",
+        }
+
+    serialized = json.dumps(cdata, indent=2) + "\n"
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=".hooks.",
+        suffix=".tmp",
+        dir=str(ws_cursor_path.parent),
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(serialized)
+        os.replace(tmp_name, ws_cursor_path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+    return {
+        "status": "fixed",
+        "removed_count": removed_count,
+        "path": str(ws_cursor_path),
+        "message": f"Removed {removed_count} duplicate WBC hook entry(s) from {ws_cursor_path}.",
+    }
+
+
 def _check_workspace_hooks_wired(workspace: Path | None = None) -> dict[str, Any]:
     """Check whether `.agents/hooks.json` (and `.claude/settings.local.json` if present) is wired in CWD."""
     cwd = (workspace or Path.cwd()).resolve()
@@ -2185,21 +2411,24 @@ def _check_workspace_hooks_wired(workspace: Path | None = None) -> dict[str, Any
         except Exception:
             pass
 
-    cursor_wired = False
-    for cursor_hooks_candidate in (
-        cwd / ".cursor" / "hooks.json",
-        Path.home() / ".cursor" / "hooks.json",
-    ):
-        if cursor_hooks_candidate.is_file():
-            try:
-                cdata = json.loads(cursor_hooks_candidate.read_text(encoding="utf-8"))
-                if isinstance(cdata, dict) and (
-                    "whole-body-immune-gate" in cdata or "PreToolUse" in cdata
-                ):
-                    cursor_wired = True
-                    break
-            except Exception:
-                pass
+    ws_cursor_path = cwd / ".cursor" / "hooks.json"
+    global_cursor_path = Path.home() / ".cursor" / "hooks.json"
+    ws_cursor_has_wbc, ws_cursor_mixed = _inspect_cursor_hooks_file(ws_cursor_path)
+    try:
+        same_cursor_file = ws_cursor_path.resolve() == global_cursor_path.resolve()
+    except OSError:
+        same_cursor_file = False
+    if same_cursor_file:
+        global_cursor_has_wbc, global_cursor_mixed = False, False
+    else:
+        global_cursor_has_wbc, global_cursor_mixed = _inspect_cursor_hooks_file(global_cursor_path)
+
+    cursor_wired = ws_cursor_has_wbc or global_cursor_has_wbc
+    cursor_duplicate_hooks_warning = (
+        (ws_cursor_has_wbc and global_cursor_has_wbc)
+        or ws_cursor_mixed
+        or global_cursor_mixed
+    )
 
     cursor_mcp_wired = False
     cursor_mcp_path = Path.home() / ".cursor" / "mcp.json"
@@ -2233,6 +2462,7 @@ def _check_workspace_hooks_wired(workspace: Path | None = None) -> dict[str, Any
         "agents_hooks_schema_error": agents_schema_error,
         "claude_hooks_wired": claude_wired,
         "cursor_hooks_wired": cursor_wired,
+        "cursor_duplicate_hooks_warning": cursor_duplicate_hooks_warning,
         "cursor_mcp_wired": cursor_mcp_wired,
         "grok_build_detected": grok_build_detected,
         "grok_bot_detected": grok_bot_detected,
@@ -3004,6 +3234,7 @@ def check_organ_immune_system(workspace: Path | None = None) -> dict[str, Any]:
     hooks_info = _check_workspace_hooks_wired(workspace=workspace)
     hooks_wired = bool(hooks_info.get("hooks_wired"))
     hooks_tag = hooks_info["hooks_tag"]
+    cursor_dup_warn = bool(hooks_info.get("cursor_duplicate_hooks_warning"))
     agy_hook_health: dict[str, Any] = {"healthy": True}
     if workspace is None and hooks_info.get("agents_hooks_wired"):
         global_hooks_path = Path.home() / ".gemini" / "config" / "hooks.json"
@@ -3027,21 +3258,39 @@ def check_organ_immune_system(workspace: Path | None = None) -> dict[str, Any]:
     lat = round((time.perf_counter() - t0) * 1000.0, 2)
     status = (
         "pass"
-        if (cow_ok and sec_ok and vascular_ok and hooks_wired and bool(agy_hook_health.get("healthy", True)))
+        if (
+            cow_ok
+            and sec_ok
+            and vascular_ok
+            and hooks_wired
+            and bool(agy_hook_health.get("healthy", True))
+            and not cursor_dup_warn
+        )
         else ("warn" if sec_ok else "fail")
     )
     details = (
         f"{cow_note} • 3-Stage AST SecGate ({sec_lat:.2f}ms) • "
         f"{antibody_count} Antibodies • {reflex_tag} • {hooks_tag}"
     )
+    issues: list[str] = []
+    recommended_action: str | None = None
+    if cursor_dup_warn:
+        dup_msg = (
+            "Duplicate Cursor hooks detected (.cursor/hooks.json); "
+            "run `body doctor --fix-hooks` to deduplicate."
+        )
+        issues.append(dup_msg)
+        recommended_action = dup_msg
+        details = f"{details} • cursor:duplicate_hooks (run `body doctor --fix-hooks`)"
 
-    return {
+    result: dict[str, Any] = {
         "organ_num": "05",
         "name": "The Blood-Brain Barrier",
         "subsystem": "BBB Hook, AST SecGate & CoW",
         "status": status,
         "details": details,
         "latency_ms": lat,
+        "issues": issues,
         "vital_signs": {
             "apfs_cow_supported": cow_ok,
             "cow_strategy": cow_strategy,
@@ -3052,10 +3301,14 @@ def check_organ_immune_system(workspace: Path | None = None) -> dict[str, Any]:
             "reflex_gates": reflex_summary,
             "hooks_wired": hooks_info["hooks_wired"],
             "claude_hooks_wired": hooks_info["claude_hooks_wired"],
+            "cursor_duplicate_hooks_warning": cursor_dup_warn,
             "hooks_status": hooks_tag,
             "antigravity_hook_health": agy_hook_health,
         },
     }
+    if recommended_action:
+        result["recommended_action"] = recommended_action
+    return result
 
 
 check_organ_blood_brain_barrier = check_organ_immune_system
@@ -3433,6 +3686,7 @@ def cmd_doctor(args: Any) -> int:
     """CLI Entry point for `body doctor` / `vifi doctor`."""
     is_json = bool(getattr(args, "json", False))
     do_fix = bool(getattr(args, "fix", False))
+    do_fix_hooks = bool(getattr(args, "fix_hooks", False))
     is_full = bool(getattr(args, "full", False)) or do_fix
     is_organs = bool(getattr(args, "organs", False))
     is_exercise = bool(getattr(args, "exercise", False))
@@ -3443,6 +3697,14 @@ def cmd_doctor(args: Any) -> int:
     fetch_id = getattr(args, "fetch", None)
     days = max(1, int(getattr(args, "days", 7) or 7))
     raw_anon = getattr(args, "anonymize_paths", None)
+
+    if do_fix_hooks:
+        hook_res = dedupe_cursor_hooks()
+        if is_json:
+            print(json.dumps(hook_res, indent=2))
+        else:
+            print(f"[{hook_res['status'].upper()}] {hook_res['message']}")
+        return 0
 
     # 0a. Fetch a previously submitted diagnostic bundle by receipt ID
     if fetch_id:

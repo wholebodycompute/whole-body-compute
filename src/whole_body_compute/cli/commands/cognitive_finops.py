@@ -6,12 +6,109 @@ from __future__ import annotations
 import argparse
 import json
 
-from whole_body_compute.cli.commands.local_git_spend import _handle_by_model_leaderboard
+from whole_body_compute.cli.commands.local_git_spend import (
+    _fmt_tok,
+    _handle_by_model_leaderboard,
+)
 from whole_body_compute.cli.commands.pro_and_immune import (
     _is_community_pro_gated,
     _render_community_context_banner,
     _require_pro_cli_feature,
 )
+
+
+def _build_flush_savings_summary(
+    res: dict[str, object],
+    feat_attr: dict[str, object] | None,
+) -> dict[str, object]:
+    """Build projected per-flush and daily savings summary for `body flush`."""
+    raw_shed = res.get("shed_tokens_at_flush")
+    if isinstance(raw_shed, (int, float)):
+        flush_tokens = max(0, int(raw_shed))
+    else:
+        kb = float(res.get("transcript_kb") or 0.0)
+        flush_tokens = max(0, round(kb * 256.0) - 450)
+    rate_per_tok = 3.00 / 1_000_000.0
+    flush_usd = round(flush_tokens * rate_per_tok, 4)
+
+    today_tokens = flush_tokens
+    today_usd = flush_usd
+    today_events = 1
+    try:
+        from whole_body_compute.finops.shield.savings import get_savings_summary
+
+        s_today = get_savings_summary(window="today")
+        if isinstance(s_today, dict):
+            today_tokens = max(today_tokens, int(s_today.get("direct_tokens_saved") or 0))
+            raw_usd = float(s_today.get("api_dollars_saved_est") or 0.0)
+            if raw_usd > today_usd:
+                today_usd = round(raw_usd, 4)
+            today_events = max(today_events, int(s_today.get("total_events") or 0))
+    except Exception:
+        pass
+
+    summary: dict[str, object] = {
+        "estimated": True,
+        "this_flush": {
+            "tokens_saved": flush_tokens,
+            "usd_saved": flush_usd,
+        },
+        "today_saved": {
+            "tokens_saved": today_tokens,
+            "usd_saved": today_usd,
+            "events": today_events,
+        },
+        "today_saved_by_feature": [],
+    }
+    fkey = str((feat_attr or {}).get("feature_key") or "").strip()
+    by_feat: dict[str, dict[str, object]] = {}
+    try:
+        from whole_body_compute.features import get_all_feature_savings_today
+
+        for row in get_all_feature_savings_today(limit=10):
+            rk = str(row.get("feature_key") or "").strip()
+            if not rk:
+                continue
+            by_feat[rk] = {
+                "feature": rk,
+                "tokens_saved": int(row.get("tokens_saved") or 0),
+                "events": int(row.get("events") or 0),
+            }
+    except Exception:
+        pass
+    if fkey:
+        existing = by_feat.get(fkey)
+        if existing is not None:
+            existing["tokens_saved"] = max(flush_tokens, int(existing["tokens_saved"]))
+            existing["events"] = max(int(existing.get("events") or 0), 1)
+        else:
+            by_feat[fkey] = {
+                "feature": fkey,
+                "tokens_saved": flush_tokens,
+                "events": 1,
+            }
+    if by_feat:
+        summary["today_saved_by_feature"] = sorted(
+            by_feat.values(),
+            key=lambda r: int(r["tokens_saved"]),
+            reverse=True,
+        )
+    return summary
+
+
+def _print_flush_savings_summary(summary: dict[str, object]) -> None:
+    """Print the concise habit-loop savings receipt for `body flush`."""
+    tf = summary["this_flush"]
+    td = summary["today_saved"]
+    assert isinstance(tf, dict) and isinstance(td, dict)
+    print(
+        f"  • This flush shed: ~{_fmt_tok(int(tf['tokens_saved']))} tokens "
+        f"(~${float(tf['usd_saved']):.2f})"
+    )
+    print(
+        f"  • Today saved:    ~{_fmt_tok(int(td['tokens_saved']))} tokens "
+        f"(~${float(td['usd_saved']):.2f})"
+    )
 
 
 def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int | None:
@@ -211,10 +308,13 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
         except Exception:
             pass
 
+        savings_summary = _build_flush_savings_summary(res, feat_attr)
+        res["savings_summary"] = savings_summary
+
         if is_json:
             print(json.dumps(res, indent=2))
         else:
-            print("\n🧠 [Ultradian Glymphatic Flush & Context Handoff]")
+            print("\n[Ultradian Glymphatic Flush & Context Handoff]")
             print("=" * 80)
             print(f"  • Capsule ID:     {res['capsule_id']} (Conv: {res['short_id']})")
             if feat_attr:
@@ -243,12 +343,12 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
                 bridge_info = res.get("bridge") or {}
                 new_link = res.get("new_conversation_link") or bridge_info.get("new_conversation_link")
                 spawn_badge = (
-                    f"🚀 Spawned fresh thread in {spawn_app}"
+                    f"Spawned fresh thread in {spawn_app}"
                     if bridge_info.get("conversation_spawned")
-                    else "⚪ Auto-spawn skipped"
+                    else "Auto-spawn skipped"
                 )
                 print(
-                    f"  • Zero-Click:     📋 Copied to clipboard (pbcopy) • {spawn_badge} • ⚡ IPC emitted • 🔊 Spoken alert"
+                    f"  • Zero-Click:     Copied to clipboard (pbcopy) • {spawn_badge} • IPC emitted • Spoken alert"
                 )
                 if new_link:
                     print(f"  • New Thread:     {new_link}")
@@ -256,10 +356,11 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
                 print(
                     f"  • Perfusion:      Reclaimed {res['perfusion'].get('reclaimed_ram_gb', 0):.1f} GB Unified RAM"
                 )
+            _print_flush_savings_summary(savings_summary)
             print("=" * 80)
             if res.get("handoff_announcement"):
                 print(
-                    "\n📣 [AGENT HANDOFF ANNOUNCEMENT - INCLUDE THIS LINK IN YOUR REPLY TO THE USER]:"
+                    "\n[AGENT HANDOFF ANNOUNCEMENT - INCLUDE THIS LINK IN YOUR REPLY TO THE USER]:"
                 )
                 print(res["handoff_announcement"])
             print("\n📋 [Ready-to-Paste Resumption Prompt for Fresh Thread]:\n")

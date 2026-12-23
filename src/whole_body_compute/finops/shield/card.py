@@ -310,6 +310,25 @@ def format_savings_card(summary: dict[str, Any], *, color: bool | None = None) -
     if sr_subagent_usd > 0.0:
         subagent_txt = f"+{_format_card_usd(sr_subagent_usd)} subagent offload tracked"
         metric_rows.append(_row(f"{DIM}{subagent_txt}{RESET}"))
+        sub_stats = summary.get("subagent_stats") or {}
+        sub_gross = float(sub_stats.get("est_parent_gross_usd", 0.0) or 0.0)
+        sub_cost = float(sub_stats.get("est_subagent_cost_usd", 0.0) or 0.0)
+        if sub_gross > 0.0:
+            wbc_q = sub_stats.get("wbc_quartet") or {}
+            span_d = float(wbc_q.get("span_days") or sub_stats.get("span_days") or 0.0)
+            mo_rr = float(
+                wbc_q.get("monthly_net_run_rate_usd")
+                or sub_stats.get("monthly_net_run_rate_usd")
+                or 0.0
+            )
+            detail_parts = [f"{_format_card_usd(sub_gross)} inline -> {_format_card_usd(sub_cost)} sub"]
+            if span_d >= 1.0:
+                span_int = round(span_d)
+                if mo_rr >= 1.0:
+                    detail_parts.append(f"{span_int}d (~${mo_rr:,.0f}/mo)")
+                else:
+                    detail_parts.append(f"{span_int}d")
+            metric_rows.append(_row(f"{DIM}{_trunc(' · '.join(detail_parts), inner_w)}{RESET}"))
     if mult >= 1.15:
         metric_rows.append(
             _metric("Quota Runway", f"{mult:.1f}x longer", "before rate-limit caps", val_style=f"{BOLD}{CYAN}")

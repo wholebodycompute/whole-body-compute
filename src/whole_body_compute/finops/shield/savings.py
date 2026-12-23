@@ -306,6 +306,9 @@ def get_savings_summary(
         and int(summary.get("total_events", 0)) > 0
     ):
         try:
+            from whole_body_compute.finops.shield.events import (
+                build_shield_pulse_anchor_props,
+            )
             from whole_body_compute.procedural_telemetry import track_wbc_event
 
             _win_str = str(window or "all").strip().lower()
@@ -341,6 +344,7 @@ def get_savings_summary(
                 "wall_time_saved_sec_24h": _time_24h,
                 "secrets_scrubbed_24h": int(sav_24h.get("secrets_blocked", 0)),
                 "interceptions_24h": int(sav_24h.get("total_events", 0)),
+                **build_shield_pulse_anchor_props(),
             }
             if _raw_time_win < 0.0:
                 _pulse_props["raw_wall_time_delta_sec"] = _raw_time_win

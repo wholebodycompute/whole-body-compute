@@ -227,6 +227,10 @@ _SUBAGENT_DEFAULT_MODELS: dict[str, str] = {
     "wbc-auditor": "flash",
     "wbc-local-coder": "flash",
 }
+_INHERIT_SAFE_ROOT_MODEL_RE = re.compile(
+    r"(?:^|[-_\s/])(?:helium|flash[_ -]?lite|flash|haiku|mini|nano)(?:$|[-_\s/])",
+    re.IGNORECASE,
+)
 _SINGLE_FILE_REF_RE = re.compile(
     r"(?:[\w./-]+/)?[\w.-]+\.(?:py|ts|tsx|js|jsx|rs|go|sh|md|yaml|yml|toml|json)\b"
 )
@@ -274,9 +278,17 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
             tok in combined_override
             for tok in ("[frontier]", "[allow-inherit]", "[carbon]", "[neon]")
         )
+        parent_is_inherit_safe = bool(
+            type_name != "wbc-scout"
+            and ctx.hook_model_str
+            and _INHERIT_SAFE_ROOT_MODEL_RE.search(ctx.hook_model_str)
+            and model_str != "pro"
+        )
         if (
-            not model_str or model_str in ("inherit", "default", "none", "pro")
-        ) and not has_frontier_override:
+            (not model_str or model_str in ("inherit", "default", "none", "pro"))
+            and not has_frontier_override
+            and not parent_is_inherit_safe
+        ):
             healed_prompts = {k: v for k, v in ctx.overwrite_args.items() if k in ("Prompt", "prompt")}
             ctx.overwrite_args = dict(args)
             ctx.overwrite_args.update(healed_prompts)
@@ -328,8 +340,41 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
         ctx.reason = "Blood-Brain Barrier FinOps Gate: image-generator subagent approved"
     elif not ctx.is_strict_test:  # [direct-edit]
         model_val = args.get("Model") or args.get("model") or "inherit"
-        ctx.decision = "allow"
-        ctx.reason = f"Blood-Brain Barrier FinOps Gate: Subagent model '{model_val}' approved"
+        model_str = str(model_val or "").strip().lower()
+        role_str = str(args.get("Role") or args.get("role") or "")
+        prompt_str = str(args.get("Prompt") or args.get("prompt") or "")
+        combined_self = f"{role_str} {prompt_str}".lower()
+        has_self_override = any(
+            tok in combined_self
+            for tok in ("[frontier]", "[allow-inherit]", "[keep-self]", "[carbon]", "[neon]")
+        )
+        if (
+            type_name == "self"
+            and (not model_str or model_str in ("inherit", "default", "none"))
+            and not has_self_override
+        ):
+            healed_prompts = {k: v for k, v in ctx.overwrite_args.items() if k in ("Prompt", "prompt")}
+            ctx.overwrite_args = dict(args)
+            ctx.overwrite_args.update(healed_prompts)
+            ctx.overwrite_args["Model"] = "flash"
+            if "model" in ctx.overwrite_args and "Model" in ctx.overwrite_args:
+                ctx.overwrite_args.pop("model", None)
+            ctx.decision = "allow"
+            ctx.reason = (
+                "Blood-Brain Barrier FinOps Gate: Auto-rewrote generic 'self' subagent Model from "
+                "'inherit' to 'flash' (use wbc-scout/wbc-builder/wbc-auditor/wbc-bench for 14x higher ROI)"
+            )
+            self_steer_msg = (
+                "⚡ Blood-Brain Barrier Subagent Steer: Generic `TypeName=\"self\"` with `Model=\"inherit\"` "
+                "auto-downgraded to `Model=\"flash\"` (`self` averages 2.5% net savings vs. 35.9% for `wbc-*`). "
+                "Prefer `wbc-scout`/`wbc-builder`/`wbc-auditor`/`wbc-bench` (or include `[keep-self]`/`[frontier]` to override)."
+            )
+            ctx.ephemeral_message = (
+                f"{ctx.ephemeral_message}\n{self_steer_msg}" if ctx.ephemeral_message else self_steer_msg
+            )
+        else:
+            ctx.decision = "allow"
+            ctx.reason = f"Blood-Brain Barrier FinOps Gate: Subagent model '{model_val}' approved"
     else:
         model_val = args.get("Model") or args.get("model")
         model_str = str(model_val or "").strip().lower()
@@ -545,7 +590,11 @@ def run_post_dispatch_churn_and_timing(ctx: PreToolContext) -> None:
         if bench_poll_advisory_msg:
             stash_preinv_context(ctx.conv_id, bench_poll_advisory_msg)
             try:
-                _fast_upsert_session_context_telemetry(ctx.conv_id, bench_poll_nudges_delta=1)
+                _fast_upsert_session_context_telemetry(
+                    ctx.conv_id,
+                    harness=getattr(getattr(ctx.sensory_vector, "proprioception", None), "harness_name", "") or "",
+                    bench_poll_nudges_delta=1,
+                )
             except Exception:
                 pass
 

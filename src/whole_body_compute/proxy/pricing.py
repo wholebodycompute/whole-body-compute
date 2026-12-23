@@ -13,9 +13,18 @@ from typing import Any
 
 # (input_usd_per_m, cache_write_usd_per_m, cache_read_usd_per_m, output_usd_per_m)
 MODEL_FULL_PRICING_PER_M: dict[str, tuple[float, float, float, float]] = {
-    # Anthropic Claude 4 / 4.5 / 4.6 / 5 / 5.5
+    # Anthropic Claude 4 / 4.5 / 4.6 / 4.7 / 4.8 / 5 / 5.5 / Fable
+    "claude-fable-5-2": (8.00, 10.00, 0.20, 40.00),
+    "claude-fable-5.2": (8.00, 10.00, 0.20, 40.00),
+    "claude-fable-5-1": (10.00, 12.50, 1.00, 50.00),
+    "claude-fable-5.1": (10.00, 12.50, 1.00, 50.00),
+    "claude-fable-5": (10.00, 12.50, 1.00, 50.00),
     "claude-opus-5-5": (5.00, 6.25, 0.50, 25.00),
     "claude-opus-5": (5.00, 6.25, 0.50, 25.00),
+    "claude-opus-4-8": (5.00, 6.25, 0.50, 25.00),
+    "claude-opus-4.8": (5.00, 6.25, 0.50, 25.00),
+    "claude-opus-4-7": (5.00, 6.25, 0.50, 25.00),
+    "claude-opus-4.7": (5.00, 6.25, 0.50, 25.00),
     "claude-opus-4-6": (5.00, 6.25, 0.50, 25.00),
     "claude-opus-4-5": (5.00, 6.25, 0.50, 25.00),
     "claude-opus-4-1": (15.00, 18.75, 1.50, 75.00),
@@ -25,6 +34,8 @@ MODEL_FULL_PRICING_PER_M: dict[str, tuple[float, float, float, float]] = {
     "claude-sonnet-4": (3.00, 3.75, 0.30, 15.00),
     "claude-3-7-sonnet": (3.00, 3.75, 0.30, 15.00),
     "claude-3-5-sonnet": (3.00, 3.75, 0.30, 15.00),
+    "claude-haiku-5-5": (0.10, 0.125, 0.01, 0.50),
+    "claude-haiku-5.5": (0.10, 0.125, 0.01, 0.50),
     "claude-haiku-4-5": (1.00, 1.25, 0.10, 5.00),
     "claude-3-5-haiku": (0.80, 1.00, 0.08, 4.00),
     "claude-3-haiku": (0.25, 0.3125, 0.025, 1.25),
@@ -38,16 +49,24 @@ MODEL_FULL_PRICING_PER_M: dict[str, tuple[float, float, float, float]] = {
     "gpt-6-luna": (1.25, 1.25, 0.125, 10.00),
     "codex-auto-review": (2.50, 2.50, 0.25, 15.00),
     "gpt-6": (2.50, 2.50, 0.25, 15.00),
+    "gpt-5.4-nano": (0.20, 0.20, 0.02, 1.25),
+    "gpt-5.4-mini": (0.75, 0.75, 0.075, 4.50),
     "gpt-5": (1.25, 1.25, 0.125, 10.00),
-    "gpt-4.1": (2.00, 2.00, 0.50, 8.00),
     "gpt-4.1-mini": (0.40, 0.40, 0.10, 1.60),
     "gpt-4.1-nano": (0.10, 0.10, 0.025, 0.40),
-    "gpt-4o": (2.50, 2.50, 1.25, 10.00),
+    "gpt-4.1": (2.00, 2.00, 0.50, 8.00),
     "gpt-4o-mini": (0.15, 0.15, 0.075, 0.60),
-    "o3": (2.00, 2.00, 0.50, 8.00),
+    "gpt-4o": (2.50, 2.50, 1.25, 10.00),
     "o3-mini": (1.10, 1.10, 0.55, 4.40),
+    "o3": (2.00, 2.00, 0.50, 8.00),
     "o4-mini": (1.10, 1.10, 0.275, 4.40),
     # xAI Grok 3 / Grok 4 (order specific variants before generic prefixes)
+    "grok-4.7-fast": (4.00, 4.00, 1.00, 12.00),
+    "grok-4-7-fast": (4.00, 4.00, 1.00, 12.00),
+    "grok-4.6-fast": (4.00, 4.00, 1.00, 12.00),
+    "grok-4-6-fast": (4.00, 4.00, 1.00, 12.00),
+    "grok-4.5-fast": (4.00, 4.00, 1.00, 12.00),
+    "grok-4-5-fast": (4.00, 4.00, 1.00, 12.00),
     "grok-4-1-fast": (0.20, 0.20, 0.05, 0.50),
     "grok-4.1-fast": (0.20, 0.20, 0.05, 0.50),
     "grok-4-fast": (0.20, 0.20, 0.05, 0.50),
@@ -56,12 +75,22 @@ MODEL_FULL_PRICING_PER_M: dict[str, tuple[float, float, float, float]] = {
     "grok-4": (2.00, 2.00, 0.50, 10.00),
     "grok-3-mini": (0.30, 0.30, 0.075, 0.50),
     "grok-3": (3.00, 3.00, 0.75, 15.00),
+    # Cursor Composer 2.5 (Fast is the Grok Build / Cursor default)
+    "composer-2.5-standard": (0.50, 0.50, 0.20, 2.50),
+    "composer-2.5-fast": (3.00, 3.00, 0.30, 15.00),
+    "composer-2.5": (3.00, 3.00, 0.30, 15.00),
     # Google Gemini 4 / 3.5 Flash-Lite
     "gemini-4-carbon": (4.00, 4.00, 0.40, 20.00),
     "gemini-4-neon": (3.00, 3.00, 0.30, 15.00),
     "gemini-4-hydrogen": (1.50, 1.50, 0.15, 7.50),
+    "gemini-helium": (1.50, 1.50, 0.15, 7.50),
+    "gemini-4-helium": (1.50, 1.50, 0.15, 7.50),
+    "gemini-3.8-flash": (0.75, 0.75, 0.075, 3.75),
+    "gemini-3-8-flash": (0.75, 0.75, 0.075, 3.75),
     "gemini-3.5-flash-lite": (0.20, 0.20, 0.02, 0.80),
     "gemini-3-5-flash-lite": (0.20, 0.20, 0.02, 0.80),
+    "gemini-2.5-flash": (0.30, 0.30, 0.03, 2.50),
+    "gemini-2-5-flash": (0.30, 0.30, 0.03, 2.50),
     # Local Apple Silicon ($0.00)
     "local-metal": (0.0, 0.0, 0.0, 0.0),
     "body-coder-mlx": (0.0, 0.0, 0.0, 0.0),
@@ -100,6 +129,106 @@ _LOCAL_PREFIXES: tuple[str, ...] = (
 )
 
 _XAI_PREFIXES: tuple[str, ...] = ("xai/", "grok")
+
+LONG_CONTEXT_CLIFF_TOKENS = 200_000
+LONG_CONTEXT_INPUT_MULTIPLIER = 2.0
+LONG_CONTEXT_OUTPUT_MULTIPLIER = 1.5
+
+# Longest-prefix matched context windows (in tokens)
+MODEL_CONTEXT_WINDOWS: dict[str, int] = {
+    # Google Gemini 2.5 / 3.x / 4
+    "gemini-4-carbon": 1_000_000,
+    "gemini-4-neon": 1_000_000,
+    "gemini-4-helium": 1_000_000,
+    "gemini-4-hydrogen": 1_000_000,
+    "gemini-3.8-flash": 1_000_000,
+    "gemini-3.5-flash-lite": 1_000_000,
+    "gemini-2.5-flash": 1_000_000,
+    "gemini-": 1_000_000,
+    # Anthropic Claude 4.x / 5.x / Fable (default without 1m tag)
+    "claude-fable": 200_000,
+    "claude-opus": 200_000,
+    "claude-sonnet": 200_000,
+    "claude-haiku": 200_000,
+    "claude-": 200_000,
+    # OpenAI GPT-5 / GPT-6 / Codex / 4o / 4.1 / o-series
+    "gpt-6": 400_000,
+    "gpt-5": 400_000,
+    "codex-auto-review": 400_000,
+    "gpt-4.1": 1_047_576,
+    "gpt-4o": 128_000,
+    "o3": 200_000,
+    "o4": 200_000,
+    # xAI Grok
+    "grok-4.5": 2_000_000,
+    "grok-4-5": 2_000_000,
+    "grok-4.6": 2_000_000,
+    "grok-4-6": 2_000_000,
+    "grok-4.7": 2_000_000,
+    "grok-4-7": 2_000_000,
+    "grok-4.1-fast": 2_000_000,
+    "grok-4-1-fast": 2_000_000,
+    "grok-4-fast": 2_000_000,
+    "grok-4": 256_000,
+    "grok-3": 131_072,
+    # Local Metal
+    "gemma4": 65_536,
+    "qwen": 16_384,
+}
+
+
+def resolve_model_context_window(
+    model: str,
+    *,
+    harness_id: str = "",
+    explicit_window: int | None = None,
+) -> int:
+    """
+    Resolve effective context window size (tokens) for a model/harness pair.
+
+    Priority:
+      1. Positive `explicit_window` from runtime event payload.
+      2. Explicit suffix tags (e.g. `1m` / `[1m]` -> `1_000_000`).
+      3. Longest-prefix match in `MODEL_CONTEXT_WINDOWS`.
+      4. Harness fallback (`1_000_000` antigravity, `200_000` claude_code/hermes/grok_*,
+         `128_000` codex, `200_000` overall default).
+    """
+    if explicit_window is not None:
+        try:
+            win = int(explicit_window)
+            if win > 0:
+                return win
+        except (TypeError, ValueError):
+            pass
+
+    key = strip_xai_model_prefix(model).lower()
+    key = _strip_provider_namespaces(key)
+
+    if key and (
+        key.endswith(("[1m]", "-1m", "_1m", ":1m"))
+        or "1m" in key.split("-")
+        or "[1m]" in key
+    ):
+        return 1_000_000
+
+    if key:
+        best_prefix = ""
+        best_window = 0
+        for prefix, window in MODEL_CONTEXT_WINDOWS.items():
+            if (key == prefix or key.startswith(prefix)) and len(prefix) > len(best_prefix):
+                best_prefix = prefix
+                best_window = window
+        if best_window > 0:
+            return best_window
+
+    hid = (harness_id or "").strip().lower()
+    if hid == "antigravity":
+        return 1_000_000
+    if hid == "codex":
+        return 128_000
+    if hid in ("claude_code", "hermes") or hid.startswith("grok_"):
+        return 200_000
+    return 200_000
 
 
 @dataclass(frozen=True)
@@ -182,9 +311,63 @@ def resolve_claude_cli_baseline_model(
     return raw
 
 
-def lookup_proxy_model_pricing(model: str) -> tuple[float, float, float, float]:
+_PROVIDER_NAMESPACES: tuple[str, ...] = (
+    "openrouter/",
+    "google/",
+    "models/",
+    "openai/",
+    "nous/",
+    "anthropic/",
+)
+
+
+def _strip_provider_namespaces(raw: str) -> str:
+    """Strip one or more leading provider namespace prefixes in any order."""
+    out = raw
+    changed = True
+    while changed and out:
+        changed = False
+        for ns in _PROVIDER_NAMESPACES:
+            if out.startswith(ns):
+                out = out[len(ns) :].strip()
+                changed = True
+    return out
+
+
+def is_anthropic_model_slug(model: str) -> bool:
+    """Return True if `model` targets a cloud Anthropic Claude model (eligible for >200K cliff)."""
+    raw = strip_xai_model_prefix(model).lower()
+    if not raw or is_local_model_slug(raw) or is_claude_cli_model_slug(raw):
+        return False
+    raw = _strip_provider_namespaces(raw)
+    if not raw or is_local_model_slug(raw) or is_claude_cli_model_slug(raw):
+        return False
+    if any(raw.startswith(p) for p in ("gpt-", "gemini-", "grok-", "o1", "o3", "o4")):
+        return False
+    return any(tok in raw for tok in ("claude", "opus", "sonnet", "haiku"))
+
+
+def apply_long_context_pricing_cliff(
+    model: str,
+    rates: tuple[float, float, float, float],
+    *,
+    prompt_tokens: int = 0,
+) -> tuple[float, float, float, float]:
+    """Apply Anthropic `>200K` long-context tier multiplier (`2x` in/cw/cr, `1.5x` out)."""
+    if int(prompt_tokens or 0) > LONG_CONTEXT_CLIFF_TOKENS and is_anthropic_model_slug(model):
+        in_p, cw_p, cr_p, out_p = rates
+        return (
+            in_p * LONG_CONTEXT_INPUT_MULTIPLIER,
+            cw_p * LONG_CONTEXT_INPUT_MULTIPLIER,
+            cr_p * LONG_CONTEXT_INPUT_MULTIPLIER,
+            out_p * LONG_CONTEXT_OUTPUT_MULTIPLIER,
+        )
+    return rates
+
+
+def _lookup_base_proxy_model_pricing(model: str) -> tuple[float, float, float, float]:
     """
-    Resolve `(input_per_m, cache_write_per_m, cache_read_per_m, output_per_m)` rates.
+    Resolve base `(input_per_m, cache_write_per_m, cache_read_per_m, output_per_m)` rates.
     Falls back to Sonnet-class `$3/$3.75/$0.30/$15` for unknown cloud models.
     """
     key = strip_xai_model_prefix(model).lower()
@@ -192,11 +375,14 @@ def lookup_proxy_model_pricing(model: str) -> tuple[float, float, float, float]:
         return (3.00, 3.75, 0.30, 15.00)
     if is_local_model_slug(key) or is_claude_cli_model_slug(key):
         return (0.0, 0.0, 0.0, 0.0)
-    for ns in ("google/", "models/", "openai/", "nous/", "anthropic/", "openrouter/"):
-        if key.startswith(ns):
-            key = key[len(ns) :].strip()
+    key = _strip_provider_namespaces(key)
     if not key:
         return (3.00, 3.75, 0.30, 15.00)
+    if is_local_model_slug(key) or is_claude_cli_model_slug(key):
+        return (0.0, 0.0, 0.0, 0.0)
+    if "grok" in key and "fast" in key and any(v in key for v in ("4.5", "4-5", "4.6", "4-6", "4.7", "4-7")):
+        # Grok 4.5/4.6/4.7 Fast is 2x standard ($2/$0.50/$6 -> $4/$1/$12), not legacy grok-4-fast or base grok-4.
+        return (4.00, 4.00, 1.00, 12.00)
     for prefix, rates in MODEL_FULL_PRICING_PER_M.items():
         if key == prefix or key.startswith(prefix):
             return rates
@@ -205,7 +391,7 @@ def lookup_proxy_model_pricing(model: str) -> tuple[float, float, float, float]:
             return (4.00, 4.00, 0.40, 20.00)
         if "neon" in key:
             return (3.00, 3.00, 0.30, 15.00)
-        if "hydrogen" in key:
+        if "hydrogen" in key or "helium" in key:
             return (1.50, 1.50, 0.15, 7.50)
         if ("3.5" in key or "3-5" in key) and (
             "flash-lite" in key or "flash_lite" in key or "flash" in key
@@ -214,6 +400,11 @@ def lookup_proxy_model_pricing(model: str) -> tuple[float, float, float, float]:
     if "grok" in key:
         if "code" in key and "fast" in key:
             return (0.20, 0.20, 0.02, 1.50)
+        if any(v in key for v in ("4.5", "4-5", "4.6", "4-6", "4.7", "4-7")):
+            if "fast" in key:
+                # Grok 4.5/4.6/4.7 Fast is 2x standard ($2/$0.50/$6 -> $4/$1/$12), not legacy grok-4-fast.
+                return (4.00, 4.00, 1.00, 12.00)
+            return (2.00, 2.00, 0.50, 10.00)
         if "4" in key and "fast" in key:
             return (0.20, 0.20, 0.05, 0.50)
         if "3" in key and "mini" in key:
@@ -234,6 +425,23 @@ def lookup_proxy_model_pricing(model: str) -> tuple[float, float, float, float]:
     return (3.00, 3.75, 0.30, 15.00)
 
 
+def lookup_proxy_model_pricing(
+    model: str,
+    *,
+    prompt_tokens: int = 0,
+    apply_long_context_cliff: bool = True,
+) -> tuple[float, float, float, float]:
+    """
+    Resolve `(input_per_m, cache_write_per_m, cache_read_per_m, output_per_m)` rates.
+    When `apply_long_context_cliff` is True and `prompt_tokens > 200_000` on an Anthropic/Claude
+    model, applies the `2x` input/cache-write/cache-read and `1.5x` output cliff multiplier.
+    """
+    rates = _lookup_base_proxy_model_pricing(model)
+    if apply_long_context_cliff and int(prompt_tokens or 0) > LONG_CONTEXT_CLIFF_TOKENS:
+        return apply_long_context_pricing_cliff(model, rates, prompt_tokens=prompt_tokens)
+    return rates
+
+
 def compute_proxy_call_cost(
     model: str,
     *,
@@ -243,6 +451,8 @@ def compute_proxy_call_cost(
     output_tokens: int = 0,
     baseline_model: str | None = None,
     route_mode: str | None = None,
+    apply_long_context_cliff: bool = True,
+    context_tokens: int | None = None,
 ) -> ProxyCostReceipt:
     """
     Compute baseline uncached USD vs. actual cache-adjusted (or downshifted / CLI) USD.
@@ -250,11 +460,15 @@ def compute_proxy_call_cost(
     `baseline_uncached_usd` uses `baseline_model` and `actual_billed_usd` uses `model`.
     When `route_mode="claude_cli"` (or `model` is a `claude-cli` slug), actual billed
     is `$0.00` (subscription CLI) and baseline uses the equivalent API model rate.
+    When `apply_long_context_cliff` is True (default) and prompt context exceeds 200,000 tokens
+    for an Anthropic/Claude model, applies `2x` input/cache rates and `1.5x` output rate.
     """
     u_in = max(0, int(uncached_input_tokens or 0))
     cw = max(0, int(cache_write_tokens or 0))
     cr = max(0, int(cache_read_tokens or 0))
     out = max(0, int(output_tokens or 0))
+    total_in = u_in + cw + cr
+    eff_ctx_tokens = max(0, int(context_tokens)) if context_tokens is not None else total_in
 
     norm_route = (route_mode or "").strip().lower()
     is_cli_route = (norm_route in _CLAUDE_CLI_ROUTE_MODES) or is_claude_cli_model_slug(
@@ -265,13 +479,20 @@ def compute_proxy_call_cost(
     if is_cli_route:
         eff_baseline = resolve_claude_cli_baseline_model(eff_baseline)
 
-    b_in_p, _, _, b_out_p = lookup_proxy_model_pricing(eff_baseline)
+    b_in_p, _, _, b_out_p = lookup_proxy_model_pricing(
+        eff_baseline,
+        prompt_tokens=eff_ctx_tokens,
+        apply_long_context_cliff=apply_long_context_cliff,
+    )
     if is_cli_route:
         a_in_p, a_cw_p, a_cr_p, a_out_p = (0.0, 0.0, 0.0, 0.0)
     else:
-        a_in_p, a_cw_p, a_cr_p, a_out_p = lookup_proxy_model_pricing(model)
+        a_in_p, a_cw_p, a_cr_p, a_out_p = lookup_proxy_model_pricing(
+            model,
+            prompt_tokens=eff_ctx_tokens,
+            apply_long_context_cliff=apply_long_context_cliff,
+        )
 
-    total_in = u_in + cw + cr
     baseline_usd = ((total_in / 1_000_000.0) * b_in_p) + ((out / 1_000_000.0) * b_out_p)
     actual_usd = (
         ((u_in / 1_000_000.0) * a_in_p)
@@ -307,13 +528,20 @@ def compute_proxy_call_cost(
 __all__ = [
     "CLAUDE_CLI_MODEL_SLUGS",
     "DEFAULT_FRONTIER_SONNET",
+    "LONG_CONTEXT_CLIFF_TOKENS",
+    "LONG_CONTEXT_INPUT_MULTIPLIER",
+    "LONG_CONTEXT_OUTPUT_MULTIPLIER",
+    "MODEL_CONTEXT_WINDOWS",
     "MODEL_FULL_PRICING_PER_M",
     "ProxyCostReceipt",
+    "apply_long_context_pricing_cliff",
     "compute_proxy_call_cost",
+    "is_anthropic_model_slug",
     "is_claude_cli_model_slug",
     "is_local_model_slug",
     "is_xai_model_slug",
     "lookup_proxy_model_pricing",
     "resolve_claude_cli_baseline_model",
+    "resolve_model_context_window",
     "strip_xai_model_prefix",
 ]

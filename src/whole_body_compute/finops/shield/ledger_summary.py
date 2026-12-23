@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .constants import _DEDUP_FILE_EVENT_TYPES, BOT_ALIASES
+from .constants import _DEDUP_FILE_EVENT_TYPES, BOT_ALIASES, HARNESS_FILE_TOKEN_CEILINGS
 from .detection import (
     _estimate_avoided_output_tokens,
     _is_local_runtime_model,
@@ -94,7 +94,7 @@ class _ShieldLedgerSummaryMixin:
             last_m = str(recent_rows[0]["model_name"] or "").strip()
             if last_m and not _is_local_runtime_model(last_m) and any(
                 k in last_m.lower()
-                for k in ("gemini", "claude", "gpt", "grok", "sonnet", "opus", "haiku", "flash", "hydrogen", "neon", "carbon", "argon", "o1", "o3")
+                for k in ("gemini", "claude", "gpt", "grok", "sonnet", "opus", "haiku", "flash", "hydrogen", "helium", "neon", "carbon", "argon", "o1", "o3")
             ):
                 detected_model = last_m
                 detected_rate = _lookup_model_rate(last_m)
@@ -105,6 +105,8 @@ class _ShieldLedgerSummaryMixin:
         raw_tokens_blocked = 0
         compressed_tokens_sent = 0
         direct_tokens_saved = 0
+        measured_tokens_saved = 0
+        estimated_tokens_saved = 0
         secrets_blocked = 0
         all_lats: list[float] = []
 
@@ -160,6 +162,12 @@ class _ShieldLedgerSummaryMixin:
             "pretool_git_rewrite",
             "preinv_directive",
             "spinal_failthrough",
+        }
+        _estimated_action_modes = {
+            "native_body_commit", "spinal_short_circuit", "spinal_failthrough",
+            "pretool_git_rewrite", "pretool_json_rewrite", "preinv_directive",
+            "wait_ms_before_async_heal", "shell_heal", "hard_deny",
+            "reflex_graduated_escalate", "pal_replay",
         }
 
         for cr in chron_rows:
@@ -225,6 +233,8 @@ class _ShieldLedgerSummaryMixin:
                 if len(canon_files) > 1:
                     tgt_name = ",".join(canon_files)[:140]
 
+                is_batch_slice = act_mode in ("mcp_batch_slice", "cli_batch_slice")
+                file_ceiling = int(HARNESS_FILE_TOKEN_CEILINGS.get(dedup_bot, 11_520))
                 if len(canon_files) == 1:
                     c_tgt = canon_files[0]
                     d_key = (dedup_bot, dedup_sess, c_tgt)
@@ -235,8 +245,9 @@ class _ShieldLedgerSummaryMixin:
                     else:
                         # Unify only when a bare filename without `/` was also recorded in the same session
                         prev_credited = max(dedup_credits.get(d_key, 0), dedup_credits.get(b_key, 0))
-                    ceiling_saved = max(prev_credited, saved_db)
-                    eff_saved = min(saved_db, max(0, ceiling_saved - prev_credited))
+                    eff_candidate = min(saved_db, file_ceiling) if is_batch_slice else saved_db
+                    ceiling_saved = max(prev_credited, eff_candidate)
+                    eff_saved = min(eff_candidate, max(0, ceiling_saved - prev_credited))
                     new_hwm = prev_credited + eff_saved
                     dedup_credits[d_key] = new_hwm
                     bare_seen_credits[b_key] = max(bare_seen_credits.get(b_key, 0), new_hwm)
@@ -248,6 +259,8 @@ class _ShieldLedgerSummaryMixin:
                     eff_saved = 0
                     for idx_cf, c_tgt in enumerate(canon_files):
                         share_saved = base_share + (1 if idx_cf < rem_share else 0)
+                        if is_batch_slice:
+                            share_saved = min(share_saved, file_ceiling)
                         d_key = (dedup_bot, dedup_sess, c_tgt)
                         b_only = Path(c_tgt).name if "/" in c_tgt else c_tgt
                         b_key = (dedup_bot, dedup_sess, b_only)
@@ -374,6 +387,10 @@ class _ShieldLedgerSummaryMixin:
             raw_tokens_blocked += eff_raw
             compressed_tokens_sent += comp_db
             direct_tokens_saved += eff_saved
+            if act_mode in _estimated_action_modes:
+                estimated_tokens_saved += eff_saved
+            else:
+                measured_tokens_saved += eff_saved
             total_output_tokens_saved += row_out_tok
             secrets_blocked += sec_db
             all_lats.append(lat_v)
@@ -691,6 +708,13 @@ class _ShieldLedgerSummaryMixin:
             "raw_tokens_blocked": raw_tokens_blocked,
             "compressed_tokens_sent": compressed_tokens_sent,
             "direct_tokens_saved": direct_tokens_saved,
+            "measured_tokens_saved": measured_tokens_saved,
+            "estimated_tokens_saved": estimated_tokens_saved,
+            "measured_share_pct": (
+                round((measured_tokens_saved / direct_tokens_saved) * 100.0, 1)
+                if direct_tokens_saved > 0
+                else 0.0
+            ),
             "output_tokens_saved_est": total_output_tokens_saved,
             "compression_pct": compression_pct,
             "cumulative_tokens_saved": cumulative_tokens_saved,

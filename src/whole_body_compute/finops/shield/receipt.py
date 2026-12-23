@@ -383,7 +383,87 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
         lines.append("")
         lines.extend(wf_table_lines)
 
+    sub_table_lines = format_subagent_offload_table(sub_stats) if isinstance(sub_stats, dict) else []
+    if sub_table_lines:
+        lines.append("")
+        lines.extend(sub_table_lines)
+
     return "\n".join(lines)
+
+
+def format_subagent_offload_table(sub_stats: dict[str, Any], *, max_rows: int = 8) -> list[str]:
+    """Render the Subagent Offload ROI breakdown table (Inline Parent -> Subagent -> Net Saved)."""
+    by_type = sub_stats.get("by_type") or []
+    if not by_type:
+        return []
+
+    parent_gross = float(sub_stats.get("est_parent_gross_usd", 0.0) or 0.0)
+    sub_cost = float(sub_stats.get("est_subagent_cost_usd", 0.0) or 0.0)
+    net_saved = float(sub_stats.get("est_usd_saved_net", 0.0) or 0.0)
+    if parent_gross <= 0.0 and net_saved <= 0.0:
+        return []
+
+    wbc_q = sub_stats.get("wbc_quartet") or {}
+    span_d = float(sub_stats.get("span_days", 0.0) or 0.0)
+    mo_rr = float(sub_stats.get("monthly_net_run_rate_usd", 0.0) or 0.0)
+    header_meta = f"Inline ${parent_gross:,.2f} -> Sub ${sub_cost:,.2f} = +${net_saved:,.2f} Net"
+    if span_d >= 1.0:
+        header_meta += f"  |  {round(span_d)}d"
+        if mo_rr >= 1.0:
+            header_meta += f" (~${mo_rr:,.0f}/mo)"
+
+    ranked = sorted(
+        by_type,
+        key=lambda item: (
+            -float(item.get("net_usd_saved", 0.0) or 0.0),
+            -int(item.get("snowball_saved_tokens", 0) or 0),
+            -int(item.get("calls", 0) or 0),
+        ),
+    )
+
+    out = [
+        f"🤖 Subagent Offload ROI ({header_meta}):",
+        "┌──────────────────────┬───────┬──────┬──────────────┬───────────┬──────────┬───────────┐",
+        "│ Subagent             │  Runs │ Days │ Snowball Cut │  Inline $ │    Sub $ │ Net Saved │",
+        "├──────────────────────┼───────┼──────┼──────────────┼───────────┼──────────┼───────────┤",
+    ]
+    for item in ranked[:max_rows]:
+        nm = str(item.get("agent_type") or "unknown")
+        if len(nm) > 20:
+            nm = nm[:19] + "…"
+        calls = int(item.get("calls", 0) or 0)
+        a_days = int(item.get("active_days", 0) or 0)
+        snow_tok = int(item.get("snowball_saved_tokens", 0) or 0)
+        if snow_tok >= 1_000_000:
+            snow_s = f"{snow_tok / 1_000_000:.2f}M tok"
+        elif snow_tok >= 1_000:
+            snow_s = f"{snow_tok / 1_000:.1f}k tok"
+        else:
+            snow_s = f"{snow_tok:,} tok"
+        inl_s = f"${float(item.get('parent_gross_usd', 0.0) or 0.0):,.2f}"
+        sub_s = f"${float(item.get('subagent_cost_usd', 0.0) or 0.0):,.2f}"
+        net_v = float(item.get("net_usd_saved", 0.0) or 0.0)
+        net_s = f"${net_v:,.2f}"
+        days_s = f"{a_days}d" if a_days > 0 else "—"
+        out.append(
+            f"│ {nm:<20} │ {calls:>5,} │ {days_s:>4} │ {snow_s:>12} │ {inl_s:>9} │ {sub_s:>8} │ {net_s:>9} │"
+        )
+    out.append(
+        "└──────────────────────┴───────┴──────┴──────────────┴───────────┴──────────┴───────────┘"
+    )
+    wbc_calls = int(wbc_q.get("calls", 0) or 0)
+    wbc_span = float(wbc_q.get("span_days", 0.0) or 0.0)
+    if wbc_calls > 0 and wbc_span >= 1.0:
+        wbc_net = float(wbc_q.get("net_usd_saved", 0.0) or 0.0)
+        wbc_gross = float(wbc_q.get("parent_gross_usd", 0.0) or 0.0)
+        wbc_sub = float(wbc_q.get("subagent_cost_usd", 0.0) or 0.0)
+        wbc_mo = float(wbc_q.get("monthly_net_run_rate_usd", 0.0) or 0.0)
+        out.append(
+            f"  * WBC Quartet (`wbc-*`): {wbc_calls:,} runs over {round(wbc_span)}d "
+            f"({wbc_q.get('first_date', '')} -> {wbc_q.get('last_date', '')}) | "
+            f"${wbc_gross:,.2f} inline -> ${wbc_sub:,.2f} sub = +${wbc_net:,.2f} net (~${wbc_mo:,.0f}/mo)"
+        )
+    return out
 
 
 def format_savings_leaderboard(summary: dict[str, Any], top_n: int = 15) -> str:

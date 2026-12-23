@@ -46,13 +46,68 @@ RESOURCE_URI = "ui://wbc/local-agents.html"
 RESOURCE_MIME_TYPE = "text/html;profile=mcp-app"
 
 
+_GROK_BUILD_SID_CACHE: dict[str, tuple[float, str | None]] = {}
+_GROK_BUILD_SID_CACHE_TTL_S = 5.0
+
+
+def _resolve_latest_grok_build_session_id(
+    home_dir: Path | None = None,
+    max_age_s: float = 1800.0,
+) -> str | None:
+    """Return the most recently active Grok Build session UUID within `max_age_s` (5s cache)."""
+    env_sdir = os.environ.get("WBC_GROK_BUILD_SESSIONS_DIR", "").strip()
+    if home_dir is not None:
+        sessions_dir = Path(home_dir).expanduser() / ".grok" / "agent-host-daemon" / "sessions"
+    elif env_sdir:
+        sessions_dir = Path(env_sdir).expanduser()
+    else:
+        sessions_dir = Path.home() / ".grok" / "agent-host-daemon" / "sessions"
+
+    cache_key = f"{sessions_dir}:{max_age_s}"
+    now_mono = time.monotonic()
+    cached = _GROK_BUILD_SID_CACHE.get(cache_key)
+    if cached is not None and (now_mono - cached[0]) < _GROK_BUILD_SID_CACHE_TTL_S:
+        return cached[1]
+
+    best_mtime = -1.0
+    best_sid: str | None = None
+    if sessions_dir.is_dir():
+        try:
+            with os.scandir(sessions_dir) as it:
+                for entry in it:
+                    if entry.name.startswith(".") or not entry.is_dir():
+                        continue
+                    meta_p = Path(entry.path) / "meta.json"
+                    try:
+                        mt = meta_p.stat().st_mtime if meta_p.is_file() else entry.stat().st_mtime
+                    except OSError:
+                        continue
+                    if mt > best_mtime:
+                        best_mtime = mt
+                        best_sid = entry.name
+        except OSError:
+            best_sid = None
+
+    if best_sid and max_age_s > 0 and (time.time() - best_mtime) > max_age_s:
+        best_sid = None
+
+    _GROK_BUILD_SID_CACHE[cache_key] = (now_mono, best_sid)
+    return best_sid
+
+
 def _resolve_mcp_shield_session() -> tuple[str | None, str | None]:
     """Resolve the active IDE conversation for MCP local_scout shield attribution."""
     explicit_bot = (os.environ.get("WBC_BOT_NAME") or "").strip().lower()
     if explicit_bot and explicit_bot != "antigravity":
+        if explicit_bot in ("grok-build", "grok_build"):
+            if "PYTEST_CURRENT_TEST" in os.environ and not os.environ.get("WBC_GROK_BUILD_SESSIONS_DIR"):
+                return "grok-build", None
+            return "grok-build", _resolve_latest_grok_build_session_id()
         return explicit_bot, None
     if os.environ.get("GROK_BUILD", "").strip().lower() in ("1", "true", "yes"):
-        return "grok-build", None
+        if "PYTEST_CURRENT_TEST" in os.environ and not os.environ.get("WBC_GROK_BUILD_SESSIONS_DIR"):
+            return "grok-build", None
+        return "grok-build", _resolve_latest_grok_build_session_id()
     if os.environ.get("CLAUDE_SESSION_ID") or os.environ.get("CURSOR_TRACE_ID"):
         return None, None
     try:
@@ -1159,6 +1214,8 @@ class LocalAgentsMCPServer:
 
         validated_specs: list[str] = []
         unique_files: dict[Path, Path] = {}
+        per_file_display: dict[Path, str] = {}
+        per_file_raw_tok: dict[Path, int] = {}
         docker_tmp_roots: list[Path] = []
         docker_stage_cache: dict[str, Path] = {}
         try:
@@ -1202,6 +1259,7 @@ class LocalAgentsMCPServer:
                         "structuredContent": {"error": "not_a_file"},
                     }
                 unique_files[resolved_file] = resolved_file
+                per_file_display.setdefault(resolved_file, file_part)
                 validated_specs.append(f"{resolved_file}:{target_part}")
 
             from whole_body_compute.local.symbols import extract_batch_symbol_slices
@@ -1224,7 +1282,9 @@ class LocalAgentsMCPServer:
             raw_file_tok = 0
             for fpath in unique_files.values():
                 try:
-                    raw_file_tok += max(1, fpath.stat().st_size // 4)
+                    f_raw = max(1, fpath.stat().st_size // 4)
+                    per_file_raw_tok[fpath] = f_raw
+                    raw_file_tok += f_raw
                 except OSError:
                     pass
         finally:
@@ -1274,22 +1334,59 @@ class LocalAgentsMCPServer:
 
         if slice_success:
             try:
+                from whole_body_compute.finops.shield.constants import (
+                    HARNESS_FILE_TOKEN_CEILINGS,
+                )
                 from whole_body_compute.shield import record_shield_event
 
                 mcp_bot, mcp_sid = _resolve_mcp_shield_session()
-                shield_target = str(slices[0]) if len(slices) == 1 else ",".join(slices)[:120]
-                record_shield_event(
-                    event_type="ast_slice_gate",
-                    target=shield_target,
-                    raw_tokens_est=raw_tok,
-                    compressed_tokens_est=out_tok,
-                    tokens_saved=saved_tok,
-                    secrets_blocked=0,
-                    latency_ms=float(slice_dur_ms),
-                    bot_name=mcp_bot,
-                    session_id=mcp_sid,
-                    action_mode="mcp_batch_slice",
+                file_ceiling = int(HARNESS_FILE_TOKEN_CEILINGS.get(mcp_bot, 11_520))
+                ok_file_strs = {
+                    spec_k.rsplit(":", 1)[0]
+                    for spec_k, info in slice_entries.items()
+                    if isinstance(info, dict) and info.get("status") == "ok" and ":" in spec_k
+                }
+                eligible_files = (
+                    {fp: raw for fp, raw in per_file_raw_tok.items() if str(fp) in ok_file_strs}
+                    if ok_file_strs
+                    else per_file_raw_tok
                 )
+                if eligible_files:
+                    n_files = len(eligible_files)
+                    base_out, rem_out = divmod(out_tok, n_files)
+                    for idx_f, (fpath, f_raw) in enumerate(eligible_files.items()):
+                        f_out = base_out + (1 if idx_f < rem_out else 0)
+                        f_raw_eff = max(f_out, min(f_raw, file_ceiling))
+                        f_saved = max(0, f_raw_eff - f_out)
+                        f_target = per_file_display.get(fpath) or str(fpath)
+                        record_shield_event(
+                            event_type="ast_slice_gate",
+                            target=f_target,
+                            raw_tokens_est=f_raw_eff,
+                            compressed_tokens_est=f_out,
+                            tokens_saved=f_saved,
+                            secrets_blocked=0,
+                            latency_ms=float(slice_dur_ms),
+                            bot_name=mcp_bot,
+                            session_id=mcp_sid,
+                            action_mode="mcp_batch_slice",
+                        )
+                else:
+                    shield_target = str(slices[0]) if len(slices) == 1 else ",".join(slices)[:120]
+                    fb_raw_eff = max(out_tok, min(raw_tok, file_ceiling * max(1, len(per_file_raw_tok))))
+                    fb_saved = max(0, fb_raw_eff - out_tok)
+                    record_shield_event(
+                        event_type="ast_slice_gate",
+                        target=shield_target,
+                        raw_tokens_est=fb_raw_eff,
+                        compressed_tokens_est=out_tok,
+                        tokens_saved=fb_saved,
+                        secrets_blocked=0,
+                        latency_ms=float(slice_dur_ms),
+                        bot_name=mcp_bot,
+                        session_id=mcp_sid,
+                        action_mode="mcp_batch_slice",
+                    )
             except (OSError, RuntimeError, ValueError, TypeError) as exc:
                 logging.getLogger("whole_body_compute.mcp.local_agents_server").debug(
                     "local_scout shield_event skipped: %s", exc

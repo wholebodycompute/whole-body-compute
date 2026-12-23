@@ -63,8 +63,29 @@ _CODE_EXTS = (
     "yaml",
     "yml",
     "toml",
+    "npz",
+    "npy",
+    "csv",
+    "tsv",
+    "parquet",
+    "h5",
+    "hdf5",
+    "pdf",
+    "xlsx",
+    "png",
 )
 _EXT_ALT = "|".join(_CODE_EXTS)
+
+_PENDING_BG_CLAIM_RE = re.compile(
+    r"(?:"
+    r"\bwaiting\s+for\s+(?:it|the\s+background\s+task|background\s+task|task[\s\-]?\d+|this|the\s+job|the\s+run|the\s+command|the\s+script)\s+to\s+(?:finish|complete)"
+    r"|\bbackground\s+task\s+(?:is\s+)?(?:still\s+)?running"
+    r"|\btool\s+is\s+running\s+as\s+a\s+background\s+task"
+    r"|\b(?:running|finishing|executing)\s+in\s+the\s+background"
+    r"|\bas\s+soon\s+as\s+it\s+(?:finishes|completes)"
+    r")",
+    re.IGNORECASE,
+)
 
 # Match backticked or markdown-linked code paths with optional `:Symbol` or `:L12` suffix.
 _BACKTICK_REF_RE = re.compile(
@@ -443,6 +464,9 @@ def evaluate_stop_truth_gate(
             if cand is not None and not cand.exists() and raw_link not in missing_claimed_files:
                 missing_claimed_files.append(raw_link)
 
+    # 5. Premature stop while waiting on a background task (e.g. long-running compute).
+    pending_background_task = bool(final_text and _PENDING_BG_CLAIM_RE.search(final_text))
+
     finding_types: list[str] = []
     if syntax_errors:
         finding_types.append("syntax_errors")
@@ -454,6 +478,8 @@ def evaluate_stop_truth_gate(
         finding_types.append("missing_claimed_symbols")
     if leftover_debug:
         finding_types.append("leftover_debug")
+    if pending_background_task:
+        finding_types.append("pending_background_task")
 
     would_block = bool(finding_types)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
@@ -471,6 +497,7 @@ def evaluate_stop_truth_gate(
         "missing_claimed_files": missing_claimed_files[:10],
         "missing_claimed_symbols": missing_claimed_symbols[:10],
         "leftover_debug": leftover_debug[:10],
+        "pending_background_task": pending_background_task,
         "checked_edited_files": len(edited_files),
         "elapsed_ms": elapsed_ms,
         "conversation_id": conv_id,
@@ -500,6 +527,7 @@ def evaluate_stop_truth_gate(
                 "missing_claimed_files_count": len(missing_claimed_files),
                 "missing_claimed_symbols_count": len(missing_claimed_symbols),
                 "leftover_debug_count": len(leftover_debug),
+                "pending_background_task": pending_background_task,
                 "checked_edited_files": len(edited_files),
                 "hook_event": report["hook_event"],
                 "harness": detect_host_harness(data),
@@ -523,6 +551,51 @@ def run_ide_stop_hook(
     )
     data = payload if isinstance(payload, dict) else {}
     harness = detect_host_harness(data)
+    hook_evt = str(data.get("hook_event_name") or data.get("hookEventName") or "Stop").strip()
+    if hook_evt.lower() not in ("subagentstop", "subagent_stop") and (
+        run_dir is not None or not os.environ.get("PYTEST_CURRENT_TEST")
+    ):
+        agy_conv_id = str(
+            os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+            or data.get("conversationId")
+            or data.get("conversation_id")
+            or ""
+        ).strip()
+        is_agy_harness = (
+            harness not in ("claude_code", "cursor", "hermes", "grok")
+            and (
+                "conversationId" in data
+                or bool(os.environ.get("ANTIGRAVITY_CONVERSATION_ID"))
+                or bool(os.environ.get("ANTIGRAVITY_CSRF_TOKEN"))
+            )
+        )
+        if is_agy_harness and agy_conv_id and agy_conv_id.lower() not in ("local", "global"):
+            with contextlib.suppress(Exception):
+                from .telemetry_db import _is_subagent_conversation
+
+                if not _is_subagent_conversation(agy_conv_id, data):
+                    from whole_body_compute.organs.thread_focus_sync import (
+                        record_hook_thread_event,
+                    )
+
+                    record_hook_thread_event(
+                        agy_conv_id,
+                        "stop",
+                        run_dir=run_dir,
+                        notify_server=(run_dir is None),
+                    )
     if harness in ("claude_code", "hermes"):
         return {}
-    return {"injectSteps": [], "_stopTruthShadow": report}
+    inject_steps: list[dict[str, str]] = []
+    if report.get("pending_background_task"):
+        inject_steps.append(
+            {
+                "role": "system",
+                "text": (
+                    "[WBC Stop Guard]: You ended your turn while waiting on a background task. "
+                    "Do not stop early—wait for the background task to finish and verify all "
+                    "required output files exist before concluding."
+                ),
+            }
+        )
+    return {"injectSteps": inject_steps, "_stopTruthShadow": report}

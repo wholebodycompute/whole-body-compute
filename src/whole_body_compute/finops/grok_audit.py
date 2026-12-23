@@ -492,6 +492,10 @@ def inspect_grok_bot_telemetry(
     days: int = 30,
     in_price_per_m: float = 2.0,
     out_price_per_m: float = 10.0,
+    *,
+    since_ts: float | None = None,
+    now: float | None = None,
+    model: str = "grok-4",
 ) -> dict[str, Any]:
     """
     Inspect local Grok Bot (`sand`) `.blob` persistence and `~/.grokbot` config files.
@@ -499,8 +503,26 @@ def inspect_grok_bot_telemetry(
     Zero network calls, zero Keychain prompts, strictly read-only file access,
     with full secret redaction across prompts, tool targets, and MCP settings.
     """
-    now = time.time()
-    window_seconds = max(1, int(days)) * 86400.0 if days > 0 else 0.0
+    from whole_body_compute.proxy.pricing import lookup_proxy_model_pricing
+
+    base_in, _base_cw, base_cr, base_out = lookup_proxy_model_pricing(model)
+    if float(in_price_per_m) == 2.0 and float(out_price_per_m) == 10.0:
+        eff_in = float(base_in)
+        eff_cr = float(base_cr)
+        eff_out = float(base_out)
+    else:
+        eff_in = float(in_price_per_m)
+        eff_cr = eff_in * (base_cr / base_in if base_in > 0 else 0.25)
+        eff_out = float(out_price_per_m)
+
+    eff_now = float(now) if (now is not None and now > 0) else time.time()
+    if since_ts is not None:
+        cutoff_ts: float | None = float(since_ts)
+    elif days > 0:
+        cutoff_ts = eff_now - (max(1, int(days)) * 86400.0)
+    else:
+        cutoff_ts = None
+
     paths = resolve_grok_paths(grok_dir=grok_dir, home_dir=home_dir)
     persistence_dir = paths["persistence_dir"]
     daemon_dir = paths["daemon_dir"]
@@ -684,9 +706,9 @@ def inspect_grok_bot_telemetry(
             try:
                 latest_ts = os.path.getmtime(blob_path)
             except OSError:
-                latest_ts = now
+                latest_ts = eff_now
 
-        if window_seconds > 0 and (now - latest_ts) > window_seconds:
+        if cutoff_ts is not None and latest_ts < cutoff_ts:
             skipped_outside_window += 1
             continue
 
@@ -708,8 +730,13 @@ def inspect_grok_bot_telemetry(
 
         running_ctx_tok = DEFAULT_GROK_SYSTEM_OVERHEAD_TOKENS
         cum_input_tokens = 0
+        cum_fresh_input_tokens = 0
+        cum_cache_read_tokens = 0
         cum_output_tokens = 0
         planner_turns = 0
+        cached_prefix_tok = 0
+        has_prior_turn = False
+        prev_turn_ts: float | None = None
 
         cur_task: dict[str, Any] | None = None
 
@@ -719,45 +746,67 @@ def inspect_grok_bot_telemetry(
                 cur_task["input_tokens"] > 0 or cur_task["output_tokens"] > 0 or cur_task["local_actions"]
             ):
                 cur_task["modeled_spend_usd"] = round(
-                    (cur_task["input_tokens"] / 1_000_000.0) * in_price_per_m
-                    + (cur_task["output_tokens"] / 1_000_000.0) * out_price_per_m,
+                    (cur_task["input_tokens"] / 1_000_000.0) * eff_in
+                    + (cur_task["output_tokens"] / 1_000_000.0) * eff_out,
                     6,
                 )
                 tasks_sink.append(cur_task)
             cur_task = None
+
+        def _record_llm_turn(
+            prompt_tok: int,
+            out_tok: int,
+            ts_val: float | None,
+            *,
+            turns_n: int = 1,
+            in_window: bool = True,
+        ) -> None:
+            nonlocal planner_turns, cum_input_tokens, cum_fresh_input_tokens
+            nonlocal cum_cache_read_tokens, cum_output_tokens
+            nonlocal cached_prefix_tok, has_prior_turn, prev_turn_ts
+            if (
+                (
+                    prev_turn_ts is not None
+                    and ts_val is not None
+                    and 0.0 <= (ts_val - prev_turn_ts) <= 3600.0
+                )
+                or (ts_val is None and has_prior_turn and prev_turn_ts is None)
+            ):
+                cache_read = min(prompt_tok, cached_prefix_tok)
+            else:
+                cache_read = 0
+            fresh_in = max(0, prompt_tok - cache_read)
+            cached_prefix_tok = prompt_tok
+            has_prior_turn = True
+            if ts_val is not None and ts_val > 0:
+                prev_turn_ts = ts_val
+            if in_window:
+                planner_turns += turns_n
+                cum_input_tokens += prompt_tok
+                cum_fresh_input_tokens += fresh_in
+                cum_cache_read_tokens += cache_read
+                cum_output_tokens += out_tok
 
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
             kind = str(entry.get("kind") or "").strip()
             ts_sec = _normalize_epoch_seconds(entry.get("timestampMs") or entry.get("timestamp"))
+            in_window = not (
+                cutoff_ts is not None and ts_sec is not None and ts_sec > 0 and ts_sec < cutoff_ts
+            )
 
             if kind == "message":
-                _flush_cur_task()
                 txt_raw = _extract_content_text(entry.get("content") or entry.get("richText"))
-                txt_scrub = _scrub_text(txt_raw, max_len=160)
                 step_tok = max(8, len(txt_raw.encode("utf-8")) // 4)
                 running_ctx_tok = min(MAX_GROK_CONTEXT_WINDOW_TOKENS, running_ctx_tok + step_tok)
-                user_messages.append({"preview": txt_scrub, "timestamp_sec": ts_sec})
-                cur_task = {
-                    "kind": "chat",
-                    "preview": txt_scrub,
-                    "local_actions": [],
-                    "tool_names": [],
-                    "targets_text": "",
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "duration_ms": 0,
-                    "turn_count": 0,
-                }
-
-            elif kind == "send-message":
-                msg = entry.get("message") if isinstance(entry.get("message"), dict) else {}
-                msg_type = str(msg.get("type") or "").strip()
-                if cur_task is None:
+                if in_window:
+                    _flush_cur_task()
+                    txt_scrub = _scrub_text(txt_raw, max_len=160)
+                    user_messages.append({"preview": txt_scrub, "timestamp_sec": ts_sec})
                     cur_task = {
                         "kind": "chat",
-                        "preview": "",
+                        "preview": txt_scrub,
                         "local_actions": [],
                         "tool_names": [],
                         "targets_text": "",
@@ -767,20 +816,36 @@ def inspect_grok_bot_telemetry(
                         "turn_count": 0,
                     }
 
+            elif kind == "send-message":
+                msg = entry.get("message") if isinstance(entry.get("message"), dict) else {}
+                msg_type = str(msg.get("type") or "").strip()
+
                 if msg_type == "text":
                     txt_raw = _extract_content_text(msg.get("content"))
-                    txt_scrub = _scrub_text(txt_raw, max_len=160)
                     out_tok = max(20, len(txt_raw.encode("utf-8")) // 4)
-                    planner_turns += 1
-                    cum_input_tokens += running_ctx_tok
-                    cum_output_tokens += out_tok
-                    cur_task["input_tokens"] += running_ctx_tok
-                    cur_task["output_tokens"] += out_tok
-                    cur_task["turn_count"] += 1
-                    if not cur_task["preview"] and txt_scrub:
-                        cur_task["preview"] = txt_scrub
+                    prompt_tok = running_ctx_tok
+                    _record_llm_turn(prompt_tok, out_tok, ts_sec, in_window=in_window)
                     running_ctx_tok = min(MAX_GROK_CONTEXT_WINDOW_TOKENS, running_ctx_tok + out_tok)
-                    bot_replies.append({"preview": txt_scrub, "timestamp_sec": ts_sec})
+                    if in_window:
+                        if cur_task is None:
+                            cur_task = {
+                                "kind": "chat",
+                                "preview": "",
+                                "local_actions": [],
+                                "tool_names": [],
+                                "targets_text": "",
+                                "input_tokens": 0,
+                                "output_tokens": 0,
+                                "duration_ms": 0,
+                                "turn_count": 0,
+                            }
+                        txt_scrub = _scrub_text(txt_raw, max_len=160)
+                        cur_task["input_tokens"] += prompt_tok
+                        cur_task["output_tokens"] += out_tok
+                        cur_task["turn_count"] += 1
+                        if not cur_task["preview"] and txt_scrub:
+                            cur_task["preview"] = txt_scrub
+                        bot_replies.append({"preview": txt_scrub, "timestamp_sec": ts_sec})
 
                 elif msg_type == "local-tool-permission":
                     ask = msg.get("ask") if isinstance(msg.get("ask"), dict) else {}
@@ -788,39 +853,39 @@ def inspect_grok_bot_telemetry(
                     target = _scrub_text(ask.get("target") or "", 160)
                     status = _scrub_text(ask.get("status") or "unknown", 32)
                     tool_tok = max(24, (len(action) + len(target) + 64) // 4)
-                    planner_turns += 1
-                    cum_input_tokens += running_ctx_tok
-                    cum_output_tokens += tool_tok
-                    cur_task["input_tokens"] += running_ctx_tok
-                    cur_task["output_tokens"] += tool_tok
-                    cur_task["turn_count"] += 1
-                    cur_task["local_actions"].append(action)
-                    cur_task["targets_text"] = f"{cur_task['targets_text']} {target}".strip()
-                    if not cur_task["preview"]:
-                        cur_task["preview"] = f"{action}: {target}".strip(": ")
+                    prompt_tok = running_ctx_tok
+                    _record_llm_turn(prompt_tok, tool_tok, ts_sec, in_window=in_window)
                     running_ctx_tok = min(MAX_GROK_CONTEXT_WINDOW_TOKENS, running_ctx_tok + tool_tok + 120)
-                    local_tool_executions.append(
-                        {
-                            "action": action,
-                            "target": target,
-                            "status": status,
-                            "timestamp_sec": ts_sec,
-                        }
-                    )
+                    if in_window:
+                        if cur_task is None:
+                            cur_task = {
+                                "kind": "chat",
+                                "preview": "",
+                                "local_actions": [],
+                                "tool_names": [],
+                                "targets_text": "",
+                                "input_tokens": 0,
+                                "output_tokens": 0,
+                                "duration_ms": 0,
+                                "turn_count": 0,
+                            }
+                        cur_task["input_tokens"] += prompt_tok
+                        cur_task["output_tokens"] += tool_tok
+                        cur_task["turn_count"] += 1
+                        cur_task["local_actions"].append(action)
+                        cur_task["targets_text"] = f"{cur_task['targets_text']} {target}".strip()
+                        if not cur_task["preview"]:
+                            cur_task["preview"] = f"{action}: {target}".strip(": ")
+                        local_tool_executions.append(
+                            {
+                                "action": action,
+                                "target": target,
+                                "status": status,
+                                "timestamp_sec": ts_sec,
+                            }
+                        )
 
             elif kind == "tool-call":
-                if cur_task is None:
-                    cur_task = {
-                        "kind": "tool-call",
-                        "preview": "",
-                        "local_actions": [],
-                        "tool_names": [],
-                        "targets_text": "",
-                        "input_tokens": 0,
-                        "output_tokens": 0,
-                        "duration_ms": 0,
-                        "turn_count": 0,
-                    }
                 t_name = _scrub_text(
                     entry.get("toolName") or entry.get("name") or entry.get("tool") or "tool-call",
                     64,
@@ -828,34 +893,34 @@ def inspect_grok_bot_telemetry(
                 t_arg_raw = _extract_content_text(
                     entry.get("input") or entry.get("args") or entry.get("arguments") or entry.get("result")
                 )
-                t_preview = _scrub_text(t_arg_raw, 140)
                 out_tok = max(24, (len(t_name) + len(t_arg_raw)) // 4)
-                planner_turns += 1
-                cum_input_tokens += running_ctx_tok
-                cum_output_tokens += out_tok
-                cur_task["input_tokens"] += running_ctx_tok
-                cur_task["output_tokens"] += out_tok
-                cur_task["turn_count"] += 1
-                cur_task["tool_names"].append(t_name)
-                cur_task["targets_text"] = f"{cur_task['targets_text']} {t_preview}".strip()
-                if not cur_task["preview"]:
-                    cur_task["preview"] = f"{t_name}: {t_preview}".strip(": ")
+                prompt_tok = running_ctx_tok
+                _record_llm_turn(prompt_tok, out_tok, ts_sec, in_window=in_window)
                 running_ctx_tok = min(MAX_GROK_CONTEXT_WINDOW_TOKENS, running_ctx_tok + out_tok)
-                tool_calls.append({"tool": t_name, "preview": t_preview, "timestamp_sec": ts_sec})
+                if in_window:
+                    if cur_task is None:
+                        cur_task = {
+                            "kind": "tool-call",
+                            "preview": "",
+                            "local_actions": [],
+                            "tool_names": [],
+                            "targets_text": "",
+                            "input_tokens": 0,
+                            "output_tokens": 0,
+                            "duration_ms": 0,
+                            "turn_count": 0,
+                        }
+                    t_preview = _scrub_text(t_arg_raw, 140)
+                    cur_task["input_tokens"] += prompt_tok
+                    cur_task["output_tokens"] += out_tok
+                    cur_task["turn_count"] += 1
+                    cur_task["tool_names"].append(t_name)
+                    cur_task["targets_text"] = f"{cur_task['targets_text']} {t_preview}".strip()
+                    if not cur_task["preview"]:
+                        cur_task["preview"] = f"{t_name}: {t_preview}".strip(": ")
+                    tool_calls.append({"tool": t_name, "preview": t_preview, "timestamp_sec": ts_sec})
 
             elif kind == "mcp-app":
-                if cur_task is None:
-                    cur_task = {
-                        "kind": "mcp-app",
-                        "preview": "",
-                        "local_actions": [],
-                        "tool_names": [],
-                        "targets_text": "",
-                        "input_tokens": 0,
-                        "output_tokens": 0,
-                        "duration_ms": 0,
-                        "turn_count": 0,
-                    }
                 app_name = _scrub_text(
                     entry.get("appName") or entry.get("server") or entry.get("name") or "mcp-app",
                     64,
@@ -866,14 +931,26 @@ def inspect_grok_bot_telemetry(
                 )
                 mcp_tok = max(32, (len(app_name) + len(app_preview) + 80) // 4)
                 running_ctx_tok = min(MAX_GROK_CONTEXT_WINDOW_TOKENS, running_ctx_tok + mcp_tok)
-                cur_task["tool_names"].append(f"mcp:{app_name}")
-                cur_task["targets_text"] = f"{cur_task['targets_text']} {app_preview}".strip()
-                if not cur_task["preview"]:
-                    cur_task["preview"] = f"MCP {app_name}: {app_preview}".strip(": ")
-                mcp_apps.append({"app": app_name, "preview": app_preview, "timestamp_sec": ts_sec})
+                if in_window:
+                    if cur_task is None:
+                        cur_task = {
+                            "kind": "mcp-app",
+                            "preview": "",
+                            "local_actions": [],
+                            "tool_names": [],
+                            "targets_text": "",
+                            "input_tokens": 0,
+                            "output_tokens": 0,
+                            "duration_ms": 0,
+                            "turn_count": 0,
+                        }
+                    cur_task["tool_names"].append(f"mcp:{app_name}")
+                    cur_task["targets_text"] = f"{cur_task['targets_text']} {app_preview}".strip()
+                    if not cur_task["preview"]:
+                        cur_task["preview"] = f"MCP {app_name}: {app_preview}".strip(": ")
+                    mcp_apps.append({"app": app_name, "preview": app_preview, "timestamp_sec": ts_sec})
 
             elif kind == "voice-call":
-                _flush_cur_task()
                 call = entry.get("call") if isinstance(entry.get("call"), dict) else {}
                 dur_ms = max(0, int(call.get("durationMs") or 0))
                 v_turns = max(0, int(call.get("turnCount") or 0))
@@ -884,42 +961,54 @@ def inspect_grok_bot_telemetry(
                 v_in_tok = eff_v_turns * max(running_ctx_tok, 600) + speech_tok
                 v_out_tok = max(30 * eff_v_turns, speech_tok // 2)
                 if eff_v_turns > 0:
-                    planner_turns += eff_v_turns
-                    cum_input_tokens += v_in_tok
-                    cum_output_tokens += v_out_tok
-                    tasks.append(
+                    _record_llm_turn(
+                        v_in_tok,
+                        v_out_tok,
+                        ts_sec,
+                        turns_n=eff_v_turns,
+                        in_window=in_window,
+                    )
+                if in_window:
+                    _flush_cur_task()
+                    if eff_v_turns > 0:
+                        tasks.append(
+                            {
+                                "kind": "voice-call",
+                                "preview": desc or f"Voice call ({dur_ms / 60_000.0:.1f}m, {eff_v_turns} turns)",
+                                "local_actions": [],
+                                "tool_names": ["voice-call"],
+                                "targets_text": desc,
+                                "input_tokens": v_in_tok,
+                                "output_tokens": v_out_tok,
+                                "duration_ms": dur_ms,
+                                "turn_count": eff_v_turns,
+                                "modeled_spend_usd": round(
+                                    (v_in_tok / 1_000_000.0) * eff_in
+                                    + (v_out_tok / 1_000_000.0) * eff_out,
+                                    6,
+                                ),
+                            }
+                        )
+                    voice_calls.append(
                         {
-                            "kind": "voice-call",
-                            "preview": desc or f"Voice call ({dur_ms / 60_000.0:.1f}m, {eff_v_turns} turns)",
-                            "local_actions": [],
-                            "tool_names": ["voice-call"],
-                            "targets_text": desc,
-                            "input_tokens": v_in_tok,
-                            "output_tokens": v_out_tok,
-                            "duration_ms": dur_ms,
-                            "turn_count": eff_v_turns,
-                            "modeled_spend_usd": round(
-                                (v_in_tok / 1_000_000.0) * in_price_per_m
-                                + (v_out_tok / 1_000_000.0) * out_price_per_m,
-                                6,
-                            ),
+                            "durationMs": dur_ms,
+                            "durationMinutes": round(dur_ms / 60_000.0, 2),
+                            "turnCount": v_turns,
+                            "description": desc,
+                            "timestamp_sec": ts_sec,
                         }
                     )
-                voice_calls.append(
-                    {
-                        "durationMs": dur_ms,
-                        "durationMinutes": round(dur_ms / 60_000.0, 2),
-                        "turnCount": v_turns,
-                        "description": desc,
-                        "timestamp_sec": ts_sec,
-                    }
-                )
 
         _flush_cur_task()
+
+        if cutoff_ts is not None and planner_turns == 0 and not user_messages and not voice_calls:
+            skipped_outside_window += 1
+            continue
 
         if planner_turns == 0 and user_messages:
             planner_turns = len(user_messages)
             cum_input_tokens = max(cum_input_tokens, running_ctx_tok * planner_turns)
+            cum_fresh_input_tokens = cum_input_tokens
             cum_output_tokens = max(cum_output_tokens, 40 * planner_turns)
             if not tasks:
                 tasks.append(
@@ -934,21 +1023,22 @@ def inspect_grok_bot_telemetry(
                         "duration_ms": 0,
                         "turn_count": planner_turns,
                         "modeled_spend_usd": round(
-                            (cum_input_tokens / 1_000_000.0) * in_price_per_m
-                            + (cum_output_tokens / 1_000_000.0) * out_price_per_m,
+                            (cum_input_tokens / 1_000_000.0) * eff_in
+                            + (cum_output_tokens / 1_000_000.0) * eff_out,
                             6,
                         ),
                     }
                 )
 
         modeled_usd = round(
-            (cum_input_tokens / 1_000_000.0) * in_price_per_m
-            + (cum_output_tokens / 1_000_000.0) * out_price_per_m,
+            (cum_input_tokens / 1_000_000.0) * eff_in
+            + (cum_output_tokens / 1_000_000.0) * eff_out,
             4,
         )
         cached_usd = round(
-            (cum_input_tokens / 1_000_000.0) * (in_price_per_m * 0.19)
-            + (cum_output_tokens / 1_000_000.0) * out_price_per_m,
+            (cum_fresh_input_tokens / 1_000_000.0) * eff_in
+            + (cum_cache_read_tokens / 1_000_000.0) * eff_cr
+            + (cum_output_tokens / 1_000_000.0) * eff_out,
             4,
         )
         voice_total_ms = sum(int(vc["durationMs"]) for vc in voice_calls)
@@ -980,9 +1070,13 @@ def inspect_grok_bot_telemetry(
                 "voice_call_minutes": round(voice_total_ms / 60_000.0, 2),
                 "voice_calls": voice_calls,
                 "input_tokens": cum_input_tokens,
+                "fresh_input_tokens": cum_fresh_input_tokens,
+                "cache_read_tokens": cum_cache_read_tokens,
+                "live_context_tokens": running_ctx_tok,
                 "output_tokens": cum_output_tokens,
                 "modeled_spend_usd": modeled_usd,
                 "cached_blended_spend_usd": cached_usd,
+                "metered_exact": False,
                 "first_prompt_preview": user_messages[0]["preview"] if user_messages else "",
                 "last_activity_utc": _format_utc_ms(latest_ts),
                 "tasks": tasks,
@@ -992,8 +1086,8 @@ def inspect_grok_bot_telemetry(
     bot_sessions.sort(key=lambda b: (float(b["modeled_spend_usd"]), int(b["turns"])), reverse=True)
     offloads = classify_grok_task_offloads(
         bot_sessions,
-        in_price_per_m=in_price_per_m,
-        out_price_per_m=out_price_per_m,
+        in_price_per_m=eff_in,
+        out_price_per_m=eff_out,
     )
 
     # Strip internal `tasks` list from top-level bot summaries only? Keep compact `tasks_count` and keep `tasks` lightweight
@@ -1013,14 +1107,18 @@ def inspect_grok_bot_telemetry(
     total_in_tok = sum(int(b["input_tokens"]) for b in bot_sessions)
     total_out_tok = sum(int(b["output_tokens"]) for b in bot_sessions)
     total_spend_usd = round(sum(float(b["modeled_spend_usd"]) for b in bot_sessions), 4)
+    total_cached_spend_usd = round(
+        sum(float(b["cached_blended_spend_usd"]) for b in bot_sessions), 4
+    )
 
     return {
         "installed": installed,
         "window_days": int(days),
         "pricing_model": {
-            "model": "grok-4",
-            "input_price_per_m": float(in_price_per_m),
-            "output_price_per_m": float(out_price_per_m),
+            "model": model,
+            "input_price_per_m": float(eff_in),
+            "cache_read_price_per_m": float(eff_cr),
+            "output_price_per_m": float(eff_out),
         },
         "paths": {
             "persistence_dir_exists": persistence_dir.is_dir(),
@@ -1041,6 +1139,8 @@ def inspect_grok_bot_telemetry(
         "roster_bots": list(roster_by_id.values()),
         "active_bots_count": len(bot_sessions),
         "active_bots": bot_sessions,
+        "total_spend_usd": total_spend_usd,
+        "total_cached_spend_usd": total_cached_spend_usd,
         "totals": {
             "turns": total_turns,
             "local_tool_executions": total_local_cmds,
@@ -1048,6 +1148,7 @@ def inspect_grok_bot_telemetry(
             "input_tokens": total_in_tok,
             "output_tokens": total_out_tok,
             "modeled_spend_usd": total_spend_usd,
+            "cached_spend_usd": total_cached_spend_usd,
         },
         "task_offloads": offloads,
     }

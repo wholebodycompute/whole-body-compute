@@ -580,6 +580,18 @@ def download_and_install_wbc_eyes_app(
         legacy_eyes = target_dir / "WBC Eyes.app"
         if legacy_eyes.exists():
             shutil.rmtree(legacy_eyes, ignore_errors=True)
+        if (
+            sys.platform == "darwin"
+            and shutil.which("launchctl")
+            and os.environ.get("WBC_SKIP_DAEMON_KICKSTART") != "1"
+            and "PYTEST_CURRENT_TEST" not in os.environ
+        ):
+            subprocess.run(
+                ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/com.wholebodycompute.foveal"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
 
     exe_path = dest_app / "Contents" / "MacOS" / WBC_APP_EXECUTABLE_NAME
     return {

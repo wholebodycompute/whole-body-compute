@@ -1601,29 +1601,34 @@ def test_snowball_tier2_removes_subagent_exemption_and_refires_every_20_turns(
     monkeypatch.setenv("WBC_RUN_DIR", str(tmp_path / "run"))
     (tmp_path / "run").mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("WBC_SUBCONSCIOUS_FIREWALL", "1")
+    monkeypatch.setenv("WBC_SNOWBALL_NUDGE_VERBOSE", "1")
     audit_log = tmp_path / "immune_audit.jsonl"
 
-    # 1. Reflex gate fires at active_turns >= 50 even when subagent_calls == 3 and ctx < 100k
+    # 1. Reflex gate fires Tier 2 at active_turns >= 70 even when subagent_calls == 3 and ctx < 100k
     rg_res = evaluate_context_snowball_guard(
         latest_ctx=88_000,
-        active_turns=50,
+        active_turns=70,
         subagent_calls=3,
         observe_teacher=False,
     )
     assert rg_res["fire"] is True
+    assert rg_res["tier"] == 2
     assert rg_res["over_turns"] is True
 
-    # Still respects subagent_calls > 0 below 50 turns when ctx < 100k
+    # Below 70 turns at <100k ctx stays silent (even at turn 50)
     rg_below = evaluate_context_snowball_guard(
         latest_ctx=88_000,
-        active_turns=35,
+        active_turns=50,
         subagent_calls=2,
         observe_teacher=False,
     )
     assert rg_below["fire"] is False
 
     tp = tmp_path / "transcript.jsonl"
-    tp.write_text('{"type":"USER_INPUT","text":"go"}\n', encoding="utf-8")
+    tp.write_text(
+        json.dumps({"type": "GENERIC", "content": "x" * 34_000}) + '\n{"type":"USER_INPUT","text":"go"}\n',
+        encoding="utf-8",
+    )
 
     def _invoke_at_turn(turn_num: int, ctx_tok: int = 92_000) -> str:
         fake_metrics = {
@@ -1641,6 +1646,7 @@ def test_snowball_tier2_removes_subagent_exemption_and_refires_every_20_turns(
                     "conversationId": "conv-marathon-50",
                     "transcriptPath": str(tp),
                     "initialNumSteps": turn_num,
+                    "lastUserInput": "go",
                 },
                 audit_log_path=audit_log,
             )
@@ -1649,22 +1655,22 @@ def test_snowball_tier2_removes_subagent_exemption_and_refires_every_20_turns(
             str(s.get("ephemeralMessage") or "") for s in steps if isinstance(s, dict)
         )
 
-    # Turn 50 with subagent_calls=3 fires Tier 2 with --spawn
-    msg_50 = _invoke_at_turn(50)
-    assert "BBB Context Snowball Tier 2 Alert" in msg_50
-    assert "body flush --auto --spawn" in msg_50
-
-    # Turn 60 (+10 turns) stays silent
-    msg_60 = _invoke_at_turn(60)
-    assert "BBB Context Snowball Tier 2 Alert" not in msg_60
-
-    # Turn 70 (+20 turns) re-fires Tier 2!
+    # Turn 70 with subagent_calls=3 fires Tier 2 with --spawn
     msg_70 = _invoke_at_turn(70)
     assert "BBB Context Snowball Tier 2 Alert" in msg_70
+    assert "body flush --auto --spawn" in msg_70
 
-    # Turn 90 (+20 turns) re-fires Tier 2 again!
-    msg_90 = _invoke_at_turn(90)
-    assert "BBB Context Snowball Tier 2 Alert" in msg_90
+    # Turn 85 (+15 turns) and Turn 94 (+24 turns) stay silent
+    assert "BBB Context Snowball Tier 2 Alert" not in _invoke_at_turn(85)
+    assert "BBB Context Snowball Tier 2 Alert" not in _invoke_at_turn(94)
+
+    # Turn 95 (+25 turns) re-fires Tier 2!
+    msg_95 = _invoke_at_turn(95)
+    assert "BBB Context Snowball Tier 2 Alert" in msg_95
+
+    # Turn 120 (+25 turns) re-fires Tier 2 again!
+    msg_120 = _invoke_at_turn(120)
+    assert "BBB Context Snowball Tier 2 Alert" in msg_120
 
 
 def test_dead_local_qa_and_fix_loop_nudges_pruned_in_live_mode(
@@ -1845,11 +1851,48 @@ def test_v19_lever3_antigravity_dense_markdown_byte_slice_and_local_scout_offloa
     assert int(res_post.get("dailySiliconOffloads") or 0) >= 1
 
 
+def test_cd_then_git_diff_file_target_not_false_blocked(tmp_path: Path) -> None:
+    """`cd <repo> && git diff <file>` must resolve against cd_dir and recognize common extensions/prefixes."""
+    repo = tmp_path / "mobile_repo"
+    (repo / "custom_dir").mkdir(parents=True)
+    (repo / "custom_dir" / "Makefile").write_text("all:\n\techo ok\n", encoding="utf-8")
+
+    # 1. Existing file without extension resolved via cd_dir
+    res_cd_exists = inspect_shell_command_bloat(f'cd "{repo}" && git diff custom_dir/Makefile')
+    assert res_cd_exists["blocked"] is False
+
+    # 2. Common mobile/app extensions and prefixes (.kts, .kt, .swift, app/)
+    for cmd in (
+        f'cd "{repo}" && git diff app/build.gradle.kts',
+        f'cd "{repo}" && git diff MainActivity.kt',
+        f'cd "{repo}" && git diff ios/AppDelegate.swift',
+        f'cd "{repo}" && git diff HEAD -- custom_dir/Makefile',
+    ):
+        res = inspect_shell_command_bloat(cmd)
+        assert res["blocked"] is False, f"Unexpectedly blocked: {cmd} -> {res}"
+
+    # 3. Unbounded ref diff without file target is still blocked
+    res_ref = inspect_shell_command_bloat(f'cd "{repo}" && git diff HEAD~1')
+    assert res_ref["blocked"] is True
+    assert res_ref["category"] == "git_diff_flood"
 
 
+def test_rg_quoted_regex_pipe_not_corrupted() -> None:
+    """Quoted regex alternation pipes in `rg` must not be split or padded with spaces."""
+    res = inspect_shell_command_bloat('rg -n -i "(neon|carbon|hydrogen)" src/')
+    assert res["blocked"] is True
+    assert res["category"] == "unbounded_search"
+    healed = res["auto_heal_cmd"]
+    assert '"(neon|carbon|hydrogen)"' in healed
+    assert " | " not in healed
 
+    # Mixed quotes (apostrophe inside double quotes) must also stay intact
+    res_mixed = inspect_shell_command_bloat('rg -n "don\'t|stop" src/')
+    assert res_mixed["blocked"] is True
+    assert '"don\'t|stop"' in res_mixed["auto_heal_cmd"]
 
-
-
-
-
+    # Real downstream pipe is preserved while inner regex pipe stays intact
+    res_piped = inspect_shell_command_bloat('rg -n "(neon|carbon)" src/ | sort')
+    assert res_piped["blocked"] is True
+    assert '"(neon|carbon)"' in res_piped["auto_heal_cmd"]
+    assert res_piped["auto_heal_cmd"].endswith("| sort")

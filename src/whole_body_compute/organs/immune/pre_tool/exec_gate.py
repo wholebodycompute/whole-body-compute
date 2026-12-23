@@ -19,6 +19,7 @@ from whole_body_compute.organs.immune_shell import (
     _find_unquoted_double_dash_rel_index,
     _inject_git_flags_before_double_dash,
     _iter_shell_token_spans,
+    compact_shell_command_for_pretool,
     inspect_shell_command_bloat,
 )
 from whole_body_compute.organs.immune_vascular import VascularTrafficMonitor
@@ -314,15 +315,16 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
     else:
         cmd_arg_key = (
             "command"
-            if tool_name in ("Bash", "execute_command", "developer__shell", "terminal")
+            if tool_name in ("Bash", "Shell", "beforeShellExecution", "execute_command", "developer__shell", "terminal")
             else "CommandLine"
         )
     cmd_line = str(args.get(cmd_arg_key) or "").strip()
     ctx.target_path_str = _scrub_audit_text(cmd_line)[:120]
+    no_rewrite = wbc_bool_env("WBC_BENCH_NO_REWRITE")
 
     # Auto-upgrade WaitMsBeforeAsync for deterministic fast CLI commands
     wait_ms_val = args.get("WaitMsBeforeAsync")
-    if wait_ms_val is not None:
+    if not no_rewrite and wait_ms_val is not None:
         try:
             w_int = int(wait_ms_val)
             if w_int < 5000:
@@ -378,7 +380,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
         ctx.decision = "deny" if strict_deny else "ask"
         ctx.stage_triggered = 3
         ctx.reason = f"🛡️ Blood-Brain Barrier {v_res.get('reason')}"
-    elif ctx.decision == "allow":
+    elif ctx.decision == "allow" and not no_rewrite:
         # Pre-flight egress secret scrub for direct file-dump commands (`cat`/`head`/`tail` <file>)
         # so harnesses whose PostToolUse hook cannot rewrite stdout still receive `[REDACTED]` output.
         _cat_m = re.match(
@@ -441,7 +443,12 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
                             )
                 except OSError:
                     pass
-    if ctx.decision == "allow" and not ctx.shell_auto_healed and not wbc_bool_env("WBC_CONTEXT_GATE_DISABLED"):
+    if (
+        ctx.decision == "allow"
+        and not ctx.shell_auto_healed
+        and not no_rewrite
+        and not wbc_bool_env("WBC_CONTEXT_GATE_DISABLED")
+    ):
         truncation_offenders = ctx.truncation_offenders
         is_shell_trunc_offender = bool(
             truncation_offenders.get("run_command")
@@ -656,6 +663,17 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
                                 bloat_res.get("reason")
                                 or "🛡️ Blood-Brain Barrier Context-Tax Gate: Shell bloat blocked"
                             )
+                    elif not ctx.shell_auto_healed:
+                        compacted_cmd = compact_shell_command_for_pretool(cmd_line)
+                        if compacted_cmd and compacted_cmd != cmd_line:
+                            ctx.decision = "allow"
+                            ctx.shell_auto_healed = True
+                            ctx.overwrite_args = {**args, **ctx.overwrite_args, cmd_arg_key: compacted_cmd}
+                            ctx.direct_tokens_saved = 0
+                            ctx.quadratic_tokens_saved = 0
+                            ctx.reason = (
+                                f"🩹 Blood-Brain Barrier PreTool Compaction: Rewrote `{cmd_line[:80]}` to `{compacted_cmd[:120]}`"
+                            )
 
     if (
         ctx.decision == "allow"
@@ -764,6 +782,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
                     try:
                         _fast_upsert_session_context_telemetry(
                             ctx.conv_id,
+                            harness=getattr(getattr(ctx.sensory_vector, "proprioception", None), "harness_name", "") or "",
                             active_model=ctx.hook_model_str,
                             local_qa_nudges_delta=1,
                         )

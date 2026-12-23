@@ -45,6 +45,12 @@ HARNESS_ENVELOPES: Dict[str, Dict[str, int]] = {
         "post_output_line_ceiling": 500,
         "post_output_byte_ceiling": 36000,
     },
+    "grok-build": {
+        "native_line_ceiling": 1000,
+        "native_byte_ceiling": 60000,
+        "post_output_line_ceiling": 500,
+        "post_output_byte_ceiling": 36000,
+    },
     "windsurf": {
         "native_line_ceiling": 800,
         "native_byte_ceiling": 46080,
@@ -569,11 +575,81 @@ def _normalize_harness_label(raw_label: str) -> Optional[str]:
         return "goose"
     if norm in ("hermes", "hermes_agent", "nous_hermes"):
         return "hermes"
+    if norm in ("grok_build", "grokbuild", "xai_grok_build"):
+        return "grok-build"
     if norm in ("grok", "grok_cli", "grok_bot", "grokbot", "xai_grok"):
         return "grok"
     if norm in ("generic", "default", "unknown", "custom"):
         return "generic"
     return None
+
+
+def _is_grok_build_payload(p: dict[str, Any]) -> bool:
+    """Fast O(1) check for Grok Build payload paths or host-native session UUID dirs."""
+    if not isinstance(p, dict):
+        return False
+
+    candidate_paths: list[str] = []
+    for k in ("transcript_path", "transcriptPath"):
+        val = p.get(k)
+        if isinstance(val, str) and val.strip():
+            candidate_paths.append(val)
+    ws_roots = p.get("workspace_roots")
+    if isinstance(ws_roots, str) and ws_roots.strip():
+        candidate_paths.append(ws_roots)
+    elif isinstance(ws_roots, (list, tuple)):
+        for item in ws_roots:
+            if isinstance(item, str) and item.strip():
+                candidate_paths.append(item)
+    t_path_norm = str(p.get("transcript_path") or p.get("transcriptPath") or "").replace("\\", "/")
+    has_other_harness_origin = bool(
+        "toolCall" in p
+        or "conversationId" in p
+        or "stepIdx" in p
+        or "transcriptPath" in p
+        or any(m in t_path_norm for m in ("/.claude/", "/.cursor/", "/.gemini/", "/.codex/"))
+    )
+    if not has_other_harness_origin:
+        tool_in = p.get("tool_input")
+        if isinstance(tool_in, str) and tool_in.strip():
+            candidate_paths.append(tool_in)
+        elif isinstance(tool_in, dict):
+            for val in tool_in.values():
+                if isinstance(val, str) and val.strip():
+                    candidate_paths.append(val)
+
+    for raw_p in candidate_paths:
+        norm_p = raw_p.replace("\\", "/")
+        if "/.grok/agent-host-daemon/" in norm_p or "/.grok/build-desktop/" in norm_p:
+            return True
+        if norm_p.endswith(("/.grok/agent-host-daemon", "/.grok/build-desktop")):
+            return True
+
+    raw_sid = (
+        p.get("conversation_id")
+        or p.get("session_id")
+        or p.get("conversationId")
+        or p.get("sessionId")
+    )
+    sid = str(raw_sid or "").strip()
+    if sid and sid not in (".", "..", "local") and "/" not in sid and "\\" not in sid and ".." not in sid and "\x00" not in sid:
+        env_sessions_dir = os.environ.get("WBC_GROK_BUILD_SESSIONS_DIR", "").strip()
+        sessions_dir: Path | None = None
+        if env_sessions_dir:
+            sessions_dir = Path(env_sessions_dir).expanduser()
+        elif (
+            "PYTEST_CURRENT_TEST" not in os.environ
+            or os.environ.get("WBC_ALLOW_GROK_BUILD_SESSION_PROBE") == "1"
+            or str(Path.home()).startswith(("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"))
+        ):
+            sessions_dir = Path.home() / ".grok" / "agent-host-daemon" / "sessions"
+        if sessions_dir is not None:
+            try:
+                if (sessions_dir / sid).is_dir():
+                    return True
+            except OSError:
+                pass
+    return False
 
 
 def detect_host_harness(
@@ -583,7 +659,7 @@ def detect_host_harness(
     """
     Detect the active host harness in <0.03ms from payload structure, tool naming
     conventions, or environment overrides.
-    Returns one of: 'antigravity', 'claude_code', 'cursor', 'windsurf', 'goose', 'hermes', 'generic'.
+    Returns one of: 'antigravity', 'claude_code', 'cursor', 'grok-build', 'windsurf', 'goose', 'hermes', 'grok', 'generic'.
     """
     p = payload if isinstance(payload, dict) else {}
 
@@ -622,8 +698,19 @@ def detect_host_harness(
     ):
         return "goose"
 
-    # 3. Cursor IDE / Composer / Background Agent / Grok Build markers (checked before Claude Code
-    #    because Cursor 1.7+ / Grok Build hooks can also include `hook_event_name: "PreToolUse"` / `"preToolUse"`)
+    # 2b. Grok Build markers (checked before Cursor because Grok Build runs on a Cursor fork
+    #     and emits identical Cursor hook payloads alongside ~/.grok/agent-host-daemon/ paths)
+    if (
+        _is_grok_build_payload(p)
+        or "grok-build" in client_ua
+        or "grok build" in client_ua
+        or "grok_build" in client_ua
+        or ("PYTEST_CURRENT_TEST" not in os.environ and bool(os.environ.get("GROK_BUILD")))
+    ):
+        return "grok-build"
+
+    # 3. Cursor IDE / Composer / Background Agent markers (checked before Claude Code
+    #    because Cursor 1.7+ hooks can also include `hook_event_name: "PreToolUse"` / `"preToolUse"`)
     if (
         "cursor_version" in p
         or "composerId" in p
@@ -641,7 +728,6 @@ def detect_host_harness(
             and bool(
                 os.environ.get("CURSOR_TRACE_ID")
                 or os.environ.get("CURSOR_SESSION_ID")
-                or os.environ.get("GROK_BUILD")
             )
         )
     ):
@@ -761,8 +847,12 @@ def _resolve_harness_envelope(harness_name: str) -> Tuple[int, int, int, int]:
                 line_ceil = int(env_cc)
             except ValueError:
                 pass
-    elif harness_name == "cursor":
-        env_cur = os.environ.get("WBC_CURSOR_LINE_CEILING")
+    elif harness_name in ("cursor", "grok-build"):
+        env_cur = (
+            os.environ.get("WBC_GROK_BUILD_LINE_CEILING")
+            if harness_name == "grok-build"
+            else None
+        ) or os.environ.get("WBC_CURSOR_LINE_CEILING")
         if env_cur:
             try:
                 line_ceil = int(env_cur)
@@ -1012,13 +1102,19 @@ def _probe_agy_tail_telemetry(logs_dir: str) -> Tuple[Optional[int], int]:
 
     live_context_tokens: Optional[int] = None
     for raw_line in reversed(tail_bytes.splitlines()):
-        if b"PLANNER_RESPONSE" not in raw_line:
+        has_checkpoint = b"CHECKPOINT" in raw_line
+        has_planner = b"PLANNER_RESPONSE" in raw_line
+        if not has_checkpoint and not has_planner:
             continue
         try:
             entry = json.loads(raw_line)
         except Exception:
             continue
-        if isinstance(entry, dict) and entry.get("type") == "PLANNER_RESPONSE":
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("type") == "CHECKPOINT":
+            break
+        if entry.get("type") == "PLANNER_RESPONSE":
             toks = _extract_planner_tokens_from_entry(entry)
             if toks is not None:
                 live_context_tokens = toks

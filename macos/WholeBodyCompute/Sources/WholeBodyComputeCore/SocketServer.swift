@@ -10,7 +10,9 @@ public final class SocketServer: @unchecked Sendable {
     public let headlessTestMode: Bool
 
     private var listenFD: Int32 = -1
+    private var socketInode: ino_t = 0
     private let acceptQueue = DispatchQueue(label: "com.wholebodycompute.eyes.accept", qos: .userInteractive)
+    private let ioQueue = DispatchQueue(label: "com.wholebodycompute.eyes.io", qos: .userInteractive, attributes: .concurrent)
     private let workQueue = DispatchQueue(label: "com.wholebodycompute.eyes.ax-serial", qos: .userInteractive)
     private var isStopping = false
 
@@ -100,6 +102,12 @@ public final class SocketServer: @unchecked Sendable {
         }
 
         self.listenFD = fd
+        var boundStat = stat()
+        if stat(socketPath, &boundStat) == 0 {
+            self.socketInode = boundStat.st_ino
+        } else {
+            self.socketInode = 0
+        }
         acceptQueue.async { [weak self] in
             self?.acceptLoop()
         }
@@ -111,8 +119,14 @@ public final class SocketServer: @unchecked Sendable {
             close(listenFD)
             listenFD = -1
         }
-        unlink(socketPath)
-        authenticator.cleanupTokenFile()
+        var currentStat = stat()
+        let ownsSocketPath = socketInode == 0
+            || (stat(socketPath, &currentStat) == 0 && currentStat.st_ino == socketInode)
+        if ownsSocketPath {
+            unlink(socketPath)
+            authenticator.cleanupTokenFile()
+        }
+        socketInode = 0
     }
 
     private func acceptLoop() {
@@ -130,7 +144,7 @@ public final class SocketServer: @unchecked Sendable {
                 }
                 continue
             }
-            workQueue.async { [weak self] in
+            ioQueue.async { [weak self] in
                 guard let self else {
                     close(clientFD)
                     return
@@ -138,6 +152,25 @@ public final class SocketServer: @unchecked Sendable {
                 self.handleClient(clientFD: clientFD)
             }
         }
+    }
+
+    private static let actuationRequestKeys: [String] = [
+        "click", "click_label", "click_xy", "hover", "right_click",
+        "attach", "chain", "type_text", "type_into", "paste_text",
+        "scroll", "hotkey", "menu",
+    ]
+
+    /// Returns `true` for any read-only request with zero actuation keys and `submit != true`.
+    public static func isPassiveReadRequest(_ req: [String: Any]) -> Bool {
+        if (req["submit"] as? Bool) == true { return false }
+        for key in actuationRequestKeys {
+            guard let val = req[key] else { continue }
+            if val is NSNull { continue }
+            if let s = val as? String, s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+            if let arr = val as? [Any], arr.isEmpty { continue }
+            return false
+        }
+        return true
     }
 
     private func handleClient(clientFD: Int32) {
@@ -149,6 +182,7 @@ public final class SocketServer: @unchecked Sendable {
 
         var tv = timeval(tv_sec: 5, tv_usec: 0)
         _ = setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
         let maxBytes = 65536
         var buffer = Data()
@@ -278,6 +312,8 @@ public final class SocketServer: @unchecked Sendable {
         if op == "status" || op == "eyes_helper_status" || op == "ping" {
             let snap = killSwitch.snapshot()
             let trusted = headlessTestMode ? true : AXIsProcessTrusted()
+            let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)
+                .flatMap { $0.isEmpty ? nil : $0 } ?? "0.1.24"
             sendResponse(
                 clientFD: clientFD,
                 isJSONRPC: isJSONRPC,
@@ -287,11 +323,12 @@ public final class SocketServer: @unchecked Sendable {
                     "pong": true,
                     "provider": "Whole Body Compute.app",
                     "bundle_id": "com.wholebodycompute.app",
-                    "version": "0.1.6",
+                    "version": appVersion,
                     "pid": Int(getpid()),
                     "paused": snap.isPaused,
                     "ears_paused": snap.isEarsPaused,
                     "kill_switch": snap.isPaused,
+                    "pause_reason": snap.pauseReason ?? "",
                     "ax_trusted": trusted,
                     "requests_served": snap.requestsServed,
                     "requests_blocked": snap.requestsBlocked,
@@ -323,7 +360,7 @@ public final class SocketServer: @unchecked Sendable {
         // 4. Immediate Kill Switch Enforcement Gate BEFORE any AXUIElement / CGEvent work
         if killSwitch.isPaused {
             killSwitch.recordBlocked(callerSummary: caller.summary)
-            let errPayload = FovealEngine.killSwitchErrorPayload()
+            let errPayload = FovealEngine.killSwitchErrorPayload(killSwitch: killSwitch)
             if isJSONRPC {
                 sendJSON(clientFD: clientFD, payload: [
                     "jsonrpc": "2.0",
@@ -341,11 +378,13 @@ public final class SocketServer: @unchecked Sendable {
         }
 
         if op == "ears_highlight" {
-            let res = EarsHighlightOverlay.shared.handleSocketRequest(
-                effectiveReq,
-                killSwitch: killSwitch,
-                headlessTestMode: headlessTestMode
-            )
+            let res = workQueue.sync {
+                EarsHighlightOverlay.shared.handleSocketRequest(
+                    effectiveReq,
+                    killSwitch: killSwitch,
+                    headlessTestMode: headlessTestMode
+                )
+            }
             if (res["security_blocked"] as? Bool) == true || (res["kill_switch"] as? Bool) == true {
                 killSwitch.recordBlocked(callerSummary: caller.summary)
             } else {
@@ -357,7 +396,9 @@ public final class SocketServer: @unchecked Sendable {
 
         if op == "ears_type_diff" {
             if killSwitch.isEarsPaused {
-                EarsHighlightOverlay.shared.hide(isHeadless: headlessTestMode)
+                workQueue.sync {
+                    EarsHighlightOverlay.shared.hide(isHeadless: headlessTestMode)
+                }
                 killSwitch.recordBlocked(callerSummary: caller.summary)
                 sendResponse(
                     clientFD: clientFD,
@@ -374,28 +415,36 @@ public final class SocketServer: @unchecked Sendable {
             }
             let backspaces = (effectiveReq["backspaces"] as? Int) ?? 0
             let text = (effectiveReq["text"] as? String) ?? ""
-            let res = EarsEngine.typeDifferentialDictation(
-                backspaces: backspaces,
-                text: text,
-                headlessTestMode: headlessTestMode
-            )
+            let res = workQueue.sync { () -> [String: Any] in
+                let typed = EarsEngine.typeDifferentialDictation(
+                    backspaces: backspaces,
+                    text: text,
+                    headlessTestMode: headlessTestMode
+                )
+                if (typed["security_blocked"] as? Bool) == true {
+                    EarsHighlightOverlay.shared.hide(isHeadless: headlessTestMode)
+                } else {
+                    EarsHighlightOverlay.shared.notifyTypingActivity(headlessTestMode: headlessTestMode)
+                }
+                return typed
+            }
             if (res["security_blocked"] as? Bool) == true {
-                EarsHighlightOverlay.shared.hide(isHeadless: headlessTestMode)
                 killSwitch.recordBlocked(callerSummary: caller.summary)
             } else {
-                EarsHighlightOverlay.shared.notifyTypingActivity(headlessTestMode: headlessTestMode)
                 killSwitch.recordServed(callerSummary: caller.summary)
             }
             sendResponse(clientFD: clientFD, isJSONRPC: isJSONRPC, rpcID: rpcID, result: res)
             return
         }
 
-        // 5. Execute Foveal Vision / Tactile Hands Engine with native Swift Blindfolds
-        let result = FovealEngine.handleRequest(
-            effectiveReq,
-            killSwitch: killSwitch,
-            headlessTestMode: headlessTestMode
-        )
+        // 5. Execute Foveal Vision / Tactile Hands Engine with native Swift Blindfolds (serialized on workQueue)
+        let result = workQueue.sync { () -> [String: Any] in
+            return FovealEngine.handleRequest(
+                effectiveReq,
+                killSwitch: killSwitch,
+                headlessTestMode: headlessTestMode
+            )
+        }
 
         if (result["kill_switch"] as? Bool) == true
             || ((result["actuation"] as? [String: Any])?["security_blocked"] as? Bool) == true

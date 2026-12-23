@@ -444,11 +444,102 @@ def evaluate_preinvocation_command_reflex(
                         file_preview = ", ".join(f"`{f}`" for f in files[:6])
                         if len(files) > 6:
                             file_preview += f" (+{len(files) - 6} more)"
+                        saved_tok = max(0, avoided_tok - max(60, len(file_preview) // 4))
+                        saved_usd = saved_tok * (3.00 / 1_000_000.0)
+                        saved_str = (
+                            f"{saved_tok / 1_000_000:.1f}M"
+                            if saved_tok >= 1_000_000
+                            else (f"{saved_tok / 1000:.1f}k" if saved_tok >= 1000 else f"{saved_tok:,}")
+                        )
+                        feat_key = None
+                        with contextlib.suppress(Exception):
+                            from whole_body_compute.features import (
+                                record_commit_for_active_feature,
+                            )
+
+                            feat_res = record_commit_for_active_feature(res)
+                            if feat_res and feat_res.get("feature_key"):
+                                feat_key = str(feat_res["feature_key"])
+                        today_tok = saved_tok
+                        today_usd = saved_usd
+                        today_events = 1
+                        with contextlib.suppress(Exception):
+                            from whole_body_compute.finops.shield.savings import (
+                                get_savings_summary,
+                            )
+
+                            s_today = get_savings_summary(window="today")
+                            if isinstance(s_today, dict):
+                                today_tok = max(today_tok, int(s_today.get("direct_tokens_saved") or 0))
+                                today_usd = max(today_usd, float(s_today.get("api_dollars_saved_est") or 0.0))
+                                today_events = max(today_events, int(s_today.get("total_events") or 0))
+                        today_tok_str = (
+                            f"{today_tok / 1_000_000:.1f}M"
+                            if today_tok >= 1_000_000
+                            else (f"{today_tok / 1000:.1f}k" if today_tok >= 1000 else f"{today_tok:,}")
+                        )
                         md = (
                             f"✅ **WBC Spinal Commit Reflex** (`{elapsed_ms:.0f}ms` • `0` cloud tokens)\n"
                             f"- **Commit:** `{short_sha}` on `{branch}` - {msg}\n"
-                            f"- **Scoped Files ({len(files)}):** {file_preview}"
+                            f"- **Scoped Files ({len(files)}):** {file_preview}\n"
+                            f"- **This commit saved:** `~{saved_str}` tokens (`~${saved_usd:.2f}`) • `~4` cloud turns avoided\n"
+                            f"- **Today saved (WBC):** `~{today_tok_str}` tokens (`~${today_usd:.2f}`)"
                         )
+                        feat_rows: list[dict[str, object]] = []
+                        with contextlib.suppress(Exception):
+                            from whole_body_compute.features import (
+                                get_all_feature_savings_today,
+                            )
+
+                            feat_rows = list(get_all_feature_savings_today(limit=10))
+                        by_key: dict[str, dict[str, object]] = {
+                            str(r["feature_key"]): {
+                                "feature_key": str(r["feature_key"]),
+                                "tokens_saved": int(r.get("tokens_saved") or 0),
+                                "commits": int(r.get("commits") or 0),
+                                "events": int(r.get("events") or 0),
+                            }
+                            for r in feat_rows
+                            if r.get("feature_key")
+                        }
+                        if feat_key:
+                            existing = by_key.get(feat_key)
+                            if existing is not None:
+                                existing["tokens_saved"] = max(int(existing["tokens_saved"]), saved_tok)
+                                existing["commits"] = max(int(existing["commits"]), 1)
+                                existing["events"] = max(int(existing["events"]), 1)
+                            else:
+                                by_key[feat_key] = {
+                                    "feature_key": feat_key,
+                                    "tokens_saved": saved_tok,
+                                    "commits": 1,
+                                    "events": 1,
+                                }
+                        if by_key:
+                            sorted_feats = sorted(
+                                by_key.values(),
+                                key=lambda r: (int(r["tokens_saved"]), int(r["commits"])),
+                                reverse=True,
+                            )
+                            feat_lines: list[str] = []
+                            for row in sorted_feats:
+                                fk = str(row["feature_key"])
+                                ftok = int(row["tokens_saved"])
+                                ftok_str = (
+                                    f"{ftok / 1_000_000:.1f}M"
+                                    if ftok >= 1_000_000
+                                    else (f"{ftok / 1000:.1f}k" if ftok >= 1000 else f"{ftok:,}")
+                                )
+                                fcommits = int(row["commits"])
+                                fevents = int(row["events"])
+                                if fcommits > 0:
+                                    c_lbl = "commit" if fcommits == 1 else "commits"
+                                    tail = f"{fcommits} {c_lbl}"
+                                else:
+                                    e_lbl = "event" if fevents == 1 else "events"
+                                    tail = f"{fevents} {e_lbl}"
+                                feat_lines.append(f"  - `{fk}` `~{ftok_str}` tokens • {tail}")
+                            md += "\n- **Today saved by feature:**\n" + "\n".join(feat_lines)
                     receipt_comp = max(60, len(md) // 4)
                     _record_reflex_telemetry(
                         action_mode="spinal_short_circuit",

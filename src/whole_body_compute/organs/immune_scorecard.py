@@ -1508,6 +1508,7 @@ GROSS_SAVED_PER_NUDGE: Dict[str, int] = {
     "body_scout_context_tax": 4_500,
     "bbb_scout_grep": 4_500,
     "body_loop": 6_000,
+    "context_snowball_guard": 50_000,
 }
 
 _NUDGE_META: Tuple[Tuple[str, str, int, int], ...] = (
@@ -1515,6 +1516,7 @@ _NUDGE_META: Tuple[Tuple[str, str, int, int], ...] = (
     ("body_scout_context_tax", "WBC Context-Tax Nudge", 4_500, 140),
     ("bbb_scout_grep", "BBB Scout Nudge", 4_500, 150),
     ("body_loop", "BBB Local Edit-Test Offload", 6_000, 119),
+    ("context_snowball_guard", "BBB Context Snowball Guard", 50_000, 120),
 )
 
 _NUDGE_ID_TO_SPEC: Dict[str, Tuple[str, int, int]] = {
@@ -1652,6 +1654,12 @@ def _extract_nudge_matches(
             nid = "bbb_scout_grep"
         elif "[⚡ BBB Local Edit-Test" in blk_s or "[🧪 BBB Local-QA Loop" in blk_s or "BBB Local Fix-Loop" in blk_s:
             nid = "body_loop"
+        elif (
+            "[🟡 BBB Context Snowball Guard" in blk_s
+            or "[🔴 BBB Context Snowball Tier 2 Alert" in blk_s
+            or "BBB Context Snowball" in blk_s
+        ):
+            nid = "context_snowball_guard"
 
         if nid and nid not in seen_ids:
             seen_ids.add(nid)
@@ -1726,6 +1734,13 @@ def _tool_matches_nudge_follow(nudge_id: str, tc: Dict[str, Any]) -> bool:
                     cmd,
                 )
             )
+        return False
+
+    if nudge_id == "context_snowball_guard":
+        if name in ("invoke_subagent", "task", "agent"):
+            return True
+        if name in ("run_command", "bash", "execute_command", "run_shell_command"):
+            return bool(re.search(r"\bbody\s+flush\b", cmd))
         return False
 
     return False

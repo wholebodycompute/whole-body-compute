@@ -23,6 +23,10 @@ import psutil
 from whole_body_compute import __version__
 from whole_body_compute.core.env import wbc_is_testing, wbc_path_env
 from whole_body_compute.core.sqlite_db import connect_sqlite
+from whole_body_compute.finops.leak_radar import (
+    detect_active_leaks,
+    format_leaks_summary_line,
+)
 
 _STARTER_GRADUATION_SHIELD_EVENTS = 100
 
@@ -1182,6 +1186,10 @@ def build_coach_report(
         "menu_title": str(ci_pulse.get("menu_title") or ""),
         "latest_checkin": raw_ci.get("latest_checkin"),
     }
+    try:
+        active_leaks = detect_active_leaks()
+    except Exception:
+        active_leaks = []
 
     return {
         "status": "ok",
@@ -1214,6 +1222,7 @@ def build_coach_report(
         "day0_lift": day0_lift_block,
         "finops_checkins": finops_checkins_block,
         "headless_alerts": headless_alerts_block,
+        "active_leaks": active_leaks,
         "power_diagnostics": {
             "coverage_gaps": coverage_gaps_block,
             "skills_and_turn0": skills_block,
@@ -1299,6 +1308,13 @@ def format_coach_report(report: dict[str, Any]) -> str:
             if al.get("recommended_action"):
                 lines.append(f"          ↳ {al['recommended_action']}")
 
+    leaks = report.get("active_leaks") or []
+    if leaks:
+        leak_line = format_leaks_summary_line(leaks)
+        if leak_line:
+            lines.append("")
+            lines.append(f"  [!] {leak_line}")
+
     lines.append("")
     lines.append(f"  [4] Ranked Next Actions ({mode_lbl}):")
     for idx, act in enumerate(actions, start=1):
@@ -1331,7 +1347,13 @@ def format_coach_report(report: dict[str, Any]) -> str:
                 "      " + "-" * 114,
             ]
         )
-        for nid in ("body_eyes", "body_scout_context_tax", "bbb_scout_grep", "body_loop"):
+        for nid in (
+            "body_eyes",
+            "body_scout_context_tax",
+            "bbb_scout_grep",
+            "body_loop",
+            "context_snowball_guard",
+        ):
             row = nudge_rows.get(nid)
             if not isinstance(row, dict):
                 continue

@@ -94,4 +94,24 @@ final class DaemonSupervisorTests: XCTestCase {
             )
         )
     }
+
+    func testBootstrapBackgroundLaunchAgentsOnlyExistingManagedPlists() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wbc-launchagents-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let telemetryPlist = tmpDir.appendingPathComponent("com.wholebodycompute.telemetry.plist")
+        let unrelatedPlist = tmpDir.appendingPathComponent("com.example.other.plist")
+        try Data("<plist/>".utf8).write(to: telemetryPlist)
+        try Data("<plist/>".utf8).write(to: unrelatedPlist)
+
+        var calls: [[String]] = []
+        DaemonSupervisor.bootstrapBackgroundLaunchAgents(agentsDirectory: tmpDir) { args in
+            calls.append(args)
+        }
+
+        XCTAssertEqual(calls.count, 1)
+        XCTAssertEqual(calls.first, ["bootstrap", "gui/\(getuid())", telemetryPlist.path])
+    }
 }

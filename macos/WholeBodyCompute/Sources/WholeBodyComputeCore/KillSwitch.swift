@@ -8,6 +8,10 @@ import os.lock
 /// Tracks independent organ pause states:
 /// - `isPaused` (Eyes & Hands - `AXUIElement` DOM & `CGEvent` actuation)
 /// - `isEarsPaused` (Ears - Hold-Fn dictation & `AVAudioEngine` microphone)
+///
+/// Pausing is controlled strictly via explicit menu-bar actions (or test-only socket hooks);
+/// global keyboard shortcuts are intentionally not registered so normal developer keystrokes
+/// (such as Escape) can never accidentally latch the Kill Switch.
 public final class KillSwitch: @unchecked Sendable {
     public static let shared = KillSwitch()
 
@@ -17,6 +21,8 @@ public final class KillSwitch: @unchecked Sendable {
         public let requestsServed: UInt64
         public let requestsBlocked: UInt64
         public let lastCallerSummary: String
+        public let pauseReason: String?
+        public let pausedAt: Date?
         public let lastUpdated: Date
     }
 
@@ -26,13 +32,18 @@ public final class KillSwitch: @unchecked Sendable {
     private var _requestsServed: UInt64 = 0
     private var _requestsBlocked: UInt64 = 0
     private var _lastCallerSummary: String = "None"
+    private var _pauseReason: String? = nil
+    private var _pausedAt: Date? = nil
     private var _lastUpdated: Date = Date()
-    private var _lastEscapePressAt: Date? = nil
     private var observers: [UUID: @Sendable (Snapshot) -> Void] = [:]
 
     public init(initiallyPaused: Bool = false, initiallyEarsPaused: Bool = false) {
         self._isPaused = initiallyPaused
         self._isEarsPaused = initiallyEarsPaused || EarsEngine.isEarsPausedOnDisk()
+        if initiallyPaused {
+            self._pauseReason = "init"
+            self._pausedAt = Date()
+        }
     }
 
     public var isPaused: Bool {
@@ -56,6 +67,8 @@ public final class KillSwitch: @unchecked Sendable {
             requestsServed: _requestsServed,
             requestsBlocked: _requestsBlocked,
             lastCallerSummary: _lastCallerSummary,
+            pauseReason: _pauseReason,
+            pausedAt: _pausedAt,
             lastUpdated: _lastUpdated
         )
     }
@@ -67,22 +80,88 @@ public final class KillSwitch: @unchecked Sendable {
         return snap
     }
 
+    public static func transitionLogPath(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: String = NSHomeDirectory()
+    ) -> String {
+        let baseDir: String
+        if let explicit = environment["WBC_DATA_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty
+        {
+            baseDir = (explicit as NSString).expandingTildeInPath
+        } else {
+            baseDir = (homeDirectory as NSString).appendingPathComponent(".whole_body_compute")
+        }
+        return ((baseDir as NSString).appendingPathComponent("logs") as NSString)
+            .appendingPathComponent("kill_switch.log")
+    }
+
+    public static func appendTransitionLog(
+        _ reason: String,
+        eyesPaused: Bool,
+        earsPaused: Bool,
+        persisted: Bool,
+        logPath: String? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        if logPath == nil && (environment["WBC_TESTING"] == "1" || environment["WBC_HEADLESS"] == "1") {
+            return
+        }
+        let targetPath = logPath ?? transitionLogPath(environment: environment)
+        let iso = ISO8601DateFormatter().string(from: Date())
+        let line = "[\(iso)] KillSwitch transition (\(reason)): eyes_paused=\(eyesPaused) ears_paused=\(earsPaused) persisted=\(persisted)\n"
+        guard let data = line.data(using: .utf8) else { return }
+
+        let parentDir = (targetPath as NSString).deletingLastPathComponent
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: parentDir) {
+            try? fm.createDirectory(atPath: parentDir, withIntermediateDirectories: true)
+        }
+        if !fm.fileExists(atPath: targetPath) {
+            fm.createFile(atPath: targetPath, contents: data)
+            return
+        }
+        if let fh = FileHandle(forWritingAtPath: targetPath) {
+            defer { try? fh.close() }
+            _ = try? fh.seekToEnd()
+            try? fh.write(contentsOf: data)
+        }
+    }
+
+    private func logPauseTransition(_ reason: String, eyesPaused: Bool, earsPaused: Bool, persisted: Bool) {
+        Self.appendTransitionLog(
+            reason,
+            eyesPaused: eyesPaused,
+            earsPaused: earsPaused,
+            persisted: persisted
+        )
+    }
+
     @discardableResult
-    public func setPaused(_ paused: Bool) -> Snapshot {
+    public func setPaused(_ paused: Bool, reason: String = "setPaused") -> Snapshot {
         var cbs: [@Sendable (Snapshot) -> Void] = []
         let snap: Snapshot
+        let now = Date()
         os_unfair_lock_lock(&lock)
         _isPaused = paused
-        _lastUpdated = Date()
+        if paused {
+            _pauseReason = reason
+            _pausedAt = now
+        } else {
+            _pauseReason = nil
+            _pausedAt = nil
+        }
+        _lastUpdated = now
         snap = makeUnlockedSnapshot()
         cbs = Array(observers.values)
         os_unfair_lock_unlock(&lock)
+        logPauseTransition(reason, eyesPaused: snap.isPaused, earsPaused: snap.isEarsPaused, persisted: false)
         for cb in cbs { cb(snap) }
         return snap
     }
 
     @discardableResult
-    public func setEarsPaused(_ paused: Bool, persist: Bool = true) -> Snapshot {
+    public func setEarsPaused(_ paused: Bool, persist: Bool = true, reason: String = "setEarsPaused") -> Snapshot {
         if persist {
             EarsEngine.persistEarsPausedState(paused)
         }
@@ -94,83 +173,71 @@ public final class KillSwitch: @unchecked Sendable {
         snap = makeUnlockedSnapshot()
         cbs = Array(observers.values)
         os_unfair_lock_unlock(&lock)
+        logPauseTransition(reason, eyesPaused: snap.isPaused, earsPaused: snap.isEarsPaused, persisted: persist)
         for cb in cbs { cb(snap) }
         return snap
     }
 
     @discardableResult
-    public func toggle() -> Snapshot {
-        setPaused(!isPaused)
+    public func toggle(reason: String = "menu_bar_toggle_eyes") -> Snapshot {
+        setPaused(!isPaused, reason: reason)
     }
 
     @discardableResult
-    public func toggleEars(persist: Bool = true) -> Snapshot {
-        setEarsPaused(!isEarsPaused, persist: persist)
+    public func toggleEars(persist: Bool = true, reason: String = "menu_bar_toggle_ears") -> Snapshot {
+        setEarsPaused(!isEarsPaused, persist: persist, reason: reason)
     }
 
     @discardableResult
-    public func pauseAll(callerSummary: String? = nil, persist: Bool = true) -> Snapshot {
+    public func pauseAll(callerSummary: String? = nil, persist: Bool = false) -> Snapshot {
         if persist {
             EarsEngine.persistEarsPausedState(true)
         }
         var cbs: [@Sendable (Snapshot) -> Void] = []
         let snap: Snapshot
+        let now = Date()
+        let reason = (callerSummary?.isEmpty == false) ? callerSummary! : "pauseAll"
         os_unfair_lock_lock(&lock)
         _isPaused = true
         _isEarsPaused = true
+        _pauseReason = reason
+        _pausedAt = now
         if let callerSummary, !callerSummary.isEmpty {
             _lastCallerSummary = callerSummary
         }
-        _lastUpdated = Date()
+        _lastUpdated = now
         snap = makeUnlockedSnapshot()
         cbs = Array(observers.values)
         os_unfair_lock_unlock(&lock)
+        logPauseTransition(reason, eyesPaused: snap.isPaused, earsPaused: snap.isEarsPaused, persisted: persist)
         for cb in cbs { cb(snap) }
         return snap
     }
 
-    /// Double-`Esc` panic reflex: two non-repeat Escape key presses within `windowSeconds`
-    /// immediately pause both Eyes/Hands and Ears (and dismiss floating overlays via observers).
     @discardableResult
-    public func handleEscapeKeyPress(
-        at timestamp: Date = Date(),
-        isRepeat: Bool = false,
-        windowSeconds: TimeInterval = 0.45,
-        persist: Bool = true
-    ) -> Bool {
-        if isRepeat {
-            return false
-        }
-        var tripped = false
-        os_unfair_lock_lock(&lock)
-        if let prev = _lastEscapePressAt, timestamp.timeIntervalSince(prev) <= windowSeconds, timestamp.timeIntervalSince(prev) >= 0 {
-            _lastEscapePressAt = nil
-            tripped = true
-        } else {
-            _lastEscapePressAt = timestamp
-        }
-        os_unfair_lock_unlock(&lock)
-        if tripped {
-            _ = pauseAll(callerSummary: "Double-Esc Panic Reflex", persist: persist)
-        }
-        return tripped
-    }
-
-    @discardableResult
-    public func toggleAll(persist: Bool = true) -> Snapshot {
+    public func toggleAll(persist: Bool = true, reason: String = "menu_bar_toggle_all") -> Snapshot {
         let shouldPauseAll = !(isPaused && isEarsPaused)
         if persist {
             EarsEngine.persistEarsPausedState(shouldPauseAll)
         }
         var cbs: [@Sendable (Snapshot) -> Void] = []
         let snap: Snapshot
+        let now = Date()
         os_unfair_lock_lock(&lock)
         _isPaused = shouldPauseAll
         _isEarsPaused = shouldPauseAll
-        _lastUpdated = Date()
+        if shouldPauseAll {
+            _pauseReason = reason
+            _pausedAt = now
+        } else {
+            _pauseReason = nil
+            _pausedAt = nil
+        }
+        _lastUpdated = now
         snap = makeUnlockedSnapshot()
         cbs = Array(observers.values)
         os_unfair_lock_unlock(&lock)
+        logPauseTransition(reason, eyesPaused: snap.isPaused, earsPaused: snap.isEarsPaused, persisted: persist)
         for cb in cbs { cb(snap) }
         return snap
     }
@@ -216,59 +283,5 @@ public final class KillSwitch: @unchecked Sendable {
         os_unfair_lock_lock(&lock)
         observers.removeValue(forKey: id)
         os_unfair_lock_unlock(&lock)
-    }
-}
-
-/// Passive read-only `NSEvent` monitor that trips `KillSwitch.shared` on double-`Esc`
-/// without intercepting, swallowing, or blocking keyboard events.
-///
-/// Only installs the global `.keyDown` monitor when Input Monitoring
-/// (`CGPreflightListenEventAccess()`) is already granted so cold launches never
-/// trigger an unprompted macOS Input Monitoring TCC alert over First-Run Setup.
-@MainActor
-public final class DoubleEscapePanicMonitor {
-    public static let shared = DoubleEscapePanicMonitor()
-    private var globalMonitor: Any?
-    private var localMonitor: Any?
-
-    public func start(
-        killSwitch: KillSwitch = .shared,
-        canListenGlobally: () -> Bool = { CGPreflightListenEventAccess() }
-    ) {
-        stop()
-        if canListenGlobally() {
-            globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
-                guard event.keyCode == 53, !event.isARepeat else { return }
-                _ = killSwitch.handleEscapeKeyPress(isRepeat: false)
-            }
-        }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.keyCode == 53, !event.isARepeat {
-                _ = killSwitch.handleEscapeKeyPress(isRepeat: false)
-            }
-            return event
-        }
-    }
-
-    public func refreshGlobalMonitorIfAuthorized(
-        killSwitch: KillSwitch = .shared,
-        canListenGlobally: () -> Bool = { CGPreflightListenEventAccess() }
-    ) {
-        guard globalMonitor == nil, canListenGlobally() else { return }
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { event in
-            guard event.keyCode == 53, !event.isARepeat else { return }
-            _ = killSwitch.handleEscapeKeyPress(isRepeat: false)
-        }
-    }
-
-    public func stop() {
-        if let gm = globalMonitor {
-            NSEvent.removeMonitor(gm)
-            globalMonitor = nil
-        }
-        if let lm = localMonitor {
-            NSEvent.removeMonitor(lm)
-            localMonitor = nil
-        }
     }
 }

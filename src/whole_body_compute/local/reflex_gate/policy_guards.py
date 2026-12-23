@@ -242,6 +242,157 @@ def format_reflex_gate_status_lines(
     return lines
 
 
+def _normalize_snowball_model_slug(model: str) -> str:
+    """Map bare Antigravity model tier names to canonical `proxy.pricing` slugs."""
+    raw = str(model or "").strip()
+    low = raw.lower()
+    if low == "carbon":
+        return "gemini-4-carbon"
+    if low == "neon":
+        return "gemini-4-neon"
+    if low == "hydrogen":
+        return "gemini-4-hydrogen"
+    if low == "helium":
+        return "gemini-4-helium"
+    if low in ("flash", "flash_lite", "flash-lite"):
+        return "gemini-3.5-flash-lite"
+    return raw
+
+
+FRESH_THREAD_BASELINE_TOKENS = 5_000
+
+
+def compute_avoidable_carry_usd(
+    latest_ctx: int = 0,
+    active_model: str = "",
+) -> float:
+    """
+    Compute per-turn avoidable cached-context carry cost in USD:
+    `max(0, latest_ctx - 25_000) * cr_rate_cliff / 1_000_000`,
+    applying the Anthropic `>200K` 2x long-context pricing cliff via `proxy/pricing.py`.
+    """
+    from whole_body_compute.proxy.pricing import lookup_proxy_model_pricing
+
+    ctx_tokens = max(0, int(latest_ctx or 0))
+    if ctx_tokens <= 25_000:
+        return 0.0
+    norm_model = _normalize_snowball_model_slug(active_model)
+    _, _, cr_rate_cliff, _ = lookup_proxy_model_pricing(
+        norm_model,
+        prompt_tokens=ctx_tokens,
+        apply_long_context_cliff=True,
+    )
+    return max(0, ctx_tokens - 25_000) * float(cr_rate_cliff) / 1_000_000.0
+
+
+def provider_cache_ttl_sec(model: str = "") -> int:
+    """Return the typical prompt-cache warm TTL in seconds for `model`'s provider."""
+    slug = str(model or "").strip().lower()
+    if "gemini" in slug:
+        return 600
+    return 300
+
+
+def estimate_cache_warmth(
+    *,
+    age_sec: float | None,
+    model: str = "",
+    last_turn_cache_read_tokens: int = 0,
+    last_turn_input_tokens: int = 0,
+    turn_count: int = 0,
+) -> dict[str, Any]:
+    """Determine whether the next turn on a thread is expected to hit prompt cache.
+
+    Combines empirical last-turn cache telemetry (`last_turn_cache_read_tokens` /
+    `last_turn_input_tokens`) with provider cache TTL vs thread idle `age_sec`.
+    """
+    ttl = provider_cache_ttl_sec(model)
+    last_in = max(0, int(last_turn_input_tokens or 0))
+    last_cr = max(0, int(last_turn_cache_read_tokens or 0))
+    turns = max(0, int(turn_count or 0))
+    verified = last_in > 0
+    within_ttl = age_sec is not None and 0.0 <= float(age_sec) <= float(ttl)
+
+    if verified:
+        if last_cr > 0:
+            is_warm = within_ttl
+        elif turns >= 2:
+            # Multi-turn thread whose latest API call got 0 cache hits -> treat as cold.
+            is_warm = False
+        else:
+            # Turn 1 just seeded the cache; warm until TTL elapses.
+            is_warm = within_ttl
+    else:
+        is_warm = within_ttl
+
+    return {
+        "cache_warm": bool(is_warm),
+        "cache_state": "warm" if is_warm else "cold",
+        "cache_verified": bool(verified),
+        "cache_ttl_sec": int(ttl),
+    }
+
+
+def compute_marginal_turn_cost(
+    latest_ctx: int = 0,
+    active_model: str = "",
+    *,
+    fresh_ctx: int = FRESH_THREAD_BASELINE_TOKENS,
+    cache_warm: bool | None = None,
+) -> dict[str, float | int | bool]:
+    """
+    Compute marginal input cost of the next message at `latest_ctx` tokens vs a fresh thread
+    (`fresh_ctx` tokens, default 5,000 when no empirical harness baseline is supplied),
+    returning uncached (cold/cache-miss), cached (warm cache-read), and effective costs,
+    multiplier vs fresh, and estimated 10-message savings.
+    """
+    from whole_body_compute.proxy.pricing import lookup_proxy_model_pricing
+
+    ctx_tokens = max(0, int(latest_ctx or 0))
+    base_tokens = max(1, int(fresh_ctx or FRESH_THREAD_BASELINE_TOKENS))
+    norm_model = _normalize_snowball_model_slug(active_model)
+    in_rate, _, cr_rate, _ = lookup_proxy_model_pricing(
+        norm_model,
+        prompt_tokens=ctx_tokens,
+        apply_long_context_cliff=True,
+    )
+    fresh_in_rate, _, fresh_cr_rate, _ = lookup_proxy_model_pricing(
+        norm_model,
+        prompt_tokens=base_tokens,
+        apply_long_context_cliff=True,
+    )
+    next_uncached_usd = ctx_tokens * float(in_rate) / 1_000_000.0
+    next_cached_usd = ctx_tokens * float(cr_rate) / 1_000_000.0
+    fresh_uncached_usd = base_tokens * float(fresh_in_rate) / 1_000_000.0
+    fresh_cached_usd = base_tokens * float(fresh_cr_rate) / 1_000_000.0
+    if fresh_uncached_usd > 0.0:
+        multiplier = next_uncached_usd / fresh_uncached_usd
+    elif ctx_tokens > 0:
+        multiplier = ctx_tokens / base_tokens
+    else:
+        multiplier = 1.0
+    save_10_uncached_usd = max(0.0, (next_uncached_usd - fresh_uncached_usd) * 10.0)
+    save_10_cached_usd = max(0.0, (next_cached_usd - fresh_cached_usd) * 10.0)
+    is_warm = bool(cache_warm) if cache_warm is not None else False
+    next_effective_usd = next_cached_usd if is_warm else next_uncached_usd
+    fresh_effective_usd = fresh_cached_usd if is_warm else fresh_uncached_usd
+    save_10_effective_usd = save_10_cached_usd if is_warm else save_10_uncached_usd
+    return {
+        "next_msg_uncached_usd": round(next_uncached_usd, 6),
+        "next_msg_cached_usd": round(next_cached_usd, 6),
+        "next_msg_effective_usd": round(next_effective_usd, 6),
+        "fresh_msg_uncached_usd": round(fresh_uncached_usd, 6),
+        "fresh_msg_cached_usd": round(fresh_cached_usd, 6),
+        "fresh_msg_effective_usd": round(fresh_effective_usd, 6),
+        "fresh_multiplier": round(multiplier, 1),
+        "save_10_msgs_uncached_usd": round(save_10_uncached_usd, 4),
+        "save_10_msgs_cached_usd": round(save_10_cached_usd, 4),
+        "save_10_msgs_effective_usd": round(save_10_effective_usd, 4),
+        "fresh_baseline_tokens": base_tokens,
+        "cache_warm": is_warm,
+    }
+
+
 def build_context_snowball_features(
     *,
     latest_ctx: int = 0,
@@ -333,68 +484,80 @@ def evaluate_context_snowball_guard(
     latest_ctx: int = 0,
     active_turns: int = 0,
     subagent_calls: int = 0,
+    active_model: str = "",
+    same_file_edit_churn: int = 0,
+    dctx_3t: int = 0,
     is_subagent: bool = False,
     is_btw: bool = False,
     repo_key: str = "__global__",
     observe_teacher: bool = True,
 ) -> dict[str, Any]:
     """
-    Evaluate whether a root non-/btw session has crossed context snowball thresholds
-    (latest_ctx >= 100_000 OR active_turns >= 50 OR (active_turns >= 30 and subagent_calls == 0))
-    and optionally record an online teacher outcome observation for `context_snowball_guard`.
+    Evaluate Context Snowball Guard v2 deterministic thresholds for a root non-/btw session:
+      - Tier 1 (Delegation Knee): `latest_ctx >= 100_000` AND (`carry_usd >= 0.045`
+        OR `same_file_edit_churn >= 3` OR (`latest_ctx >= 140_000 and dctx_3t >= 800`)).
+      - Tier 2 (Pre-Cliff & High-Carry Flush Gate): `latest_ctx >= 175_000`
+        OR (`carry_usd >= 0.075 and latest_ctx >= 135_000`) OR `active_turns >= 70`.
     """
     eligible = not is_subagent and not is_btw
-    over_ctx = int(latest_ctx) >= 100_000
-    over_turns = int(active_turns) >= 50 or (
-        int(active_turns) >= 30 and int(subagent_calls) == 0
-    )
-    should_fire = bool(eligible and (over_ctx or over_turns))
-    reason = ""
-    if should_fire:
-        reasons = []
-        if over_ctx:
-            reasons.append(f"latest_ctx={int(latest_ctx):,} >= 100,000")
-        if over_turns:
-            if int(active_turns) >= 50:
-                reasons.append(f"active_turns={int(active_turns)} >= 50")
-            else:
-                reasons.append(f"active_turns={int(active_turns)} >= 30 with subagent_calls=0")
-        reason = "; ".join(reasons)
+    ctx_i = max(0, int(latest_ctx or 0))
+    turns_i = max(0, int(active_turns or 0))
+    churn_i = max(0, int(same_file_edit_churn or 0))
+    dctx_i = int(dctx_3t or 0)
+    carry_usd = compute_avoidable_carry_usd(ctx_i, active_model)
+    marginal = compute_marginal_turn_cost(ctx_i, active_model)
 
-    can_observe = bool(
-        observe_teacher
-        and eligible
-        and (
-            (not wbc_is_testing(include_pytest=True))
-            or wbc_bool_env("WBC_ENABLE_REFLEX_GATE_IN_TESTS")
-            or wbc_env("WBC_DATA_DIR", strip=True) is not None
-        )
+    tier2_ctx = ctx_i >= 175_000
+    tier2_carry = carry_usd >= 0.075 and ctx_i >= 135_000
+    tier2_turns = turns_i >= 70
+    tier2_hit = bool(eligible and (tier2_ctx or tier2_carry or tier2_turns))
+
+    tier1_carry = carry_usd >= 0.045
+    tier1_churn = churn_i >= 3
+    tier1_light_vel = ctx_i >= 140_000 and dctx_i >= 800
+    tier1_hit = bool(
+        eligible and ctx_i >= 100_000 and (tier1_carry or tier1_churn or tier1_light_vel)
     )
-    if can_observe:
-        try:
-            feat_fn = _facade_attr("build_context_snowball_features", build_context_snowball_features)
-            get_gate_fn = _facade_attr("get_default_reflex_gate", get_default_reflex_gate)
-            feat = feat_fn(
-                latest_ctx=latest_ctx,
-                active_turns=active_turns,
-                subagent_calls=subagent_calls,
-            )
-            get_gate_fn().record_outcome(
-                gate_id="context_snowball_guard",
-                features=feat,
-                actual_local_ok=not should_fire,
-                repo_key=(repo_key or "__global__").strip() or "__global__",
-                retrain=False,
-            )
-        except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
-            logger.debug("context_snowball_guard observation skipped: %s", exc)
+
+    tier = 2 if tier2_hit else (1 if tier1_hit else 0)
+    should_fire = bool(tier > 0)
+    over_ctx = bool(ctx_i >= 100_000 and (tier1_hit or tier2_ctx or tier2_carry))
+    over_turns = bool(tier2_turns)
+
+    reasons: list[str] = []
+    if tier2_hit:
+        if tier2_ctx:
+            reasons.append(f"latest_ctx={ctx_i:,} >= 175,000")
+        if tier2_carry:
+            reasons.append(f"carry_usd=${carry_usd:.3f} >= $0.075 (ctx={ctx_i:,} >= 135,000)")
+        if tier2_turns:
+            reasons.append(f"active_turns={turns_i} >= 70")
+    elif tier1_hit:
+        if tier1_carry:
+            reasons.append(f"carry_usd=${carry_usd:.3f} >= $0.045 (ctx={ctx_i:,} >= 100,000)")
+        if tier1_churn:
+            reasons.append(f"same_file_edit_churn={churn_i} >= 3 (ctx={ctx_i:,} >= 100,000)")
+        if tier1_light_vel:
+            reasons.append(f"ctx={ctx_i:,} >= 140,000 & dCtx_3t={dctx_i:,} >= 800")
+    reason = "; ".join(reasons)
+
+    # Phase 3 (Context Snowball Guard v2): Retire tautological
+    # `actual_local_ok = not should_fire` writes to `context_snowball_guard` so the
+    # deterministic guard never collides with causal mitigation outcomes logged by
+    # `record_context_snowball_outcome(mitigated=...)`.
+    _ = (observe_teacher, repo_key)
 
     return {
         "gate_id": "context_snowball_guard",
         "fire": should_fire,
+        "tier": tier,
         "eligible": eligible,
         "over_ctx": over_ctx,
         "over_turns": over_turns,
+        "carry_usd": round(carry_usd, 6),
+        **marginal,
+        "same_file_edit_churn": churn_i,
+        "dctx_3t": dctx_i,
         "reason": reason,
     }
 

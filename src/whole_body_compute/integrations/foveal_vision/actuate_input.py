@@ -638,7 +638,11 @@ class FovealInputMixin:
                         "summary": f"Injected {len(text)} chars via background Chrome DOM setter (0 cursor move)",
                     }
 
-        if (not ax_val_set or is_rich_text) and len(text) > 40:
+        # In strict zero-cursor/background mode (`no_cursor=True` without `allow_focus_steal`),
+        # never touch the global clipboard (`pbpaste`/`pbcopy`): rely on AXValue (already tried)
+        # or PID-scoped chunked Unicode CGEventPostToPid.
+        allow_clipboard_paste = not (no_cursor and not allow_focus_steal)
+        if allow_clipboard_paste and (not ax_val_set or is_rich_text) and len(text) > 40:
             pasted = cls._atomic_paste_text(
                 text,
                 target_elem=target_elem,
@@ -659,13 +663,20 @@ class FovealInputMixin:
             try:
                 import Quartz
 
-                ev_down = Quartz.CGEventCreateKeyboardEvent(None, 0, True)
-                Quartz.CGEventKeyboardSetUnicodeString(ev_down, len(text), text)
-                cls._post_key_event(ev_down, pid=target_pid, allow_focus_steal=allow_focus_steal)
-                time.sleep(0.01)
-                ev_up = Quartz.CGEventCreateKeyboardEvent(None, 0, False)
-                Quartz.CGEventKeyboardSetUnicodeString(ev_up, len(text), text)
-                cls._post_key_event(ev_up, pid=target_pid, allow_focus_steal=allow_focus_steal)
+                # macOS CGEventKeyboardSetUnicodeString reliably delivers <=20 UTF-16 code units per event;
+                # chunk longer payloads so PID-scoped background typing works without touching the clipboard.
+                chunk_size = 16
+                chunks = [text[i : i + chunk_size] for i in range(0, len(text), chunk_size)] or [""]
+                for chunk in chunks:
+                    ev_down = Quartz.CGEventCreateKeyboardEvent(None, 0, True)
+                    Quartz.CGEventKeyboardSetUnicodeString(ev_down, len(chunk), chunk)
+                    cls._post_key_event(ev_down, pid=target_pid, allow_focus_steal=allow_focus_steal)
+                    time.sleep(0.008)
+                    ev_up = Quartz.CGEventCreateKeyboardEvent(None, 0, False)
+                    Quartz.CGEventKeyboardSetUnicodeString(ev_up, len(chunk), chunk)
+                    cls._post_key_event(ev_up, pid=target_pid, allow_focus_steal=allow_focus_steal)
+                    if len(chunks) > 1:
+                        time.sleep(0.01)
                 quartz_ok = True
             except Exception as exc:
                 logger.debug("Quartz typing failed: %s", exc)

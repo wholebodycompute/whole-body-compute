@@ -163,6 +163,7 @@ def _handle_strict_python_layer1_gate(ctx: PreToolContext, raw_path: str, fpath:
                 try:
                     _fast_upsert_session_context_telemetry(
                         ctx.conv_id,
+                        harness=getattr(getattr(ctx.sensory_vector, "proprioception", None), "harness_name", "") or "",
                         active_model=ctx.hook_model_str,
                         local_edit_nudges_delta=1,
                     )

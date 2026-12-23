@@ -222,7 +222,7 @@
 
     /* Hero Section (Paired Header Lockup: H1 + Mascot scaled in sync) */
     .hero-section {
-      max-width: 780px;
+      max-width: 920px;
       margin-bottom: 88px;
     }
     .hero-head {
@@ -236,15 +236,15 @@
     h1 {
       font-family: var(--sans);
       font-weight: 900;
-      font-size: clamp(2.25rem, 4.6vw, 3.35rem);
-      line-height: 1.08;
+      font-size: clamp(1.85rem, 3.4vw, 2.65rem);
+      line-height: 1.12;
       letter-spacing: -0.03em;
       color: var(--ink);
       margin-bottom: 0;
     }
     h1 .h1-lead {
       display: block;
-      margin-bottom: 0.34em;
+      margin-bottom: 0.28em;
     }
     h1 .accent, h2 .accent { color: var(--red); }
 
@@ -610,11 +610,11 @@
 
     /* Hero Mascot Lockup (Sized proportionally with H1 via em units) */
     .hero-mascot-wrap {
-      /* 4 lines × 1.08 + 0.34em gap ≈ 4.66em H1 text height; 6.4em box maps SVG internal bounds cleanly to H1 top & bottom */
-      font-size: clamp(2.25rem, 4.6vw, 3.35rem);
-      width: 6.1em;
-      height: 6.1em;
-      margin: -0.95em -0.6em -0.45em 0;
+      /* 4 lines × 1.12 + 0.28em gap ≈ 4.76em H1 text height; 5.8em box maps SVG internal bounds cleanly to H1 top & bottom */
+      font-size: clamp(1.85rem, 3.4vw, 2.65rem);
+      width: 5.8em;
+      height: 5.8em;
+      margin: -0.75em -0.45em -0.35em 0;
       flex-shrink: 0;
       display: flex;
       align-items: center;
@@ -1397,12 +1397,12 @@
       .btn-gh { padding: 0 10px; }
       .btn-cta-sm { padding: 0 11px; font-size: 11px; white-space: nowrap; }
       .hero-head { gap: 12px; align-items: center; }
-      h1 { font-size: clamp(1.75rem, 7.6vw, 2.25rem); }
+      h1 { font-size: clamp(1.42rem, 5.8vw, 1.9rem); }
       .hero-mascot-wrap {
-        font-size: clamp(1.75rem, 7.6vw, 2.25rem);
-        width: 5.2em;
-        height: 5.2em;
-        margin: -0.6em -0.35em -0.3em 0;
+        font-size: clamp(1.42rem, 5.8vw, 1.9rem);
+        width: 4.8em;
+        height: 4.8em;
+        margin: -0.4em -0.25em -0.2em 0;
       }
       .nav-links { display: none; }
       .mobile-nav-link {
@@ -1498,7 +1498,7 @@
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
           <span>GitHub</span>
         </a>
-        <a id="navPrimaryCta" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.23/Whole-Body-Compute-0.1.23.dmg" class="btn-cta-sm" onclick="return handleNavPrimaryCta(event)"><span id="navPrimaryCtaLabel">Download .dmg</span></a>
+        <a id="navPrimaryCta" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.24/Whole-Body-Compute-0.1.24.dmg" class="btn-cta-sm" onclick="return handleNavPrimaryCta(event)"><span id="navPrimaryCtaLabel">Download .dmg</span></a>
       </div>
     </div>
   </header>
@@ -1508,19 +1508,19 @@
     <section class="hero-section">
       <!-- wbc:section:hero-copy:start -->
       <div class="hero-head">
-        <h1><span class="h1-lead">Give your agents</span><span class="accent">memory, eyes, hands<br>and protection.</span></h1>
+        <h1><span class="h1-lead">Save tokens and time by giving your AI agents</span><span class="accent">local tools, memory, eyes, hands, and protection.</span></h1>
 
         <div class="hero-mascot-wrap">
           <img src="assets/logo-wbc-character-light.svg" alt="Whole Body Compute Sovereign Character">
         </div>
       </div>
 
-      <p class="hero-sub"><span class="sub-lead">Cut AI bills and extend session limits without dumbing down the model.</span>Works natively with <strong>Claude</strong>, <strong>Cursor</strong>, and <strong>Google Antigravity</strong> on your Mac - handling file reads, UI clicks, dictation, git commits, and repeated chores for <strong>$0</strong>.</p>
+      <p class="hero-sub"><strong>Without dumbing down the model.</strong> Works natively with <strong>Claude</strong>, <strong>Cursor</strong>, and <strong>Google Antigravity</strong> on your Mac - handling file reads, UI clicks, dictation, git commits, and repeated chores for <strong>$0</strong>.</p>
       <!-- wbc:section:hero-copy:end -->
 
       <!-- wbc:section:hero-cta:start -->
       <div class="hero-actions">
-        <a id="heroPrimaryCta" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.23/Whole-Body-Compute-0.1.23.dmg" title="Download Whole-Body-Compute.dmg for macOS (Apple Silicon)" class="btn-primary" onclick="return handleHeroPrimaryCta(event)">
+        <a id="heroPrimaryCta" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.24/Whole-Body-Compute-0.1.24.dmg" title="Download Whole-Body-Compute.dmg for macOS (Apple Silicon)" class="btn-primary" onclick="return handleHeroPrimaryCta(event)">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
           <span id="heroPrimaryCtaLabel">Download for macOS (.dmg)</span>
         </a>
@@ -1767,7 +1767,7 @@
             <div class="tier-roi-callout neutral">
               <strong>$0 Forever:</strong> Full local organs + 100 AST slices/day &amp; 3 thread flushes/mo &mdash; no credit card required.
             </div>
-            <a id="communityTierBtn" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.23/Whole-Body-Compute-0.1.23.dmg" class="tier-btn" onclick="return handleCommunityTierClick(event)">Download Free (.dmg)</a>
+            <a id="communityTierBtn" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.24/Whole-Body-Compute-0.1.24.dmg" class="tier-btn" onclick="return handleCommunityTierClick(event)">Download Free (.dmg)</a>
             <a href="#heroCliFallback" style="text-align:center;font-family:var(--mono);font-size:12px;color:var(--ink-muted);text-decoration:underline;">Or install via CLI &rarr;</a>
           </div>
         </div>
@@ -1851,7 +1851,7 @@
           '<div class="term-line"><span class="terminal-prompt">$</span><span class="term-code">brew tap <span class="cmd-hl">wholebodycompute/tap</span> <span class="cmd-op">&amp;&amp;</span> brew trust wholebodycompute/tap</span></div>' +
           '<div class="term-line"><span class="terminal-prompt">$</span><span class="term-code">brew install --cask <span class="cmd-hl">wholebodycompute/tap/whole-body-compute</span></span></div>',
         sub:
-          '<span>Or <a href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.23/Whole-Body-Compute-0.1.23.dmg" style="color:var(--term-cyan);text-decoration:underline;" onclick="trackDmgDownload(\'web_terminal_cask\')">download Whole-Body-Compute.dmg directly &darr;</a> &bull; CLI: <code class="alt-cmd-chip" onclick="copyAltCmd(event, \'body eyes --install-app\')" title="Click to copy">body eyes --install-app</code></span><span class="term-sub-badge">Notarized .app</span>'
+          '<span>Or <a href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.24/Whole-Body-Compute-0.1.24.dmg" style="color:var(--term-cyan);text-decoration:underline;" onclick="trackDmgDownload(\'web_terminal_cask\')">download Whole-Body-Compute.dmg directly &darr;</a> &bull; CLI: <code class="alt-cmd-chip" onclick="copyAltCmd(event, \'body eyes --install-app\')" title="Click to copy">body eyes --install-app</code></span><span class="term-sub-badge">Notarized .app</span>'
       },
       uv: {
         raw: "uv tool install whole-body-compute && body begin",
@@ -2021,7 +2021,7 @@
     function trackDmgDownload(surface) {
       const payload = {
         surface: surface || "web_hero",
-        artifact: "Whole-Body-Compute-0.1.23.dmg",
+        artifact: "Whole-Body-Compute-0.1.24.dmg",
         acquisition_source: resolveWebChannelSlug("web")
       };
       const cid = resolveCohortIdParam();
@@ -2376,12 +2376,12 @@
             sub: '<span>100% Python 3 stdlib &bull; Zero disk writes &bull; <a href="audit.py" target="_blank" rel="noopener" style="color:var(--term-cyan);text-decoration:underline;" onclick="emitWebFunnelEvent(\'wbc_audit_source_inspected\',{surface:\'hero_terminal_sub\'})">Inspect source &nearr;</a></span><span class="term-sub-badge">Read-Only &bull; &lt;1s</span>'
           };
           if (hint) hint.classList.remove("visible");
-          if (navCta) navCta.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.23/Whole-Body-Compute-0.1.23.dmg";
+          if (navCta) navCta.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.24/Whole-Body-Compute-0.1.24.dmg";
           if (navCtaLabel) navCtaLabel.textContent = "Download .dmg";
-          if (heroCta) heroCta.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.23/Whole-Body-Compute-0.1.23.dmg";
+          if (heroCta) heroCta.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.24/Whole-Body-Compute-0.1.24.dmg";
           if (heroCtaLabel) heroCtaLabel.textContent = "Download for macOS (.dmg)";
           if (commBtn) {
-            commBtn.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.23/Whole-Body-Compute-0.1.23.dmg";
+            commBtn.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.24/Whole-Body-Compute-0.1.24.dmg";
             commBtn.textContent = "Download Free (.dmg)";
           }
           if (auditCmdText) auditCmdText.innerHTML = '$ curl -sSL <span class="pill-cmd">https://wholebodycompute.com/audit.py</span> | python3';

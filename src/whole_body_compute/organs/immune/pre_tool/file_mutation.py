@@ -36,6 +36,7 @@ from ..streak_state import (
 )
 from .context import PreToolContext
 from .file_mutation_gates import evaluate_file_mutation_gates
+from .plan_validator import is_plan_artifact_path
 
 _FALLBACK_TACTILE_SNAP_LOCK = threading.Lock()
 
@@ -296,6 +297,8 @@ def handle_file_mutation(ctx: PreToolContext) -> None:
         if ctx.decision != "deny" and not sens_write_hit and not git_hook_hit
         else (False, "")
     )
+    if _fast_skip_edit and is_plan_artifact_path(raw_path, args):
+        _fast_skip_edit, _fast_skip_reason = False, ""
     ctx.fast_skip_edit = _fast_skip_edit
 
     if not _fast_skip_edit and fpath.is_file():

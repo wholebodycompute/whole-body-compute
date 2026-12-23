@@ -371,12 +371,13 @@ def _is_subagent_conversation(conv_id: str, payload: dict[str, Any] | None = Non
     if conv_id.lower().startswith("subagent") or "test-subagent" in conv_id.lower():
         return True
 
-    brain_dir = Path.home() / ".gemini" / "antigravity" / "brain"
+    env_brain = os.environ.get("AGY_BRAIN_DIR")
+    brain_dir = Path(env_brain) if env_brain else (Path.home() / ".gemini" / "antigravity" / "brain")
     conv_transcript = brain_dir / conv_id / ".system_generated" / "logs" / "transcript.jsonl"
     if conv_transcript.is_file():
         try:
             with open(conv_transcript, "r", encoding="utf-8", errors="replace") as f:
-                for _ in range(15):
+                for line_idx in range(15):
                     line = f.readline()
                     if not line:
                         break
@@ -388,6 +389,24 @@ def _is_subagent_conversation(conv_id: str, payload: dict[str, Any] | None = Non
                         or "subagent_reminder" in line
                     ):
                         return True
+                    # Antigravity spawned subagents start step 0 with a SYSTEM_MESSAGE
+                    # containing `[Message] timestamp=... sender=<parent_uuid>` instead of USER_INPUT.
+                    if (
+                        line_idx == 0
+                        and '"SYSTEM_MESSAGE"' in line
+                        and "[Message]" in line
+                        and "sender=" in line
+                    ):
+                        return True
+        except Exception:
+            pass
+
+    lineage_path = _get_subagent_lineage_path()
+    if lineage_path.is_file():
+        try:
+            loaded = json.loads(lineage_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and conv_id in loaded:
+                return True
         except Exception:
             pass
 

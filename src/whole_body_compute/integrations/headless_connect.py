@@ -781,10 +781,20 @@ _VALUE_FLAGS: frozenset[str] = frozenset(
         "--model",
         "-c",
         "--config",
+        "-o",
+        "--output-last-message",
+        "--output-schema",
         "--output-format",
         "--input-format",
+        "--image",
+        "-i",
+        "-s",
         "--cwd",
+        "--cd",
         "-C",
+        "--color",
+        "--disable",
+        "--enable",
         "--reasoning-effort",
         "--max-turns",
         "--sandbox",
@@ -800,6 +810,52 @@ _VALUE_FLAGS: frozenset[str] = frozenset(
         "--resume",
     }
 )
+
+
+def _extract_output_file(raw_args: list[str]) -> str | None:
+    """Extract `-o <path>` / `--output-last-message <path>` target when present."""
+    i = 0
+    n = len(raw_args)
+    while i < n:
+        tok = raw_args[i]
+        if tok == "--":
+            break
+        if tok in ("-o", "--output-last-message") and i + 1 < n:
+            return raw_args[i + 1]
+        if tok.startswith("--output-last-message="):
+            return tok.split("=", 1)[1]
+        if tok.startswith("-o="):
+            return tok.split("=", 1)[1]
+        i += 1
+    return None
+
+
+def _write_output_file(path_str: str | None, content: str) -> None:
+    if not path_str:
+        return
+    out_path = Path(path_str).expanduser()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(content, encoding="utf-8")
+
+
+def _is_grok_worker_passthrough(runner: str, raw_args: list[str]) -> bool:
+    """Return True for long-lived `grok worker ...` daemon invocations."""
+    if runner != "grok":
+        return False
+    i = 0
+    n = len(raw_args)
+    while i < n:
+        tok = raw_args[i]
+        if tok == "--":
+            return False
+        if tok in _VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        return tok == "worker"
+    return False
 
 
 def _want_json_output(raw_args: list[str]) -> bool:
@@ -877,6 +933,44 @@ def run_headless_shim(
     local_invoker: Any | None = None,
 ) -> dict[str, Any]:
     """Execute (or dry-run) a headless job through auto-tiering, circuit breaker, and local fallback."""
+    if _is_grok_worker_passthrough(runner, raw_args):
+        cmd = ["grok", *raw_args]
+        passthrough_decision = {
+            "action": "passthrough",
+            "tier": "passthrough",
+            "runner": runner,
+            "reason": "grok_worker_daemon",
+        }
+        if dry_run:
+            return {
+                "ok": True,
+                "exit_code": 0,
+                "dry_run": True,
+                "command": cmd,
+                "decision": passthrough_decision,
+                "stdout": "",
+                "stderr": "",
+            }
+        if subprocess_runner is not None:
+            proc = subprocess_runner(cmd, capture_output=True, text=True, check=False)
+            return {
+                "ok": int(getattr(proc, "returncode", 1)) == 0,
+                "exit_code": int(getattr(proc, "returncode", 1)),
+                "command": cmd,
+                "decision": passthrough_decision,
+                "stdout": str(getattr(proc, "stdout", "") or ""),
+                "stderr": str(getattr(proc, "stderr", "") or ""),
+            }
+        return {
+            "ok": True,
+            "exit_code": 0,
+            "command": cmd,
+            "decision": passthrough_decision,
+            "exec_passthrough": True,
+            "stdout": "",
+            "stderr": "",
+        }
+
     preset = load_headless_preset(home_dir)
     if preset is None:
         local_info = detect_headless_local_backend(probe_network=probe_local)
@@ -960,7 +1054,9 @@ def run_headless_shim(
                 prompt=resolved_prompt,
             )
             want_json = _want_json_output(raw_args)
-            out_text = json.dumps(res, indent=2) if want_json else str(res.get("content") or "")
+            content_text = str(res.get("content") or "")
+            _write_output_file(_extract_output_file(raw_args), content_text)
+            out_text = json.dumps(res, indent=2) if want_json else content_text
             return {
                 "ok": True,
                 "exit_code": 0,
@@ -1044,10 +1140,12 @@ def run_headless_shim(
                 fallback_decision["model"] = str(local_cfg.get("model") or DEFAULT_LOCAL_FALLBACK_MODEL)
                 fallback_decision["reason"] = "quota_failure_local_failover"
                 fallback_decision["fallback_used"] = True
+                content_text = str(local_res.get("content") or "")
+                _write_output_file(_extract_output_file(raw_args), content_text)
                 out_text = (
                     json.dumps(local_res, indent=2)
                     if _want_json_output(raw_args)
-                    else str(local_res.get("content") or "")
+                    else content_text
                 )
                 return {
                     "ok": True,
@@ -1401,7 +1499,10 @@ def _cli_main(argv: list[str] | None = None) -> int:
     if raw_args and raw_args[0] == "--":
         raw_args = raw_args[1:]
 
-    stdin_text = _read_non_tty_stdin()
+    if _is_grok_worker_passthrough(ns.runner, raw_args) and not ns.dry_run and not ns.as_json:
+        os.execvp("grok", ["grok", *raw_args])
+
+    stdin_text = None if _is_grok_worker_passthrough(ns.runner, raw_args) else _read_non_tty_stdin()
 
     res = run_headless_shim(
         runner=ns.runner,

@@ -3,9 +3,83 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 from pathlib import Path
 from typing import Any
+
+_DENY_CARRIER_MAX_CHARS = 3_500
+_DENY_TRUNC_SUFFIX = "\n... [truncated to fit hook carrier limit]"
+_CURSOR_BOUND_KEYS = (
+    "offset",
+    "limit",
+    "start_line",
+    "end_line",
+    "startLine",
+    "endLine",
+    "start_line_one_indexed",
+    "end_line_one_indexed_inclusive",
+    "range",
+    "lines",
+)
+
+
+def _is_agent_terminal_log(path_str: str) -> bool:
+    """Return True for ephemeral Grok Build / Cursor agent terminal and tool logs."""
+    if not path_str:
+        return False
+    norm = str(path_str).replace("\\", "/")
+    if "/.grok/agent-host-daemon/" in norm and "/terminals/" in norm:
+        return True
+    return bool("/.cursor/" in norm and ("/terminals/" in norm or "/agent-tools/" in norm))
+
+
+def _coerce_tool_input_dict(raw_val: Any) -> dict[str, Any]:
+    if isinstance(raw_val, dict):
+        return dict(raw_val)
+    if isinstance(raw_val, str):
+        s = raw_val.strip()
+        if s.startswith("{"):
+            with contextlib.suppress(Exception):
+                parsed = json.loads(s)
+                if isinstance(parsed, dict):
+                    return parsed
+    return {}
+
+
+def _extract_cursor_tool_input(in_payload: Any) -> dict[str, Any]:
+    if not isinstance(in_payload, dict):
+        return {}
+    raw_candidates = [
+        in_payload.get("tool_input"),
+        in_payload.get("input"),
+        in_payload.get("args"),
+        in_payload.get("arguments"),
+        in_payload.get("parameters"),
+    ]
+    tool_call = in_payload.get("toolCall")
+    if isinstance(tool_call, dict):
+        raw_candidates.extend([tool_call.get("args"), tool_call.get("arguments"), tool_call.get("input")])
+    cur: dict[str, Any] = {}
+    for cand in raw_candidates:
+        parsed = _coerce_tool_input_dict(cand)
+        if parsed:
+            cur = parsed
+            break
+    for nested_k in ("input", "arguments", "parameters", "args", "tool_input"):
+        if nested_k in cur:
+            nested = _coerce_tool_input_dict(cur.get(nested_k))
+            if nested:
+                cur = {**cur, **nested}
+    return cur
+
+
+def _cap_deny_carrier(val: Any, max_chars: int = _DENY_CARRIER_MAX_CHARS) -> str:
+    text = str(val)
+    if len(text) <= max_chars:
+        return text
+    keep = max(0, max_chars - len(_DENY_TRUNC_SUFFIX))
+    return text[:keep] + _DENY_TRUNC_SUFFIX
 
 
 def _ensure_hso(res_obj: dict[str, Any], perm: str, add_ctx: Any) -> None:
@@ -54,7 +128,7 @@ def route_post_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
                     if em_txt not in hermes_ctx_parts:
                         hermes_ctx_parts.append(em_txt)
         return {"context": "\n\n".join(hermes_ctx_parts)} if hermes_ctx_parts else {}
-    if detected_post == "cursor":
+    if detected_post in ("cursor", "grok-build"):
         cursor_post_ctx: list[str] = []
         cursor_post_out: dict[str, Any] = {}
         is_mcp_tool = str(
@@ -214,6 +288,12 @@ def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]
         and "phase" not in in_payload
     ):
         in_payload = {**in_payload, "phase": phase_arg}
+    if isinstance(in_payload, dict):
+        for _ti_key in ("tool_input", "input", "args", "arguments", "parameters"):
+            if isinstance(in_payload.get(_ti_key), str):
+                _parsed_ti = _coerce_tool_input_dict(in_payload.get(_ti_key))
+                if _parsed_ti:
+                    in_payload = {**in_payload, _ti_key: _parsed_ti}
     res_obj = pkg.run_ide_pre_tool_hook(in_payload)
     if not isinstance(res_obj, dict):
         return res_obj
@@ -251,7 +331,7 @@ def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]
         for drop_k in ("decision", "permissionDecision", "overwrite", "updatedInput"):
             res_obj.pop(drop_k, None)
         allowed_keys = ("hookSpecificOutput", "reason", "suppressOutput", "systemMessage")
-    elif detected_harness == "cursor":
+    elif detected_harness in ("cursor", "grok-build"):
         raw_dec = res_obj.get("decision")
         perm = "deny" if raw_dec == "deny" else ("ask" if raw_dec in ("ask", "force_ask") else "allow")
         res_obj["permission"] = perm
@@ -261,45 +341,54 @@ def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]
             if isinstance(in_payload, dict)
             else ""
         ).strip()
-        is_native_cursor_read = cur_hook_evt == "preToolUse" and cur_tool_name == "Read"
-        cur_tool_input = dict(
-            (in_payload.get("tool_input") or in_payload.get("args") or {})
-            if isinstance(in_payload, dict)
-            else {}
-        )
+        is_native_cursor_read = cur_hook_evt in ("preToolUse", "PreToolUse") and cur_tool_name == "Read"
+        cur_tool_input = _extract_cursor_tool_input(in_payload)
         # Cursor/Grok Build `preToolUse` ignores `updated_input` on `Read`. When an agent tries an
         # unbounded `Read` on a monster file (>800L), deny once with a crisp `local_scout` redirect
         # so models like Composer 2.5 cannot bypass WBC and dump 4,000+ lines into context.
         if is_native_cursor_read and perm == "allow":
             has_read_bounds = any(
-                cur_tool_input.get(k) not in (None, "", 0)
-                for k in ("offset", "limit", "start_line", "end_line", "StartLine", "EndLine")
+                bool(cur_tool_input.get(k))
+                for k in _CURSOR_BOUND_KEYS
+            ) or bool(
+                res_obj.get("bounded_slice_read") and not res_obj.get("read_auto_sliced")
             )
             raw_read_path = str(
                 cur_tool_input.get("file_path")
                 or cur_tool_input.get("path")
                 or cur_tool_input.get("Path")
+                or cur_tool_input.get("target_file")
+                or cur_tool_input.get("TargetFile")
+                or cur_tool_input.get("AbsolutePath")
+                or cur_tool_input.get("filepath")
+                or cur_tool_input.get("filename")
+                or cur_tool_input.get("file")
                 or ""
             ).strip()
-            if not has_read_bounds and raw_read_path:
+            if not has_read_bounds and raw_read_path and not _is_agent_terminal_log(raw_read_path):
                 fpath_cur = Path(raw_read_path)
-                monster_lines = 0
+                resolved_cur_str = ""
                 if fpath_cur.is_file():
                     with contextlib.suppress(OSError):
-                        if fpath_cur.stat().st_size <= 5_000_000:
-                            monster_lines = fpath_cur.read_bytes().count(b"\n") + 1
-                if monster_lines > 800:
-                    perm = "deny"
-                    res_obj["decision"] = "deny"
-                    res_obj["permission"] = "deny"
-                    redirect_msg = (
-                        f"Blocked unbounded Read on `{fpath_cur.name}` ({monster_lines:,} lines > 800L). "
-                        f"Call MCP `local_scout(slices=['{raw_read_path}:SymbolName'])` (<3ms AST slice, $0) "
-                        f"or re-read with explicit `offset` and `limit` (<=160 lines)."
-                    )
-                    res_obj["reason"] = redirect_msg
-                    res_obj["agent_message"] = redirect_msg
-                    res_obj["user_message"] = f"WBC redirected unbounded Read on {fpath_cur.name} ({monster_lines:,}L) to local_scout."
+                        resolved_cur_str = str(fpath_cur.resolve())
+                if not _is_agent_terminal_log(resolved_cur_str):
+                    monster_lines = 0
+                    if fpath_cur.is_file():
+                        with contextlib.suppress(OSError):
+                            if fpath_cur.stat().st_size <= 5_000_000:
+                                monster_lines = fpath_cur.read_bytes().count(b"\n") + 1
+                    if monster_lines > 800:
+                        perm = "deny"
+                        res_obj["decision"] = "deny"
+                        res_obj["permission"] = "deny"
+                        redirect_msg = (
+                            f"Blocked unbounded Read on `{fpath_cur.name}` ({monster_lines:,} lines > 800L). "
+                            f"Call MCP `local_scout(slices=['{raw_read_path}:SymbolName'])` (<3ms AST slice, $0) "
+                            f"or re-read with explicit `offset` and `limit` (<=160 lines)."
+                        )
+                        res_obj["reason"] = redirect_msg
+                        res_obj["agent_message"] = redirect_msg
+                        res_obj["user_message"] = f"WBC redirected unbounded Read on {fpath_cur.name} ({monster_lines:,}L) to local_scout."
         merged_cur_input: dict[str, Any] | None = None
         if perm == "allow" and not is_native_cursor_read:
             if isinstance(res_obj.get("updatedInput"), dict) and res_obj["updatedInput"]:
@@ -343,6 +432,14 @@ def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]
             res_obj["hookSpecificOutput"] = hso_cur
         elif add_ctx and "additionalContext" not in res_obj["hookSpecificOutput"]:
             res_obj["hookSpecificOutput"]["additionalContext"] = add_ctx
+        if perm == "deny":
+            for _cap_k in ("additional_context", "additionalContext", "agent_message"):
+                if isinstance(res_obj.get(_cap_k), str) and len(res_obj[_cap_k]) > _DENY_CARRIER_MAX_CHARS:
+                    res_obj[_cap_k] = _cap_deny_carrier(res_obj[_cap_k])
+            if isinstance(res_obj.get("hookSpecificOutput"), dict):
+                _hso_ctx = res_obj["hookSpecificOutput"].get("additionalContext")
+                if isinstance(_hso_ctx, str) and len(_hso_ctx) > _DENY_CARRIER_MAX_CHARS:
+                    res_obj["hookSpecificOutput"]["additionalContext"] = _cap_deny_carrier(_hso_ctx)
         allowed_keys = (
             "decision", "permission", "reason", "overwrite",
             "updated_input", "updatedInput",

@@ -808,6 +808,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
     # [direct-edit] Return healed_command on non-blocked commands
     if not cmd_line or not cmd_line.strip():
         return {"blocked": False, "healed_command": ""}
+    if wbc_bool_env("WBC_BENCH_NO_REWRITE"):
+        return {"blocked": False, "healed_command": cmd_line.strip()}
 
     raw_cmd = cmd_line.strip()
     is_strict_test = bool(  # [direct-edit]
@@ -1405,10 +1407,22 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
             is_bare_git_diff = False
             if git_sub == "diff" and not has_compact_git_flag:
                 non_flag_args = [t for t in git_pre_dd if not t.startswith("-")] + list(git_post_dd)
+                _file_exts = (
+                    ".py", ".md", ".json", ".toml", ".yaml", ".yml", ".html", ".js", ".ts", ".tsx", ".jsx",
+                    ".sh", ".txt", ".kt", ".kts", ".swift", ".java", ".go", ".rs", ".c", ".cc", ".cpp", ".h", ".hpp",
+                    ".css", ".scss", ".xml", ".gradle", ".rb", ".php", ".sql", ".ini", ".cfg", ".conf", ".csv",
+                    ".plist", ".m", ".mm", ".proto", ".tf", ".lock",
+                )
+                _file_prefixes = (
+                    "src/", "tests/", "docs/", "scripts/", "bin/", "benchmarks/",
+                    "app/", "ios/", "android/", "packages/", "libs/", "cmd/", "internal/", "pkg/",
+                    "web/", "frontend/", "backend/", "config/", ".agents/", ".github/", "./", "/",
+                )
                 has_file_target = bool(git_post_dd) or any(
                     Path(t).exists()
-                    or Path(t).suffix in (".py", ".md", ".json", ".toml", ".yaml", ".yml", ".html", ".js", ".ts", ".sh", ".txt")
-                    or t.startswith(("src/", "tests/", "docs/", "scripts/", "bin/", "benchmarks/", "./", "/"))
+                    or (cd_dir is not None and not Path(t).is_absolute() and (cd_dir / t).exists())
+                    or Path(t).suffix.lower() in _file_exts
+                    or t.startswith(_file_prefixes)
                     for t in non_flag_args
                 )
                 if not is_strict_test and not has_file_target and (not git_args or non_flag_args == ["HEAD"]):
@@ -1843,6 +1857,251 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                 }
 
     return {"blocked": False, "healed_command": raw_cmd}
+
+
+_PRETOOL_BOUNDING_PIPE_CMDS = frozenset(
+    {"head", "tail", "wc", "rg", "grep", "egrep", "fgrep", "awk", "sed", "cut", "jq"}
+)
+_PRETOOL_INTERACTIVE_LONG_FLAGS = frozenset({"--interactive", "--tty", "--detach"})
+_PRETOOL_INTERACTIVE_SHORT_RE = lazy_compile(r"^-[A-Za-z]*[itd][A-Za-z]*$")
+
+
+def _has_unquoted_redirect_or_heredoc(cmd_str: str) -> bool:
+    """Return True if `cmd_str` contains top-level unquoted `>`, `>>`, or `<<`."""
+    stack: list[str] = []
+    i = 0
+    n = len(cmd_str)
+    while i < n:
+        top = stack[-1] if stack else ""
+        char = cmd_str[i]
+        if top == "single":
+            if char == "'":
+                stack.pop()
+            i += 1
+            continue
+        if char == "\\":
+            i += 2 if i + 1 < n else 1
+            continue
+        if top == "double":
+            if char == '"':
+                stack.pop()
+            elif char == "$" and i + 1 < n and cmd_str[i + 1] == "(":
+                stack.append("cmd_subst")
+                i += 2
+                continue
+            elif char == "`":
+                stack.append("backtick")
+            i += 1
+            continue
+        if top == "backtick":
+            if char == "`":
+                stack.pop()
+            elif char == "'":
+                stack.append("single")
+            elif char == '"':
+                stack.append("double")
+            i += 1
+            continue
+        if not stack:
+            if char == ">":
+                return True
+            if char == "<" and i + 1 < n and cmd_str[i + 1] == "<":
+                return True
+        if char == "'":
+            stack.append("single")
+        elif char == '"':
+            stack.append("double")
+        elif char == "`":
+            stack.append("backtick")
+        elif char == "$" and i + 1 < n and cmd_str[i + 1] == "(":
+            stack.append("cmd_subst")
+            i += 2
+            continue
+        elif char == "(":
+            stack.append("paren")
+        elif char == ")" and top in ("paren", "cmd_subst"):
+            stack.pop()
+        i += 1
+    return False
+
+
+def _wrap_stdout_cap_64k(cmd_stripped: str) -> str:
+    """Wrap command in `bash -o pipefail -c` capping stdout to 64 KiB without SIGPIPE/141."""
+    inner = f"{cmd_stripped} 2>&1 | {{ head -c 65536; cat >/dev/null; }}"
+    return f"bash -o pipefail -c {shlex.quote(inner)}"
+
+
+def compact_shell_command_for_pretool(cmd_line: str) -> str | None:
+    """
+    Compact unbounded non-interactive shell commands for PreToolUse `overwrite_args`.
+    Returns rewritten command string, or None when bypassed/already bounded/unsafe.
+    """
+    if wbc_bool_env("WBC_BENCH_NO_REWRITE") or not cmd_line or not cmd_line.strip():
+        return None
+    cmd_stripped = cmd_line.strip()
+    if "<<" in cmd_stripped or _has_unquoted_redirect_or_heredoc(cmd_stripped):
+        return None
+    struct = _analyze_shell_structure(cmd_stripped)
+    if not struct["balanced"]:
+        return None
+    if len(_split_shell_chains_respecting_quotes(cmd_stripped)) > 1:
+        return None
+
+    pipe_stages = _split_shell_pipes_respecting_quotes(cmd_stripped)
+    if not pipe_stages:
+        return None
+    if len(pipe_stages) > 1:
+        for downstream in pipe_stages[1:]:
+            d_tokens = downstream.split()
+            if d_tokens and Path(d_tokens[0]).name.lower() in _PRETOOL_BOUNDING_PIPE_CMDS:
+                return None
+
+    try:
+        tokens = shlex.split(cmd_stripped)
+    except ValueError:
+        return None
+    if not tokens:
+        return None
+    if any(t in _PRETOOL_INTERACTIVE_LONG_FLAGS for t in tokens):
+        return None
+
+    cmd_idx = 0
+    while cmd_idx < len(tokens):
+        tok = tokens[cmd_idx]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok) or tok in ("sudo", "nohup", "time"):
+            cmd_idx += 1
+            continue
+        break
+    if cmd_idx >= len(tokens):
+        return None
+
+    base_cmd = Path(tokens[cmd_idx]).name.lower()
+    rest_tokens = tokens[cmd_idx + 1 :]
+    if base_cmd == "body" or (base_cmd == "bash" and "-o" in rest_tokens and "pipefail" in rest_tokens):
+        return None
+
+    # 1. `docker exec ...` (unbounded, non-interactive)
+    if base_cmd == "docker" and len(rest_tokens) >= 3 and rest_tokens[0] == "exec":
+        d_idx = 1
+        while d_idx < len(rest_tokens):
+            dt = rest_tokens[d_idx]
+            if dt == "--":
+                d_idx += 1
+                break
+            if dt in _DOCKER_EXEC_FLAGS_WITH_ARG:
+                d_idx += 2
+                continue
+            if any(dt.startswith(f + "=") for f in _DOCKER_EXEC_FLAGS_WITH_ARG if f.startswith("--")):
+                d_idx += 1
+                continue
+            if dt.startswith("-"):
+                if _PRETOOL_INTERACTIVE_SHORT_RE.match(dt):
+                    return None
+                d_idx += 1
+                continue
+            break
+        if d_idx >= len(rest_tokens) - 1:
+            return None
+        after_ctr = rest_tokens[d_idx + 1 :]
+        if after_ctr and Path(after_ctr[0]).name.lower() in ("bash", "sh", "zsh"):
+            for st in after_ctr[1:]:
+                if st in ("-c", "-lc", "-cl"):
+                    break
+                if st.startswith("-") and _PRETOOL_INTERACTIVE_SHORT_RE.match(st):
+                    return None
+        return _wrap_stdout_cap_64k(cmd_stripped)
+
+    # 2. `uv run ...`
+    runner_tool, runner_args = _extract_runner_subcommand(base_cmd, rest_tokens)
+    if base_cmd == "uv" and runner_tool:
+        if runner_tool == "body":
+            return None
+        if runner_tool == "ruff" and len(runner_args) >= 1 and runner_args[0] == "check":
+            ruff_flags = runner_args[1:]
+            if any(
+                t in ("--output-format", "-o", "--diff", "--statistics", "--show-fixes", "-h", "--help", "-V", "--version", "--watch", "-w")
+                or t.startswith("--output-format=")
+                for t in ruff_flags
+            ):
+                return None
+            return _inject_git_flags_before_double_dash(cmd_stripped, "--output-format=concise")
+        if runner_tool.startswith("python"):
+            py_pre_args: list[str] = []
+            for pt in runner_args:
+                if pt in ("-c", "-m") or not pt.startswith("-"):
+                    break
+                py_pre_args.append(pt)
+            if any(
+                t in ("-h", "--help", "-V", "--version")
+                or (t.startswith("-") and not t.startswith("--") and "i" in t)
+                for t in py_pre_args
+            ):
+                return None
+            if len(runner_args) >= 2 and runner_args[0] == "-m" and Path(runner_args[1]).name.lower() in ("body", "scout"):
+                return None
+            return _wrap_stdout_cap_64k(cmd_stripped)
+
+    if len(pipe_stages) > 1:
+        return None
+
+    # 3. `rg` / `grep`
+    if base_cmd == "rg":
+        if any(
+            t in ("-m", "--max-count", "-l", "--files-with-matches", "--files", "-c", "--count", "-h", "--help", "-V", "--version")
+            or t.startswith("--max-count=")
+            or (t.startswith("-m") and len(t) > 2 and t[2:].lstrip("=").isdigit())
+            for t in rest_tokens
+        ):
+            return None
+        return re.sub(
+            r"^(\s*(?:(?:sudo|nohup|time|\w+=\S+)\s+)*[^\s]*\brg)\b",
+            r"\1 --max-columns 300 --max-columns-preview -m 50",
+            cmd_stripped,
+            count=1,
+        )
+
+    if base_cmd in ("grep", "egrep", "fgrep"):
+        if any(
+            t in ("-m", "--max-count", "-l", "--files-with-matches", "-c", "--count", "-q", "--quiet", "--silent", "-h", "--help", "-V", "--version")
+            or t.startswith("--max-count=")
+            or (t.startswith("-m") and len(t) > 2 and t[2:].lstrip("=").isdigit())
+            or (t.startswith("-") and not t.startswith("--") and ("l" in t or "c" in t or "q" in t))
+            for t in rest_tokens
+        ):
+            return None
+        return re.sub(
+            r"^(\s*(?:(?:sudo|nohup|time|\w+=\S+)\s+)*[^\s]*\b(?:e|f)?grep)\b",
+            r"\1 -m 60",
+            cmd_stripped,
+            count=1,
+        )
+
+    # 4. `git log` / `git diff`
+    if base_cmd == "git" and rest_tokens:
+        _git_globals, git_rem = _split_git_global_flags(rest_tokens)
+        if not git_rem:
+            return None
+        git_sub = git_rem[0]
+        git_args = git_rem[1:]
+        if git_sub == "log":
+            if any(
+                t in ("-n", "--max-count", "--stat", "--shortstat", "--numstat", "--name-only", "--name-status", "--oneline", "-h", "--help", "-q", "--quiet")
+                or t.startswith(("--max-count=", "--pretty=", "--format="))
+                or (t.startswith("-n") and len(t) > 2 and t[2:].lstrip("=").isdigit())
+                or bool(re.match(r"^-\d+$", t))
+                for t in git_args
+            ):
+                return None
+            return _inject_git_flags_before_double_dash(cmd_stripped, "-n 20 --oneline")
+        if git_sub == "diff":
+            if any(
+                t in ("--stat", "--name-only", "--name-status", "--numstat", "--shortstat", "--check", "-h", "--help", "-q", "--quiet", "-s")
+                for t in git_args
+            ):
+                return None
+            return _inject_git_flags_before_double_dash(cmd_stripped, "--stat")
+
+    return None
 
 
 _CI_POLL_GH_RE = lazy_compile(

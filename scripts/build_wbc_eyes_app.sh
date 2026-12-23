@@ -444,8 +444,11 @@ case "${INSTALL_MODE}" in
     user)
         DEST_DIR="${HOME}/Applications"
         mkdir -p "${DEST_DIR}"
+        STAGING_APP="${DEST_DIR}/.${APP_NAME}.staging.$$"
+        rm -rf "${STAGING_APP}"
+        ditto "${APP_BUNDLE}" "${STAGING_APP}"
         rm -rf "${DEST_DIR}/${APP_NAME}" "${DEST_DIR}/WBC Eyes.app" "${HOME}/.whole_body_compute/Whole Body Compute.app"
-        ditto "${APP_BUNDLE}" "${DEST_DIR}/${APP_NAME}"
+        mv "${STAGING_APP}" "${DEST_DIR}/${APP_NAME}"
         echo "==> Installed ${DEST_DIR}/${APP_NAME}"
         if [[ "${WBC_SKIP_DAEMON_KICKSTART:-0}" != "1" ]] && command -v launchctl >/dev/null 2>&1; then
             launchctl kickstart -k "gui/$(id -u)/com.wholebodycompute.foveal" >/dev/null 2>&1 || true
@@ -454,8 +457,11 @@ case "${INSTALL_MODE}" in
         ;;
     system)
         DEST_DIR="/Applications"
+        STAGING_APP="${DEST_DIR}/.${APP_NAME}.staging.$$"
+        rm -rf "${STAGING_APP}"
+        ditto "${APP_BUNDLE}" "${STAGING_APP}"
         rm -rf "${DEST_DIR}/${APP_NAME}" "${DEST_DIR}/WBC Eyes.app" "${HOME}/.whole_body_compute/Whole Body Compute.app"
-        ditto "${APP_BUNDLE}" "${DEST_DIR}/${APP_NAME}"
+        mv "${STAGING_APP}" "${DEST_DIR}/${APP_NAME}"
         echo "==> Installed ${DEST_DIR}/${APP_NAME}"
         if [[ "${WBC_SKIP_DAEMON_KICKSTART:-0}" != "1" ]] && command -v launchctl >/dev/null 2>&1; then
             launchctl kickstart -k "gui/$(id -u)/com.wholebodycompute.foveal" >/dev/null 2>&1 || true

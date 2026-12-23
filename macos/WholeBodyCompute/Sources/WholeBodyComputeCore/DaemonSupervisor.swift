@@ -47,6 +47,35 @@ public enum DaemonSupervisor {
         return !fileExistsAtInitialPath
     }
 
+    /// Bootstrap any existing `com.wholebodycompute.*` LaunchAgent plists that were booted out
+    /// on a previous Quit, so reopening `Whole Body Compute.app` restores background daemons
+    /// (including `com.wholebodycompute.telemetry` for the dashboard).
+    public static func bootstrapBackgroundLaunchAgents(
+        agentsDirectory: URL? = nil,
+        launchctlRunner: (([String]) -> Void)? = nil
+    ) {
+        let uid = getuid()
+        let agentsDir = agentsDirectory ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        let runLaunchctl: ([String]) -> Void = launchctlRunner ?? { args in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            proc.arguments = args
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+            proc.waitUntilExit()
+        }
+        for label in managedLaunchAgentLabels {
+            let plistURL = agentsDir.appendingPathComponent("\(label).plist")
+            guard FileManager.default.fileExists(atPath: plistURL.path) else {
+                continue
+            }
+            runLaunchctl(["bootstrap", "gui/\(uid)", plistURL.path])
+        }
+    }
+
     /// Boot out `com.wholebodycompute.*` LaunchAgents (and optionally remove their plists)
     /// so quitting or trashing `Whole Body Compute.app` leaves zero orphan daemons or locked files.
     public static func stopBackgroundLaunchAgents(removePlists: Bool, excludingLabel: String? = nil) {

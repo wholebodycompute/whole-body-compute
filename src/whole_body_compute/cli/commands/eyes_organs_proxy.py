@@ -6,10 +6,118 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
+import time
+from pathlib import Path
+from typing import Any
 
 from whole_body_compute.cli.commands.memory_stats import _print_hippocampus_scorecard
 from whole_body_compute.cli.commands.pro_and_immune import _require_pro_cli_feature
+
+
+def _resolve_cg_window_id(pid: int, window_title: str = "") -> int | None:
+    """Resolve the best matching macOS CGWindowID for a target process PID."""
+    if pid <= 0:
+        return None
+    try:
+        import Quartz
+
+        options = (
+            Quartz.kCGWindowListOptionOnScreenOnly
+            | Quartz.kCGWindowListExcludeDesktopElements
+        )
+        windows = Quartz.CGWindowListCopyWindowInfo(options, Quartz.kCGNullWindowID) or []
+    except Exception:
+        return None
+
+    title_q = window_title.strip().lower()
+    candidates: list[tuple[int, float, int]] = []
+    for win in windows:
+        try:
+            if int(win.get("kCGWindowOwnerPID") or 0) != pid:
+                continue
+            if int(win.get("kCGWindowLayer") or 0) != 0:
+                continue
+            wid = int(win.get("kCGWindowNumber") or 0)
+            if wid <= 0:
+                continue
+            bounds = win.get("kCGWindowBounds") or {}
+            w = float(bounds.get("Width") or 0.0)
+            h = float(bounds.get("Height") or 0.0)
+            if w < 10.0 or h < 10.0:
+                continue
+            name = str(win.get("kCGWindowName") or "").strip().lower()
+            title_match = 1 if (title_q and name and (title_q in name or name in title_q)) else 0
+            candidates.append((title_match, w * h, wid))
+        except (TypeError, ValueError):
+            continue
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return candidates[0][2]
+
+
+def _capture_window_screenshot(
+    out_spec: str,
+    *,
+    pid: int = 0,
+    app_name: str = "",
+    window_title: str = "",
+    window_bbox: tuple[float, float, float, float] | list[float] | None = None,
+    security_blocked: bool = False,
+) -> dict[str, Any]:
+    """Capture a PNG screenshot of the targeted macOS window via `screencapture`."""
+    if security_blocked:
+        return {"status": "blocked", "error": "Screenshot refused: target window is protected by WBC Blindfold."}
+
+    if not out_spec or out_spec == "auto":
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", (app_name or "window").strip().lower()).strip("_") or "window"
+        out_path = Path.home() / ".whole_body_compute" / "screenshots" / f"eyes_{slug}_{int(time.time() * 1000)}.png"
+    else:
+        out_path = Path(out_spec).expanduser()
+
+    try:
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"status": "error", "error": f"Failed to create screenshot directory: {exc}"}
+
+    wid = _resolve_cg_window_id(pid, window_title=window_title)
+    cmd = ["screencapture", "-x", "-o"]
+    method = ""
+    if wid is not None:
+        cmd.extend(["-l", str(wid), str(out_path)])
+        method = "window_id"
+    elif isinstance(window_bbox, (tuple, list)) and len(window_bbox) == 4:
+        x, y, w, h = (float(window_bbox[0]), float(window_bbox[1]), float(window_bbox[2]), float(window_bbox[3]))
+        if w >= 10.0 and h >= 10.0:
+            cmd.extend(["-R", f"{round(x)},{round(y)},{round(w)},{round(h)}", str(out_path)])
+            method = "region"
+
+    if not method:
+        return {
+            "status": "error",
+            "error": "Could not resolve target window ID or bounding box for screenshot.",
+        }
+
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10.0, check=False)
+    except Exception as exc:
+        return {"status": "error", "method": method, "error": f"screencapture failed: {exc}"}
+
+    if proc.returncode != 0 or not out_path.is_file():
+        stderr = (proc.stderr or "").strip() or f"screencapture exited with {proc.returncode}"
+        return {"status": "error", "method": method, "window_id": wid, "error": stderr}
+
+    return {
+        "status": "ok",
+        "path": str(out_path),
+        "bytes": out_path.stat().st_size,
+        "window_id": wid,
+        "method": method,
+    }
 
 
 def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None:
@@ -75,6 +183,7 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
             or raw_click_xy
             or getattr(args, "hover", None)
             or getattr(args, "right_click", None)
+            or getattr(args, "double_click", None)
             or getattr(args, "attach", None)
             or getattr(args, "chain", None)
             or getattr(args, "floating", False)
@@ -90,6 +199,7 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
             or getattr(args, "read_last", False)
             or getattr(args, "wait_reply", None) is not None
             or bool(getattr(args, "highlight", None))
+            or bool(getattr(args, "screenshot", None))
         )
         if has_target:
             from whole_body_compute.integrations.foveal_vision import (
@@ -121,6 +231,7 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
                 "click_xy": raw_click_xy,
                 "hover": getattr(args, "hover", None),
                 "right_click": getattr(args, "right_click", None),
+                "double_click": getattr(args, "double_click", None),
                 "attach": getattr(args, "attach", None),
                 "chain": getattr(args, "chain", None),
                 "include_floating": getattr(args, "floating", False),
@@ -196,6 +307,17 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
                             spec=str(highlight_spec),
                             duration_ms=int(getattr(args, "highlight_ms", 1600) or 1600),
                         )
+                    screenshot_spec = getattr(args, "screenshot", None)
+                    shot_res = None
+                    if screenshot_spec:
+                        shot_res = _capture_window_screenshot(
+                            str(screenshot_spec),
+                            pid=int(socket_resp.get("pid") or 0),
+                            app_name=str(socket_resp.get("app_name") or ""),
+                            window_title=str(socket_resp.get("window_title") or ""),
+                            window_bbox=socket_resp.get("window_bbox"),
+                            security_blocked=bool(socket_resp.get("security_blocked")),
+                        )
                     if getattr(args, "json", False):
                         socket_resp["organ_num"] = organ_num
                         socket_resp["name"] = organ_name
@@ -203,12 +325,22 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
                         socket_resp["status"] = "pass"
                         if hl_res is not None:
                             socket_resp["highlight"] = hl_res
+                        if shot_res is not None:
+                            socket_resp["screenshot"] = shot_res
                         print(json.dumps(socket_resp, indent=2))
                     else:
                         max_show = getattr(args, "max_elements", None) or 40
                         snap_sock = FovealWindowSnapshot.from_dict(socket_resp)
                         print(snap_sock.to_context_block(max_elements=max_show))
-                    return 0
+                        if shot_res is not None:
+                            if shot_res.get("status") == "ok":
+                                print(
+                                    f"Screenshot saved: {shot_res['path']} "
+                                    f"({shot_res['bytes']} bytes, {shot_res['method']})"
+                                )
+                            else:
+                                print(f"Screenshot failed: {shot_res.get('error', 'unknown error')}")
+                    return 0 if (shot_res is None or shot_res.get("status") == "ok") else 1
 
             capture_kwargs = {"_skip_socket": True}
             if getattr(args, "allow_focus_steal", False):
@@ -228,6 +360,7 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
                 click_xy=raw_click_xy,
                 hover=getattr(args, "hover", None),
                 right_click=getattr(args, "right_click", None),
+                double_click=getattr(args, "double_click", None),
                 attach=getattr(args, "attach", None),
                 chain=getattr(args, "chain", None),
                 include_floating=getattr(args, "floating", False),
@@ -256,6 +389,19 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
                     spec=str(highlight_spec),
                     duration_ms=int(getattr(args, "highlight_ms", 1600) or 1600),
                 )
+            screenshot_spec = getattr(args, "screenshot", None)
+            shot_res = None
+            if screenshot_spec:
+                shot_res = _capture_window_screenshot(
+                    str(screenshot_spec),
+                    pid=int(snap.pid or 0),
+                    app_name=str(snap.app_name or ""),
+                    window_title=str(snap.window_title or ""),
+                    window_bbox=snap.window_bbox,
+                    security_blocked=bool(
+                        isinstance(snap.actuation, dict) and snap.actuation.get("security_blocked")
+                    ),
+                )
             if getattr(args, "json", False):
                 res = snap.to_dict()
                 res["organ_num"] = organ_num
@@ -264,11 +410,21 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
                 res["status"] = "pass"
                 if hl_res is not None:
                     res["highlight"] = hl_res
+                if shot_res is not None:
+                    res["screenshot"] = shot_res
                 print(json.dumps(res, indent=2))
-                return 0
+                return 0 if (shot_res is None or shot_res.get("status") == "ok") else 1
             max_show = getattr(args, "max_elements", None) or 40
             print(snap.to_context_block(max_elements=max_show))
-            return 0
+            if shot_res is not None:
+                if shot_res.get("status") == "ok":
+                    print(
+                        f"Screenshot saved: {shot_res['path']} "
+                        f"({shot_res['bytes']} bytes, {shot_res['method']})"
+                    )
+                else:
+                    print(f"Screenshot failed: {shot_res.get('error', 'unknown error')}")
+            return 0 if (shot_res is None or shot_res.get("status") == "ok") else 1
 
     import whole_body_compute.cli.handlers as _handlers_mod
     _organ_dispatch = _handlers_mod.SINGLE_ORGAN_DISPATCH

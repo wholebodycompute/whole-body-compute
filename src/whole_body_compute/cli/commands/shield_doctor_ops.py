@@ -223,6 +223,7 @@ def dispatch_shield_and_doctor(cmd: str, args: argparse.Namespace) -> int | None
             getattr(args, "export", None) is not None
             or bool(getattr(args, "send", False))
             or bool(getattr(args, "fetch", None))
+            or bool(getattr(args, "fix_hooks", False))
         ):
             from whole_body_compute.doctor import cmd_doctor
 

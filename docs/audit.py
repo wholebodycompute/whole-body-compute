@@ -105,7 +105,7 @@ def _resolve_model_rates(
         return default_in, default_out, False
     if any(k in m for k in ("local-metal", "local_metal", "body-coder", "voicefi-coder", "ollama", "mlx-community")):
         return 0.0, 0.0, True
-    if "hydrogen" in m:
+    if "hydrogen" in m or "helium" in m:
         return 1.50, 7.50, True
     if "neon" in m:
         return 3.00, 15.00, True
@@ -122,9 +122,11 @@ def _resolve_model_rates(
     if any(k in m for k in ("haiku-3-5", "haiku-3.5", "3-5-haiku", "3.5-haiku")):
         return 0.80, 4.00, True
     if "grok" in m:
+        if "code-fast" in m or "code_fast" in m or ("code" in m and "fast" in m):
+            return 0.20, 1.50, True
         if "grok-3-mini" in m or "grok 3 mini" in m:
             return 0.30, 0.50, True
-        if any(k in m for k in ("fast", "mini", "nano", "code-fast")):
+        if any(k in m for k in ("fast", "mini", "nano")):
             return 0.20, 0.50, True
         if "grok-3" in m or "grok 3" in m:
             return 3.00, 15.00, True
@@ -154,6 +156,8 @@ def _resolve_model_rates(
         return 15.00, 75.00, True
     if any(k in m for k in ("sonnet", "orchestrator", "gpt-5", "o3")):
         return 3.00, 15.00, True
+    if "gemini" in m:
+        return 1.50, 7.50, True
     return default_in, default_out, False
 
 
@@ -5079,6 +5083,7 @@ def scan_grok_bot_harness(
         "grok-4", in_price_per_m, out_price_per_m, explicit_override=explicit_price_override
     )
     seen_bot_ids: set[str] = set()
+    cutoff = (now - window_seconds) if window_seconds > 0 else 0.0
 
     for bot_id, fpath, p_root, val, conv_bytes in replica_items[:120]:
         if bot_id in seen_bot_ids:
@@ -5108,6 +5113,7 @@ def scan_grok_bot_harness(
             step_tuples: list[tuple[bool, int, bool]] = []
             tool_counts: dict[str, int] = {}
             first_user_prompt = ""
+            prior_context_bytes = 0
 
             for entry in entries:
                 if not isinstance(entry, dict):
@@ -5115,6 +5121,10 @@ def scan_grok_bot_harness(
                 kind = str(entry.get("kind") or "").strip()
                 raw_s = json.dumps(entry, ensure_ascii=False)
                 b_len = max(32, len(raw_s.encode("utf-8")))
+                ets = _parse_iso_or_epoch_ts(entry.get("timestampMs") or entry.get("timestamp"))
+                if cutoff > 0.0 and ets > 0.0 and ets < cutoff:
+                    prior_context_bytes += b_len
+                    continue
 
                 if kind == "message":
                     c_txt = _extract_text_snippet(entry.get("content") or entry.get("richText") or "")
@@ -5148,8 +5158,10 @@ def scan_grok_bot_harness(
                         for _ in range(min(v_turns, 60)):
                             step_tuples.append((True, per_turn_bytes, False))
 
-            if not step_tuples:
+            if not any(is_p for is_p, _, _ in step_tuples):
                 continue
+            if prior_context_bytes > 0:
+                step_tuples.insert(0, (False, prior_context_bytes, False))
 
             top_tool = (
                 max(tool_counts.items(), key=lambda kv: kv[1])[0]
@@ -5205,6 +5217,8 @@ def scan_grok_bot_harness(
                 else ("YELLOW" if (len(step_tuples) >= 600 or full_kb >= 1200.0 or csi_val >= 0.70) else "GREEN")
             )
             rec["avoidable_bloat_kb"] = round(int(rec.get("wasted_bloat_tokens", 0)) * 4.0 / 1024.0, 1)
+            rec["metered_exact"] = False
+            rec["spend_estimated"] = True
             records.append(rec)
         except (OSError, ValueError, TypeError, KeyError):
             continue

@@ -292,25 +292,26 @@ class FovealPointerMixin:
                 allow_id=(role is None),
             )
 
-        if element is None and not isinstance(target, FovealUIElement) and cls._resolve_chromium_app_name(eff_app):  # type: ignore[attr-defined]
-            dom_res = cls._chrome_background_dom_actuate(  # type: ignore[attr-defined]
-                "click",
-                snapshot=snapshot,
-                app_name=eff_app,
-                window_title=eff_win,
-                label_override=str(target).strip(),
-            )
-            if dom_res.get("ok"):
-                return {
-                    "status": "success",
-                    "method": "ChromeBackgroundDOM",
-                    "element_id": None,
-                    "role": "DOMElement",
-                    "label": str(target).strip(),
-                    "center": [0.0, 0.0],
-                    "cursor_moved": False,
-                    "summary": f"Clicked '{target}' via background {dom_res.get('browser', 'Chromium')} DOM",
-                }
+        if element is None:
+            if not isinstance(target, FovealUIElement) and cls._resolve_chromium_app_name(eff_app):  # type: ignore[attr-defined]
+                dom_res = cls._chrome_background_dom_actuate(  # type: ignore[attr-defined]
+                    "click",
+                    snapshot=snapshot,
+                    app_name=eff_app,
+                    window_title=eff_win,
+                    label_override=str(target).strip(),
+                )
+                if dom_res.get("ok"):
+                    return {
+                        "status": "success",
+                        "method": "ChromeBackgroundDOM",
+                        "element_id": None,
+                        "role": "DOMElement",
+                        "label": str(target).strip(),
+                        "center": [0.0, 0.0],
+                        "cursor_moved": False,
+                        "summary": f"Clicked '{target}' via background {dom_res.get('browser', 'Chromium')} DOM",
+                    }
             return {
                 "status": "error",
                 "method": "none",

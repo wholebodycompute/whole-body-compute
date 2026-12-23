@@ -96,33 +96,73 @@ def extract_pytest_failure(text: str) -> Optional[Tuple[str, Optional[int]]]:
 
 def extract_error_line(text: str) -> Tuple[Optional[str], Optional[str]]:
     """Extract exception type and message from the end of a traceback."""
-    lines = [l.strip() for l in text.strip().splitlines() if l.strip()]
-    if not lines:
+    raw_lines = [l.strip() for l in text.strip().splitlines() if l.strip()]
+    if not raw_lines:
         return None, None
 
-    # Search backwards for Exception: message
-    for line in reversed(lines):
-        # Python exception format: ValueError: invalid literal ...
-        py_match = re.match(
-            r"^([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Warning|Fault))(?::\s*(.*))?$", line
-        )
-        if py_match:
-            return py_match.group(1), py_match.group(2) or ""
+    # Strip pytest warnings summary / docs trailer so warnings never mask real failures
+    lines: List[str] = []
+    in_warnings_summary = False
+    for line in raw_lines:
+        if re.match(r"^=+ warnings summary =+$", line, re.IGNORECASE):
+            in_warnings_summary = True
+            continue
+        if in_warnings_summary and re.match(r"^=+ short test summary info =+$", line, re.IGNORECASE):
+            in_warnings_summary = False
+            continue
+        if in_warnings_summary:
+            continue
+        if line.startswith("-- Docs:") or "warnings.warn(" in line:
+            continue
+        lines.append(line)
 
+    search_lines = lines or raw_lines
+
+    # 1. Prefer explicit pytest short-summary failures: FAILED foo.py::test_bar - AssertionError: ...
+    for line in reversed(search_lines):
+        short_fail = re.match(
+            r"^FAILED\s+[^\s]+?\s+-\s+([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Fault))(?::\s*(.*))?$",
+            line,
+        )
+        if short_fail:
+            return short_fail.group(1), short_fail.group(2) or ""
+
+    # 2. Search backwards for real errors / exceptions / pytest E-lines (skipping warnings)
+    for line in reversed(search_lines):
         # Pytest assertion failure: E   AssertionError: ...
         pytest_match = re.match(
-            r"^E\s+([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception))(?::\s*(.*))?$", line
+            r"^E\s+([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Fault))(?::\s*(.*))?$", line
         )
         if pytest_match:
             return pytest_match.group(1), pytest_match.group(2) or ""
+
+        # Pytest bare assert failure: E   assert -1 == 5
+        pytest_assert = re.match(r"^E\s+(assert\s+.*)$", line)
+        if pytest_assert:
+            return "AssertionError", pytest_assert.group(1)
+
+        # Python exception format: ValueError: invalid literal ...
+        py_match = re.match(
+            r"^([A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Fault))(?::\s*(.*))?$", line
+        )
+        if py_match:
+            return py_match.group(1), py_match.group(2) or ""
 
         # JS error: Error: something went wrong
         js_match = re.match(r"^([A-Za-z_][A-Za-z0-9_]*Error):\s*(.*)$", line)
         if js_match:
             return js_match.group(1), js_match.group(2) or ""
 
-    # Fallback to the last non-empty line as general error description
-    return "Error", lines[-1]
+    # 3. Secondary pass: accept warnings only when no real error was found
+    for line in reversed(raw_lines):
+        warn_match = re.match(
+            r"^([A-Za-z_][A-Za-z0-9_]*Warning)(?::\s*(.*))?$", line
+        )
+        if warn_match:
+            return warn_match.group(1), warn_match.group(2) or ""
+
+    # Fallback to the last non-empty non-warning line as general error description
+    return "Error", search_lines[-1]
 
 
 def parse_traceback(raw_text: str, fallback_target: Optional[str] = None) -> ParsedTrace:

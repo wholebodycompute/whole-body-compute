@@ -4,7 +4,37 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import time
+
+
+def _record_release_shield_event(
+    *,
+    action: str,
+    rel_key: str,
+    tokens_saved: int,
+    t0: float,
+    comp_tok: int = 120,
+) -> None:
+    """Record a completed local `body release` action in the shield ledger."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        from whole_body_compute.finops.shield import record_shield_event
+
+        action_slug = action.replace("-", "_")
+        record_shield_event(
+            event_type="command_reflex",
+            target=f"body release {action} ({rel_key})" if rel_key else f"body release {action}",
+            raw_tokens_est=int(tokens_saved) + int(comp_tok),
+            compressed_tokens_est=int(comp_tok),
+            tokens_saved=int(tokens_saved),
+            latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            action_mode=f"native_body_release_{action_slug}",
+        )
+    except Exception:  # noqa: BLE001, S110
+        pass
 
 
 def dispatch_releases(cmd: str, args: argparse.Namespace) -> int | None:
@@ -155,6 +185,7 @@ def dispatch_releases(cmd: str, args: argparse.Namespace) -> int | None:
                     payload={"status": "unavailable"},
                 )
             rel_key = target_arg or (get_active_release() or {}).get("release_key")
+            t0 = time.perf_counter()
             try:
                 t_list = expand_release_targets(getattr(args, "target", "all") or "all")
                 res = run_release_preflight(
@@ -168,6 +199,13 @@ def dispatch_releases(cmd: str, args: argparse.Namespace) -> int | None:
                 )
             except ValueError as exc:
                 return _emit_err(str(exc), code=2)
+            if res.get("ok"):
+                _record_release_shield_event(
+                    action="preflight",
+                    rel_key=str(rel_key or ""),
+                    tokens_saved=1_800,
+                    t0=t0,
+                )
             if is_json:
                 print(json.dumps(res, indent=2))
             else:
@@ -283,6 +321,7 @@ def dispatch_releases(cmd: str, args: argparse.Namespace) -> int | None:
                     code=1,
                     payload={"status": "unavailable"},
                 )
+            t0 = time.perf_counter()
             try:
                 res = run_release_uat(
                     rel_key,
@@ -296,6 +335,13 @@ def dispatch_releases(cmd: str, args: argparse.Namespace) -> int | None:
                 )
             except ValueError as exc:
                 return _emit_err(str(exc), code=2)
+            if res.get("ok"):
+                _record_release_shield_event(
+                    action="uat",
+                    rel_key=str(rel_key or ""),
+                    tokens_saved=4_000,
+                    t0=t0,
+                )
             if is_json:
                 print(json.dumps(res, indent=2))
             else:
@@ -317,6 +363,7 @@ def dispatch_releases(cmd: str, args: argparse.Namespace) -> int | None:
                     code=1,
                     payload={"status": "unavailable"},
                 )
+            t0 = time.perf_counter()
             try:
                 res = ship_release(
                     rel_key,
@@ -337,6 +384,13 @@ def dispatch_releases(cmd: str, args: argparse.Namespace) -> int | None:
                 return _emit_err(str(exc), code=1, payload=exc.result or {"status": "failed", "ok": False})
             except ValueError as exc:
                 return _emit_err(str(exc), code=2)
+            if res.get("status") != "dry_run":
+                _record_release_shield_event(
+                    action="ship",
+                    rel_key=str(res.get("release_key") or rel_key or ""),
+                    tokens_saved=6_500,
+                    t0=t0,
+                )
 
             if is_json:
                 print(json.dumps(res, indent=2))
@@ -385,10 +439,17 @@ def dispatch_releases(cmd: str, args: argparse.Namespace) -> int | None:
                 for k, v in candidate_kwargs.items()
                 if v is not None and (has_var_kw or k in sig.parameters)
             }
+            t0 = time.perf_counter()
             try:
                 res = fn(rel_key, **call_kwargs)
             except (ValueError, RuntimeError) as exc:
                 return _emit_err(str(exc), code=1)
+            _record_release_shield_event(
+                action=action,
+                rel_key=str(rel_key or ""),
+                tokens_saved=3_500,
+                t0=t0,
+            )
             if is_json:
                 print(json.dumps(res if isinstance(res, dict) else {"result": res}, indent=2))
             else:

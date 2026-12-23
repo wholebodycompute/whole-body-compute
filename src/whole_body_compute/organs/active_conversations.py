@@ -23,6 +23,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from whole_body_compute.core.env import wbc_is_testing
 from whole_body_compute.core.sqlite_db import connect_sqlite
 from whole_body_compute.organs.cognitive_sentry import CognitiveThermalSentry
 from whole_body_compute.organs.proprioception import _extract_planner_tokens_from_entry
@@ -34,8 +35,18 @@ FLUSH_GRACE_SECONDS = 2.0
 _TRANSCRIPT_CACHE_MAX_ENTRIES = 512
 _TRANSCRIPT_CACHE_LOCK = threading.Lock()
 _TRANSCRIPT_CACHE: OrderedDict[
-    tuple[str, int, int, int, int, int, int], tuple[Any, str, int, int]
+    tuple[str, int, int, int, int, int, int], tuple[Any, str, int, int, bool]
 ] = OrderedDict()
+
+_CONV_META_CACHE_TTL_SEC = 2.5
+_CONV_META_LOCK = threading.Lock()
+_CONV_META_CACHE: tuple[float, dict[str, dict[str, Any]]] | None = None
+
+
+def _clear_conversation_meta_cache() -> None:
+    global _CONV_META_CACHE
+    with _CONV_META_LOCK:
+        _CONV_META_CACHE = None
 
 
 def _parse_timestamp(value: Any) -> float | None:
@@ -120,15 +131,17 @@ def _clean_title(raw: str, fallback: str, max_len: int = 80) -> str:
     return text
 
 
-def _extract_transcript_extras(transcript_path: Path) -> tuple[str, int, int]:
+def _extract_transcript_extras(transcript_path: Path) -> tuple[str, int, int, bool]:
     """
     Single lightweight pass over `transcript.jsonl` to extract:
       - first user message text (for title fallback)
-      - latest PLANNER_RESPONSE live context token count
+      - latest PLANNER_RESPONSE live context token count (reset at each CHECKPOINT)
       - active-epoch user turn count (reset at each CHECKPOINT entry)
+      - whether `live_tokens` came from an exact metered PLANNER_RESPONSE
     """
     first_user_msg = ""
     live_tokens = 0
+    live_tokens_exact = False
     user_turns = 0
     try:
         with transcript_path.open("r", encoding="utf-8", errors="replace") as fh:
@@ -144,6 +157,8 @@ def _extract_transcript_extras(transcript_path: Path) -> tuple[str, int, int]:
                     continue
                 if entry.get("type") == "CHECKPOINT":
                     user_turns = 0
+                    live_tokens = 0
+                    live_tokens_exact = False
                 etype = str(entry.get("type") or "").upper()
                 role = str(entry.get("role") or "").lower()
                 if etype == "USER_INPUT" or role == "user":
@@ -165,29 +180,47 @@ def _extract_transcript_extras(transcript_path: Path) -> tuple[str, int, int]:
                     toks = _extract_planner_tokens_from_entry(entry)
                     if toks and toks > 0:
                         live_tokens = int(toks)
+                        live_tokens_exact = True
     except OSError as exc:
         logger.debug("Failed reading transcript extras %s: %s", transcript_path, exc)
-    return first_user_msg, live_tokens, user_turns
+    return first_user_msg, live_tokens, user_turns, live_tokens_exact
 
 
-def _fetch_conversation_titles() -> dict[str, str]:
-    """Fetch conversation thread names from Antigravity's ConversationService."""
-    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
-    ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
+def _fetch_conversation_meta() -> dict[str, dict[str, Any]]:
+    """Fetch conversation titles and live run state from Antigravity's ConversationService."""
+    global _CONV_META_CACHE
+    use_cache = not wbc_is_testing()
+    now_mono = time.monotonic()
+    if use_cache:
+        with _CONV_META_LOCK:
+            if _CONV_META_CACHE is not None and (now_mono - _CONV_META_CACHE[0]) < _CONV_META_CACHE_TTL_SEC:
+                return dict(_CONV_META_CACHE[1])
+
+    csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    ls_addr = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip()
     if not csrf or not ls_addr:
         try:
-            ps_out = subprocess.check_output(["ps", "ax", "-o", "pid,command"], text=True, timeout=1.0)
-            for line in ps_out.splitlines():
-                if "sidecar_sdk" in line and "grep" not in line:
-                    spid = line.strip().split()[0]
-                    env_out = subprocess.check_output(["ps", "eww", "-p", spid], text=True, timeout=1.0)
-                    found = dict(re.findall(r"(ANTIGRAVITY_[A-Z_]+)=([^\s]+)", env_out))
-                    if found.get("ANTIGRAVITY_CSRF_TOKEN") and found.get("ANTIGRAVITY_LS_ADDRESS"):
-                        csrf = csrf or found["ANTIGRAVITY_CSRF_TOKEN"]
-                        ls_addr = ls_addr or found["ANTIGRAVITY_LS_ADDRESS"]
-                        break
+            from whole_body_compute.daily_coach.antigravity_bridge import (
+                _discover_credentials,
+            )
+
+            disc_ls, disc_csrf, _ = _discover_credentials()
+            ls_addr = ls_addr or disc_ls
+            csrf = csrf or disc_csrf
         except Exception:  # noqa: BLE001
-            return {}
+            try:
+                ps_out = subprocess.check_output(["ps", "ax", "-o", "pid,command"], text=True, timeout=1.0)
+                for line in ps_out.splitlines():
+                    if "sidecar_sdk" in line and "grep" not in line:
+                        spid = line.strip().split()[0]
+                        env_out = subprocess.check_output(["ps", "eww", "-p", spid], text=True, timeout=1.0)
+                        found = dict(re.findall(r"(ANTIGRAVITY_[A-Z_]+)=([^\s]+)", env_out))
+                        if found.get("ANTIGRAVITY_CSRF_TOKEN") and found.get("ANTIGRAVITY_LS_ADDRESS"):
+                            csrf = csrf or found["ANTIGRAVITY_CSRF_TOKEN"]
+                            ls_addr = ls_addr or found["ANTIGRAVITY_LS_ADDRESS"]
+                            break
+            except Exception:  # noqa: BLE001
+                return {}
 
     if not csrf or not ls_addr:
         return {}
@@ -208,7 +241,7 @@ def _fetch_conversation_titles() -> dict[str, str]:
     except Exception:  # noqa: BLE001
         return {}
 
-    titles: dict[str, str] = {}
+    meta: dict[str, dict[str, Any]] = {}
     for conv in payload.get("conversations") or []:
         if not isinstance(conv, dict):
             continue
@@ -217,14 +250,44 @@ def _fetch_conversation_titles() -> dict[str, str]:
             continue
         annotations = conv.get("annotations")
         state = conv.get("state")
+        metadata = conv.get("metadata")
         title = ""
+        archived = False
         if isinstance(annotations, dict):
             title = str(annotations.get("title") or "").strip()
+            archived = bool(annotations.get("archived"))
         if not title and isinstance(state, dict):
             title = str(state.get("summary") or "").strip()
-        if title:
-            titles[cid] = title
-    return titles
+        run_state = ""
+        if isinstance(state, dict):
+            run_state = str(state.get("runState") or "").strip()
+        raw_tags = metadata.get("tags") if isinstance(metadata, dict) else None
+        tags = [str(t).strip() for t in raw_tags if str(t).strip()] if isinstance(raw_tags, list) else []
+        parent_id = str(metadata.get("parentConversationId") or "").strip() if isinstance(metadata, dict) else ""
+        meta[cid] = {
+            "title": title,
+            "run_state": run_state,
+            "is_running": run_state == "RUN_STATE_RUNNING",
+            "archived": archived,
+            "tags": tags,
+            "parent_conversation_id": parent_id,
+        }
+    if use_cache:
+        with _CONV_META_LOCK:
+            _CONV_META_CACHE = (time.monotonic(), meta)
+    return meta
+
+
+def _fetch_conversation_titles() -> dict[str, str]:
+    """Fetch conversation thread names from Antigravity's ConversationService."""
+    return {
+        cid: str(info.get("title") or "")
+        for cid, info in _fetch_conversation_meta().items()
+        if info.get("title")
+    }
+
+
+_ORIG_FETCH_CONVERSATION_TITLES = _fetch_conversation_titles
 
 
 def get_active_conversations_telemetry(
@@ -235,6 +298,7 @@ def get_active_conversations_telemetry(
     sort_by: str = "csi",
     now_ts: float | None = None,
     max_conversations: int | None = None,
+    min_mtime: float | None = None,
 ) -> dict[str, Any]:
     """
     Aggregate CSI, flush state, and 24h staleness decay across all Antigravity
@@ -243,41 +307,69 @@ def get_active_conversations_telemetry(
     now = float(now_ts) if now_ts is not None else time.time()
     fade_window = max(0.1, float(fade_window_hours))
     sort_key = (sort_by or "csi").strip().lower()
-    thread_titles = _fetch_conversation_titles()
+    if _fetch_conversation_titles is not _ORIG_FETCH_CONVERSATION_TITLES:
+        thread_titles = _fetch_conversation_titles()
+        thread_meta: dict[str, dict[str, Any]] = {}
+    else:
+        thread_meta = _fetch_conversation_meta()
+        thread_titles = {
+            cid: str(info.get("title") or "")
+            for cid, info in thread_meta.items()
+            if info.get("title")
+        }
     sentry = CognitiveThermalSentry(brain_dir=Path(brain_dir) if brain_dir is not None else None)
     flush_timestamps = _load_latest_flush_timestamps(dot_store=dot_store)
 
     conversations: list[dict[str, Any]] = []
     flushed_hidden = 0
 
+    pre_sorted_stats: dict[Path, os.stat_result] = {}
+    early_stop_limit = (
+        max_conversations
+        if (max_conversations is not None and max_conversations > 0 and sort_key == "recent")
+        else None
+    )
+    transcript_paths: list[Path] = []
     if sentry.brain_dir.is_dir():
-        transcript_paths = sorted(
-            sentry.brain_dir.glob("*/.system_generated/logs/transcript.jsonl")
-        )
-    else:
-        transcript_paths = []
+        raw_matches: list[tuple[float, str, os.stat_result]] = []
+        rel_transcript = os.path.join(".system_generated", "logs", "transcript.jsonl")
+        try:
+            with os.scandir(sentry.brain_dir) as it:
+                for entry in it:
+                    tp_str = os.path.join(entry.path, rel_transcript)
+                    try:
+                        st = os.stat(tp_str)
+                    except OSError:
+                        continue
+                    mt = float(st.st_mtime)
+                    if min_mtime is not None and mt < min_mtime:
+                        continue
+                    raw_matches.append((mt, tp_str, st))
+        except OSError:
+            raw_matches = []
 
-    if (
-        max_conversations is not None
-        and max_conversations > 0
-        and sort_key == "recent"
-        and include_flushed
-    ):
-        statted: list[tuple[float, Path]] = []
-        for tp in transcript_paths:
-            try:
-                statted.append((float(os.path.getmtime(tp)), tp))
-            except OSError:
-                continue
-        statted.sort(key=lambda item: item[0], reverse=True)
-        transcript_paths = [tp for _, tp in statted[:max_conversations]]
+        if early_stop_limit is not None:
+            raw_matches.sort(key=lambda item: item[0], reverse=True)
+            if include_flushed:
+                raw_matches = raw_matches[:early_stop_limit]
+        else:
+            raw_matches.sort(key=lambda item: item[1])
+
+        for _, tp_str, st in raw_matches:
+            tp = Path(tp_str)
+            transcript_paths.append(tp)
+            pre_sorted_stats[tp] = st
 
     for transcript_path in transcript_paths:
+        if early_stop_limit is not None and len(conversations) >= early_stop_limit:
+            break
         conv_id = transcript_path.parents[2].name
         short_id = conv_id[:8]
         try:
-            compact_stat = os.stat(transcript_path)
+            compact_stat = pre_sorted_stats.get(transcript_path) or os.stat(transcript_path)
             last_activity_ts = float(compact_stat.st_mtime)
+            if min_mtime is not None and last_activity_ts < min_mtime:
+                continue
             compact_ino = compact_stat.st_ino
             compact_mtime_ns = compact_stat.st_mtime_ns
             compact_size = compact_stat.st_size
@@ -322,7 +414,7 @@ def get_active_conversations_telemetry(
                 _TRANSCRIPT_CACHE.move_to_end(cache_key)
 
         if cached is not None:
-            metrics, fallback_user_msg, live_tokens, user_turns = cached
+            metrics, fallback_user_msg, live_tokens, user_turns, live_tokens_exact = cached
         else:
             try:
                 metrics = sentry.inspect_conversation(conv_id)
@@ -333,12 +425,21 @@ def get_active_conversations_telemetry(
             if metrics is None:
                 continue
 
-            fallback_user_msg, live_tokens, user_turns = _extract_transcript_extras(transcript_path)
+            fallback_user_msg, live_tokens, user_turns, live_tokens_exact = _extract_transcript_extras(
+                transcript_path
+            )
             if live_tokens <= 0:
                 live_tokens = round((float(metrics.full_size_kb) * 1024.0) / 4.0)
+                live_tokens_exact = False
 
             with _TRANSCRIPT_CACHE_LOCK:
-                _TRANSCRIPT_CACHE[cache_key] = (metrics, fallback_user_msg, live_tokens, user_turns)
+                _TRANSCRIPT_CACHE[cache_key] = (
+                    metrics,
+                    fallback_user_msg,
+                    live_tokens,
+                    user_turns,
+                    live_tokens_exact,
+                )
                 _TRANSCRIPT_CACHE.move_to_end(cache_key)
                 while len(_TRANSCRIPT_CACHE) > _TRANSCRIPT_CACHE_MAX_ENTRIES:
                     _TRANSCRIPT_CACHE.popitem(last=False)
@@ -355,31 +456,45 @@ def get_active_conversations_telemetry(
         if health_tier not in ("GREEN", "YELLOW", "RED"):
             health_tier = "GREEN"
 
-        conversations.append(
-            {
-                "conv_id": conv_id,
-                "short_id": metrics.short_id or short_id,
-                "title": title,
-                "csi": round(float(metrics.csi), 3),
-                "peak_csi": round(float(metrics.peak_csi), 3),
-                "health_tier": health_tier,
-                "steps": int(metrics.steps),
-                "turns": int(user_turns),
-                "planner_turns": int(getattr(metrics, "planner_turns", 0) or 0),
-                "full_size_kb": round(float(metrics.full_size_kb), 1),
-                "live_context_tokens": int(live_tokens),
-                "compaction_count": int(metrics.compaction_count),
-                "last_activity_ts": round(last_activity_ts, 3),
-                "age_hours": round(age_hours, 3),
-                "staleness": round(staleness, 3),
-                "opacity": opacity,
-                "grayscale": grayscale,
-                "flushed": flushed,
-                "resumed_after_flush": resumed_after_flush,
-                "last_flush_ts": last_flush_ts,
-                "uri": f"antigravity://conversation/{conv_id}",
-            }
-        )
+        conv_meta = thread_meta.get(conv_id) or {}
+        run_state = str(conv_meta.get("run_state") or "").strip()
+        is_running = bool(conv_meta.get("is_running")) or run_state == "RUN_STATE_RUNNING"
+        is_archived = bool(conv_meta.get("archived"))
+        tags = list(conv_meta.get("tags") or [])
+        parent_cid = str(conv_meta.get("parent_conversation_id") or "").strip()
+
+        conv_entry: dict[str, Any] = {
+            "conv_id": conv_id,
+            "short_id": metrics.short_id or short_id,
+            "title": title,
+            "csi": round(float(metrics.csi), 3),
+            "peak_csi": round(float(metrics.peak_csi), 3),
+            "health_tier": health_tier,
+            "steps": int(metrics.steps),
+            "turns": int(user_turns),
+            "planner_turns": int(getattr(metrics, "planner_turns", 0) or 0),
+            "full_size_kb": round(float(metrics.full_size_kb), 1),
+            "live_context_tokens": int(live_tokens),
+            "live_tokens_exact": bool(live_tokens_exact),
+            "compaction_count": int(metrics.compaction_count),
+            "last_activity_ts": round(last_activity_ts, 3),
+            "age_hours": round(age_hours, 3),
+            "staleness": round(staleness, 3),
+            "opacity": opacity,
+            "grayscale": grayscale,
+            "flushed": flushed,
+            "resumed_after_flush": resumed_after_flush,
+            "last_flush_ts": last_flush_ts,
+            "run_state": run_state,
+            "is_running": is_running,
+            "archived": is_archived,
+            "uri": f"antigravity://conversation/{conv_id}",
+        }
+        if tags:
+            conv_entry["tags"] = tags
+        if parent_cid:
+            conv_entry["parent_conversation_id"] = parent_cid
+        conversations.append(conv_entry)
 
     if sort_key == "recent":
         conversations.sort(key=lambda item: (-item["last_activity_ts"], -item["csi"]))

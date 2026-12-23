@@ -25,6 +25,16 @@ from .context import PreToolContext, ReadGateState, stash_preinv_context
 from .read_deny_recon import apply_strict_slice_denial
 
 
+def _is_agent_terminal_log(path_str: str) -> bool:
+    """Return True for ephemeral Grok Build / Cursor agent terminal and tool logs."""
+    if not path_str:
+        return False
+    norm = str(path_str).replace("\\", "/")
+    if "/.grok/agent-host-daemon/" in norm and "/terminals/" in norm:
+        return True
+    return bool("/.cursor/" in norm and ("/terminals/" in norm or "/agent-tools/" in norm))
+
+
 def _serve_cached_or_prescout(
     ctx: PreToolContext,
     rs: ReadGateState,
@@ -571,6 +581,13 @@ def _apply_live_auto_slice(ctx: PreToolContext, rs: ReadGateState) -> None:
 
 def handle_large_file_read(ctx: PreToolContext, rs: ReadGateState) -> None:
     """Handle unbounded reads exceeding threshold (`outline`, auto-slice, or strict denial)."""
+    if _is_agent_terminal_log(rs.norm_raw_path) or _is_agent_terminal_log(
+        ctx.resolved_read_path or ""
+    ):
+        ctx.decision = "allow"
+        ctx.read_exempt_or_small = True
+        return
+
     fpath = rs.fpath
     raw_text = rs.raw_text or ""
     outline = _build_fast_file_symbol_outline(fpath, raw_text)

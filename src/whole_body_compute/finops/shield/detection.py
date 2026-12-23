@@ -115,6 +115,84 @@ def get_default_shield_db_path() -> Path:
     return wbc_data_dir(legacy_fallback=True) / "dot_memory.db"
 
 
+def _extract_grok_build_candidate_paths(payload: dict[str, Any]) -> list[str]:
+    paths: list[str] = []
+    for k in ("transcript_path", "transcriptPath"):
+        val = payload.get(k)
+        if isinstance(val, str) and val.strip():
+            paths.append(val)
+    ws_roots = payload.get("workspace_roots")
+    if isinstance(ws_roots, str) and ws_roots.strip():
+        paths.append(ws_roots)
+    elif isinstance(ws_roots, (list, tuple)):
+        for item in ws_roots:
+            if isinstance(item, str) and item.strip():
+                paths.append(item)
+    t_path_norm = str(payload.get("transcript_path") or payload.get("transcriptPath") or "").replace("\\", "/")
+    has_other_harness_origin = bool(
+        "toolCall" in payload
+        or "conversationId" in payload
+        or "stepIdx" in payload
+        or "transcriptPath" in payload
+        or any(m in t_path_norm for m in ("/.claude/", "/.cursor/", "/.gemini/", "/.codex/"))
+    )
+    if not has_other_harness_origin:
+        tool_in = payload.get("tool_input")
+        if isinstance(tool_in, str) and tool_in.strip():
+            paths.append(tool_in)
+        elif isinstance(tool_in, dict):
+            for val in tool_in.values():
+                if isinstance(val, str) and val.strip():
+                    paths.append(val)
+    return paths
+
+
+def is_grok_build_payload(
+    payload: dict[str, Any] | None,
+    *,
+    home_dir: Path | str | None = None,
+) -> bool:
+    """Fast O(1) check (no SQLite) for Grok Build payload paths or session UUID dirs."""
+    if not isinstance(payload, dict):
+        return False
+
+    for raw_p in _extract_grok_build_candidate_paths(payload):
+        norm_p = raw_p.replace("\\", "/")
+        if "/.grok/agent-host-daemon/" in norm_p or "/.grok/build-desktop/" in norm_p:
+            return True
+        if norm_p.endswith(("/.grok/agent-host-daemon", "/.grok/build-desktop")):
+            return True
+
+    raw_sid = (
+        payload.get("conversation_id")
+        or payload.get("session_id")
+        or payload.get("conversationId")
+        or payload.get("sessionId")
+    )
+    sid = str(raw_sid or "").strip()
+    if sid and sid not in (".", "..", "local") and "/" not in sid and "\\" not in sid and ".." not in sid and "\x00" not in sid:
+        env_sessions_dir = os.environ.get("WBC_GROK_BUILD_SESSIONS_DIR", "").strip()
+        sessions_dir: Path | None = None
+        if home_dir is not None:
+            sessions_dir = Path(home_dir).expanduser() / ".grok" / "agent-host-daemon" / "sessions"
+        elif env_sessions_dir:
+            sessions_dir = Path(env_sessions_dir).expanduser()
+        elif (
+            "PYTEST_CURRENT_TEST" not in os.environ
+            or os.environ.get("WBC_ALLOW_GROK_BUILD_SESSION_PROBE") == "1"
+            or str(Path.home()).startswith(("/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"))
+        ):
+            sessions_dir = Path.home() / ".grok" / "agent-host-daemon" / "sessions"
+
+        if sessions_dir is not None:
+            try:
+                if (sessions_dir / sid).is_dir():
+                    return True
+            except OSError:
+                pass
+    return False
+
+
 def detect_bot_name(payload: dict[str, Any] | None = None) -> str:
     """
     Auto-detect the active coding agent / bot harness from hook payload or environment.
@@ -176,6 +254,8 @@ def detect_bot_name(payload: dict[str, Any] | None = None) -> str:
             or "initialNumSteps" in payload
             or "transcriptPath" in payload
         )
+        if is_grok_build_payload(payload):
+            return "grok-build"
         if "/.grok/" in t_path or (
             ("hookEventName" in payload or "toolResult" in payload)
             and not has_antigravity_markers
@@ -184,7 +264,12 @@ def detect_bot_name(payload: dict[str, Any] | None = None) -> str:
         if "/.codex/" in t_path:
             return "codex"
         if "/.cursor/" in t_path or "cursor_version" in payload:
-            if Path("/Applications/Grok Build.app").exists() and not Path("/Applications/Cursor.app").exists():
+            if (
+                "/.cursor/" not in t_path
+                and "PYTEST_CURRENT_TEST" not in os.environ
+                and Path("/Applications/Grok Build.app").exists()
+                and not Path("/Applications/Cursor.app").exists()
+            ):
                 return "grok-build"
             return "cursor"
         if "/.gemini/tmp/" in t_path:
@@ -214,7 +299,7 @@ def _lookup_model_pricing(
 
     Aligned with official `ai.google.dev` Gemini 4 pricing (flat across 1M context, 95% cache
     discount = `0.05x`) and Anthropic/OpenAI standard tiers (90% cache discount = `0.10x`):
-      - Gemini 4 Hydrogen: $1.50 in / $7.50 out / 0.05x cache ($0.075/1M)
+      - Gemini 4 Hydrogen / Gemini Helium: $1.50 in / $7.50 out / 0.05x cache ($0.075/1M)
       - Gemini 4 Neon:     $3.00 in / $15.00 out / 0.05x cache ($0.15/1M)
       - Gemini 4 Argon & Carbon:
           * Intro (through 2026-11-30 UTC): $2.00 in / $10.00 out / 0.05x cache ($0.10/1M)
@@ -247,7 +332,7 @@ def _lookup_model_pricing(
         )
     ):
         return (0.0, 0.0, 0.0)
-    if "hydrogen" in low:
+    if "hydrogen" in low or "helium" in low:
         return (1.50, 7.50, 0.05)
     if "neon" in low:
         return (3.00, 15.00, 0.05)
@@ -255,6 +340,8 @@ def _lookup_model_pricing(
         return (4.00, 20.00, 0.05) if is_g4_standard else (2.00, 10.00, 0.05)
     if "gemini-2.5-pro" in low:
         return (1.25, 10.00, 0.10)
+    if ("3.5" in low or "3-5" in low) and ("flash_lite" in low or "flash-lite" in low or "flash lite" in low):
+        return (0.20, 0.80, 0.10)
     if "flash_lite" in low or "flash-lite" in low or "flash lite" in low:
         return (0.10, 0.40, 0.10)
     if "flash" in low:
@@ -268,9 +355,19 @@ def _lookup_model_pricing(
     if "sonnet" in low:
         return (3.00, 15.00, 0.10)
     if "haiku" in low:
+        if "4-5" in low or "4.5" in low or "4 5" in low:
+            return (1.00, 5.00, 0.10)
         return (0.80, 4.00, 0.10)
     if "grok" in low:
-        return (2.00, 8.00, 0.10)
+        if "code" in low and "fast" in low:
+            return (0.20, 1.50, 0.10)
+        if "4" in low and "fast" in low:
+            return (0.20, 0.50, 0.25)
+        if "3" in low and "mini" in low:
+            return (0.30, 0.50, 0.25)
+        if "3" in low:
+            return (3.00, 15.00, 0.25)
+        return (2.00, 10.00, 0.25)
     if "gpt-5" in low and "pro" not in low:
         return (1.25, 10.00, 0.10)
     if "gpt" in low or "codex" in low or "o3" in low or "o1" in low:

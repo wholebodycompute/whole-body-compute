@@ -70,6 +70,7 @@ _FOVEAL_ACT_BIND_KEYS: tuple[str, ...] = (
     "click_xy",
     "hover",
     "right_click",
+    "double_click",
     "type_text",
     "paste_text",
     "hotkey",
@@ -515,6 +516,18 @@ class FovealWindowSnapshot:
             removed = self.tactile_delta.get("elements_removed_count", 0)
             added_lbls = self.tactile_delta.get("added_labels") or []
             lbl_suffix = f" ({', '.join(repr(str(x)) for x in added_lbls[:4])})" if added_lbls else ""
+            if not lbl_suffix and added == 0 and removed == 0:
+                reasons = [
+                    name
+                    for key, name in (
+                        ("window_title_changed", "title changed"),
+                        ("focus_changed", "focus changed"),
+                        ("value_changed", "value changed"),
+                    )
+                    if self.tactile_delta.get(key)
+                ]
+                if reasons:
+                    lbl_suffix = f" ({', '.join(reasons)})"
             lines.append(f"Tactile Delta: {v_str} (+{added}/-{removed} elements){lbl_suffix}")
         if self.last_messages:
             lines.append("Latest Messages:")

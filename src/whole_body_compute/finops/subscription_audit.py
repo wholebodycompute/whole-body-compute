@@ -20,6 +20,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from whole_body_compute.proxy.pricing import (
+    LONG_CONTEXT_CLIFF_TOKENS,
+    LONG_CONTEXT_INPUT_MULTIPLIER,
+    LONG_CONTEXT_OUTPUT_MULTIPLIER,
+)
+
 try:
     from whole_body_compute.finops.shield import (
         ShieldTelemetryLedger as ShieldSavingsLedger,
@@ -170,7 +176,7 @@ def _antigravity_rates_per_m(model: str) -> tuple[float, float, float]:
         return (4.0, 0.40, 20.0)
     if "neon" in m:
         return (3.0, 0.30, 15.0)
-    if "hydrogen" in m:
+    if "hydrogen" in m or "helium" in m:
         return (1.5, 0.15, 7.5)
     if ("3.5" in m or "3-5" in m) and "flash" in m:
         return (0.20, 0.02, 0.80)
@@ -179,23 +185,39 @@ def _antigravity_rates_per_m(model: str) -> tuple[float, float, float]:
     return (3.0, 0.30, 15.0)
 
 
-def _claude_rates_per_m(model: str) -> tuple[float, float, float, float, float]:
+def _claude_rates_per_m(
+    model: str,
+    *,
+    prompt_tokens: int = 0,
+) -> tuple[float, float, float, float, float]:
     """
     Return `(fresh_in, cache_write_5m, cache_write_1h, cache_read, out)` USD per 1M tokens
-    for Claude Code models matching finops_audit.py / Anthropic prompt-caching rates.
+    for Claude Code models matching finops_audit.py / Anthropic prompt-caching rates,
+    applying the `>200K` long-context cliff (`2x` in/cw/cr, `1.5x` out) when applicable.
     """
     m = (model or "").lower()
     if any(k in m for k in ("haiku-3-5", "haiku-3.5", "3-5-haiku", "3.5-haiku")):
-        return (0.80, 1.00, 1.60, 0.08, 4.00)
-    if "haiku" in m:
-        return (1.00, 1.25, 2.00, 0.10, 5.00)
-    if any(k in m for k in ("3-opus", "3.0-opus", "opus-4-0", "opus-4.0", "opus-4-1", "opus-4.1")):
-        return (15.0, 18.75, 30.0, 1.50, 75.0)
-    if "opus" in m:
-        return (5.0, 6.25, 10.0, 0.50, 25.0)
-    if "sonnet" in m:
-        return (3.0, 3.75, 6.0, 0.30, 15.0)
-    return (3.0, 3.75, 6.0, 0.30, 15.0)
+        rates = (0.80, 1.00, 1.60, 0.08, 4.00)
+    elif "haiku" in m:
+        rates = (1.00, 1.25, 2.00, 0.10, 5.00)
+    elif any(k in m for k in ("3-opus", "3.0-opus", "opus-4-0", "opus-4.0", "opus-4-1", "opus-4.1")):
+        rates = (15.0, 18.75, 30.0, 1.50, 75.0)
+    elif "opus" in m:
+        rates = (5.0, 6.25, 10.0, 0.50, 25.0)
+    elif "sonnet" in m:
+        rates = (3.0, 3.75, 6.0, 0.30, 15.0)
+    else:
+        rates = (3.0, 3.75, 6.0, 0.30, 15.0)
+    if int(prompt_tokens or 0) > LONG_CONTEXT_CLIFF_TOKENS:
+        in_r, cc5_r, cc1h_r, cr_r, out_r = rates
+        return (
+            in_r * LONG_CONTEXT_INPUT_MULTIPLIER,
+            cc5_r * LONG_CONTEXT_INPUT_MULTIPLIER,
+            cc1h_r * LONG_CONTEXT_INPUT_MULTIPLIER,
+            cr_r * LONG_CONTEXT_INPUT_MULTIPLIER,
+            out_r * LONG_CONTEXT_OUTPUT_MULTIPLIER,
+        )
+    return rates
 
 
 def _resolve_scan_dirs(
@@ -832,7 +854,10 @@ def _scan_claude_code_bursts(
                     if turn_tok == 0:
                         continue
 
-                    in_r, cc5_r, cc1h_r, cr_r, out_r = _claude_rates_per_m(turn_model)
+                    in_r, cc5_r, cc1h_r, cr_r, out_r = _claude_rates_per_m(
+                        turn_model,
+                        prompt_tokens=t_in + t_cc + t_cr,
+                    )
                     turn_usd = (
                         t_in * in_r
                         + cc_5m * cc5_r
@@ -1185,7 +1210,10 @@ def build_claude_code_digest(
                     if (t_in + t_cc + t_cr + t_out) == 0:
                         continue
 
-                    in_r, cc5_r, cc1h_r, cr_r, out_r = _claude_rates_per_m(turn_model)
+                    in_r, cc5_r, cc1h_r, cr_r, out_r = _claude_rates_per_m(
+                        turn_model,
+                        prompt_tokens=t_in + t_cc + t_cr,
+                    )
                     turn_usd = (
                         t_in * in_r
                         + cc_5m * cc5_r

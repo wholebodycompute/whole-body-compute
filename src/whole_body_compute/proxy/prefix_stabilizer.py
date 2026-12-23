@@ -108,7 +108,7 @@ def _append_relocated_to_tail_user(
     messages: list[dict[str, Any]],
     extracted: list[str],
 ) -> bool:
-    """Append relocated dynamic context to the last `user` message."""
+    """Append relocated dynamic context as a trailing `user` message without mutating history."""
     if not extracted or not messages:
         return False
 
@@ -124,10 +124,10 @@ def _append_relocated_to_tail_user(
     capsule = "<wbc_dynamic_context>\n" + "\n".join(extracted) + "\n</wbc_dynamic_context>"
     content = target_msg.get("content")
     if isinstance(content, str):
-        target_msg["content"] = f"{content}\n\n{capsule}" if content.strip() else capsule
+        messages.append({"role": "user", "content": capsule})
         return True
     if isinstance(content, list):
-        content.append({"type": "text", "text": capsule})
+        messages.append({"role": "user", "content": [{"type": "text", "text": capsule}]})
         return True
     return False
 
@@ -144,14 +144,39 @@ def _tool_sort_key(tool: Any) -> str:
 
 
 def _sort_tools_deterministically(working: dict[str, Any]) -> bool:
-    """Sort `tools` by tool name for deterministic prefix hashing."""
+    """Sort `tools` by tool name for deterministic prefix hashing.
+
+    If only the trailing tool (`tools[-1]`) carries `cache_control` (the standard
+    "cache entire tools array" pattern), preserve that breakpoint on the new
+    `tools[-1]` after sorting. Interior breakpoints are left untouched.
+    """
     tools = working.get("tools")
     if not isinstance(tools, list) or len(tools) < 2:
         return False
-    # Never reorder if caller already pinned cache_control on a specific tool
-    if any(isinstance(t, dict) and "cache_control" in t for t in tools):
-        return False
-    sorted_tools = sorted(tools, key=_tool_sort_key)
+
+    cc_indices = [i for i, t in enumerate(tools) if isinstance(t, dict) and "cache_control" in t]
+    trailing_cc: Any = None
+    has_trailing_cc = False
+    if cc_indices:
+        if cc_indices != [len(tools) - 1]:
+            # Caller pinned an interior breakpoint; preserve exact order.
+            return False
+        trailing_cc = copy.deepcopy(tools[-1]["cache_control"])
+        has_trailing_cc = True
+        stripped_tools = [
+            {k: v for k, v in t.items() if k != "cache_control"} if (isinstance(t, dict) and i == len(tools) - 1) else t
+            for i, t in enumerate(tools)
+        ]
+    else:
+        stripped_tools = tools
+
+    sorted_tools = sorted(stripped_tools, key=_tool_sort_key)
+    if has_trailing_cc:
+        last_tool = dict(sorted_tools[-1]) if isinstance(sorted_tools[-1], dict) else sorted_tools[-1]
+        if isinstance(last_tool, dict):
+            last_tool["cache_control"] = trailing_cc
+        sorted_tools[-1] = last_tool
+
     if sorted_tools == tools:
         return False
     working["tools"] = sorted_tools
@@ -288,11 +313,12 @@ def _find_last_message_breakpoint_index(messages: list[dict[str, Any]]) -> int:
 
 
 def _compact_tool_text(text: str, turn_age: int) -> tuple[str, int]:
-    """Compact a raw tool output string into a concise receipt. Returns `(new_text, chars_saved)`."""
+    """Compact a raw tool output string into a byte-stable receipt. Returns `(new_text, chars_saved)`."""
+    del turn_age  # Keep replacement invariant across turns so rolling prefix caching stays intact.
     if not text or text.startswith(_AGED_PREFIX) or len(text) <= _MIN_TOOL_COMPACT_CHARS:
         return text, 0
     preview = " ".join(text[:_TOOL_PREVIEW_CHARS].split())
-    compacted = f"{_AGED_PREFIX} (turn_age={turn_age}, {len(text)} chars)]: {preview}..."
+    compacted = f"{_AGED_PREFIX} ({len(text)} chars)]: {preview}..."
     if len(compacted) >= len(text):
         return text, 0
     return compacted, len(text) - len(compacted)

@@ -214,9 +214,19 @@ def _extract_canonical_file_targets(tgt_name: str) -> list[str]:
         parts = [p.strip() for p in raw.split(",") if p.strip()]
         if len(parts) > 1:
             stripped_parts: list[str] = []
-            for part in parts:
+            for idx, part in enumerate(parts):
                 canon = _strip_single_slice_suffix(part)
-                if canon is None:
+                if canon is None or (
+                    idx == len(parts) - 1
+                    and stripped_parts
+                    and len(raw) >= 118
+                    and part.endswith(".")
+                ):
+                    # Legacy mcp_batch_slice targets were truncated at 120 chars, which can
+                    # chop the trailing path fragment (e.g. "...,docs" or "...grok_audit.").
+                    # Preserve valid preceding paths rather than aborting the split or leaking a fake key.
+                    if idx == len(parts) - 1 and stripped_parts and len(raw) >= 118:
+                        continue
                     stripped_parts = []
                     break
                 if canon not in stripped_parts:

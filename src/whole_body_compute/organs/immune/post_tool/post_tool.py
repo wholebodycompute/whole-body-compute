@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -99,6 +100,55 @@ class PostToolContext:
     _post_audit_entry: dict[str, Any]
 
 
+def _is_duplicate_post_hook(
+    conv_id: str,
+    tool_name: str,
+    target_str: str,
+    step_idx: Any = 0,
+    streak: Any = "",
+    tool_call_id: str = "",
+    window_s: float = 0.25,
+) -> bool:
+    """Return True if an identical post-tool hook fired within `window_s` across processes."""
+    if window_s <= 0:
+        return False
+    try:
+        run_dir = _facade_mod()._get_wbc_run_dir()
+    except Exception:  # noqa: BLE001
+        run_dir = Path(tempfile.gettempdir())
+    dedup_file = run_dir / "post_hook_dedup.json"
+    now = time.time()
+    cur_pid = os.getpid()
+    target_hash = hashlib.sha256(target_str.encode("utf-8", "replace")).hexdigest()[:16]
+    key = f"{conv_id}|{tool_name}|{target_hash}|{step_idx}|{streak}|{tool_call_id}|post"
+    data: dict[str, dict[str, float | int]] = {}
+    with contextlib.suppress(Exception):
+        if dedup_file.is_file() and not dedup_file.is_symlink():
+            raw = json.loads(dedup_file.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    if isinstance(v, dict) and isinstance(v.get("ts"), (int, float)):
+                        ts_val = float(v["ts"])
+                        if (now - ts_val) <= 2.0:
+                            data[str(k)] = {"ts": ts_val, "pid": int(v.get("pid", 0))}
+                    elif isinstance(v, (int, float)) and (now - float(v)) <= 2.0:
+                        data[str(k)] = {"ts": float(v), "pid": 0}
+    prev = data.get(key)
+    in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    force_dedup = os.environ.get("WBC_POST_HOOK_DEDUP", "").strip().lower() in ("1", "true", "yes")
+    if prev is not None and 0.0 <= (now - float(prev["ts"])) <= window_s:
+        prev_pid = int(prev.get("pid", 0))
+        if (not in_pytest) or force_dedup or (prev_pid != cur_pid):
+            return True
+    data[key] = {"ts": now, "pid": cur_pid}
+    with contextlib.suppress(Exception):
+        run_dir.mkdir(parents=True, exist_ok=True)
+        tmp_file = run_dir / f"post_hook_dedup.{cur_pid}.{time.monotonic_ns()}.tmp"
+        tmp_file.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(tmp_file, dedup_file)
+    return False
+
+
 def run_ide_post_tool_hook(
     payload: dict[str, Any],
     audit_log_path: Path | str | None = None,
@@ -144,6 +194,37 @@ def run_ide_post_tool_hook(
         or payload.get("cascade_id")
         or "local"
     )
+    raw_edit_path = args.get("Path") or args.get("file_path") or args.get("notebook_path") or args.get("path")
+    dedup_target_str = _scrub_audit_text(
+        str(
+            raw_edit_path
+            or args.get("CommandLine")
+            or args.get("command")
+            or args.get("cmd")
+            or ""
+        )
+    )[:140]
+    dedup_tool_call_id = str(
+        payload.get("tool_use_id") or payload.get("toolCallId") or tool_call.get("id") or ""
+    )
+    if _is_duplicate_post_hook(
+        conv_id,
+        tool_name,
+        dedup_target_str,
+        step_idx=step_idx,
+        streak=payload.get("streak", ""),
+        tool_call_id=dedup_tool_call_id,
+    ):
+        return {
+            "injectSteps": [],
+            "distractionTokens": 0,
+            "autonomicReflexCue": None,
+            "retryChurnActive": False,
+            "retry_churn_active": False,
+            "retryChurnCount": 0,
+            "retry_churn_count": 0,
+            "postHookDedup": True,
+        }
     tool_resp = None
     for resp_key in ("toolResponse", "tool_response", "toolResult", "tool_result", "output", "result", "response"):
         if resp_key in payload and payload.get(resp_key) is not None:
@@ -166,7 +247,6 @@ def run_ide_post_tool_hook(
                 pre_info = json.loads(pre_state_file.read_text(encoding="utf-8"))
             pre_state_file.unlink(missing_ok=True)
 
-    raw_edit_path = args.get("Path") or args.get("file_path") or args.get("notebook_path") or args.get("path")
     if raw_edit_path and tool_name.lower() in ("read_file", "view_file", "read"):
         try:
             from whole_body_compute.organs.customer_reflex import (

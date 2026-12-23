@@ -33,16 +33,16 @@ from .telemetry_db import (
     _is_subagent_conversation,
 )
 from .transcript_csi import (
-    CSI_WARN_BUCKET_KB,
     _check_and_mark_csi_bucket,
     _inspect_hook_transcript_post_checkpoint,
+    _inspect_preinv_user_turn_state,
     _inspect_root_snowball_metrics,
     _is_btw_side_thread,
     _resolve_transcript_metrics_for_hook,
 )
 
 _PLAN_INTENT_RE = lazy_compile(
-    r'(?:^|[\s\'"])/plan\b|\b(?:implementation\s+plan|create\s+a\s+plan|design\s+a\s+plan|plan\s+for|architect)\b',
+    r'(?:^|[\s\'"])/plan\b|\b(?:implementation\s+plan|(?:create|design|make|write|draft|build)\s+(?:a\s+)?plan|plan\s+(?:for|out)|architect)\b',
     re.IGNORECASE,
 )
 
@@ -83,6 +83,36 @@ def run_ide_pre_invocation_hook(
         or bool(payload.get("subconscious_firewall"))
     )
     is_subagent = _is_subagent_conversation(conv_id, payload)  # [direct-edit]
+    if not is_subagent and not is_strict_test:
+        agy_conv_id = str(
+            os.environ.get("ANTIGRAVITY_CONVERSATION_ID")
+            or payload.get("conversationId")
+            or payload.get("conversation_id")
+            or ""
+        ).strip()
+        detected_harness = detect_host_harness(payload)
+        is_agy_harness = (
+            detected_harness in ("antigravity", "generic")
+            and detected_harness not in ("claude_code", "cursor", "hermes", "grok")
+            and (
+                "conversationId" in payload
+                or bool(os.environ.get("ANTIGRAVITY_CONVERSATION_ID"))
+                or bool(os.environ.get("ANTIGRAVITY_CSRF_TOKEN"))
+            )
+        )
+        if (
+            is_agy_harness
+            and agy_conv_id
+            and agy_conv_id.lower() not in ("local", "global")
+            and not _is_btw_side_thread(payload, transcript_kb=transcript_kb, raw_initial_steps=steps)
+        ):
+            with contextlib.suppress(Exception):
+                from whole_body_compute.organs.thread_focus_sync import (
+                    record_hook_thread_event,
+                )
+
+                record_hook_thread_event(agy_conv_id, "pre_invocation")
+
     subagent_escalation_nudge = is_strict_test and exploratory_streak > 2 and not is_subagent
 
     csi_est = round(max(steps / 85.0, transcript_kb / 400.0), 2)
@@ -159,6 +189,94 @@ def run_ide_pre_invocation_hook(
                 raw_initial_steps=raw_steps,
                 has_side_question_in_tp=has_side_q,
             )
+            _ccg_harness = detect_host_harness(payload)
+            _is_root_agy_inv0 = (
+                (
+                    inv_raw is None
+                    or (
+                        not isinstance(inv_raw, bool)
+                        and str(inv_raw).strip().isdigit()
+                        and int(str(inv_raw).strip()) == 0
+                    )
+                )
+                and _ccg_harness in ("antigravity", "generic")
+                and _ccg_harness not in ("claude_code", "cursor", "hermes", "grok")
+                and (
+                    "conversationId" in payload
+                    or bool(os.environ.get("ANTIGRAVITY_CONVERSATION_ID"))
+                    or bool(os.environ.get("ANTIGRAVITY_CSRF_TOKEN"))
+                )
+                and not is_btw
+            )
+            if _is_root_agy_inv0:
+                try:
+                    from .cold_cache_guard import (
+                        evaluate_cold_cache_guard,
+                        is_cold_cache_guard_enabled,
+                    )
+
+                    if is_cold_cache_guard_enabled():
+                        ccg_res = evaluate_cold_cache_guard(
+                            payload,
+                            conv_id=conv_id,
+                            transcript_path_str=transcript_path_str,
+                        )
+                        if isinstance(ccg_res, dict) and ccg_res.get("handled"):
+                            if ccg_res.get("termination_behavior") == "terminate":
+                                inject_steps.append(
+                                    {
+                                        "systemMessage": {
+                                            "systemMessage": str(ccg_res.get("system_message") or ""),
+                                            "metadata": {
+                                                "user_markdown": str(ccg_res.get("user_markdown") or ""),
+                                            },
+                                        }
+                                    }
+                                )
+                                _append_immune_audit_event(
+                                    {
+                                        "timestamp": time.time(),
+                                        "phase": "pre_invocation",
+                                        "conversation_id": conv_id,
+                                        "step_idx": steps,
+                                        "tool": "cold_cache_guard",
+                                        "target": conv_id,
+                                        "decision": str(ccg_res.get("reason") or "terminate"),
+                                        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                                        "reason": f"WBC Cold-Cache Guard ({ccg_res.get('reason')})",
+                                    },
+                                    audit_log_path=audit_log_path,
+                                )
+                                return {
+                                    "decision": "allow",
+                                    "injectSteps": inject_steps,
+                                    "terminationBehavior": "terminate",
+                                    "subagent_escalation_nudge": subagent_escalation_nudge,
+                                    "exploratory_streak": exploratory_streak,
+                                }
+                            if ccg_res.get("system_message"):
+                                inject_steps.append(
+                                    {"systemMessage": {"systemMessage": str(ccg_res["system_message"])}}
+                                )
+                except Exception as exc:
+                    _append_immune_audit_event(
+                        {
+                            "timestamp": time.time(),
+                            "phase": "pre_invocation",
+                            "conversation_id": conv_id,
+                            "step_idx": steps,
+                            "tool": "cold_cache_guard",
+                            "target": conv_id,
+                            "decision": "cold_cache_error",
+                            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 3),
+                            "reason": f"WBC Cold-Cache Guard error ({type(exc).__name__}: {str(exc)[:240]})",
+                        },
+                        audit_log_path=audit_log_path,
+                    )
+            turn_state = _inspect_preinv_user_turn_state(payload, transcript_path_str)
+            is_fresh_user_turn = bool(turn_state.get("is_fresh_user_turn"))
+            is_slash_skip = bool(turn_state.get("is_slash_skip"))
+
             snowball_metrics: dict[str, Any] | None = None
             observed_live_ctx = 0
             if not is_btw:
@@ -169,58 +287,30 @@ def run_ide_pre_invocation_hook(
                 if int(snowball_metrics.get("max_ctx") or 0) > 0:
                     observed_live_ctx = int(snowball_metrics.get("latest_ctx") or 0)
 
-            if not is_strict_test:
-                crossed_bucket = (
-                    0
-                    if is_btw
-                    else _check_and_mark_csi_bucket(
-                        conv_id,
-                        active_kb,
-                        steps=eff_steps,
-                        min_bucket=1,
-                        compaction_count=compaction_count,
-                        live_ctx_tokens=observed_live_ctx,
-                    )
+            if not is_btw and not is_strict_test:
+                # Keep `wbc_csi_warned_` bucket marker synchronized for POSIX sh fast-path
+                # without emitting a separate Organ 04 banner.
+                _check_and_mark_csi_bucket(
+                    conv_id,
+                    active_kb,
+                    steps=eff_steps,
+                    min_bucket=1,
+                    compaction_count=compaction_count,
+                    live_ctx_tokens=observed_live_ctx,
                 )
-                if crossed_bucket > 0:
-                    from whole_body_compute.finops_audit import calculate_csi
-
-                    canon_csi, canon_tier = calculate_csi(
-                        steps=eff_steps,
-                        full_size_kb=active_kb,
-                        compaction_count=compaction_count,
-                    )
-                    csi_est = round(canon_csi, 2)
-                    nudge_emitted = True
-                    conv_flag = (
-                        f" --conv-id {shlex.quote(conv_id)}"
-                        if conv_id and conv_id not in ("local", "global")
-                        else ""
-                    )
-                    ctx_suffix = f", ctx={observed_live_ctx:,} tok" if observed_live_ctx > 0 else ""
-                    if crossed_bucket == 1:
-                        msg_parts.append(
-                            f"[🟡 Organ 04 Cognitive Saturation Soft Nudge (CSI={canon_csi:.2f} YELLOW, transcript={active_kb:.0f}KB{ctx_suffix}, steps={eff_steps})]: "
-                            f"FinOps sweet spot reached (>={int(CSI_WARN_BUCKET_KB)}KB / ~80k tok). "
-                            f"At the end of your reply, add a brief 1-line footer letting the user know they can say `flush` (or `/compact`) at the next phase boundary (or run `body flush --auto{conv_flag}`)."
-                        )
-                    else:
-                        alert_tier = (
-                            "RED"
-                            if (crossed_bucket >= 3 or canon_tier == "RED")
-                            else "HARD-YELLOW"
-                        )
-                        msg_parts.append(
-                            f"[🔴 Organ 04 Cognitive Saturation Alert (CSI={canon_csi:.2f} {alert_tier}, transcript={active_kb:.0f}KB{ctx_suffix}, steps={eff_steps})]: "
-                            f"This conversation has crossed >={crossed_bucket * int(CSI_WARN_BUCKET_KB)}KB (approaching/exceeding the 200k-token pricing & latency cliff). "
-                            "After completing the current turn, proactively notify the user and offer to run "
-                            f'`body flush --auto{conv_flag} --goal "..." --milestone "..." --next-step "..."` (or `/compact`) to hand off to a fresh conversation.'
-                        )
 
             if not is_btw and snowball_metrics is not None:
                 safe_marker = re.sub(r"[^a-zA-Z0-9._-]+", "_", conv_id or "local")[:80]
                 pending_sb_file = run_dir_fn() / f"wbc_snowball_pending_{safe_marker}.json"
                 sb_repo_key = "__global__"
+                cur_ctx_sb = int(snowball_metrics.get("latest_ctx") or 0)
+                cur_turns_sb = int(snowball_metrics.get("active_planner_turns") or 0)
+                cur_subs_sb = int(snowball_metrics.get("subagent_calls") or 0)
+                cur_churn_sb = int(snowball_metrics.get("same_file_edit_churn") or 0)
+                cur_dctx_sb = int(snowball_metrics.get("dctx_3t") or 0)
+                cur_model_sb = str(snowball_metrics.get("active_model") or "")
+                cur_max_ctx_sb = int(snowball_metrics.get("max_ctx") or 0)
+                cur_over_100k_sb = int(snowball_metrics.get("turns_over_100k") or 0)
                 try:
                     from whole_body_compute.local.reflex_gate import (
                         evaluate_context_snowball_guard,
@@ -246,19 +336,16 @@ def run_ide_pre_invocation_hook(
                                 prev_subs = int(prev_sb.get("subagent_calls", 0) or 0)
                                 prev_comp = int(prev_sb.get("compaction_count", 0) or 0)
                                 prev_repo = str(prev_sb.get("repo_key") or sb_repo_key or "__global__")
-                                cur_ctx = int(snowball_metrics["latest_ctx"])
-                                cur_turns = int(snowball_metrics["active_planner_turns"])
-                                cur_subs = int(snowball_metrics["subagent_calls"])
                                 mitigated_outcome: bool | None = None
                                 if (
                                     compaction_count > prev_comp
-                                    or cur_subs > prev_subs
-                                    or (prev_ctx > 0 and cur_ctx <= int(prev_ctx * 0.85))
+                                    or cur_subs_sb > prev_subs
+                                    or (prev_ctx > 0 and cur_ctx_sb <= int(prev_ctx * 0.85))
                                 ):
                                     mitigated_outcome = True
                                 elif (
-                                    cur_turns >= prev_turns + 3
-                                    or cur_ctx >= prev_ctx + 15_000
+                                    cur_turns_sb >= prev_turns + 3
+                                    or cur_ctx_sb >= prev_ctx + 15_000
                                 ):
                                     mitigated_outcome = False
                                 if mitigated_outcome is not None:
@@ -269,18 +356,18 @@ def run_ide_pre_invocation_hook(
                                         mitigated=mitigated_outcome,
                                         repo_key=prev_repo,
                                     )
-                                    if mitigated_outcome is True and prev_ctx > 0 and cur_ctx > 0 and cur_ctx < prev_ctx:
+                                    if mitigated_outcome is True and prev_ctx > 0 and cur_ctx_sb > 0 and cur_ctx_sb < prev_ctx:
                                         try:
                                             from whole_body_compute.shield import (
                                                 record_shield_event,
                                             )
 
-                                            _sb_saved = prev_ctx - cur_ctx
+                                            _sb_saved = prev_ctx - cur_ctx_sb
                                             record_shield_event(
                                                 event_type="context_snowball_guard",
                                                 target=f"snowball:{prev_repo}",
                                                 raw_tokens_est=prev_ctx,
-                                                compressed_tokens_est=cur_ctx,
+                                                compressed_tokens_est=cur_ctx_sb,
                                                 tokens_saved=_sb_saved,
                                                 secrets_blocked=0,
                                                 latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
@@ -294,27 +381,49 @@ def run_ide_pre_invocation_hook(
                             pass
 
                     sb_res = evaluate_context_snowball_guard(
-                        latest_ctx=snowball_metrics["latest_ctx"],
-                        active_turns=snowball_metrics["active_planner_turns"],
-                        subagent_calls=snowball_metrics["subagent_calls"],
+                        latest_ctx=cur_ctx_sb,
+                        active_turns=cur_turns_sb,
+                        subagent_calls=cur_subs_sb,
+                        active_model=cur_model_sb,
+                        same_file_edit_churn=cur_churn_sb,
+                        dctx_3t=cur_dctx_sb,
                         is_subagent=is_subagent,
-                        is_btw=is_btw,
+                        is_btw=bool(is_btw or is_slash_skip),
                         repo_key=sb_repo_key,
+                        observe_teacher=is_fresh_user_turn,
                     )
                 except Exception:
                     sb_res = {"fire": False}
 
+                _preinv_harness = detect_host_harness(payload)
                 sb_nudges_delta = 0
-                if sb_res.get("fire") or sb_res.get("should_fire"):
-                    sb_tier = (
-                        2
-                        if (
-                            snowball_metrics["latest_ctx"] >= 140_000
-                            or snowball_metrics["active_planner_turns"] >= 50
-                        )
-                        else 1
+                can_emit_sb = is_fresh_user_turn and not is_slash_skip
+                sb_verbose = os.environ.get("WBC_SNOWBALL_NUDGE_VERBOSE", "").strip().lower() in (
+                    "1",
+                    "true",
+                    "yes",
+                )
+                sb_critical_saturation = (cur_ctx_sb >= 175_000) or (
+                    cur_turns_sb >= 70 and cur_dctx_sb > 15_000
+                )
+                sb_gate_allows = (
+                    bool(sb_res.get("fire") or sb_res.get("should_fire"))
+                    if sb_verbose
+                    else (
+                        bool(sb_res.get("fire") or sb_res.get("should_fire"))
+                        and sb_critical_saturation
                     )
-                    cur_turns_sb = int(snowball_metrics["active_planner_turns"])
+                )
+                if can_emit_sb and sb_gate_allows:
+                    sb_tier = int(sb_res.get("tier") or 0)
+                    if sb_tier <= 0:
+                        sb_tier = (
+                            2
+                            if (cur_ctx_sb >= 175_000 or cur_turns_sb >= 70)
+                            else 1
+                        )
+                    if not sb_verbose and sb_critical_saturation:
+                        sb_tier = max(sb_tier, 2)
                     warn_file = run_dir_fn() / f"wbc_snowball_warned_{safe_marker}"
                     epoch_key = f"{compaction_count}:{sb_tier}:{cur_turns_sb}"
                     prev_epoch = ""
@@ -334,7 +443,14 @@ def run_ide_pre_invocation_hook(
                             _prev_fired_turn = int(_ep_parts[2]) if len(_ep_parts) >= 3 else 0
                         except ValueError:
                             _prev_comp, _prev_tier, _prev_fired_turn = -1, 0, 0
-                        if compaction_count != _prev_comp or sb_tier > _prev_tier or sb_tier >= 2 and cur_turns_sb >= _prev_fired_turn + 20:
+                        if sb_verbose:
+                            if (
+                                compaction_count != _prev_comp
+                                or sb_tier > _prev_tier
+                                or (sb_tier >= 2 and cur_turns_sb >= _prev_fired_turn + 25)
+                            ):
+                                should_emit_sb = True
+                        elif compaction_count != _prev_comp:
                             should_emit_sb = True
                     if should_emit_sb:
                         try:
@@ -342,10 +458,11 @@ def run_ide_pre_invocation_hook(
                             pending_sb_file.write_text(
                                 json.dumps(
                                     {
-                                        "latest_ctx": int(snowball_metrics["latest_ctx"]),
-                                        "active_turns": int(snowball_metrics["active_planner_turns"]),
-                                        "subagent_calls": int(snowball_metrics["subagent_calls"]),
+                                        "latest_ctx": cur_ctx_sb,
+                                        "active_turns": cur_turns_sb,
+                                        "subagent_calls": cur_subs_sb,
                                         "compaction_count": int(compaction_count),
+                                        "snowball_nudge_epoch": int(compaction_count),
                                         "tier": int(sb_tier),
                                         "repo_key": sb_repo_key,
                                         "ts": time.time(),
@@ -355,6 +472,44 @@ def run_ide_pre_invocation_hook(
                             )
                         except Exception:
                             pass
+                        from whole_body_compute.finops_audit import calculate_csi
+
+                        canon_csi, canon_tier = calculate_csi(
+                            steps=eff_steps,
+                            full_size_kb=active_kb,
+                            compaction_count=compaction_count,
+                        )
+                        csi_est = round(canon_csi, 2)
+                        next_u = float(sb_res.get("next_msg_uncached_usd") or 0.0)
+                        next_c = float(sb_res.get("next_msg_cached_usd") or 0.0)
+                        fresh_u = float(sb_res.get("fresh_msg_uncached_usd") or 0.0)
+                        fresh_mult = float(sb_res.get("fresh_multiplier") or 0.0)
+                        save_10 = float(sb_res.get("save_10_msgs_uncached_usd") or 0.0)
+                        if next_u <= 0.0 and cur_ctx_sb > 0:
+                            try:
+                                from whole_body_compute.local.reflex_gate.policy_guards import (
+                                    compute_marginal_turn_cost,
+                                )
+
+                                _m = compute_marginal_turn_cost(cur_ctx_sb, cur_model_sb)
+                                next_u = float(_m["next_msg_uncached_usd"])
+                                next_c = float(_m["next_msg_cached_usd"])
+                                fresh_u = float(_m["fresh_msg_uncached_usd"])
+                                fresh_mult = float(_m["fresh_multiplier"])
+                                save_10 = float(_m["save_10_msgs_uncached_usd"])
+                            except Exception:
+                                pass
+                        carry_usd = float(sb_res.get("carry_usd") or 0.0)
+                        if next_u > 0.0:
+                            _u_lbl = "<$0.01" if next_u < 0.01 else f"~${next_u:.2f}"
+                            _c_lbl = "<$0.01" if next_c < 0.01 else f"${next_c:.3f}"
+                            _f_lbl = "<$0.01" if fresh_u < 0.01 else f"${fresh_u:.2f}"
+                            _mult_lbl = f" ({fresh_mult:.0f}x)" if fresh_mult >= 2.0 else ""
+                            _cost_tag = f"Next msg {_u_lbl} uncached / {_c_lbl} cached vs {_f_lbl} fresh{_mult_lbl}"
+                            _save_cta = f" (save ~${save_10:.2f} uncached over next 10 msgs)" if save_10 >= 0.05 else ""
+                        else:
+                            _cost_tag = f"carry=${carry_usd:.3f}/t"
+                            _save_cta = ""
                         nudge_emitted = True
                         sb_nudges_delta = 1
                         conv_flag = (
@@ -362,7 +517,10 @@ def run_ide_pre_invocation_hook(
                             if conv_id and conv_id not in ("local", "global")
                             else ""
                         )
-                        _preinv_harness = detect_host_harness(payload)
+                        csi_tag = (
+                            f"CSI={canon_csi:.2f} {canon_tier}, "
+                            f"transcript={active_kb:.0f}KB, steps={eff_steps}"
+                        )
                         if sb_tier >= 2:
                             _flush_cmd = (
                                 f"`/compact` (or `body flush --auto{conv_flag}`)"
@@ -370,8 +528,8 @@ def run_ide_pre_invocation_hook(
                                 else f"`body flush --auto --spawn{conv_flag}`"
                             )
                             msg_parts.append(
-                                f"[🔴 BBB Context Snowball Tier 2 Alert (ctx={snowball_metrics['latest_ctx']:,} tok, turns={snowball_metrics['active_planner_turns']})]: "
-                                f"Marathon threshold reached. Finish this step and offer {_flush_cmd} immediately."
+                                f"[🔴 BBB Context Snowball Tier 2 Alert ({csi_tag}, ctx={cur_ctx_sb:,} tok, turns={cur_turns_sb}, {_cost_tag})]: "
+                                f"Pre-cliff / marathon threshold reached{_save_cta}. Finish this step and offer {_flush_cmd} immediately."
                             )
                         else:
                             _delegate_hint = (
@@ -380,20 +538,21 @@ def run_ide_pre_invocation_hook(
                                 else 'Delegate next phase via `invoke_subagent(TypeName="wbc-builder", Model="flash")`'
                             )
                             msg_parts.append(
-                                f"[🟡 BBB Context Snowball Guard (ctx={snowball_metrics['latest_ctx']:,} tok, turns={snowball_metrics['active_planner_turns']}, subagents={snowball_metrics['subagent_calls']})]: "
-                                f'{_delegate_hint} or run `body flush --auto{conv_flag} --goal "..." --milestone "..." --next-step "..."` (or `/compact`).'
+                                f"[🟡 BBB Context Snowball Guard ({csi_tag}, ctx={cur_ctx_sb:,} tok, turns={cur_turns_sb}, subagents={cur_subs_sb}, {_cost_tag})]: "
+                                f'{_delegate_hint} or run `body flush --auto{conv_flag} --goal "..." --milestone "..." --next-step "..."` (or `/compact`){_save_cta}.'
                             )
                 try:
                     _fast_upsert_session_context_telemetry(
                         conv_id,
-                        active_model=snowball_metrics.get("active_model") or "",
+                        harness=_preinv_harness,
+                        active_model=cur_model_sb,
                         is_subagent=False,
-                        planner_turns=snowball_metrics["active_planner_turns"],
+                        planner_turns=cur_turns_sb,
                         active_steps=eff_steps,
-                        max_ctx=snowball_metrics["max_ctx"],
-                        latest_ctx=snowball_metrics["latest_ctx"],
-                        turns_over_100k=snowball_metrics["turns_over_100k"],
-                        subagent_calls=snowball_metrics["subagent_calls"],
+                        max_ctx=cur_max_ctx_sb,
+                        latest_ctx=cur_ctx_sb,
+                        turns_over_100k=cur_over_100k_sb,
+                        subagent_calls=cur_subs_sb,
                         compaction_count=compaction_count,
                         snowball_nudges_delta=sb_nudges_delta,
                     )

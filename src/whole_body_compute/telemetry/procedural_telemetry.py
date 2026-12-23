@@ -2948,7 +2948,7 @@ def fetch_posthog_cloud_funnel_summary(
             count(DISTINCT if(event = 'wbc_quota_event' AND ({ext_pred}) AND (toString(properties.limit_reached) = 'true' OR toString(properties.allowed) = 'false'), distinct_id, NULL)) AS ext_cohorts_hitting_limits,
             countIf(event = 'wbc_quota_event' AND ({ext_pred})) AS ext_quota_events,
             countIf(event IN ('wbc_edge_pricing_click', 'wbc_pricing_viewed') AND ({ext_pred})) AS ext_pricing_intents,
-            countIf(event = 'wbc_checkout_clicked' AND ({ext_pred}) AND NOT (toString(properties.surface) = 'edge_redirect' AND coalesce(toString(properties.cohort_id), '') = '' AND coalesce(toString(properties.$referrer), '') = '')) AS ext_checkout_clicks,
+            countIf(event = 'wbc_checkout_clicked' AND ({ext_pred}) AND NOT (toString(properties.surface) = 'edge_redirect' AND coalesce(toString(properties.cohort_id), '') = '' AND (coalesce(toString(properties.$referrer), '') = '' OR toString(properties.$referrer) LIKE '%/v1/telemetry%' OR toString(properties.$geoip_city_name) = 'Council Bluffs'))) AS ext_checkout_clicks,
             countIf(event = 'wbc_license_activated' AND ({ext_pred})) AS ext_licenses_activated,
             countIf(event = 'wbc_license_activation_failed' AND ({ext_pred})) AS ext_license_failures,
             countIf(event = 'wbc_web_install_copied' AND ({ext_pred})) AS ext_web_install_copies,

@@ -565,7 +565,7 @@ def finalize_pre_tool_hook(ctx: PreToolContext) -> dict[str, Any]:
             _e = int(_s) + int(_ow["limit"]) - 1
         if isinstance(_ow.get("view_range"), (list, tuple)) and len(_ow["view_range"]) >= 2:
             _s, _e = _ow["view_range"][0], _ow["view_range"][1]
-        if _s is not None and _e is not None:
+        if not ctx.tail_bridged and _s is not None and _e is not None:
             _entry["start_line"] = int(_s)
             _entry["end_line"] = int(_e)
             _canon = str(_entry.get("canon_path") or "")
@@ -574,6 +574,8 @@ def finalize_pre_tool_hook(ctx: PreToolContext) -> dict[str, Any]:
                     "key": f"{_canon}:{int(_s)}:{int(_e)}",
                     "entry": _entry,
                 }
+        elif ctx.tail_bridged:
+            _entry["tail_bridged"] = True
         _entry["auto_sliced_pass_through"] = True
         _entry["ts"] = time.time()
         _rw_update = {**_rw_update, "entry": _entry}

@@ -395,6 +395,7 @@ def evaluate_read_recon_gate(ctx: PreToolContext, rs: ReadGateState) -> None:
         try:
             _fast_upsert_session_context_telemetry(
                 ctx.conv_id,
+                harness=getattr(getattr(ctx.sensory_vector, "proprioception", None), "harness_name", "") or "",
                 active_model=ctx.hook_model_str,
                 read_file_calls=_cur_session_reads,
                 recon_nudges_delta=1 if _recon_msgs else 0,

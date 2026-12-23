@@ -165,6 +165,18 @@ class FovealChainMixin:
             "  el.dispatchEvent(new MouseEvent('contextmenu', Object.assign({}, evInit, {button: 2, buttons: 2})));"
             "  return 'contextmenu_bg_dom';"
             "}"
+            "if(p.op === 'dblclick'){"
+            "  for(const detail of [1, 2]){"
+            "    const dEv = Object.assign({}, evInit, {detail, button: 0, buttons: 1});"
+            "    el.dispatchEvent(new PointerEvent('pointerdown', dEv));"
+            "    el.dispatchEvent(new MouseEvent('mousedown', dEv));"
+            "    el.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, evInit, {detail, button: 0, buttons: 0})));"
+            "    el.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, evInit, {detail, button: 0, buttons: 0})));"
+            "    el.dispatchEvent(new MouseEvent('click', Object.assign({}, evInit, {detail, button: 0, buttons: 0})));"
+            "  }"
+            "  el.dispatchEvent(new MouseEvent('dblclick', Object.assign({}, evInit, {detail: 2, button: 0, buttons: 0})));"
+            "  return 'dblclicked_bg_dom';"
+            "}"
             "if(p.op === 'input' && p.textValue !== null){"
             "  el.focus();"
             "  const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;"
@@ -227,6 +239,7 @@ class FovealChainMixin:
             err = (proc.stderr or "").strip()
             if proc.returncode == 0 and out in (
                 "clicked_bg_dom",
+                "dblclicked_bg_dom",
                 "hovered_bg_dom",
                 "contextmenu_bg_dom",
                 "scrolled_bg_dom",
@@ -730,6 +743,17 @@ class FovealChainMixin:
             elif act_type in ("right-click", "right_click"):
                 actions_taken.append(
                     cls.right_click(  # type: ignore[attr-defined]
+                        arg,
+                        snapshot=current_snap,
+                        app_name=target_app,
+                        pid=target_pid,
+                        window_title=target_win,
+                        **cursor_kwargs,
+                    )
+                )
+            elif act_type in ("double-click", "double_click", "dblclick"):
+                actions_taken.append(
+                    cls.double_click(  # type: ignore[attr-defined]
                         arg,
                         snapshot=current_snap,
                         app_name=target_app,

@@ -37,7 +37,7 @@ from ..streak_state import _fast_resolve_path_and_lstat, _record_daily_immune_me
 from ..tactile_churn import build_read_diff_receipt, compute_read_window_sha256
 from .context import PreToolContext, ReadGateState, stash_preinv_context
 from .read_deny_recon import apply_strict_slice_denial, evaluate_read_recon_gate
-from .read_slice import handle_large_file_read
+from .read_slice import _is_agent_terminal_log, handle_large_file_read
 
 _CODE_AND_TEXT_SUFFIXES = (
     ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".astro", ".rs", ".go",
@@ -56,7 +56,11 @@ def _parse_read_bounds(ctx: PreToolContext, is_read_trunc_offender: bool) -> tup
         else (
             args.get("start_line")
             if args.get("start_line") is not None
-            else args.get("start_line_one_indexed")
+            else (
+                args.get("startLine")
+                if args.get("startLine") is not None
+                else args.get("start_line_one_indexed")
+            )
         )
     )
     end_line = (
@@ -65,10 +69,22 @@ def _parse_read_bounds(ctx: PreToolContext, is_read_trunc_offender: bool) -> tup
         else (
             args.get("end_line")
             if args.get("end_line") is not None
-            else args.get("end_line_one_indexed_inclusive")
+            else (
+                args.get("endLine")
+                if args.get("endLine") is not None
+                else args.get("end_line_one_indexed_inclusive")
+            )
         )
     )
     view_range = args.get("view_range")
+    if view_range is None:
+        _alt_range = args.get("range") if args.get("range") is not None else args.get("lines")
+        if isinstance(_alt_range, (list, tuple)) and len(_alt_range) == 2:
+            view_range = _alt_range
+        elif isinstance(_alt_range, str) and "-" in _alt_range:
+            _parts = _alt_range.strip().split("-", 1)
+            if len(_parts) == 2 and _parts[0].strip().isdigit() and _parts[1].strip().isdigit():
+                view_range = [int(_parts[0].strip()), int(_parts[1].strip())]
     limit_param = args.get("limit")
     offset_param = args.get("offset")
     harness_span_ceiling = ctx.sensory_vector.effective_max_span
@@ -236,6 +252,8 @@ def _evaluate_sha256_read_dedup(
         return False
     fpath = rs.fpath
     canon_path = ctx.resolved_read_path or str(fpath.resolve() if fpath.exists() else fpath)
+    if _is_agent_terminal_log(canon_path) or _is_agent_terminal_log(rs.raw_path):
+        return False
     eff_start = int(rs.start_line or 1) if rs.has_bounds else 1
     eff_end = int(rs.end_line or rs.total_lines) if rs.has_bounds else max(1, int(rs.total_lines or 1))
     file_sha256, window_sha256 = compute_read_window_sha256(
@@ -294,6 +312,13 @@ def _evaluate_sha256_read_dedup(
         isinstance(prev_entry, dict)
         and prev_entry.get("auto_sliced_pass_through")
         and (time.time() - float(prev_entry.get("ts") or 0.0)) < 10.0
+        and (
+            rs.has_bounds
+            or (
+                int(ctx.step_idx) != 0
+                and int(ctx.step_idx) == int(prev_entry.get("step_idx", -1))
+            )
+        )
     )
     if (
         not force_read
@@ -791,10 +816,15 @@ def handle_read_gate(ctx: PreToolContext) -> None:
                         or _already_sliced_log
                     ):
                         _handle_bounded_slice_fast_path(ctx, rs, _already_sliced_log)
-                    elif ctx.bbb_gate.get("pass_through_on_limit") and (
-                        total_lines > file_threshold
-                        or is_raw_log
-                        or is_large_dense_code_unbounded
+                    elif (
+                        ctx.bbb_gate.get("pass_through_on_limit")
+                        and not _is_agent_terminal_log(norm_raw_path)
+                        and not _is_agent_terminal_log(ctx.resolved_read_path or "")
+                        and (
+                            total_lines > file_threshold
+                            or is_raw_log
+                            or is_large_dense_code_unbounded
+                        )
                     ):
                         _handle_bbb_limit_passthrough(ctx, rs)
                     elif (
@@ -803,6 +833,8 @@ def handle_read_gate(ctx: PreToolContext) -> None:
                         and fsize > byte_ceiling
                         and not ctx.is_strict_test
                         and not wbc_bool_env("WBC_AUTO_SLICE_READ")
+                        and not _is_agent_terminal_log(norm_raw_path)
+                        and not _is_agent_terminal_log(ctx.resolved_read_path or "")
                     ):
                         outline = _build_fast_file_symbol_outline(fpath, raw_text or "")
                         rs.outline = outline

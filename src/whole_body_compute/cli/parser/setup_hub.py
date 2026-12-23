@@ -80,6 +80,12 @@ def register_setup_and_hub(subparsers: argparse._SubParsersAction[argparse.Argum
     p_doc.add_argument("--exercise", action="store_true", help="Also run closed-loop 5-step reflex exercise")
     p_doc.add_argument("--chaos", "--gauntlet", dest="chaos", action="store_true", help="Also run adversarial ChaosOrganFuzzer stress suite")
     p_doc.add_argument(
+        "--fix-hooks",
+        action="store_true",
+        dest="fix_hooks",
+        help="Deduplicate redundant workspace .cursor/hooks.json WBC entries when global hooks are wired",
+    )
+    p_doc.add_argument(
         "--export",
         nargs="?",
         const="",

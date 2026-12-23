@@ -148,11 +148,12 @@ def register_shield_and_local_dev(subparsers: argparse._SubParsersAction[argpars
     p_impl.add_argument("--no-apply", "--dry-run", dest="no_apply", action="store_true", help="Preview diff without writing to disk")
     p_impl.add_argument("--json", action="store_true", help="Output structured JSON")
 
-    # body loop <goal> [-m <model>] [-t <max_turns>] [--json]
+    # body loop [goal] [--cmd <command>] [-m <model>] [-t <max_turns>] [--json]
     p_loop = subparsers.add_parser(
         "loop",
     )
-    p_loop.add_argument("goal", help="Engineering goal or bug-fix objective")
+    p_loop.add_argument("goal", nargs="?", default="", help="Engineering goal or bug-fix objective")
+    p_loop.add_argument("--cmd", default=None, help="Failing test/check command to run first and feed its traceback into Turn 1")
     p_loop.add_argument("-m", "--model", default="auto", help="Local model identifier or 'auto'")
     p_loop.add_argument("-t", "--max-turns", type=int, default=5, help="Maximum autonomous turns")
     p_loop.add_argument("--json", action="store_true", help="Output structured JSON")

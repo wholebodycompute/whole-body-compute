@@ -259,7 +259,7 @@ def clear_universal_spend_cache() -> None:
 
 
 def _parse_window(window: str | int | None) -> tuple[str, int, float | None]:
-    """Normalize window (`24h`, `7d`, `30d`, `all`, or int days) into `(label, days, since_ts)`."""
+    """Normalize window (`today`, `24h`, `7d`, `30d`, `all`, or int days) into `(label, days, since_ts)`."""
     now = time.time()
     if isinstance(window, int):
         days = max(1, int(window))
@@ -267,7 +267,15 @@ def _parse_window(window: str | int | None) -> tuple[str, int, float | None]:
     raw = str(window or "30d").strip().lower()
     if raw in ("all", "lifetime"):
         return "all", 365, None
-    if raw in ("today", "24h", "1d"):
+    if raw in ("today", "1d-local", "day"):
+        local_midnight = (
+            datetime.datetime.fromtimestamp(now)
+            .astimezone()
+            .replace(hour=0, minute=0, second=0, microsecond=0)
+            .timestamp()
+        )
+        return "today", 1, local_midnight
+    if raw in ("24h", "1d"):
         return raw, 1, now - 86400.0
     m = re.fullmatch(r"(\d+)\s*d", raw)
     if m:
@@ -2092,7 +2100,7 @@ def get_universal_spend_report(
         )
     )
     cache_key = (
-        window_label,
+        f"today:{int(since_ts)}" if window_label == "today" and since_ts is not None else window_label,
         str(resolved_finops_db),
         str(resolved_shield_db),
         str(resolved_subs_path),
@@ -2217,6 +2225,7 @@ def _collect_universal_spend_report(
                 grok_dir=Path(grok_dir) if grok_dir is not None else None,
                 grok_build_dir=Path(grok_build_dir) if grok_build_dir is not None else None,
                 hermes_dir=Path(hermes_dir) if hermes_dir is not None else None,
+                since_ts=since_ts if window_label == "today" else None,
             )
         except (OSError, ValueError, RuntimeError) as exc:
             logger.debug("audit_historical_spend skipped: %s", exc)
@@ -2626,6 +2635,7 @@ def _collect_universal_spend_report(
                 "flash",
                 "fast",
                 "hydrogen",
+                "helium",
                 "local-metal",
                 "local_metal",
                 "qwen",
@@ -2799,12 +2809,36 @@ def _collect_universal_spend_report(
         str(pool_id): round(float(p_info.get("api_equiv_usd", 0.0) or 0.0), 2)
         for pool_id, p_info in (dual_metric.get("quota_pools") or {}).items()
     }
+    by_agent_usd = {
+        str(ag_key): round(float(ag_info.get("api_equiv_usd", 0.0) or 0.0), 2)
+        for ag_key, ag_info in (by_agent or {}).items()
+    }
+    sr_comps = savings_range.get("components") or {}
+    sr_subagent = float(sr_comps.get("subagent_snowball_realistic_usd", 0.0) or 0.0)
+    sr_floor = float(savings_range.get("floor_usd", 0.0) or 0.0)
+    sr_realistic = float(savings_range.get("realistic_usd", 0.0) or 0.0)
+    sr_direct_realistic = float(
+        savings_range.get("direct_realistic_usd")
+        if savings_range.get("direct_realistic_usd") is not None
+        else max(sr_floor, sr_realistic - sr_subagent)
+    )
+    sr_direct_ceiling = float(
+        savings_range.get("direct_ceiling_usd")
+        if savings_range.get("direct_ceiling_usd") is not None
+        else savings_range.get("ceiling_usd", sr_direct_realistic) or 0.0
+    )
     fleet_info = sync_fleet_rollup(
         window=window_label,
         api_equiv_usd=float(dual_metric.get("api_equiv_usd", 0.0) or 0.0),
         actual_billed_usd=float(dual_metric.get("actual_billed_usd", 0.0) or 0.0),
         tokens=int(core_vs_bloat.get("total_tokens", 0) or 0),
         by_pool_usd=by_pool_usd,
+        by_agent_usd=by_agent_usd,
+        savings_direct_realistic_usd=sr_direct_realistic,
+        savings_floor_usd=sr_floor,
+        savings_direct_ceiling_usd=sr_direct_ceiling,
+        savings_realistic_usd=sr_realistic,
+        savings_subagent_offload_usd=sr_subagent,
         fleet_dir=fleet_dir,
         cohort_id=cohort_id,
         license_fingerprint=license_fingerprint,
@@ -2835,7 +2869,14 @@ def _collect_universal_spend_report(
         "shield_db_path": str(resolved_shield_db),
         "dual_metric": dual_metric,
         "fleet_siblings": fleet_info["fleet_siblings"],
+        "fleet_current_account_label": fleet_info.get("fleet_current_account_label", ""),
         "machine_fleet_total_usd": fleet_info["machine_fleet_total_usd"],
+        "machine_fleet_savings_direct_usd": fleet_info.get("machine_fleet_savings_direct_usd", 0.0),
+        "machine_fleet_savings_floor_usd": fleet_info.get("machine_fleet_savings_floor_usd", 0.0),
+        "machine_fleet_savings_ceiling_usd": fleet_info.get("machine_fleet_savings_ceiling_usd", 0.0),
+        "machine_fleet_savings_total_usd": fleet_info.get("machine_fleet_savings_total_usd", 0.0),
+        "machine_fleet_savings_subagent_offload_usd": fleet_info.get("machine_fleet_savings_subagent_offload_usd", 0.0),
+        "fleet_by_agent_usd": fleet_info["fleet_by_agent_usd"],
         "savings_range": savings_range,
         "by_agent": by_agent,
         "by_model": by_model,

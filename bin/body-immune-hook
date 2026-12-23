@@ -51,6 +51,12 @@ for arg in "$@"; do
   fi
   prev_arg="$arg"
 done
+case "$PHASE" in
+  PreInvocation) PHASE="pre-invocation" ;;
+  PostToolUse|post_tool_use) PHASE="post" ;;
+  Stop) PHASE="stop" ;;
+  SubagentStop) PHASE="subagent-stop" ;;
+esac
 
 if [ -n "$WBC_DATA_DIR" ]; then
   WBC_DIR="$WBC_DATA_DIR"
@@ -68,6 +74,23 @@ if [ ! -d "$WBC_RUN_DIR" ]; then
   chmod 700 "$WBC_RUN_DIR" 2>/dev/null || true
 fi
 ERR_LOG="${WBC_IMMUNE_ERR_LOG:-$WBC_RUN_DIR/immune_err.log}"
+
+CCG_ACTIVE=0
+case "${WBC_COLD_CACHE_GUARD:-}" in
+  0|[fF][aA][lL][sS][eE]|[nN][oO]|[oO][fF][fF])
+    CCG_ACTIVE=0
+    ;;
+  1|[tT][rR][uU][eE]|[yY][eE][sS]|[oO][nN])
+    CCG_ACTIVE=1
+    ;;
+  *)
+    if [ -f "$WBC_DIR/cold_cache_guard_enabled" ] && [ ! -L "$WBC_DIR/cold_cache_guard_enabled" ]; then
+      CCG_ACTIVE=1
+    elif [ -z "$WBC_DATA_DIR" ] && [ -f "$HOME/.whole_body_compute/cold_cache_guard_enabled" ] && [ ! -L "$HOME/.whole_body_compute/cold_cache_guard_enabled" ]; then
+      CCG_ACTIVE=1
+    fi
+    ;;
+esac
 
 write_dedup_cache() {
   _out_val="$1"
@@ -153,6 +176,73 @@ resolve_cid_and_tp() {
         ;;
     esac
   fi
+}
+
+record_ccg_last_model_ts() {
+  [ "$CCG_ACTIVE" = "1" ] || return 0
+  if [ -z "$CID_VAL" ]; then
+    resolve_cid_and_tp
+  fi
+  case "$CID_VAL" in
+    ""|"local"|"global") return 0 ;;
+  esac
+  _ccg_ts_dest="$WBC_RUN_DIR/wbc_last_model_ts_${CID_VAL}"
+  _ccg_ts_tmp="${_ccg_ts_dest}.tmp.$$"
+  if [ ! -L "$_ccg_ts_dest" ] && [ ! -L "$_ccg_ts_tmp" ]; then
+    if printf '%s' "$TS" > "$_ccg_ts_tmp" 2>/dev/null; then
+      mv -f "$_ccg_ts_tmp" "$_ccg_ts_dest" 2>/dev/null || rm -f "$_ccg_ts_tmp" 2>/dev/null || true
+    fi
+  fi
+}
+
+ccg_should_wake() {
+  [ "$CCG_ACTIVE" = "1" ] || return 1
+  [ "$IS_CLAUDE" = "0" ] && [ "$IS_HERMES" = "0" ] || return 1
+  case "$CID_VAL" in
+    ""|"local"|"global") return 1 ;;
+  esac
+  _ccg_pend="$WBC_RUN_DIR/wbc_cold_cache_pending_${CID_VAL}.json"
+  if [ -f "$_ccg_pend" ] && [ ! -L "$_ccg_pend" ]; then
+    return 0
+  fi
+  if [ -z "$TP_BYTES" ] && [ -n "$TP_VAL" ] && [ -f "$TP_VAL" ] && [ ! -L "$TP_VAL" ]; then
+    TP_BYTES="$(wc -c < "$TP_VAL" 2>/dev/null | tr -d ' ')"
+  fi
+  [ "${TP_BYTES:-0}" -ge 81920 ] 2>/dev/null || return 1
+  _ccg_ts_file="$WBC_RUN_DIR/wbc_last_model_ts_${CID_VAL}"
+  if [ ! -f "$_ccg_ts_file" ] || [ -L "$_ccg_ts_file" ]; then
+    return 0
+  fi
+  _ccg_raw_ts="$(tr -d ' \n\r\t' < "$_ccg_ts_file" 2>/dev/null || true)"
+  _ccg_last_ts="${_ccg_raw_ts%%.*}"
+  case "$_ccg_last_ts" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  _ccg_ttl=1080
+  _ccg_resolved="$WBC_DIR/cold_cache_ttl"
+  if [ -f "$_ccg_resolved" ] && [ ! -L "$_ccg_resolved" ]; then
+    _ccg_res_raw="$(tr -d ' \n\r\t' < "$_ccg_resolved" 2>/dev/null || true)"
+    case "$_ccg_res_raw" in
+      ''|*[!0-9]*) ;;
+      *) _ccg_ttl="$_ccg_res_raw" ;;
+    esac
+  fi
+  _ccg_cfg="$WBC_DIR/cold_cache_guard.json"
+  if [ -f "$_ccg_cfg" ] && [ ! -L "$_ccg_cfg" ]; then
+    _ccg_cfg_raw="$(tr -d ' \n\r\t' < "$_ccg_cfg" 2>/dev/null || true)"
+    case "$_ccg_cfg_raw" in
+      *'"ttl_seconds":'*)
+        _ccg_ttl_tmp="${_ccg_cfg_raw#*\"ttl_seconds\":}"
+        _ccg_ttl_cand="${_ccg_ttl_tmp%%[,}]*}"
+        case "$_ccg_ttl_cand" in
+          ''|*[!0-9]*) ;;
+          *) _ccg_ttl="$_ccg_ttl_cand" ;;
+        esac
+        ;;
+    esac
+  fi
+  _ccg_idle=$(( TS - _ccg_last_ts ))
+  [ "$_ccg_idle" -ge "$_ccg_ttl" ] 2>/dev/null
 }
 
 compute_tp_active_metrics() {
@@ -375,6 +465,9 @@ if [ "$PHASE" = "pre-invocation" ] || [ "$PHASE" = "pre_invocation" ]; then
           PREINV_URL_MATCH=1
         fi
       fi
+      if [ "$PREINV_URL_MATCH" = "0" ] && ccg_should_wake; then
+        PREINV_URL_MATCH=1
+      fi
       if [ "$PREINV_URL_MATCH" = "0" ]; then
         printf '{"injectSteps": []}\n'
         exit 0
@@ -466,6 +559,10 @@ if [ -z "$PYTEST_CURRENT_TEST" ] && [ -z "${WBC_IMMUNE_AUDIT_PATH:-$VOICEFI_IMMU
       fi
     fi
   fi
+fi
+
+if [ "$PHASE" = "post" ] || [ "$PHASE" = "stop" ] || [ "$PHASE" = "subagent-stop" ] || [ "$PHASE" = "subagent_stop" ]; then
+  record_ccg_last_model_ts
 fi
 
 # Detect multi-key ("Path" + "file_path") or duplicate-key JSON payloads so POSIX sh

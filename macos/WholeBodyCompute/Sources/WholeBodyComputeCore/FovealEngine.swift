@@ -332,12 +332,16 @@ public enum FovealEngine {
         return snap.toDictionary()
     }
 
-    public static func killSwitchErrorPayload() -> [String: Any] {
-        [
+    public static func killSwitchErrorPayload(killSwitch: KillSwitch = .shared) -> [String: Any] {
+        let snap = killSwitch.snapshot()
+        let reason = snap.pauseReason?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let reasonDetail = reason.isEmpty ? "Paused from macOS menu bar" : "Paused from macOS menu bar (\(reason))"
+        return [
             "status": "error",
             "paused": true,
             "kill_switch": true,
-            "error": "Whole Body Compute Kill Switch is active (Paused from macOS menu bar). Resume Eyes & Hands in the menu bar to allow screen inspection or actuation."
+            "pause_reason": reason,
+            "error": "Whole Body Compute Kill Switch is active (\(reasonDetail)). Resume Eyes & Hands in the menu bar to allow screen inspection or actuation."
         ]
     }
 
@@ -1511,7 +1515,8 @@ public enum FovealEngine {
             }
         }
 
-        if !axSet && text.count > 40 {
+        let allowClipboardPaste = !(noCursor && !allowFocusSteal)
+        if allowClipboardPaste && !axSet && text.count > 40 {
             if atomicPasteText(text, targetElem: targetElem, pid: pid, allowFocusSteal: allowFocusSteal, killSwitch: killSwitch) {
                 return [
                     "status": "success",
@@ -1524,7 +1529,7 @@ public enum FovealEngine {
 
         var quartzOK = false
         let utf16All = Array(text.utf16)
-        if !utf16All.isEmpty, !killSwitch.isPaused {
+        if !axSet, !utf16All.isEmpty, !killSwitch.isPaused {
             // Quartz CGEventKeyboardSetUnicodeString silently truncates payloads > 20 UTF-16 code units.
             // Chunk into 16-code-unit slices (matching EarsEngine) so long license keys & tokens type losslessly.
             let chunkSize = 16
@@ -1749,8 +1754,15 @@ public enum FovealEngine {
         if let scrollTarget,
            let targetElem = findMatchingElement(target: scrollTarget, in: snapshot)
         {
-            // For nested overflow-y: auto SPA containers, dispatch Quartz scroll wheel directly at target (cx, cy)
-            if !noCursor, !killSwitch.isPaused {
+            // For nested overflow-y: auto SPA containers, dispatch Quartz scroll wheel at target (cx, cy)
+            // ONLY when the strict zero-cursor default gate allows physical cursor use.
+            let (canCursorScroll, _) = canUseGlobalCursor(
+                snapshot: snapshot,
+                pid: pid,
+                allowFocusSteal: allowFocusSteal,
+                noCursor: noCursor
+            )
+            if canCursorScroll, !killSwitch.isPaused {
                 let pt = CGPoint(x: targetElem.center.0, y: targetElem.center.1)
                 if let moveEv = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) {
                     moveEv.post(tap: .cghidEventTap)

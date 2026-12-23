@@ -49,9 +49,6 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated {
-            DoubleEscapePanicMonitor.shared.stop()
-        }
         FirstRunCoordinator.clearSetupHostPIDIfOwned()
         socketServer?.stop()
         if !headlessMode {
@@ -67,6 +64,9 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
 
     func startServices() {
         if !headlessMode {
+            if StatusBarController.shouldSelfHealUnlinkedExecutable(headlessMode: headlessMode) {
+                StatusBarController.relaunchFromUnlinkedExecutable()
+            }
             let blocked = MainActor.assumeIsolated {
                 FirstRunCoordinator.enforceApplicationsInstallIfNeeded(headlessMode: headlessMode)
             }
@@ -101,9 +101,11 @@ final class WholeBodyComputeAppDelegate: NSObject, NSApplicationDelegate {
         }
 
         if !headlessMode {
+            DispatchQueue.global(qos: .utility).async {
+                StatusBarController.bootstrapBackgroundLaunchAgents()
+            }
             EarsHighlightOverlay.shared.installKillSwitchObserver(killSwitch: .shared)
             MainActor.assumeIsolated {
-                DoubleEscapePanicMonitor.shared.start(killSwitch: .shared)
                 let statusBar = StatusBarController(killSwitch: .shared)
                 self.statusBarController = statusBar
                 AppUpdater.shared.attachMenuItems(to: statusBar)

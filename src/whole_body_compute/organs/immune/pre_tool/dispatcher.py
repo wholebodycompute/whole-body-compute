@@ -54,7 +54,7 @@ _HEAVY_ROOT_MODEL_RE = lazy_compile(
     re.IGNORECASE,
 )
 _LIGHT_MODEL_RE = lazy_compile(
-    r"(flash_lite|flash|neon|haiku|mini|nano)",
+    r"(?:flash[-_ ]?lite|\bflash\b|\bneon\b|\bhelium\b|\bhaiku\b|(?:^|[-_ ./])(?:mini|nano)(?:$|[-_ ./0-9]))",
     re.IGNORECASE,
 )
 
@@ -133,7 +133,7 @@ def _apply_runaway_thread_circuit_breaker(ctx: PreToolContext) -> None:
         ctx.reason = (
             f"🛡️ Blood-Brain Barrier Runaway Thread Circuit Breaker: Conversation stepIdx={ctx.step_idx} "
             f"exceeds the {limit_val}-step Prefrontal Cortex limit (O(N^2) context saturation). "
-            "Delegate work via invoke_subagent(TypeName='self', Model='flash') or ask the user to /compact or start a fresh thread."
+            "Delegate work via invoke_subagent(TypeName='wbc-builder', Model='flash') or ask the user to /compact or start a fresh thread."
         )
     elif (
         ctx.is_strict_test

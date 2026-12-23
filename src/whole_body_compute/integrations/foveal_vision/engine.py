@@ -130,6 +130,7 @@ class FovealVisionEngine(
         click_xy: str | None = None,
         hover: str | None = None,
         right_click: str | None = None,
+        double_click: str | None = None,
         attach: str | None = None,
         chain: str | list[str | dict[str, Any]] | None = None,
         type_text: str | None = None,
@@ -268,6 +269,18 @@ class FovealVisionEngine(
             actions_taken.append(
                 cls.right_click(
                     right_click,
+                    snapshot=snapshot,
+                    app_name=target_app,
+                    pid=target_pid,
+                    window_title=target_win,
+                    **cursor_kwargs,
+                )
+            )
+
+        if double_click:
+            actions_taken.append(
+                cls.double_click(
+                    double_click,
                     snapshot=snapshot,
                     app_name=target_app,
                     pid=target_pid,
@@ -436,6 +449,7 @@ class FovealVisionEngine(
         click_xy: str | None = None,
         hover: str | None = None,
         right_click: str | None = None,
+        double_click: str | None = None,
         attach: str | None = None,
         chain: str | list[str | dict[str, Any]] | None = None,
         include_floating: bool = False,
@@ -463,7 +477,7 @@ class FovealVisionEngine(
         if max_elements is None:
             if read_last or wait_reply or paste_text or type_text or type_into or chain or attach:
                 max_elements = 250
-            elif click or click_label or click_xy or hover or right_click or scroll_target or scroll_modal:
+            elif click or click_label or click_xy or hover or right_click or double_click or scroll_target or scroll_modal:
                 max_elements = 150
             elif app_name or pid or window_title_query or filter_query or include_floating or include_status_bar:
                 max_elements = 40
@@ -504,6 +518,7 @@ class FovealVisionEngine(
                     click_xy=click_xy,
                     hover=hover,
                     right_click=right_click,
+                    double_click=double_click,
                     attach=attach,
                     chain=chain,
                     include_floating=include_floating,
@@ -529,7 +544,7 @@ class FovealVisionEngine(
                     return sock_snap
 
             has_actuation_req = bool(
-                click or click_xy or hover or right_click or attach or chain
+                click or click_xy or hover or right_click or double_click or attach or chain
                 or type_text or paste_text or scroll or scroll_modal or hotkey or menu or submit
             )
             snap, is_early = cls._capture_ax_dom(
@@ -551,7 +566,7 @@ class FovealVisionEngine(
                 return snap
 
             if (
-                click or click_label or click_xy or hover or right_click or attach
+                click or click_label or click_xy or hover or right_click or double_click or attach
                 or chain or type_text or type_into or paste_text or scroll or scroll_modal or hotkey
                 or menu or submit
             ):
@@ -562,6 +577,7 @@ class FovealVisionEngine(
                     click_xy=click_xy,
                     hover=hover,
                     right_click=right_click,
+                    double_click=double_click,
                     attach=attach,
                     chain=chain,
                     type_text=type_text,
@@ -633,6 +649,7 @@ def capture_foveal_snapshot(
     click_xy: str | None = None,
     hover: str | None = None,
     right_click: str | None = None,
+    double_click: str | None = None,
     attach: str | None = None,
     chain: str | list[str | dict[str, Any]] | None = None,
     include_floating: bool = False,
@@ -662,6 +679,7 @@ def capture_foveal_snapshot(
         click_xy=click_xy,
         hover=hover,
         right_click=right_click,
+        double_click=double_click,
         attach=attach,
         chain=chain,
         include_floating=include_floating,

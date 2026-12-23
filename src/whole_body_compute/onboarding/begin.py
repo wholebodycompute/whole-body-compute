@@ -289,6 +289,244 @@ def build_immune_gate_config(hook_cmd: str | None = None) -> dict[str, Any]:
     }
 
 
+_CURSORRULES_AGENTS_POINTER_BODY = (
+    "# Whole Body Compute: Blood-Brain Barrier\n"
+    "See `AGENTS.md` for the canonical Whole Body Compute Blood-Brain Barrier rules, "
+    "`local_scout` recipes, and repo hot-map."
+)
+
+_WBC_HOOK_CMD_MARKERS: tuple[str, ...] = (
+    "body-immune-hook",
+    "body_immune_hook",
+    "immune-hook",
+    "whole_body_compute.organs.immune",
+    "whole-body-compute.organs.immune",
+)
+
+_CURSOR_LEGACY_TOP_KEYS: tuple[str, ...] = (
+    "whole-body-immune-gate",
+    "beforeReadFile",
+    "beforeShellExecution",
+    "PreToolUse",
+    "PostToolUse",
+)
+
+
+def _is_wbc_cursor_hook_entry(entry: Any) -> bool:
+    """Return True if a Cursor hook entry (flat or nested) references a WBC immune hook."""
+    if not isinstance(entry, dict):
+        return False
+    cmd = str(entry.get("command", ""))
+    if cmd and any(m in cmd for m in _WBC_HOOK_CMD_MARKERS):
+        return True
+    nested = entry.get("hooks")
+    if isinstance(nested, list):
+        for h in nested:
+            if isinstance(h, dict):
+                hcmd = str(h.get("command", ""))
+                if hcmd and any(m in hcmd for m in _WBC_HOOK_CMD_MARKERS):
+                    return True
+    for sub_key in ("PreToolUse", "PostToolUse", "preToolUse", "postToolUse"):
+        sub_val = entry.get(sub_key)
+        if isinstance(sub_val, list) and any(_is_wbc_cursor_hook_entry(x) for x in sub_val):
+            return True
+    return False
+
+
+def _cursor_list_has_wbc(entries: Any) -> bool:
+    return isinstance(entries, list) and any(_is_wbc_cursor_hook_entry(item) for item in entries)
+
+
+def _filter_non_wbc_cursor_entries(entries: Any) -> tuple[list[Any], bool]:
+    """Filter out WBC immune hook entries from a list, preserving custom user entries."""
+    if not isinstance(entries, list):
+        return [], False
+    kept = [item for item in entries if not _is_wbc_cursor_hook_entry(item)]
+    return kept, len(kept) != len(entries)
+
+
+def _prune_legacy_cursor_wbc_keys(data: dict[str, Any]) -> bool:
+    """Remove legacy duplicate WBC keys from Cursor hooks dict while keeping custom hooks."""
+    pruned = False
+    gate_val = data.get("whole-body-immune-gate")
+    if gate_val is not None:
+        if not gate_val or _is_wbc_cursor_hook_entry(gate_val):
+            data.pop("whole-body-immune-gate", None)
+            pruned = True
+    for legacy_key in ("beforeReadFile", "beforeShellExecution", "PreToolUse", "PostToolUse"):
+        if legacy_key not in data:
+            continue
+        val = data[legacy_key]
+        if isinstance(val, list):
+            kept, removed = _filter_non_wbc_cursor_entries(val)
+            if removed:
+                pruned = True
+                if kept:
+                    data[legacy_key] = kept
+                else:
+                    data.pop(legacy_key, None)
+        elif _is_wbc_cursor_hook_entry(val):
+            data.pop(legacy_key, None)
+            pruned = True
+    nested_hooks = data.get("hooks")
+    if isinstance(nested_hooks, dict):
+        for stale_k in ("beforeReadFile", "beforeShellExecution", "PreToolUse", "PostToolUse"):
+            if stale_k not in nested_hooks:
+                continue
+            sval = nested_hooks[stale_k]
+            if isinstance(sval, list):
+                kept, removed = _filter_non_wbc_cursor_entries(sval)
+                if removed:
+                    pruned = True
+                    if kept:
+                        nested_hooks[stale_k] = kept
+                    else:
+                        nested_hooks.pop(stale_k, None)
+            elif _is_wbc_cursor_hook_entry(sval):
+                nested_hooks.pop(stale_k, None)
+                pruned = True
+    return pruned
+
+
+def _global_cursor_hooks_has_wbc(
+    workspace: Path,
+    global_home_dir: Path | None = None,
+) -> bool:
+    """Return True if global `~/.cursor/hooks.json` already wires WBC `body-immune-hook`."""
+    effective_home = (
+        global_home_dir
+        if global_home_dir is not None
+        else (None if os.environ.get("PYTEST_CURRENT_TEST") else Path.home())
+    )
+    if effective_home is None:
+        return False
+    try:
+        resolved_home = effective_home.expanduser().resolve()
+        if workspace.expanduser().resolve() == resolved_home:
+            return False
+    except OSError:
+        return False
+    global_hooks_path = resolved_home / ".cursor" / "hooks.json"
+    if not global_hooks_path.is_file():
+        return False
+    try:
+        gdata = json.loads(global_hooks_path.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    if not isinstance(gdata, dict):
+        return False
+    ghooks = gdata.get("hooks")
+    return isinstance(ghooks, dict) and (
+        _cursor_list_has_wbc(ghooks.get("preToolUse"))
+        or _cursor_list_has_wbc(ghooks.get("postToolUse"))
+    )
+
+
+def _wire_cursor_hooks_file(
+    workspace: Path,
+    hook_bin: str = "",
+    dry_run: bool = False,
+    force_rules: bool = False,
+    global_home_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Wire clean Cursor/Grok Build `version: 1` + `hooks: {preToolUse, postToolUse}` schema
+    or deduplicate to global `~/.cursor/hooks.json` while preserving custom hooks."""
+    cursor_dir = workspace / ".cursor"
+    cursor_hooks_path = cursor_dir / "hooks.json"
+    stale_cursor_mdc = cursor_dir / "rules" / "agent_efficiency.mdc"
+
+    resolved_cmd = hook_bin.strip() if hook_bin else resolve_hook_command()
+    existing_hooks: dict[str, Any] = {}
+    if cursor_hooks_path.exists():
+        try:
+            loaded = json.loads(cursor_hooks_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                existing_hooks = loaded
+        except Exception:
+            existing_hooks = {}
+
+    merged: dict[str, Any] = json.loads(json.dumps(existing_hooks)) if existing_hooks else {}
+    deduped_to_global = _global_cursor_hooks_has_wbc(workspace, global_home_dir=global_home_dir)
+
+    if deduped_to_global:
+        if cursor_hooks_path.exists():
+            _prune_legacy_cursor_wbc_keys(merged)
+            nested = merged.get("hooks")
+            if isinstance(nested, dict):
+                for hk in ("preToolUse", "postToolUse"):
+                    if hk in nested and isinstance(nested[hk], list):
+                        kept, _ = _filter_non_wbc_cursor_entries(nested[hk])
+                        if kept:
+                            nested[hk] = kept
+                        else:
+                            nested.pop(hk, None)
+                if not nested:
+                    merged.pop("hooks", None)
+            if not dry_run and merged != existing_hooks:
+                cursor_hooks_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+        if not dry_run and stale_cursor_mdc.exists():
+            try:
+                stale_cursor_mdc.unlink()
+            except OSError:
+                pass
+        return {
+            "status": "deduped_to_global",
+            "deduped_to_global": True,
+            "path": str(cursor_hooks_path),
+            "hooks_path": str(cursor_hooks_path),
+            "hook_command": resolved_cmd,
+            "preserved_keys": [k for k in existing_hooks.keys() if k in merged and k != "whole-body-immune-gate"],
+            "dry_run": dry_run,
+        }
+
+    _prune_legacy_cursor_wbc_keys(merged)
+    merged["version"] = 1
+    nested_hooks = merged.get("hooks")
+    if not isinstance(nested_hooks, dict):
+        nested_hooks = {}
+        merged["hooks"] = nested_hooks
+
+    cursor_pre_entry = {
+        "command": resolved_cmd,
+        "matcher": "Read|Shell|Grep|Glob|Write|Edit|Task|MCP",
+        "timeout": 10,
+    }
+    cursor_post_entry = {
+        "command": f"{resolved_cmd} --phase post",
+        "matcher": "Read|Shell|Grep|Write|Edit|Task|MCP",
+        "timeout": 10,
+    }
+    for hk, entry in (("preToolUse", cursor_pre_entry), ("postToolUse", cursor_post_entry)):
+        kept, _ = _filter_non_wbc_cursor_entries(nested_hooks.get(hk))
+        nested_hooks[hk] = [*kept, entry]
+
+    if not cursor_hooks_path.exists():
+        status = "created"
+    elif merged == existing_hooks and not force_rules:
+        status = "verified"
+    else:
+        status = "updated"
+
+    if not dry_run:
+        cursor_dir.mkdir(parents=True, exist_ok=True)
+        if stale_cursor_mdc.exists():
+            try:
+                stale_cursor_mdc.unlink()
+            except OSError:
+                pass
+        cursor_hooks_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+
+    return {
+        "status": status,
+        "deduped_to_global": False,
+        "path": str(cursor_hooks_path),
+        "hooks_path": str(cursor_hooks_path),
+        "hook_command": resolved_cmd,
+        "preserved_keys": [k for k in existing_hooks.keys() if k in merged and k != "whole-body-immune-gate"],
+        "dry_run": dry_run,
+    }
+
+
 def wire_workspace_hooks(
     workspace: Path,
     dry_run: bool = False,
@@ -377,32 +615,13 @@ def wire_workspace_hooks(
     cursor_status = "skipped"
     if cursor_dir.exists():
         wired_harnesses.append("cursor")
-        stale_cursor_rule = cursor_dir / "rules" / "agent_efficiency.mdc"
-        cursor_hooks_path = cursor_dir / "hooks.json"
-        cursor_existing_hooks: dict[str, Any] = {}
-        if cursor_hooks_path.exists():
-            try:
-                loaded_ch = json.loads(cursor_hooks_path.read_text(encoding="utf-8"))
-                if isinstance(loaded_ch, dict):
-                    cursor_existing_hooks = loaded_ch
-            except Exception:
-                cursor_existing_hooks = {}
-        cursor_merged = dict(cursor_existing_hooks)
-        cursor_merged["whole-body-immune-gate"] = gate_cfg
-        cursor_merged.setdefault("PreToolUse", gate_cfg["PreToolUse"])
-        cursor_merged.setdefault("PostToolUse", gate_cfg["PostToolUse"])
-        cursor_status = (
-            "created"
-            if not cursor_hooks_path.exists()
-            else ("updated" if ("whole-body-immune-gate" not in cursor_existing_hooks or force_rules) else "verified")
+        cursor_res = _wire_cursor_hooks_file(
+            workspace,
+            hook_bin=hook_cmd,
+            dry_run=dry_run,
+            force_rules=force_rules,
         )
-        if not dry_run:
-            if stale_cursor_rule.exists():
-                try:
-                    stale_cursor_rule.unlink()
-                except OSError:
-                    pass
-            cursor_hooks_path.write_text(json.dumps(cursor_merged, indent=2) + "\n", encoding="utf-8")
+        cursor_status = cursor_res["status"]
 
     # Optional Windsurf (.windsurf/ or .windsurfrules) wiring
     windsurf_dir = workspace / ".windsurf"
@@ -502,8 +721,13 @@ def wire_workspace_hooks(
     # Universal .cursorrules wiring (skip creating ~/.cursorrules when run directly in $HOME unless it already exists)
     cursorrules_path = workspace / ".cursorrules"
     if cursorrules_path.exists() or not is_home_dir:
+        cursorrules_body = (
+            _CURSORRULES_AGENTS_POINTER_BODY
+            if (agents_md_path.exists() or agents_md_status not in ("skipped", "skipped_home_dir"))
+            else rule_body
+        )
         cursorrules_status = _upsert_marked_rule_file(
-            cursorrules_path, rule_body, dry_run=dry_run, force_rules=force_rules
+            cursorrules_path, cursorrules_body, dry_run=dry_run, force_rules=force_rules
         )
     else:
         cursorrules_status = "skipped_home_dir"
@@ -1034,85 +1258,17 @@ def install_cursor_hooks(
     global_home_dir: Path | None = None,
 ) -> dict[str, Any]:
     """
-    Safely wire .cursor/hooks.json (and clean up stale .cursor/rules/agent_efficiency.mdc).
-    Configures `beforeReadFile`, `beforeShellExecution`, and `PreToolUse`/`PostToolUse`
-    pointing to `body-immune-hook` so Cursor Background & Composer Agents get
-    sub-3ms AST Slicing and Shell Anti-Bloat protection while preserving existing hooks.
+    Safely wire `.cursor/hooks.json` with clean `version: 1` + `hooks: {preToolUse, postToolUse}`
+    schema (removing stale `.cursor/rules/agent_efficiency.mdc`, pruning legacy duplicate WBC keys,
+    and deduplicating when global `~/.cursor/hooks.json` already wires `body-immune-hook`).
     """
-    cursor_dir = workspace / ".cursor"
-    cursor_hooks_path = cursor_dir / "hooks.json"
-    stale_cursor_mdc = cursor_dir / "rules" / "agent_efficiency.mdc"
-
-    resolved_cmd = hook_bin.strip() if hook_bin else resolve_hook_command()
-    gate_cfg = build_immune_gate_config(resolved_cmd)
-
-    existing_hooks: dict[str, Any] = {}
-    if cursor_hooks_path.exists():
-        try:
-            loaded = json.loads(cursor_hooks_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                existing_hooks = loaded
-        except Exception:
-            existing_hooks = {}
-
-    merged = dict(existing_hooks)
-    merged["version"] = 1
-    merged["whole-body-immune-gate"] = gate_cfg
-    merged["beforeReadFile"] = [
-        {
-            "type": "command",
-            "command": f"{resolved_cmd} --phase pre-read",
-            "timeout": 5,
-        }
-    ]
-    merged["beforeShellExecution"] = [
-        {
-            "type": "command",
-            "command": f"{resolved_cmd} --phase pre-shell",
-            "timeout": 10,
-        }
-    ]
-    merged["PreToolUse"] = gate_cfg["PreToolUse"]
-    merged["PostToolUse"] = gate_cfg["PostToolUse"]
-
-    # Cursor v1+ / Grok Build native camelCase hooks schema (`version: 1` + `hooks: {preToolUse, postToolUse}`).
-    # Keep single-entry flat hook objects so tools fire once (no duplicate beforeReadFile + preToolUse).
-    cursor_pre_entry = [
-        {
-            "command": resolved_cmd,
-            "matcher": "Read|Shell|Grep|Glob|Write|Edit|Task|MCP",
-            "timeout": 10,
-        }
-    ]
-    cursor_post_entry = [
-        {
-            "command": f"{resolved_cmd} --phase post",
-            "matcher": "Read|Shell|Grep|Write|Edit|Task|MCP",
-            "timeout": 10,
-        }
-    ]
-    nested_hooks = merged.setdefault("hooks", {})
-    if isinstance(nested_hooks, dict):
-        for stale_k in ("beforeReadFile", "beforeShellExecution", "PreToolUse", "PostToolUse"):
-            nested_hooks.pop(stale_k, None)
-        nested_hooks["preToolUse"] = cursor_pre_entry
-        nested_hooks["postToolUse"] = cursor_post_entry
-
-    if not cursor_hooks_path.exists():
-        status = "created"
-    elif "whole-body-immune-gate" in existing_hooks and not force_rules:
-        status = "verified"
-    else:
-        status = "updated"
-
-    if not dry_run:
-        cursor_dir.mkdir(parents=True, exist_ok=True)
-        if stale_cursor_mdc.exists():
-            try:
-                stale_cursor_mdc.unlink()
-            except OSError:
-                pass
-        cursor_hooks_path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
+    res = _wire_cursor_hooks_file(
+        workspace,
+        hook_bin=hook_bin,
+        dry_run=dry_run,
+        force_rules=force_rules,
+        global_home_dir=global_home_dir,
+    )
 
     mcp_res: dict[str, Any] = {"status": "skipped", "reason": "disabled", "dry_run": dry_run}
     if wire_global_mcp:
@@ -1121,17 +1277,12 @@ def install_cursor_hooks(
             dry_run=dry_run,
         )
 
-    return {
-        "status": status,
-        "path": str(cursor_hooks_path),
-        "hooks_path": str(cursor_hooks_path),
-        "hook_command": resolved_cmd,
-        "preserved_keys": [k for k in existing_hooks.keys() if k != "whole-body-immune-gate"],
-        "mcp_status": mcp_res.get("status", "skipped"),
-        "mcp_path": mcp_res.get("path", ""),
-        "grok_build_detected": bool(mcp_res.get("grok_build_detected") or detect_grok_build(global_home_dir)),
-        "dry_run": dry_run,
-    }
+    res["mcp_status"] = mcp_res.get("status", "skipped")
+    res["mcp_path"] = mcp_res.get("path", "")
+    res["grok_build_detected"] = bool(
+        mcp_res.get("grok_build_detected") or detect_grok_build(global_home_dir)
+    )
+    return res
 
 
 def install_opencode_config(

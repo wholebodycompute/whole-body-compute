@@ -208,6 +208,14 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
             p_org.add_argument("--hover", type=str, default=None, help="Hover over element ID ('e1') or coordinates 'x,y' to reveal context controls")
             p_org.add_argument("--right-click", dest="right_click", type=str, default=None, help="Right-click element ID or 'x,y' to open context menu")
             p_org.add_argument(
+                "--double-click",
+                "--dblclick",
+                dest="double_click",
+                type=str,
+                default=None,
+                help="Double-click element ID ('e1'), label, or 'x,y' (e.g. Figma cards, Finder items)",
+            )
+            p_org.add_argument(
                 "--attach",
                 type=str,
                 default=None,
@@ -262,6 +270,15 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
                 type=int,
                 default=1600,
                 help="Duration in milliseconds for --highlight HUD callout rings (default: 1600)",
+            )
+            p_org.add_argument(
+                "--screenshot",
+                dest="screenshot",
+                nargs="?",
+                const="auto",
+                default=None,
+                metavar="PATH",
+                help="Capture a PNG screenshot of the target window (optional output path; defaults to ~/.whole_body_compute/screenshots/)",
             )
             p_org.add_argument(
                 "--no-cursor",

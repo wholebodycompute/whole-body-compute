@@ -100,7 +100,12 @@ def cmd_loop(args: argparse.Namespace) -> int:
 
     repo_root = str(getattr(args, "repo_root", ".") or ".")
     is_json = bool(getattr(args, "json", False))
-    loop_argv = [str(args.goal), "-m", str(args.model), "-t", str(args.max_turns)]
+    loop_argv = []
+    if getattr(args, "goal", ""):
+        loop_argv.append(str(args.goal))
+    if getattr(args, "cmd", None):
+        loop_argv.extend(["--cmd", str(args.cmd)])
+    loop_argv.extend(["-m", str(args.model), "-t", str(args.max_turns)])
     if repo_root != ".":
         loop_argv.extend(["--repo-root", repo_root])
     if getattr(args, "context", None) is not None:
@@ -149,6 +154,131 @@ def cmd_loop(args: argparse.Namespace) -> int:
     return rc
 
 
+def _fmt_tok(n: int) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1000:
+        return f"{n / 1000:.1f}k"
+    return f"{n:,}"
+
+
+def _build_commit_savings_summary(res: dict[str, Any], feat_attr: dict[str, Any] | None) -> dict[str, Any]:
+    """Build projected per-commit and daily feature savings/cost summary for `body commit`."""
+    commit_tokens = int(res.get("tokens_saved") or 3_200)
+    commit_turns = int(res.get("turns_avoided") or 4)
+    # Conservative default blended input rate ($3.00 / 1M tokens) when live pricing isn't attached
+    rate_per_tok = float(res.get("usd_per_token") or (3.00 / 1_000_000.0))
+    commit_usd = round(commit_tokens * rate_per_tok, 4)
+
+    today_tokens = commit_tokens
+    today_usd = commit_usd
+    today_events = 1
+    try:
+        from whole_body_compute.finops.shield.savings import get_savings_summary
+
+        s_today = get_savings_summary(window="today")
+        if isinstance(s_today, dict):
+            today_tokens = max(today_tokens, int(s_today.get("direct_tokens_saved") or 0))
+            raw_usd = float(s_today.get("api_dollars_saved_est") or 0.0)
+            if raw_usd > today_usd:
+                today_usd = round(raw_usd, 4)
+            today_events = max(today_events, int(s_today.get("total_events") or 0))
+    except Exception:
+        pass
+
+    summary: dict[str, Any] = {
+        "estimated": True,
+        "this_commit": {
+            "tokens_saved": commit_tokens,
+            "usd_saved": commit_usd,
+            "turns_avoided": commit_turns,
+        },
+        "today_saved": {
+            "tokens_saved": today_tokens,
+            "usd_saved": today_usd,
+            "events": today_events,
+        },
+        "today_saved_by_feature": [],
+        "today_cost_by_feature": [],
+    }
+
+    fkey = str((feat_attr or {}).get("feature_key") or "").strip()
+    by_feat: dict[str, dict[str, Any]] = {}
+    try:
+        from whole_body_compute.features import get_all_feature_savings_today
+
+        for row in get_all_feature_savings_today(limit=10):
+            rk = str(row.get("feature_key") or "").strip()
+            if not rk:
+                continue
+            by_feat[rk] = {
+                "feature": rk,
+                "tokens_saved": int(row.get("tokens_saved") or 0),
+                "commits": int(row.get("commits") or 0),
+                "events": int(row.get("events") or 0),
+            }
+    except Exception:
+        pass
+    if fkey:
+        feat_tokens = commit_tokens
+        feat_commits = 1
+        existing = by_feat.get(fkey)
+        if existing is not None:
+            feat_tokens = max(feat_tokens, int(existing["tokens_saved"]))
+            feat_commits = max(feat_commits, int(existing["commits"]))
+            existing["tokens_saved"] = feat_tokens
+            existing["commits"] = feat_commits
+            existing["events"] = max(int(existing.get("events") or 0), 1)
+        else:
+            by_feat[fkey] = {
+                "feature": fkey,
+                "tokens_saved": feat_tokens,
+                "commits": feat_commits,
+                "events": 1,
+            }
+        if res.get("feature_cost_usd") is not None:
+            summary["today_cost_by_feature"] = [
+                {"feature": fkey, "usd_spent": round(float(res["feature_cost_usd"]), 4)}
+            ]
+    if by_feat:
+        summary["today_saved_by_feature"] = sorted(
+            by_feat.values(),
+            key=lambda r: (int(r["tokens_saved"]), int(r["commits"])),
+            reverse=True,
+        )
+
+    return summary
+
+
+def _print_commit_savings_summary(summary: dict[str, Any]) -> None:
+    """Print the concise, unambiguous habit-loop reward receipt for `body commit`."""
+    tc = summary["this_commit"]
+    td = summary["today_saved"]
+    print(
+        f"  This commit saved: ~{_fmt_tok(int(tc['tokens_saved']))} tokens "
+        f"(~${float(tc['usd_saved']):.2f}) · ~{int(tc['turns_avoided'])} cloud turns avoided"
+    )
+    print(
+        f"  Today saved (WBC): ~{_fmt_tok(int(td['tokens_saved']))} tokens "
+        f"(~${float(td['usd_saved']):.2f})"
+    )
+    by_feat = summary.get("today_saved_by_feature") or []
+    if by_feat:
+        print("  Today saved by feature:")
+        max_len = max(len(str(row["feature"])) for row in by_feat)
+        for row in by_feat:
+            name = str(row["feature"]).ljust(max_len)
+            c_cnt = int(row.get("commits") or 0)
+            if c_cnt > 0:
+                label = "commit" if c_cnt == 1 else "commits"
+                tail = f"{c_cnt} {label}"
+            else:
+                e_cnt = int(row.get("events") or 0)
+                label = "event" if e_cnt == 1 else "events"
+                tail = f"{e_cnt} {label}"
+            print(f"    - {name}  ~{_fmt_tok(int(row['tokens_saved']))} tokens · {tail}")
+
+
 def cmd_commit(args: argparse.Namespace) -> int:
     """Sub-20ms AST-guided smart git commit with pre-flight secret/lint SecGate."""
     from whole_body_compute.local.git_fastpath import run_fast_commit
@@ -164,6 +294,7 @@ def cmd_commit(args: argparse.Namespace) -> int:
         zone=getattr(args, "zone", None),
     )
     feat_attr = None
+    savings_summary = None
     if res.get("status") == "ok":
         try:
             from whole_body_compute.features import record_commit_for_active_feature
@@ -182,6 +313,8 @@ def cmd_commit(args: argparse.Namespace) -> int:
                 res["feature_attribution"] = feat_attr
         except Exception:
             pass
+        savings_summary = _build_commit_savings_summary(res, feat_attr)
+        res["savings_summary"] = savings_summary
     if getattr(args, "json", False):
         print(json.dumps(res, indent=2))
     else:
@@ -190,6 +323,8 @@ def cmd_commit(args: argparse.Namespace) -> int:
             print(output)
         if feat_attr:
             print(f"  🏷️  Feature: {feat_attr['feature_key']} ({feat_attr['resolution']})")
+        if savings_summary:
+            _print_commit_savings_summary(savings_summary)
     return 0 if res.get("status") in ("ok", "clean") else 1
 
 

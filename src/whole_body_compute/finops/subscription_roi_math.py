@@ -182,7 +182,8 @@ def compute_rollout_attempt_metrics(
     snowball_tokens = min(bloat_tokens, max(0, cr - p_cr))
     tool_and_read_bloat_tokens = bloat_tokens - snowball_tokens
 
-    in_p, cw_p, cr_p, out_p = lookup_proxy_model_pricing(model)
+    eff_prompt_tokens = (u_in + cw + cr) // max(1, int(turns))
+    in_p, cw_p, cr_p, out_p = lookup_proxy_model_pricing(model, prompt_tokens=eff_prompt_tokens)
     api_equiv_usd = round((u_in * in_p + cw * cw_p + cr * cr_p + out * out_p) / 1_000_000.0, 6)
     uncached_list_usd = round(((u_in + cw + cr) * in_p + out * out_p) / 1_000_000.0, 6)
     prod_api_raw = (p_u_in * in_p + p_cw * cw_p + p_cr * cr_p + p_out * out_p) / 1_000_000.0

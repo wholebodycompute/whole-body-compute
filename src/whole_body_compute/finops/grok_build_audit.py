@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_GROK_BUILD_IN_PRICE_PER_M = 2.0
 DEFAULT_GROK_BUILD_OUT_PRICE_PER_M = 10.0
 _CHARS_PER_TOKEN = 4.0
+_OVERSIZED_TOOL_CHAR_THRESHOLD = 16_000  # ~4,000 tokens per individual tool output
 
 _SYSTEM_MODEL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"powered\s+by\s+(grok[\s\-_]*[0-9]+(?:\.[0-9]+)?(?:\s*fast)?)", re.IGNORECASE), ""),
@@ -68,23 +69,21 @@ def _infer_model_family(model: str) -> str:
     return "grok"
 
 
-def _model_rates(model: str, default_in: float, default_out: float) -> tuple[float, float]:
-    low = str(model or "").lower()
-    if "grok" in low and "fast" in low:
-        return 0.20, 0.50
-    if "grok" in low:
-        return default_in, default_out
-    if "codex" in low or "gpt-5" in low:
-        return 2.0, 8.0
-    if "claude" in low and "haiku" in low:
-        return 0.80, 4.0
-    if "claude" in low and "opus" in low:
-        return 15.0, 75.0
-    if "claude" in low:
-        return 3.0, 15.0
-    if "gemini" in low:
-        return 1.25, 10.0
-    return default_in, default_out
+def _model_rates(
+    model: str,
+    default_in: float,
+    default_out: float,
+    *,
+    explicit_override: bool = False,
+) -> tuple[float, float, float]:
+    """Return `(input_per_m, cache_read_per_m, output_per_m)` USD rates."""
+    if explicit_override:
+        in_p = float(default_in)
+        return (in_p, in_p * 0.25, float(default_out))
+    from whole_body_compute.proxy.pricing import lookup_proxy_model_pricing
+
+    in_p, _cw_p, cr_p, out_p = lookup_proxy_model_pricing(model)
+    return (float(in_p), float(cr_p), float(out_p))
 
 
 def _ms_to_epoch_seconds(val: Any) -> float | None:
@@ -212,12 +211,77 @@ def _extract_model_from_system_prompt(content: str) -> str:
     return ""
 
 
+def _extract_assistant_model_name(obj: dict[str, Any]) -> str:
+    """Extract the authoritative per-turn `modelName` (e.g. `grok-4.7-high-fast`) from an assistant blob."""
+    direct = obj.get("modelName")
+    if isinstance(direct, str) and direct.strip():
+        return _normalize_model_slug(direct)
+    po = obj.get("providerOptions")
+    if isinstance(po, dict):
+        cursor_po = po.get("cursor")
+        if isinstance(cursor_po, dict):
+            mn = cursor_po.get("modelName")
+            if isinstance(mn, str) and mn.strip():
+                return _normalize_model_slug(mn)
+    cnt = obj.get("content")
+    if isinstance(cnt, list):
+        for item in cnt:
+            if not isinstance(item, dict):
+                continue
+            item_po = item.get("providerOptions")
+            if not isinstance(item_po, dict):
+                continue
+            cursor_po = item_po.get("cursor")
+            if isinstance(cursor_po, dict):
+                mn = cursor_po.get("modelName")
+                if isinstance(mn, str) and mn.strip():
+                    return _normalize_model_slug(mn)
+    return ""
+
+
+def _pick_dominant_model(counts: dict[str, int], last_seen: str) -> str:
+    if not counts:
+        return ""
+    best_count = max(counts.values())
+    if last_seen and counts.get(last_seen) == best_count:
+        return last_seen
+    return max(counts.items(), key=lambda kv: kv[1])[0]
+
+
+def _extract_tool_bloat_hint(obj: dict[str, Any]) -> str:
+    """Extract a tool name hint from a `role == 'tool'` cursorDiskKV blob."""
+    for k in ("toolName", "name", "tool"):
+        v = obj.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    cnt = obj.get("content")
+    if isinstance(cnt, list):
+        for item in cnt:
+            if not isinstance(item, dict):
+                continue
+            for k in ("toolName", "name", "tool"):
+                v = item.get(k)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()
+    return ""
+
+
 def _scan_session_sqlite(session_sqlite_path: Path) -> dict[str, Any]:
     """Scan a single `sessions/<id>/session.sqlite` (`cursorDiskKV`) strictly read-only."""
     roles: dict[str, int] = {}
     role_chars: dict[str, int] = {}
     detected_model = ""
+    fallback_explicit_model = ""
+    assistant_model_counts: dict[str, int] = {}
+    last_assistant_model = ""
+    regex_model_name_counts: dict[str, int] = {}
+    last_regex_model_name = ""
     blob_rows = 0
+    unfiltered_tool_bloat_tokens = 0
+    monster_read_bloat_tokens = 0
+    shell_dump_bloat_tokens = 0
+    oversized_tool_outputs = 0
+    offender_excess: dict[str, int] = {}
 
     if not session_sqlite_path.is_file() or session_sqlite_path.is_symlink():
         return {
@@ -225,6 +289,12 @@ def _scan_session_sqlite(session_sqlite_path: Path) -> dict[str, Any]:
             "role_chars": role_chars,
             "primary_model": detected_model,
             "blob_rows": 0,
+            "unfiltered_tool_bloat_tokens": 0,
+            "monster_read_bloat_tokens": 0,
+            "shell_dump_bloat_tokens": 0,
+            "wasted_bloat_tokens": 0,
+            "oversized_tool_outputs": 0,
+            "top_offender_tool": "grok_build",
         }
 
     con: sqlite3.Connection | None = None
@@ -244,25 +314,35 @@ def _scan_session_sqlite(session_sqlite_path: Path) -> dict[str, Any]:
                 "role_chars": role_chars,
                 "primary_model": detected_model,
                 "blob_rows": 0,
+                "unfiltered_tool_bloat_tokens": 0,
+                "monster_read_bloat_tokens": 0,
+                "shell_dump_bloat_tokens": 0,
+                "wasted_bloat_tokens": 0,
+                "oversized_tool_outputs": 0,
+                "top_offender_tool": "grok_build",
             }
 
+        _json_decoder = json.JSONDecoder()
+        _model_name_re = re.compile(r'"modelName"\s*:\s*"([^"]+)"')
+        _model_fallback_re = re.compile(r'"(model|modelId)"\s*:\s*"([^"]+)"')
         for _k, raw_v in con.execute("SELECT key, value FROM cursorDiskKV").fetchall():
             blob_rows += 1
             if not isinstance(raw_v, (bytes, str)):
                 continue
             txt = raw_v.decode("utf-8", "replace") if isinstance(raw_v, bytes) else raw_v
-            idx = txt.find("{")
-            if idx < 0:
-                continue
-            try:
-                obj = json.loads(txt[idx:])
-            except ValueError:
-                continue
-            if not isinstance(obj, dict):
-                continue
 
-            role = str(obj.get("role") or "").strip().lower()
-            if role:
+            obj: dict[str, Any] | None = None
+            idx = txt.find("{")
+            if idx >= 0:
+                try:
+                    decoded, _ = _json_decoder.raw_decode(txt, idx)
+                    if isinstance(decoded, dict):
+                        obj = decoded
+                except ValueError:
+                    obj = None
+
+            role = str(obj.get("role") or "").strip().lower() if obj is not None else ""
+            if obj is not None and role:
                 roles[role] = roles.get(role, 0) + 1
                 cnt = obj.get("content", "")
                 if isinstance(cnt, str):
@@ -276,12 +356,48 @@ def _scan_session_sqlite(session_sqlite_path: Path) -> dict[str, Any]:
                         clen = len(str(cnt))
                 role_chars[role] = role_chars.get(role, 0) + clen
 
-            if not detected_model:
-                for mk in ("model", "modelName", "modelId"):
-                    mv = obj.get(mk)
-                    if isinstance(mv, str) and mv.strip():
-                        detected_model = _normalize_model_slug(mv)
-                        break
+                if role == "tool" and clen > _OVERSIZED_TOOL_CHAR_THRESHOLD:
+                    excess_tok = max(0, round((clen - _OVERSIZED_TOOL_CHAR_THRESHOLD) / _CHARS_PER_TOKEN))
+                    if excess_tok > 0:
+                        oversized_tool_outputs += 1
+                        unfiltered_tool_bloat_tokens += excess_tok
+                        tool_hint = _extract_tool_bloat_hint(obj)
+                        hint_low = tool_hint.lower()
+                        if any(k in hint_low for k in ("read", "view_file", "fileread", "cat")):
+                            monster_read_bloat_tokens += excess_tok
+                            offender_key = tool_hint or "Read"
+                        elif any(k in hint_low for k in ("shell", "bash", "run_command", "exec", "terminal")):
+                            shell_dump_bloat_tokens += excess_tok
+                            offender_key = tool_hint or "Shell"
+                        else:
+                            offender_key = tool_hint or "tool"
+                        offender_excess[offender_key] = offender_excess.get(offender_key, 0) + excess_tok
+
+                if role == "assistant":
+                    asst_mn = _extract_assistant_model_name(obj)
+                    if asst_mn:
+                        assistant_model_counts[asst_mn] = assistant_model_counts.get(asst_mn, 0) + 1
+                        last_assistant_model = asst_mn
+
+            # Avoid letting tool stdout/file reads (role == "tool") spoof model metadata
+            if role != "tool":
+                for mv in _model_name_re.findall(txt):
+                    if mv.strip():
+                        norm_mn = _normalize_model_slug(mv)
+                        regex_model_name_counts[norm_mn] = regex_model_name_counts.get(norm_mn, 0) + 1
+                        last_regex_model_name = norm_mn
+                if not fallback_explicit_model:
+                    if obj is not None:
+                        for mk in ("modelName", "model", "modelId"):
+                            mv = obj.get(mk)
+                            if isinstance(mv, str) and mv.strip():
+                                fallback_explicit_model = _normalize_model_slug(mv)
+                                break
+                    if not fallback_explicit_model:
+                        for _, mv in _model_fallback_re.findall(txt):
+                            if mv.strip():
+                                fallback_explicit_model = _normalize_model_slug(mv)
+                                break
     except (OSError, sqlite3.Error) as exc:
         logger.debug("Grok Build session.sqlite read skipped %s: %s", session_sqlite_path, exc)
     finally:
@@ -291,11 +407,30 @@ def _scan_session_sqlite(session_sqlite_path: Path) -> dict[str, Any]:
             except sqlite3.Error:
                 pass
 
+    primary_model = (
+        _pick_dominant_model(assistant_model_counts, last_assistant_model)
+        or _pick_dominant_model(regex_model_name_counts, last_regex_model_name)
+        or fallback_explicit_model
+        or detected_model
+    )
+
+    top_offender_tool = (
+        max(offender_excess.items(), key=lambda kv: kv[1])[0]
+        if offender_excess
+        else "grok_build"
+    )
+
     return {
         "roles": roles,
         "role_chars": role_chars,
-        "primary_model": detected_model,
+        "primary_model": primary_model,
         "blob_rows": blob_rows,
+        "unfiltered_tool_bloat_tokens": unfiltered_tool_bloat_tokens,
+        "monster_read_bloat_tokens": monster_read_bloat_tokens,
+        "shell_dump_bloat_tokens": shell_dump_bloat_tokens,
+        "wasted_bloat_tokens": unfiltered_tool_bloat_tokens,
+        "oversized_tool_outputs": oversized_tool_outputs,
+        "top_offender_tool": top_offender_tool,
     }
 
 
@@ -406,9 +541,12 @@ def inspect_grok_build_native(
     home_dir: Path | str | None = None,
     *,
     days: int = 30,
+    window_seconds: float | None = None,
+    since_ts: float | None = None,
     in_price_per_m: float = DEFAULT_GROK_BUILD_IN_PRICE_PER_M,
     out_price_per_m: float = DEFAULT_GROK_BUILD_OUT_PRICE_PER_M,
     now: float | None = None,
+    explicit_price_override: bool = False,
 ) -> dict[str, Any]:
     """Inspect native `~/.grok/build-desktop` & `~/.grok/agent-host-daemon` strictly read-only."""
     paths = resolve_grok_build_paths(grok_build_dir=grok_build_dir, home_dir=home_dir)
@@ -418,7 +556,14 @@ def inspect_grok_build_native(
         or paths["sessions_dir"].is_dir()
     )
     eff_now = float(now) if now is not None and now > 0 else time.time()
-    cutoff = (eff_now - (float(days) * 86400.0)) if days and days > 0 else None
+    if since_ts is not None:
+        cutoff: float | None = float(since_ts)
+    elif window_seconds is not None and float(window_seconds) > 0.0:
+        cutoff = eff_now - float(window_seconds)
+    elif days and days > 0:
+        cutoff = eff_now - (float(days) * 86400.0)
+    else:
+        cutoff = None
 
     daemon_meta = _safe_read_json(paths["daemon_json_path"], max_bytes=64 * 1024)
     daemon_info: dict[str, Any] = {}
@@ -507,13 +652,18 @@ def inspect_grok_build_native(
             input_tokens = max(0, round(effective_in_chars / _CHARS_PER_TOKEN))
 
             primary_model = sql_info["primary_model"] or "grok-4.7"
-            in_rate, out_rate = _model_rates(primary_model, in_price_per_m, out_price_per_m)
-            # When requestContextCache is active across multi-turn sessions, model 50% cache-read @ 0.25x
+            in_rate, cr_rate, out_rate = _model_rates(
+                primary_model,
+                in_price_per_m,
+                out_price_per_m,
+                explicit_override=explicit_price_override,
+            )
+            # When requestContextCache is active across multi-turn sessions, model 50% cache-read @ canonical rate
             cache_opt_in = bool(exec_cfg.get("requestContextCache", False))
             cache_read_tok = int(input_tokens * 0.5) if (cache_opt_in and turns > 1) else 0
             fresh_in_tok = max(0, input_tokens - cache_read_tok)
             fresh_usd = (fresh_in_tok / 1_000_000.0) * in_rate
-            cache_usd = (cache_read_tok / 1_000_000.0) * (in_rate * 0.25)
+            cache_usd = (cache_read_tok / 1_000_000.0) * cr_rate
             out_usd = (out_tokens / 1_000_000.0) * out_rate
             est_spend = round(fresh_usd + cache_usd + out_usd, 6)
 
@@ -535,7 +685,14 @@ def inspect_grok_build_native(
                     "tool_calls": tool_calls,
                     "input_tokens": input_tokens,
                     "output_tokens": out_tokens,
+                    "wasted_bloat_tokens": int(sql_info.get("wasted_bloat_tokens") or 0),
+                    "unfiltered_tool_bloat_tokens": int(sql_info.get("unfiltered_tool_bloat_tokens") or 0),
+                    "monster_read_bloat_tokens": int(sql_info.get("monster_read_bloat_tokens") or 0),
+                    "shell_dump_bloat_tokens": int(sql_info.get("shell_dump_bloat_tokens") or 0),
+                    "oversized_tool_outputs": int(sql_info.get("oversized_tool_outputs") or 0),
+                    "top_offender_tool": str(sql_info.get("top_offender_tool") or "grok_build"),
                     "estimated_spend_usd": est_spend,
+                    "metered_exact": False,
                     "created_at_s": created_s or updated_s,
                     "updated_at_s": updated_s,
                 }
@@ -574,17 +731,22 @@ def scan_grok_build_spend(
     now: float = 0.0,
     in_price_per_m: float = DEFAULT_GROK_BUILD_IN_PRICE_PER_M,
     out_price_per_m: float = DEFAULT_GROK_BUILD_OUT_PRICE_PER_M,
+    *,
+    explicit_price_override: bool = False,
+    since_ts: float | None = None,
 ) -> list[dict[str, Any]]:
     """Scan native `~/.grok/agent-host-daemon` sessions and emit FinOps thread records."""
     eff_now = float(now) if now and now > 0.0 else time.time()
-    days = round(float(window_seconds) / 86400.0) if float(window_seconds) > 0.0 else 0
 
     telemetry = inspect_grok_build_native(
         grok_build_dir=grok_build_dir,
-        days=days,
+        days=0,
+        window_seconds=window_seconds,
+        since_ts=since_ts,
         in_price_per_m=in_price_per_m,
         out_price_per_m=out_price_per_m,
         now=eff_now,
+        explicit_price_override=explicit_price_override,
     )
     records: list[dict[str, Any]] = []
     for sess in telemetry.get("sessions") or []:
@@ -600,12 +762,17 @@ def scan_grok_build_spend(
             continue
 
         model = str(sess.get("primary_model") or "grok-4.7")
-        in_rate, out_rate = _model_rates(model, in_price_per_m, out_price_per_m)
+        in_rate, cr_rate, out_rate = _model_rates(
+            model,
+            in_price_per_m,
+            out_price_per_m,
+            explicit_override=explicit_price_override,
+        )
         cache_opt_in = bool(sess.get("request_context_cache", False))
         cache_read_tok = int(in_tok * 0.5) if (cache_opt_in and turns > 1) else 0
         fresh_in_tok = max(0, in_tok - cache_read_tok)
         fresh_usd = round((fresh_in_tok / 1_000_000.0) * in_rate, 6)
-        cache_usd = round((cache_read_tok / 1_000_000.0) * (in_rate * 0.25), 6)
+        cache_usd = round((cache_read_tok / 1_000_000.0) * cr_rate, 6)
         out_usd = round((out_tok / 1_000_000.0) * out_rate, 6)
         est_usd = round(fresh_usd + cache_usd + out_usd, 6)
         total_tok = in_tok + out_tok
@@ -631,6 +798,25 @@ def scan_grok_build_spend(
             }
         }
 
+        wasted_bloat = int(sess.get("wasted_bloat_tokens") or 0)
+        unfiltered_bloat = int(sess.get("unfiltered_tool_bloat_tokens") or 0)
+        monster_read_bloat = int(sess.get("monster_read_bloat_tokens") or 0)
+        shell_dump_bloat = int(sess.get("shell_dump_bloat_tokens") or 0)
+        oversized_outputs = int(sess.get("oversized_tool_outputs") or 0)
+        if monster_read_bloat > 0 and monster_read_bloat >= shell_dump_bloat:
+            bloat_trigger = "monster_read"
+        elif shell_dump_bloat > 0:
+            bloat_trigger = "shell_dump"
+        elif wasted_bloat > 0:
+            bloat_trigger = "unfiltered_tool"
+        else:
+            bloat_trigger = "none"
+        top_offender_tool = (
+            str(sess.get("top_offender_tool") or "grok_build")
+            if wasted_bloat > 0
+            else "grok_build"
+        )
+
         records.append(
             {
                 "harness": "grok_build",
@@ -639,25 +825,26 @@ def scan_grok_build_spend(
                 "session_regime": "marathon" if turns >= 25 else "sprint",
                 "steps": steps,
                 "planner_turns": turns,
-                "truncated_steps": 0,
+                "truncated_steps": oversized_outputs,
                 "transcript_bytes": max(0, total_tok * 4),
                 "transcript_kb": round((total_tok * 4) / 1024.0, 1),
-                "bloat_trigger": "none",
-                "top_offender_tool": "grok_build",
+                "bloat_trigger": bloat_trigger,
+                "top_offender_tool": top_offender_tool,
                 "raw_unbounded_quadratic_tokens": in_tok,
                 "actual_cumulative_input_tokens": in_tok,
                 "fresh_input_tokens": fresh_in_tok,
                 "cache_read_tokens": cache_read_tok,
                 "output_tokens": out_tok,
-                "wasted_bloat_tokens": 0,
+                "wasted_bloat_tokens": wasted_bloat,
                 "quadratic_post_saturation_tokens": 0,
-                "unfiltered_tool_bloat_tokens": 0,
-                "shell_dump_bloat_tokens": 0,
-                "monster_read_bloat_tokens": 0,
+                "unfiltered_tool_bloat_tokens": unfiltered_bloat,
+                "shell_dump_bloat_tokens": shell_dump_bloat,
+                "monster_read_bloat_tokens": monster_read_bloat,
                 "bicameral_local_offload_tokens": 0,
                 "bbb_optimized_tokens": in_tok,
                 "bbb_optimized_output_tokens": out_tok,
                 "metered_exact": False,
+                "spend_estimated": True,
                 "metered_turns": turns,
                 "model_matched_turns": turns,
                 "metered_billed_input_tokens": fresh_in_tok,

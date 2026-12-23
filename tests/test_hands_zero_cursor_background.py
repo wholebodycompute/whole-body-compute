@@ -340,3 +340,58 @@ def test_background_chrome_tab_isolation_when_another_tab_is_active(monkeypatch:
             assert res_scroll["actions"][0]["bg_dom_scroll"] is True
             assert not mock_as.AXUIElementPerformAction.called
             assert not mock_quartz.CGEventPost.called
+
+
+def test_click_element_missing_on_non_chromium_returns_error_not_attribute_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Missing element on non-Chromium apps (e.g. Grok Build) must return a clean error dict, not crash."""
+    mock_quartz, mock_appkit = _mock_background_workspace(frontmost_pid=99999, human_idle_sec=0.1)
+    mock_as = MagicMock()
+    _install_hid_mocks(monkeypatch, mock_as, mock_quartz, mock_appkit)
+
+    snap = FovealWindowSnapshot(
+        app_name="Grok Build",
+        bundle_id="com.todesktop.230313mzl4w4u92",
+        pid=72892,
+        window_title="Grok Build",
+        interactive_elements=[],
+    )
+    res = FovealVisionEngine.click_element("NonExistentButton", snapshot=snap, no_cursor=True)
+    assert res["status"] == "error"
+    assert res["method"] == "none"
+    assert not mock_quartz.CGEventPost.called
+
+
+def test_type_text_no_cursor_never_touches_clipboard_and_chunks_cgevent_post_to_pid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In strict --no-cursor background mode, >40 char text must never call pbcopy/atomic_paste."""
+    mock_quartz, mock_appkit = _mock_background_workspace(frontmost_pid=99999, human_idle_sec=0.1)
+    mock_as = MagicMock()
+    mock_as.AXUIElementSetAttributeValue.return_value = -25200  # Simulate AXValue failure
+    mock_as.AXUIElementPerformAction.return_value = 0
+    _install_hid_mocks(monkeypatch, mock_as, mock_quartz, mock_appkit)
+
+    prompt_el = FovealUIElement(
+        role="AXTextArea",
+        label="Prompt",
+        id="e10",
+        bbox=(1188.0, 503.0, 584.0, 24.0),
+        raw_element=MagicMock(),
+    )
+    snap = FovealWindowSnapshot(
+        app_name="Grok Build",
+        bundle_id="com.todesktop.230313mzl4w4u92",
+        pid=72892,
+        window_title="Grok Build",
+        interactive_elements=[prompt_el],
+    )
+    long_text = "A" * 50
+    with patch.object(FovealVisionEngine, "_atomic_paste_text") as mock_paste:
+        res = FovealVisionEngine.type_text(long_text, target=prompt_el, snapshot=snap, no_cursor=True)
+        assert res["status"] == "success"
+        assert res["method"] == "CGEvent"
+        assert not mock_paste.called
+        assert mock_quartz.CGEventPostToPid.call_count >= 6  # 4 chunks x (down + up)
+        assert not mock_quartz.CGEventPost.called
