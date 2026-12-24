@@ -236,6 +236,7 @@ def run_self_update(
     *,
     timeout: float = 120,
     refresh_hooks: bool = True,
+    reinstall_pro_wheel: bool = True,
 ) -> dict[str, Any]:
     """Check for updates and optionally upgrade `whole-body-compute` in-place."""
     info = check_for_update(force=True, timeout=3.0)
@@ -273,6 +274,8 @@ def run_self_update(
             info["hooks_refreshed"] = _refresh_global_hooks_after_update(
                 target_version=str(info.get("latest_version") or __version__),
             )
+        if proc.returncode == 0 and reinstall_pro_wheel:
+            info["pro_wheel_reinstalled"] = _reinstall_pro_wheel_after_update()
     except subprocess.TimeoutExpired as exc:
         info["returncode"] = -1
         info["stdout"] = exc.stdout.strip() if isinstance(exc.stdout, str) else ""
@@ -346,8 +349,100 @@ def _refresh_global_hooks_after_update(
         return False
 
 
+def _reinstall_pro_wheel_after_update(*, timeout: float = 60.0) -> bool:
+    """Reinstall `whole-body-compute-pro` after upgrading the core package.
+
+    `uv tool upgrade whole-body-compute` rebuilds the tool venv around core PyPI
+    dependencies and removes sidecar Pro wheels; without this step, paying Pro
+    users silently lose `whole_body_compute_pro` (including the live dashboard).
+    """
+    license_path = get_wbc_data_dir() / "license.json"
+    if not license_path.is_file():
+        return False
+    try:
+        doc = json.loads(license_path.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict) or not str(doc.get("license_key") or "").strip():
+            return False
+    except (OSError, json.JSONDecodeError, ValueError):
+        return False
+
+    body_cmd = _resolve_body_cmd()
+    try:
+        proc = subprocess.run(
+            [*body_cmd, "license", "--reinstall-wheel"],
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("Auto-update Pro wheel reinstall skipped: %s", exc)
+        return False
+
+
+def _restart_detached_hud_if_running() -> bool:
+    """Restart orphaned `body hud` processes when LaunchAgents aren't installed.
+
+    When users run `body hud` without LaunchAgent plists, an upgrade leaves the
+    old in-memory process holding port 9383 and serving broken fallback HTML.
+    """
+    try:
+        pgrep = subprocess.run(
+            ["pgrep", "-f", "body hud"],
+            shell=False,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+            check=False,
+        )
+        pids: list[int] = []
+        my_pid = os.getpid()
+        for raw in pgrep.stdout.splitlines():
+            raw = raw.strip()
+            if not raw.isdigit():
+                continue
+            pid = int(raw)
+            if pid != my_pid and pid > 1:
+                pids.append(pid)
+        if not pids:
+            return False
+
+        import signal
+
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        time.sleep(0.5)
+
+        log_dir = get_wbc_data_dir() / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / "hud_launch.log"
+        body_cmd = _resolve_body_cmd()
+        with log_path.open("ab") as log_f:
+            subprocess.Popen(
+                [*body_cmd, "hud", "--host", "127.0.0.1", "--port", "9383"],
+                shell=False,
+                stdin=subprocess.DEVNULL,
+                stdout=log_f,
+                stderr=log_f,
+                start_new_session=True,
+                close_fds=True,
+            )
+        return True
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.debug("Detached HUD restart skipped: %s", exc)
+        return False
+
+
 def _restart_daemons_after_update(*, ignore_test_env: bool = False) -> bool:
-    """Spawn detached `body daemon install` on macOS if WBC LaunchAgents are installed.
+    """Spawn detached `body daemon install` on macOS if WBC LaunchAgents are installed,
+    or restart detached `body hud` processes otherwise.
 
     Prevents long-running daemons (e.g. `telemetry_server`) from staying pinned on an
     older in-memory `__version__` and looping `maybe_auto_update_cli()` every 6 hours.
@@ -365,7 +460,7 @@ def _restart_daemons_after_update(*, ignore_test_env: bool = False) -> bool:
 
         agents_dir = Path.home() / "Library" / "LaunchAgents"
         if not agents_dir.is_dir() or not any(agents_dir.glob("com.wholebodycompute.*.plist")):
-            return False
+            return _restart_detached_hud_if_running()
 
         body_cmd = _resolve_body_cmd()
         subprocess.Popen(

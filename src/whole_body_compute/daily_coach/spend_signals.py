@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import datetime
+import re
 import time
 from collections import Counter
 from pathlib import Path
@@ -33,7 +34,8 @@ from .key_area import (
 from .outcome_tracker import get_repo_applied_cutoffs
 
 _CODE_EXTS = frozenset({".py", ".ts", ".tsx", ".js", ".jsx", ".rs", ".go", ".swift", ".sh", ".html", ".css", ".sql"})
-_MONSTER_FILE_LINES = 800
+_JS_TS_EXTS = frozenset({".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"})
+_MONSTER_FILE_LINES = 750
 _SPLIT_FILE_LINES = 750
 _WINDOW_7D_SEC = 7 * 86400.0
 _BUILTIN_CAT_IDS = frozenset(c["id"] for c in BUILTIN_CATEGORIES)
@@ -130,10 +132,41 @@ def _is_monster_file(path_str: str, ws_root: Path) -> bool:
     return False
 
 
+_JS_TS_SYMBOL_RE = re.compile(
+    r"^[ \t]{0,6}(?:export\s+(?:default\s+)?)?"
+    r"(?:(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)|"
+    r"class\s+([A-Za-z_$][A-Za-z0-9_$]*)|"
+    r"(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_$][A-Za-z0-9_$]*\s*=>))"
+)
+
+
+def _extract_js_ts_symbols(src: str) -> list[tuple[int, str]]:
+    """Lightweight top-level symbol span extractor for JS/TS files (including indented UI partials)."""
+    lines = src.splitlines()
+    starts: list[tuple[int, str]] = []
+    for idx, line in enumerate(lines, start=1):
+        m = _JS_TS_SYMBOL_RE.match(line)
+        if m:
+            sym = next((g for g in m.groups() if g), "")
+            if sym:
+                starts.append((idx, sym))
+    if not starts:
+        return []
+    total_lines = len(lines)
+    symbols: list[tuple[int, str]] = []
+    for i, (start_ln, sym) in enumerate(starts):
+        end_ln = (starts[i + 1][0] - 1) if (i + 1 < len(starts)) else total_lines
+        symbols.append((max(1, end_ln - start_ln + 1), sym))
+    return symbols
+
+
 def _analyze_green_seam_split(path_str: str, ws_root: Path) -> dict[str, Any] | None:
-    """Return AST symbol-cluster metadata when a local Python file is >750L with >=3 top-level groups."""
+    """Return symbol-cluster metadata when a local Python or JS/TS file is >750L with >=3 top-level groups."""
     p = _resolve_local_file(path_str, ws_root)
-    if p is None or p.suffix.lower() != ".py":
+    if p is None:
+        return None
+    suffix = p.suffix.lower()
+    if suffix != ".py" and suffix not in _JS_TS_EXTS:
         return None
     try:
         src = p.read_text(encoding="utf-8", errors="replace")
@@ -142,16 +175,19 @@ def _analyze_green_seam_split(path_str: str, ws_root: Path) -> dict[str, Any] | 
     line_count = len(src.splitlines())
     if line_count <= _SPLIT_FILE_LINES:
         return None
-    try:
-        tree = ast.parse(src, filename=str(p))
-    except SyntaxError:
-        return None
 
-    symbols: list[tuple[int, str]] = []
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            end_ln = int(getattr(node, "end_lineno", None) or node.lineno)
-            symbols.append((max(1, end_ln - int(node.lineno) + 1), str(node.name)))
+    if suffix == ".py":
+        try:
+            tree = ast.parse(src, filename=str(p))
+        except SyntaxError:
+            return None
+        symbols: list[tuple[int, str]] = []
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                end_ln = int(getattr(node, "end_lineno", None) or node.lineno)
+                symbols.append((max(1, end_ln - int(node.lineno) + 1), str(node.name)))
+    else:
+        symbols = _extract_js_ts_symbols(src)
     if len(symbols) < 3:
         return None
 
@@ -242,7 +278,11 @@ def _estimate_spend_and_tokens(sess: dict[str, Any]) -> tuple[float, int, int, f
 
     model = str(sess.get("model") or sess.get("primary_model") or "").strip()
     if spend_usd <= 0.0 and (in_tok > 0 or out_tok > 0):
-        in_p, _cw_p, cr_p, out_p = lookup_proxy_model_pricing(model or "claude-sonnet-4-5")
+        cliff_prompt_tokens = live_ctx if synthesized_from_ctx else 0
+        in_p, _cw_p, cr_p, out_p = lookup_proxy_model_pricing(
+            model or "claude-sonnet-4-5",
+            prompt_tokens=cliff_prompt_tokens,
+        )
         if synthesized_from_ctx and eff_turns > 1:
             first_turn_usd = (live_ctx / 1_000_000.0) * in_p
             repeat_turns_usd = ((live_ctx * (eff_turns - 1)) / 1_000_000.0) * (0.25 * in_p + 0.75 * cr_p)
@@ -272,7 +312,7 @@ def _normalize_thread(
 ) -> dict[str, Any] | None:
     if not isinstance(sess, dict) or sess.get("is_hardware"):
         return None
-    if sess.get("archived") or sess.get("is_archived") or sess.get("flushed") or str(sess.get("status") or "").lower() == "archived":
+    if sess.get("archived") or sess.get("is_archived") or str(sess.get("status") or "").lower() == "archived":
         return None
     tid = str(sess.get("id") or sess.get("conv_id") or "").strip()
     if not tid:

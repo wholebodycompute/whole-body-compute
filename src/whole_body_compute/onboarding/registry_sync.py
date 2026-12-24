@@ -14,6 +14,13 @@ _H2_RE = re.compile(r"^##[ \t]+(.+)$", re.MULTILINE)
 _H3_RE = re.compile(r"^###[ \t]+(.+?)[ \t]*$", re.MULTILINE)
 _H4_RE = re.compile(r"^####[ \t]+(.+)$", re.MULTILINE)
 _STATUS_RE = re.compile(r"^-[ \t]+\*\*Current Status\*\*[ \t]*:[ \t]*(.+)$", re.MULTILINE)
+_COMPLETE_STATUS_RE = re.compile(r"^(?:COMPLETED\b|COMPLETE(?:\s*$|\s*[(:&•—–-]))")
+_PIPELINE_STATE_BLOCK_RE = re.compile(
+    r"(?:<!--[^>]*pipeline-state[^>]*-->\s*)?```yaml[ \t]+pipeline-state[ \t]*\n.*?```",
+    re.DOTALL,
+)
+_DOC_STATE_RE = re.compile(r"```yaml[ \t]+doc-state[ \t]*\n(.*?)```", re.DOTALL)
+_ROADMAP_ID_RE = re.compile(r"^###[ \t]+`?([A-Za-z0-9._-]+)`?\.[ \t]", re.MULTILINE)
 _DATE_RE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
 _REF_RE = re.compile(r"\b(main@[0-9a-f]{7,12}|v\d+\.\d+\.\d+)\b")
 _RM_RES = (re.compile(r"\[roadmap:[ \t]*([^\]]+)\]", re.IGNORECASE), re.compile(r"^(?:-[ \t]+\*\*)?roadmap_ids(?:\*\*)?[ \t]*:[ \t]*\[([^\]]*)\]", re.MULTILINE))
@@ -67,7 +74,7 @@ def parse_pipeline_sections(text: str) -> tuple[str, list[dict[str, Any]]]:
         heading, st_m = m.group(1).strip(), _STATUS_RE.search(block)
         status = st_m.group(1).strip().strip("`") if st_m else ""
         date_m, ref_m = _DATE_RE.search(heading) or _DATE_RE.search(status), _REF_RE.search(heading) or _REF_RE.search(status)
-        sections.append({"heading": heading, "raw": block, "status": status, "is_completed": status.upper().startswith("COMPLETED"), "date": date_m.group(1) if date_m else "", "ref": ref_m.group(1) if ref_m else "", "roadmap_ids": _extract_ids(block, _RM_RES), "launch_ids": _extract_ids(block, _LR_RES)})
+        sections.append({"heading": heading, "raw": block, "status": status, "is_completed": bool(_COMPLETE_STATUS_RE.match(status.upper())), "date": date_m.group(1) if date_m else "", "ref": ref_m.group(1) if ref_m else "", "roadmap_ids": _extract_ids(block, _RM_RES), "launch_ids": _extract_ids(block, _LR_RES)})
     return preamble, sections
 
 
@@ -144,6 +151,118 @@ def _should_archive(sec: dict[str, Any], cutoff: datetime, lines: int, max_l: in
     return lines > max_l or idx >= max_r
 
 
+def _hoist_pipeline_state(pre: str, secs: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    """Ensure any fenced `yaml pipeline-state` block stays in preamble and is never archived."""
+    has_pre = bool(_PIPELINE_STATE_BLOCK_RE.search(pre))
+    hoisted: list[str] = []
+    cleaned: list[dict[str, Any]] = []
+    for sec in secs:
+        raw = sec["raw"]
+        m = _PIPELINE_STATE_BLOCK_RE.search(raw)
+        if m:
+            if not has_pre and not hoisted:
+                hoisted.append(m.group(0).strip())
+            raw = _PIPELINE_STATE_BLOCK_RE.sub("", raw).rstrip()
+            sec = {**sec, "raw": raw}
+        cleaned.append(sec)
+    if hoisted:
+        pre = pre.rstrip() + "\n\n" + "\n\n".join(hoisted) + "\n"
+    return pre, cleaned
+
+
+def _audit_roadmap_and_docs(ad: Path, rm_t: str) -> list[str]:
+    """Check ROADMAP.md size/line caps, duplicate IDs, and completed standalone docs."""
+    issues: list[str] = []
+    if rm_t:
+        rm_lines = rm_t.splitlines()
+        rm_bytes = len(rm_t.encode("utf-8"))
+        if len(rm_lines) > 180 or rm_bytes > 16384:
+            issues.append(f"ROADMAP.md exceeds budget ({len(rm_lines)}L, {rm_bytes // 1024} KB; cap 180L / 16 KB)")
+        long_lines = sum(1 for ln in rm_lines if len(ln) > 500)
+        if long_lines:
+            issues.append(f"ROADMAP.md has {long_lines} line(s) >500 chars")
+        seen: set[str] = set()
+        dups: list[str] = []
+        for m in _ROADMAP_ID_RE.finditer(rm_t):
+            rid = m.group(1)
+            if rid in seen and rid not in dups:
+                dups.append(rid)
+            seen.add(rid)
+        if dups:
+            issues.append(f"Duplicate ROADMAP.md IDs: {', '.join(dups)}")
+    unarchived_docs: list[str] = []
+    for p in sorted(ad.glob("*.md")):
+        if p.name in {"ROADMAP.md", "ACTIVE_PIPELINES.md", "PIPELINES_ARCHIVE.md"}:
+            continue
+        if not ("ROADMAP" in p.name or "PLAN" in p.name):
+            continue
+        head = p.read_text(encoding="utf-8", errors="ignore")[:1000]
+        m = _DOC_STATE_RE.search(head)
+        if m and re.search(r"(?m)^status:[ \t]*['\"]?complete['\"]?[ \t]*$", m.group(1), re.IGNORECASE):
+            unarchived_docs.append(p.name)
+    if unarchived_docs:
+        issues.append(f"Completed doc(s) outside .agents/archive/: {', '.join(unarchived_docs)}")
+    return issues
+
+
+def _shard_archive_if_oversized(
+    ad: Path, ar_p: Path, *, max_archive_bytes: int = 20_480, dry_run: bool = False
+) -> list[str]:
+    """Roll PIPELINES_ARCHIVE.md into monthly `.agents/archive/pipelines-YYYY-MM.md` shards."""
+    if not ar_p.is_file() or ar_p.stat().st_size <= max_archive_bytes:
+        return []
+    ar_text = ar_p.read_text(encoding="utf-8")
+    _, secs = parse_pipeline_sections(ar_text)
+    if not secs:
+        return []
+    arch_dir = ad / "archive"
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for s in secs:
+        s_date = s["date"] or ""
+        if re.match(r"20\d{2}-\d{2}", s_date):
+            ym = s_date[:7]
+        else:
+            dm = re.search(r"(20\d{2}-\d{2})-\d{2}", s["raw"])
+            ym = dm.group(1) if dm else "undated"
+        buckets.setdefault(ym, []).append(s)
+    written: list[str] = []
+    if not dry_run:
+        arch_dir.mkdir(parents=True, exist_ok=True)
+    # Merge into existing monthly shards
+    shard_meta: list[tuple[str, int, float]] = []
+    all_yms = sorted(
+        set(buckets) | {p.stem.removeprefix("pipelines-") for p in arch_dir.glob("pipelines-*.md")}
+        if arch_dir.is_dir() else set(buckets),
+        reverse=True,
+    )
+    for ym in all_yms:
+        sp = arch_dir / f"pipelines-{ym}.md"
+        existing_secs = parse_pipeline_sections(sp.read_text(encoding="utf-8"))[1] if sp.is_file() else []
+        seen_h = {x["heading"].strip().lower() for x in existing_secs}
+        new_items = [x for x in buckets.get(ym, []) if x["heading"].strip().lower() not in seen_h]
+        merged = new_items + existing_secs
+        body = f"# Archived Pipelines - {ym}\n\n" + "\n\n---\n\n".join(x["raw"] for x in merged) + "\n"
+        if new_items:
+            if not dry_run:
+                _atomic_write_text(sp, body)
+            written.append(str(sp))
+        shard_meta.append((ym, len(merged), round(len(body.encode("utf-8")) / 1024, 1)))
+    idx_lines = [
+        "# Archived Workspace Pipelines (Index)",
+        "",
+        "> Sharded by month in `.agents/archive/pipelines-YYYY-MM.md` to keep `.agents/` lean.",
+        "> New auto-archived entries from `registry_sync.py` append below until the next roll.",
+        "",
+        "| Shard | Pipelines | Size |",
+        "| --- | ---: | ---: |",
+    ] + [f"| [`archive/pipelines-{ym}.md`](./archive/pipelines-{ym}.md) | {cnt} | {kb} KB |" for ym, cnt, kb in shard_meta] + ["", "---", ""]
+    idx_text = "\n".join(idx_lines)
+    if not dry_run:
+        _atomic_write_text(ar_p, idx_text)
+    written.append(str(ar_p))
+    return written
+
+
 def audit_registry_hygiene(repo_dir: Path | str | None = None, *, now: datetime | None = None) -> dict[str, Any]:
     """Read-only stale-roadmap & registry hygiene audit (<5ms, 0 LLM calls)."""
     root = Path(repo_dir).expanduser() if repo_dir is not None else Path.cwd()
@@ -183,7 +302,7 @@ def audit_registry_hygiene(repo_dir: Path | str | None = None, *, now: datetime 
         f"Unstamped ROADMAP.md IDs: {', '.join(un_rm)}" if un_rm else "",
         f"Unstamped LAUNCH_ROADMAP.md IDs: {', '.join(un_lr)}" if un_lr else "",
         f"{len(stale)} Next Up item(s) reference shipped CLI commands" if stale else "",
-    ) if x]
+    ) if x] + _audit_roadmap_and_docs(ad, rm_t)
     return {"checked": True, "flagged": bool(issues), "active_pipelines_lines": ap_lines, "oversized_active_pipelines": ap_lines > 180, "unarchived_completed": unarch, "unstamped_roadmap_ids": un_rm, "unstamped_launch_ids": un_lr, "stale_next_up_items": stale, "issues": issues}
 
 
@@ -200,6 +319,7 @@ def reconcile_workspace_registries(
     now_dt = now or datetime.now(timezone.utc)
     today_s, cutoff, ap_t = now_dt.strftime("%Y-%m-%d"), now_dt - timedelta(hours=archive_after_hours), ap_p.read_text(encoding="utf-8")
     ap_before, (pre, secs) = len(ap_t.splitlines()), parse_pipeline_sections(ap_t)
+    pre, secs = _hoist_pipeline_state(pre, secs)
     rm_links = {rid: (s["ref"], s["date"] or today_s) for s in secs if s["is_completed"] for rid in s["roadmap_ids"]}
     lr_links = {lid: (s["date"] or today_s) for s in secs if s["is_completed"] for lid in s["launch_ids"]}
     written, st_rm, mv_rm, st_lr = [], [], [], []
@@ -235,4 +355,5 @@ def reconcile_workspace_registries(
                     _atomic_write_text(p, new)
                 written.append(str(p))
         ap_after = len(ap_new.splitlines())
+    written.extend(_shard_archive_if_oversized(ad, ar_p, dry_run=dry_run))
     return {"ok": True, "changed": bool(written), "dry_run": dry_run, "skipped": False, "stamped_roadmap_ids": st_rm, "moved_roadmap_ids": mv_rm, "stamped_launch_ids": st_lr, "archived_headings": arch_heads, "active_lines_before": ap_before, "active_lines_after": ap_after, "files_written": written, "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2)}

@@ -11,6 +11,7 @@ Emits standard `finops_audit` / `universal_spend` / Mint Spend Categories thread
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -325,6 +326,7 @@ def _scan_session_sqlite(session_sqlite_path: Path) -> dict[str, Any]:
         _json_decoder = json.JSONDecoder()
         _model_name_re = re.compile(r'"modelName"\s*:\s*"([^"]+)"')
         _model_fallback_re = re.compile(r'"(model|modelId)"\s*:\s*"([^"]+)"')
+        _seen_role_hashes: set[str] = set()
         for _k, raw_v in con.execute("SELECT key, value FROM cursorDiskKV").fetchall():
             blob_rows += 1
             if not isinstance(raw_v, (bytes, str)):
@@ -343,35 +345,41 @@ def _scan_session_sqlite(session_sqlite_path: Path) -> dict[str, Any]:
 
             role = str(obj.get("role") or "").strip().lower() if obj is not None else ""
             if obj is not None and role:
-                roles[role] = roles.get(role, 0) + 1
                 cnt = obj.get("content", "")
                 if isinstance(cnt, str):
-                    clen = len(cnt)
+                    cnt_str = cnt
                     if role == "system" and not detected_model:
                         detected_model = _extract_model_from_system_prompt(cnt)
                 else:
                     try:
-                        clen = len(json.dumps(cnt))
+                        cnt_str = json.dumps(cnt)
                     except (TypeError, ValueError):
-                        clen = len(str(cnt))
-                role_chars[role] = role_chars.get(role, 0) + clen
+                        cnt_str = str(cnt)
+                blob_hash = hashlib.sha256(
+                    f"{role}:{cnt_str}".encode("utf-8", "replace")
+                ).hexdigest()
+                if blob_hash not in _seen_role_hashes:
+                    _seen_role_hashes.add(blob_hash)
+                    clen = len(cnt_str)
+                    roles[role] = roles.get(role, 0) + 1
+                    role_chars[role] = role_chars.get(role, 0) + clen
 
-                if role == "tool" and clen > _OVERSIZED_TOOL_CHAR_THRESHOLD:
-                    excess_tok = max(0, round((clen - _OVERSIZED_TOOL_CHAR_THRESHOLD) / _CHARS_PER_TOKEN))
-                    if excess_tok > 0:
-                        oversized_tool_outputs += 1
-                        unfiltered_tool_bloat_tokens += excess_tok
-                        tool_hint = _extract_tool_bloat_hint(obj)
-                        hint_low = tool_hint.lower()
-                        if any(k in hint_low for k in ("read", "view_file", "fileread", "cat")):
-                            monster_read_bloat_tokens += excess_tok
-                            offender_key = tool_hint or "Read"
-                        elif any(k in hint_low for k in ("shell", "bash", "run_command", "exec", "terminal")):
-                            shell_dump_bloat_tokens += excess_tok
-                            offender_key = tool_hint or "Shell"
-                        else:
-                            offender_key = tool_hint or "tool"
-                        offender_excess[offender_key] = offender_excess.get(offender_key, 0) + excess_tok
+                    if role == "tool" and clen > _OVERSIZED_TOOL_CHAR_THRESHOLD:
+                        excess_tok = max(0, round((clen - _OVERSIZED_TOOL_CHAR_THRESHOLD) / _CHARS_PER_TOKEN))
+                        if excess_tok > 0:
+                            oversized_tool_outputs += 1
+                            unfiltered_tool_bloat_tokens += excess_tok
+                            tool_hint = _extract_tool_bloat_hint(obj)
+                            hint_low = tool_hint.lower()
+                            if any(k in hint_low for k in ("read", "view_file", "fileread", "cat")):
+                                monster_read_bloat_tokens += excess_tok
+                                offender_key = tool_hint or "Read"
+                            elif any(k in hint_low for k in ("shell", "bash", "run_command", "exec", "terminal")):
+                                shell_dump_bloat_tokens += excess_tok
+                                offender_key = tool_hint or "Shell"
+                            else:
+                                offender_key = tool_hint or "tool"
+                            offender_excess[offender_key] = offender_excess.get(offender_key, 0) + excess_tok
 
                 if role == "assistant":
                     asst_mn = _extract_assistant_model_name(obj)
@@ -649,6 +657,8 @@ def inspect_grok_build_native(
                 effective_in_chars = int(sys_chars * turns + (user_chars + tool_chars) * ((turns + 1) / 2.0))
             else:
                 effective_in_chars = base_in_chars
+            # Current live context tokens = all deduplicated role chars (incl. assistant history) / chars-per-token
+            live_context_tokens = max(0, round((base_in_chars + asst_chars) / _CHARS_PER_TOKEN))
             input_tokens = max(0, round(effective_in_chars / _CHARS_PER_TOKEN))
 
             primary_model = sql_info["primary_model"] or "grok-4.7"
@@ -685,6 +695,7 @@ def inspect_grok_build_native(
                     "tool_calls": tool_calls,
                     "input_tokens": input_tokens,
                     "output_tokens": out_tokens,
+                    "live_context_tokens": live_context_tokens,
                     "wasted_bloat_tokens": int(sql_info.get("wasted_bloat_tokens") or 0),
                     "unfiltered_tool_bloat_tokens": int(sql_info.get("unfiltered_tool_bloat_tokens") or 0),
                     "monster_read_bloat_tokens": int(sql_info.get("monster_read_bloat_tokens") or 0),

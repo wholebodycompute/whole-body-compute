@@ -9,7 +9,7 @@ Claude Max (`claude_code`), Google AI Ultra (`antigravity`), and ChatGPT Busines
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -41,11 +41,17 @@ class SubscriptionPlanQuotaSpec:
 
 
 DEFAULT_SUBSCRIPTION_PLANS: dict[str, SubscriptionPlanQuotaSpec] = {
+    "claude_pro_20": SubscriptionPlanQuotaSpec(
+        "claude_pro_20", "Claude Pro ($20/mo)", "claude_pro", "claude_code", 20.0, 6.25, 35.0
+    ),
     "claude_max_5x_100": SubscriptionPlanQuotaSpec(
         "claude_max_5x_100", "Claude Max 5x ($100/mo)", "claude_max", "claude_code", 100.0, 35.0, 140.0
     ),
     "claude_max_20x_200": SubscriptionPlanQuotaSpec(
         "claude_max_20x_200", "Claude Max 20x ($200/mo)", "claude_max", "claude_code", 200.0, 140.0, 560.0
+    ),
+    "xai_supergrok_30": SubscriptionPlanQuotaSpec(
+        "xai_supergrok_30", "SuperGrok ($30/mo, weekly-only)", "xai_supergrok", "grok_build", 30.0, 0.0, 62.5
     ),
     "google_ai_ultra_5x_100": SubscriptionPlanQuotaSpec(
         "google_ai_ultra_5x_100", "Google AI Ultra 5x ($100/mo)", "google_ai_ultra", "antigravity", 100.0, 40.0, 160.0
@@ -165,9 +171,16 @@ def compute_rollout_attempt_metrics(
     productive_cache_carry_tokens: int = 0,
     productive_output_tokens: int = 0,
     productive_tokens: int | None = None,
+    per_turn_usage: Sequence[Mapping[str, int]] | None = None,
     failure_mode: str = "",
 ) -> RolloutAttemptMetrics:
-    """Compute rollout token conservation and API-equivalent cost decomposition."""
+    """Compute rollout token conservation and API-equivalent cost decomposition.
+
+    When `per_turn_usage` is supplied (sequence of dicts with `uncached_input_tokens`,
+    `cache_write_tokens`, `cache_read_tokens`, `output_tokens`), each turn is priced at
+    its own prompt size so sessions that ramp across the >200K cliff are not diluted by
+    averaging tokens across turns.
+    """
     u_in, cw, cr, out = (
         max(0, int(uncached_input_tokens)),
         max(0, int(cache_write_tokens)),
@@ -182,13 +195,34 @@ def compute_rollout_attempt_metrics(
     snowball_tokens = min(bloat_tokens, max(0, cr - p_cr))
     tool_and_read_bloat_tokens = bloat_tokens - snowball_tokens
 
-    eff_prompt_tokens = (u_in + cw + cr) // max(1, int(turns))
-    in_p, cw_p, cr_p, out_p = lookup_proxy_model_pricing(model, prompt_tokens=eff_prompt_tokens)
-    api_equiv_usd = round((u_in * in_p + cw * cw_p + cr * cr_p + out * out_p) / 1_000_000.0, 6)
-    uncached_list_usd = round(((u_in + cw + cr) * in_p + out * out_p) / 1_000_000.0, 6)
-    prod_api_raw = (p_u_in * in_p + p_cw * cw_p + p_cr * cr_p + p_out * out_p) / 1_000_000.0
-    productive_api_equiv_usd = round(min(api_equiv_usd, prod_api_raw), 6)
-    bloat_api_equiv_usd = round(max(0.0, api_equiv_usd - productive_api_equiv_usd), 6)
+    if per_turn_usage:
+        raw_api_usd = 0.0
+        raw_uncached_usd = 0.0
+        for turn in per_turn_usage:
+            t_u = max(0, int(turn.get("uncached_input_tokens") or 0))
+            t_cw = max(0, int(turn.get("cache_write_tokens") or 0))
+            t_cr = max(0, int(turn.get("cache_read_tokens") or 0))
+            t_out = max(0, int(turn.get("output_tokens") or 0))
+            t_prompt = t_u + t_cw + t_cr
+            ti, tcw, tcr, to = lookup_proxy_model_pricing(model, prompt_tokens=t_prompt)
+            raw_api_usd += (t_u * ti + t_cw * tcw + t_cr * tcr + t_out * to) / 1_000_000.0
+            raw_uncached_usd += (t_prompt * ti + t_out * to) / 1_000_000.0
+        api_equiv_usd = round(raw_api_usd, 6)
+        uncached_list_usd = round(raw_uncached_usd, 6)
+        eff_in_p, eff_cw_p, eff_cr_p, eff_out_p = lookup_proxy_model_pricing(
+            model, prompt_tokens=(u_in + cw + cr) // max(1, len(per_turn_usage))
+        )
+        prod_api_raw = (p_u_in * eff_in_p + p_cw * eff_cw_p + p_cr * eff_cr_p + p_out * eff_out_p) / 1_000_000.0
+        productive_api_equiv_usd = round(min(api_equiv_usd, prod_api_raw), 6)
+        bloat_api_equiv_usd = round(max(0.0, api_equiv_usd - productive_api_equiv_usd), 6)
+    else:
+        eff_prompt_tokens = (u_in + cw + cr) // max(1, int(turns))
+        in_p, cw_p, cr_p, out_p = lookup_proxy_model_pricing(model, prompt_tokens=eff_prompt_tokens)
+        api_equiv_usd = round((u_in * in_p + cw * cw_p + cr * cr_p + out * out_p) / 1_000_000.0, 6)
+        uncached_list_usd = round(((u_in + cw + cr) * in_p + out * out_p) / 1_000_000.0, 6)
+        prod_api_raw = (p_u_in * in_p + p_cw * cw_p + p_cr * cr_p + p_out * out_p) / 1_000_000.0
+        productive_api_equiv_usd = round(min(api_equiv_usd, prod_api_raw), 6)
+        bloat_api_equiv_usd = round(max(0.0, api_equiv_usd - productive_api_equiv_usd), 6)
 
     bloat_share_pct = round((bloat_tokens / total_tokens) * 100.0, 2) if total_tokens > 0 else 0.0
     snowball_pct = round((snowball_tokens / total_tokens) * 100.0, 2) if total_tokens > 0 else 0.0

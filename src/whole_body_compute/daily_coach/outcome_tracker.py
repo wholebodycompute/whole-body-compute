@@ -690,7 +690,12 @@ def get_earlier_today_features(
                 GROUP BY feature_key
                 HAVING SUM(CASE WHEN source_kind = 'commit' THEN 1 ELSE 0 END) > 0
                     OR COALESCE(SUM(tokens_saved), 0) > 0
-                ORDER BY commits DESC, tokens_saved DESC, feature_key ASC
+                ORDER BY
+                    (CASE WHEN SUM(CASE WHEN source_kind = 'commit' THEN 1 ELSE 0 END) > 0 THEN 0 ELSE 1 END) ASC,
+                    COALESCE(SUM(cost_saved_usd), 0.0) DESC,
+                    COALESCE(SUM(tokens_saved), 0) DESC,
+                    commits DESC,
+                    feature_key ASC
                 LIMIT ?
                 """,
                 (cutoff_iso, max(1, int(limit))),

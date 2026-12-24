@@ -278,6 +278,8 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
             tok in combined_override
             for tok in ("[frontier]", "[allow-inherit]", "[carbon]", "[neon]")
         )
+        override_model = wbc_str_env("WBC_SUBAGENT_MODEL")
+        has_flash_escape = "[allow-flash]" in combined_override
         parent_is_inherit_safe = bool(
             type_name != "wbc-scout"
             and ctx.hook_model_str
@@ -285,6 +287,42 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
             and model_str != "pro"
         )
         if (
+            override_model
+            and type_name != "wbc-scout"
+            and (not model_str or model_str in ("inherit", "default", "none", "pro", "flash"))
+            and not has_frontier_override
+            and not has_flash_escape
+            and str(model_val or "").strip() != override_model
+        ):
+            healed_prompts = {k: v for k, v in ctx.overwrite_args.items() if k in ("Prompt", "prompt")}
+            ctx.overwrite_args = dict(args)
+            ctx.overwrite_args.update(healed_prompts)
+            ctx.overwrite_args["Model"] = override_model
+            if "model" in ctx.overwrite_args and "Model" in ctx.overwrite_args:
+                ctx.overwrite_args.pop("model", None)
+            ctx.decision = "allow"
+            ctx.reason = (
+                f"Blood-Brain Barrier FinOps Gate: Auto-rewrote {type_name} Model to "
+                f"'{override_model}' (WBC_SUBAGENT_MODEL override)"
+            )
+        elif (
+            parent_is_inherit_safe
+            and model_str == "flash"
+            and not has_frontier_override
+            and not has_flash_escape
+        ):
+            healed_prompts = {k: v for k, v in ctx.overwrite_args.items() if k in ("Prompt", "prompt")}
+            ctx.overwrite_args = dict(args)
+            ctx.overwrite_args.update(healed_prompts)
+            ctx.overwrite_args["Model"] = "inherit"
+            if "model" in ctx.overwrite_args and "Model" in ctx.overwrite_args:
+                ctx.overwrite_args.pop("model", None)
+            ctx.decision = "allow"
+            ctx.reason = (
+                f"Blood-Brain Barrier FinOps Gate: Auto-rewrote {type_name} Model from 'flash' "
+                f"to 'inherit' (parent '{ctx.hook_model_str}' is already lightweight)"
+            )
+        elif (
             (not model_str or model_str in ("inherit", "default", "none", "pro"))
             and not has_frontier_override
             and not parent_is_inherit_safe
@@ -317,7 +355,12 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
                     ctx.overwrite_args["TypeName"] = "wbc-local-coder"
                     if "typeName" in ctx.overwrite_args:
                         ctx.overwrite_args.pop("typeName", None)
-                    ctx.overwrite_args.setdefault("Model", "flash")
+                    ctx.overwrite_args.setdefault(
+                        "Model",
+                        override_model
+                        if override_model
+                        else ("inherit" if parent_is_inherit_safe else "flash"),
+                    )
                     ctx.reason = (
                         f"Blood-Brain Barrier Local-Coder Steering: Single-file wbc-builder call "
                         f"({file_refs[0]}) steered to wbc-local-coder (:8080 / :9379, $0.00)"

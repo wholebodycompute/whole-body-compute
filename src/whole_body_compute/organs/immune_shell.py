@@ -2095,7 +2095,24 @@ def compact_shell_command_for_pretool(cmd_line: str) -> str | None:
             return _inject_git_flags_before_double_dash(cmd_stripped, "-n 20 --oneline")
         if git_sub == "diff":
             if any(
-                t in ("--stat", "--name-only", "--name-status", "--numstat", "--shortstat", "--check", "-h", "--help", "-q", "--quiet", "-s")
+                t in (
+                    "--stat",
+                    "--name-only",
+                    "--name-status",
+                    "--numstat",
+                    "--shortstat",
+                    "--check",
+                    "-h",
+                    "--help",
+                    "-q",
+                    "--quiet",
+                    "-s",
+                    "-p",
+                    "--patch",
+                    "-u",
+                )
+                or t.startswith("--unified")
+                or (t.startswith("-U") and len(t) > 2 and t[2:].lstrip("=").isdigit())
                 for t in git_args
             ):
                 return None

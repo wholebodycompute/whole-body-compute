@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 
 from whole_body_compute.cli.commands.local_git_spend import (
@@ -94,6 +95,29 @@ def _build_flush_savings_summary(
             reverse=True,
         )
     return summary
+
+
+def _compact_flush_json_payload(res: dict[str, object]) -> dict[str, object]:
+    """Return a minimal JSON receipt for spawned handoffs to avoid bloating the echo turn."""
+    bridge = res.get("bridge") if isinstance(res.get("bridge"), dict) else {}
+    spawn_details = bridge.get("spawn_details") if isinstance(bridge.get("spawn_details"), dict) else {}
+    savings = res.get("savings_summary") if isinstance(res.get("savings_summary"), dict) else {}
+    tf = savings.get("this_flush") if isinstance(savings.get("this_flush"), dict) else {}
+    out: dict[str, object] = {
+        "status": res.get("status", "flushed"),
+        "capsule_id": res.get("capsule_id"),
+        "conv_id": res.get("conv_id"),
+        "new_conversation_id": res.get("new_conversation_id") or bridge.get("new_conversation_id"),
+        "new_conversation_link": res.get("new_conversation_link") or bridge.get("new_conversation_link"),
+        "shed_tokens_at_flush": res.get("shed_tokens_at_flush"),
+        "usd_saved_est": tf.get("usd_saved"),
+        "duration_ms": res.get("duration_ms"),
+        "method": spawn_details.get("method"),
+        "model": spawn_details.get("model"),
+    }
+    if res.get("feature_attribution"):
+        out["feature_attribution"] = res["feature_attribution"]
+    return out
 
 
 def _print_flush_savings_summary(summary: dict[str, object]) -> None:
@@ -231,6 +255,10 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
                 conv_id=metrics.conv_id,
                 auto_bridge=True,
             )
+            with contextlib.suppress(Exception):
+                from whole_body_compute.features import record_flush_for_active_feature
+
+                record_flush_for_active_feature(flush_res, allow_local_llm=False)
             if not is_json:
                 print(
                     f"✨ [Zero-Click Handoff] State Capsule `{flush_res['capsule_id']}` saved to dot_memory.db."
@@ -312,7 +340,15 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
         res["savings_summary"] = savings_summary
 
         if is_json:
-            print(json.dumps(res, indent=2))
+            new_cid = res.get("new_conversation_id") or (
+                res.get("bridge", {}).get("new_conversation_id")
+                if isinstance(res.get("bridge"), dict)
+                else None
+            )
+            if new_cid and not getattr(args, "full", False):
+                print(json.dumps(_compact_flush_json_payload(res), separators=(",", ":")))
+            else:
+                print(json.dumps(res, indent=2))
         else:
             print("\n[Ultradian Glymphatic Flush & Context Handoff]")
             print("=" * 80)

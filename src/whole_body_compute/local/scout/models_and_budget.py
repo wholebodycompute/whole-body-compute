@@ -361,6 +361,9 @@ _LOG_AIRLOCK_ERROR_QUERY_RE = re.compile(
 )
 
 
+_SCOUT_DIGEST_FORMAT_VERSION = "v2"
+
+
 def _build_scout_cache_key(
     raw_content: str,
     query: str,
@@ -372,7 +375,7 @@ def _build_scout_cache_key(
 
     norm_query = re.sub(r"\s+", " ", str(query or "").strip().lower()).rstrip("?!.,;:")
     return hashlib.sha256(
-        f"{raw_content}\0{norm_query}\0{resolved_budget}\0{resolved_max_chars}".encode(
+        f"{_SCOUT_DIGEST_FORMAT_VERSION}\0{raw_content}\0{norm_query}\0{resolved_budget}\0{resolved_max_chars}".encode(
             "utf-8", errors="replace"
         )
     ).hexdigest()
@@ -405,6 +408,7 @@ def _ensure_scout_digest_cache_schema(conn: sqlite3.Connection) -> None:
         ("file_mtime_ns", "file_mtime_ns INTEGER"),
         ("file_size", "file_size INTEGER"),
         ("query_scope", "query_scope TEXT"),
+        ("format_version", "format_version TEXT"),
     ):
         if col_name not in cols:
             conn.execute(f"ALTER TABLE scout_digest_cache ADD COLUMN {col_def};")
@@ -442,15 +446,19 @@ def get_fresh_file_digest(
         if not db_p.is_file() or db_p.stat().st_size <= 0:
             return None
         with connect_sqlite(db_p, readonly=True, busy_timeout_ms=500) as conn:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(scout_digest_cache);").fetchall()}
+            if "format_version" not in cols:
+                return None
             row = conn.execute(
                 """
                 SELECT cache_key, findings, model_name, input_tokens_est, output_tokens,
                        tokens_saved, target_path, file_mtime_ns, file_size, query_scope, updated_at
                 FROM scout_digest_cache
                 WHERE target_path = ? AND file_mtime_ns = ? AND file_size = ? AND query_scope = ?
+                  AND format_version = ?
                 ORDER BY updated_at DESC LIMIT 1;
                 """,
-                (real_path, int(st.st_mtime_ns), int(st.st_size), norm_scope),
+                (real_path, int(st.st_mtime_ns), int(st.st_size), norm_scope, _SCOUT_DIGEST_FORMAT_VERSION),
             ).fetchone()
             if not row:
                 return None
@@ -635,8 +643,8 @@ def store_warm_digest_cache(
                     INSERT OR REPLACE INTO scout_digest_cache (
                         cache_key, findings, model_name, input_tokens_est,
                         output_tokens, tokens_saved, savings_pct, is_local, updated_at,
-                        target_path, file_mtime_ns, file_size, query_scope
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        target_path, file_mtime_ns, file_size, query_scope, format_version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """,
                     (
                         ck, result.findings, result.model_name,
@@ -644,6 +652,7 @@ def store_warm_digest_cache(
                         int(result.tokens_saved), float(result.savings_pct),
                         1 if result.is_local else 0, now_ts,
                         resolved_file_path, file_mtime_ns, file_size_bytes, q_scope,
+                        _SCOUT_DIGEST_FORMAT_VERSION,
                     ),
                 )
             conn.commit()

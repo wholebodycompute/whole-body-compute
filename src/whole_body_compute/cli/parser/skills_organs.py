@@ -149,6 +149,13 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
         default=None,
         help="Override target ACTIVE_PIPELINES.md path (default: .agents/ACTIVE_PIPELINES.md)",
     )
+    p_plan_reg.add_argument(
+        "--roadmap-id",
+        dest="roadmap_ids",
+        action="append",
+        default=None,
+        help="Link plan to ROADMAP.md slug ID(s) (repeatable or comma-separated)",
+    )
     p_plan_reg.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
     # Individual organ subcommands (canonical 5-Organ surface visible; legacy 10-organ aliases suppressed in --help)

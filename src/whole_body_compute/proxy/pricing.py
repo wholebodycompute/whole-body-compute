@@ -134,6 +134,58 @@ LONG_CONTEXT_CLIFF_TOKENS = 200_000
 LONG_CONTEXT_INPUT_MULTIPLIER = 2.0
 LONG_CONTEXT_OUTPUT_MULTIPLIER = 1.5
 
+
+def _resolve_provider_cliff_spec(model: str) -> tuple[str, int, float, float] | None:
+    """Return `(provider, threshold_tokens, input_multiplier, output_multiplier)` for `model`."""
+    raw = strip_xai_model_prefix(model).lower()
+    if not raw or is_local_model_slug(raw) or is_claude_cli_model_slug(raw):
+        return None
+    key = _strip_provider_namespaces(raw)
+    if not key or is_local_model_slug(key) or is_claude_cli_model_slug(key):
+        return None
+
+    if key.startswith(("gpt-5", "gpt-6", "codex-auto-review")):
+        return ("OpenAI", 272_000, 2.0, 1.5)
+    if key.startswith("grok") or "grok" in key:
+        return ("xAI", 200_000, 2.0, 2.0)
+    if key.startswith("gemini") and "flash" not in key:
+        return ("Google", 200_000, 2.0, 1.5)
+    if any(tok in key for tok in ("claude", "opus", "sonnet", "haiku")):
+        return (
+            "Anthropic",
+            LONG_CONTEXT_CLIFF_TOKENS,
+            LONG_CONTEXT_INPUT_MULTIPLIER,
+            LONG_CONTEXT_OUTPUT_MULTIPLIER,
+        )
+    return None
+
+
+def resolve_long_context_tier(
+    model: str,
+    *,
+    context_window: int = 0,
+) -> dict[str, Any] | None:
+    """Return provider-specific long-context pricing cliff metadata, or None if not applicable.
+
+    Only returns a tier when `context_window` exceeds the model's threshold (so a 200K-capped
+    model has no in-window cliff to cross). Local/unknown models return None.
+    """
+    spec = _resolve_provider_cliff_spec(model)
+    if spec is None:
+        return None
+    provider, threshold, in_mult, out_mult = spec
+    win = int(context_window or 0)
+    if win <= threshold:
+        return None
+
+    return {
+        "provider": provider,
+        "threshold_tokens": threshold,
+        "threshold_pct": round(100 * threshold / win),
+        "input_multiplier": in_mult,
+        "output_multiplier": out_mult,
+    }
+
 # Longest-prefix matched context windows (in tokens)
 MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     # Google Gemini 2.5 / 3.x / 4
@@ -164,8 +216,8 @@ MODEL_CONTEXT_WINDOWS: dict[str, int] = {
     "grok-4-5": 2_000_000,
     "grok-4.6": 2_000_000,
     "grok-4-6": 2_000_000,
-    "grok-4.7": 2_000_000,
-    "grok-4-7": 2_000_000,
+    "grok-4.7": 500_000,
+    "grok-4-7": 500_000,
     "grok-4.1-fast": 2_000_000,
     "grok-4-1-fast": 2_000_000,
     "grok-4-fast": 2_000_000,
@@ -244,6 +296,8 @@ class ProxyCostReceipt:
     actual_billed_usd: float
     net_usd_saved: float
     equivalent_input_tokens_saved: int
+    long_context_cliff_applied: bool = False
+    long_context_multiplier: float = 1.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -347,20 +401,39 @@ def is_anthropic_model_slug(model: str) -> bool:
     return any(tok in raw for tok in ("claude", "opus", "sonnet", "haiku"))
 
 
+def _cliff_triggered(provider: str, threshold: int, prompt_tokens: int) -> bool:
+    """Return True when `prompt_tokens` crosses the provider's long-context cliff."""
+    tok = int(prompt_tokens or 0)
+    if provider == "xAI":
+        return tok >= threshold
+    return tok > threshold
+
+
 def apply_long_context_pricing_cliff(
     model: str,
     rates: tuple[float, float, float, float],
     *,
     prompt_tokens: int = 0,
 ) -> tuple[float, float, float, float]:
-    """Apply Anthropic `>200K` long-context tier multiplier (`2x` in/cw/cr, `1.5x` out)."""
-    if int(prompt_tokens or 0) > LONG_CONTEXT_CLIFF_TOKENS and is_anthropic_model_slug(model):
+    """Apply provider-specific long-context pricing cliff multipliers via `_resolve_provider_cliff_spec`.
+
+    Verified tiers:
+    - Anthropic (`claude`, `opus`, `sonnet`, `haiku`): `>200K` -> `2x` in/cw/cr, `1.5x` out.
+    - OpenAI (`gpt-5`, `gpt-6`, `codex-auto-review`): `>272K` -> `2x` in/cw/cr, `1.5x` out.
+    - Google (`gemini-*`, excluding `flash`): `>200K` -> `2x` in/cw/cr, `1.5x` out.
+    - xAI (`grok*`): `>=200K` -> `2x` in/cw/cr/out.
+    """
+    spec = _resolve_provider_cliff_spec(model)
+    if spec is None:
+        return rates
+    provider, threshold, in_mult, out_mult = spec
+    if _cliff_triggered(provider, threshold, prompt_tokens):
         in_p, cw_p, cr_p, out_p = rates
         return (
-            in_p * LONG_CONTEXT_INPUT_MULTIPLIER,
-            cw_p * LONG_CONTEXT_INPUT_MULTIPLIER,
-            cr_p * LONG_CONTEXT_INPUT_MULTIPLIER,
-            out_p * LONG_CONTEXT_OUTPUT_MULTIPLIER,
+            in_p * in_mult,
+            cw_p * in_mult,
+            cr_p * in_mult,
+            out_p * out_mult,
         )
     return rates
 
@@ -433,11 +506,11 @@ def lookup_proxy_model_pricing(
 ) -> tuple[float, float, float, float]:
     """
     Resolve `(input_per_m, cache_write_per_m, cache_read_per_m, output_per_m)` rates.
-    When `apply_long_context_cliff` is True and `prompt_tokens > 200_000` on an Anthropic/Claude
-    model, applies the `2x` input/cache-write/cache-read and `1.5x` output cliff multiplier.
+    When `apply_long_context_cliff` is True, applies verified provider long-context cliff
+    multipliers (Anthropic/Gemini non-Flash `>200K`, OpenAI `>272K`, xAI `>=200K`).
     """
     rates = _lookup_base_proxy_model_pricing(model)
-    if apply_long_context_cliff and int(prompt_tokens or 0) > LONG_CONTEXT_CLIFF_TOKENS:
+    if apply_long_context_cliff and int(prompt_tokens or 0) >= LONG_CONTEXT_CLIFF_TOKENS:
         return apply_long_context_pricing_cliff(model, rates, prompt_tokens=prompt_tokens)
     return rates
 
@@ -512,6 +585,16 @@ def compute_proxy_call_cost(
     else:
         eq_tok = 0
 
+    b_spec = _resolve_provider_cliff_spec(eff_baseline)
+    a_spec = None if is_cli_route else _resolve_provider_cliff_spec(model)
+    cliff_mult = 1.0
+    if apply_long_context_cliff:
+        if b_spec is not None and _cliff_triggered(b_spec[0], b_spec[1], eff_ctx_tokens):
+            cliff_mult = max(cliff_mult, float(b_spec[2]))
+        if a_spec is not None and _cliff_triggered(a_spec[0], a_spec[1], eff_ctx_tokens):
+            cliff_mult = max(cliff_mult, float(a_spec[2]))
+    cliff_applied = cliff_mult > 1.0
+
     return ProxyCostReceipt(
         model=model,
         uncached_input_tokens=u_in,
@@ -522,6 +605,8 @@ def compute_proxy_call_cost(
         actual_billed_usd=round(actual_usd, 6),
         net_usd_saved=round(net_saved, 6),
         equivalent_input_tokens_saved=eq_tok,
+        long_context_cliff_applied=cliff_applied,
+        long_context_multiplier=cliff_mult,
     )
 
 
@@ -542,6 +627,7 @@ __all__ = [
     "is_xai_model_slug",
     "lookup_proxy_model_pricing",
     "resolve_claude_cli_baseline_model",
+    "resolve_long_context_tier",
     "resolve_model_context_window",
     "strip_xai_model_prefix",
 ]

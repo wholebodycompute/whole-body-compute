@@ -30,7 +30,8 @@ from whole_body_compute.organs.proprioception import _extract_planner_tokens_fro
 
 logger = logging.getLogger("whole_body_compute.organs.active_conversations")
 
-FLUSH_GRACE_SECONDS = 2.0
+# Allow post-flush receipt echo writes (Spinal Flush Reflex ~1-5s) before marking a thread resumed.
+FLUSH_GRACE_SECONDS = 15.0
 
 _TRANSCRIPT_CACHE_MAX_ENTRIES = 512
 _TRANSCRIPT_CACHE_LOCK = threading.Lock()
@@ -295,6 +296,8 @@ def get_active_conversations_telemetry(
     dot_store: Any = None,
     fade_window_hours: float = 24.0,
     include_flushed: bool = False,
+    include_archived: bool = True,
+    exclude_conv_ids: set[str] | frozenset[str] | None = None,
     sort_by: str = "csi",
     now_ts: float | None = None,
     max_conversations: int | None = None,
@@ -350,7 +353,7 @@ def get_active_conversations_telemetry(
 
         if early_stop_limit is not None:
             raw_matches.sort(key=lambda item: item[0], reverse=True)
-            if include_flushed:
+            if include_flushed and include_archived and not exclude_conv_ids:
                 raw_matches = raw_matches[:early_stop_limit]
         else:
             raw_matches.sort(key=lambda item: item[1])
@@ -364,6 +367,11 @@ def get_active_conversations_telemetry(
         if early_stop_limit is not None and len(conversations) >= early_stop_limit:
             break
         conv_id = transcript_path.parents[2].name
+        if not include_archived and (
+            (exclude_conv_ids and conv_id in exclude_conv_ids)
+            or bool((thread_meta.get(conv_id) or {}).get("archived"))
+        ):
+            continue
         short_id = conv_id[:8]
         try:
             compact_stat = pre_sorted_stats.get(transcript_path) or os.stat(transcript_path)

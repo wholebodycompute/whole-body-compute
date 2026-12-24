@@ -573,11 +573,18 @@ def _resolve_subagent_type(
                     if isinstance(entry, dict) and entry.get("subagent_type"):
                         return str(entry["subagent_type"]).strip().lower()
         cid_low = cid.lower()
-        if "scout" in cid_low:
-            return "wbc-scout"
-        if "builder" in cid_low:
-            return "wbc-builder"
-        brain_dir = Path.home() / ".gemini" / "antigravity" / "brain"
+        for token, role in (
+            ("bench", "wbc-bench"),
+            ("auditor", "wbc-auditor"),
+            ("local-coder", "wbc-local-coder"),
+            ("local_coder", "wbc-local-coder"),
+            ("scout", "wbc-scout"),
+            ("builder", "wbc-builder"),
+        ):
+            if token in cid_low:
+                return role
+        env_brain = os.environ.get("AGY_BRAIN_DIR")
+        brain_dir = Path(env_brain) if env_brain else (Path.home() / ".gemini" / "antigravity" / "brain")
         conv_transcript = brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl"
         if conv_transcript.is_file():
             with contextlib.suppress(OSError), open(conv_transcript, "r", encoding="utf-8", errors="replace") as f:
@@ -588,8 +595,13 @@ def _resolve_subagent_type(
                     if '"source":"MODEL"' in line or '"source": "MODEL"' in line:
                         continue
                     low_ln = line.lower()
-                    if "wbc-scout" in low_ln or "wbc scout" in low_ln:
-                        return "wbc-scout"
-                    if "wbc-builder" in low_ln or "wbc builder" in low_ln:
-                        return "wbc-builder"
+                    for role, needles in (
+                        ("wbc-bench", ("wbc-bench", "wbc bench")),
+                        ("wbc-auditor", ("wbc-auditor", "wbc auditor")),
+                        ("wbc-local-coder", ("wbc-local-coder", "wbc local coder")),
+                        ("wbc-scout", ("wbc-scout", "wbc scout")),
+                        ("wbc-builder", ("wbc-builder", "wbc builder")),
+                    ):
+                        if any(n in low_ln for n in needles):
+                            return role
     return "subagent"

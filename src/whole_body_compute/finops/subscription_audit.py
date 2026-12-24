@@ -24,6 +24,7 @@ from whole_body_compute.proxy.pricing import (
     LONG_CONTEXT_CLIFF_TOKENS,
     LONG_CONTEXT_INPUT_MULTIPLIER,
     LONG_CONTEXT_OUTPUT_MULTIPLIER,
+    is_anthropic_model_slug,
 )
 
 try:
@@ -208,7 +209,10 @@ def _claude_rates_per_m(
         rates = (3.0, 3.75, 6.0, 0.30, 15.0)
     else:
         rates = (3.0, 3.75, 6.0, 0.30, 15.0)
-    if int(prompt_tokens or 0) > LONG_CONTEXT_CLIFF_TOKENS:
+    if (
+        int(prompt_tokens or 0) > LONG_CONTEXT_CLIFF_TOKENS
+        and is_anthropic_model_slug(m or "claude-sonnet-4-5")
+    ):
         in_r, cc5_r, cc1h_r, cr_r, out_r = rates
         return (
             in_r * LONG_CONTEXT_INPUT_MULTIPLIER,
@@ -1591,12 +1595,51 @@ def format_subscription_verdict_badge(verdict: str) -> str:
     return mapping.get(str(verdict or "").upper(), str(verdict or "UNKNOWN")[:18])
 
 
+def _resolve_configured_plan_label(
+    harness: str,
+    fallback: str,
+    subscriptions: list[dict[str, Any]] | None = None,
+) -> str:
+    """Resolve display label for a harness from user `subscriptions.json` if configured."""
+    subs = subscriptions
+    if subs is None:
+        try:
+            from whole_body_compute.finops.universal_spend import load_subscriptions
+
+            raw = load_subscriptions()
+            subs = [s for s in raw if isinstance(s, dict)] if isinstance(raw, list) else []
+        except Exception:  # noqa: BLE001
+            subs = []
+    norm_h = str(harness or "").strip().lower().replace("-", "_")
+    for sub in subs:
+        if sub.get("active") is False:
+            continue
+        usd = float(sub.get("monthly_usd") or 0.0)
+        if usd <= 0.0:
+            continue
+        harnesses = [
+            str(h).strip().lower().replace("-", "_")
+            for h in (sub.get("harnesses") or [])
+            if str(h).strip()
+        ]
+        if norm_h in harnesses or (
+            norm_h == "grok_build" and ("grok" in harnesses or "grok_bot" in harnesses)
+        ):
+            name = str(sub.get("name") or "").strip()
+            if name:
+                return f"{name} (${usd:.0f}/mo)"[:28]
+    return fallback
+
+
 def format_subscription_burst_table(report: dict[str, Any]) -> str:
     """Format terminal scorecard for `body metrics --subscriptions` / `body scorecard --quota`."""
     days = int(report.get("days", 28) or 28)
     agy = report.get("antigravity") or {}
     cl = report.get("claude_code") or {}
+    gb = report.get("grok_build") or {}
     comb = report.get("combined") or {}
+    configured_subs = report.get("subscriptions")
+    subs_list = configured_subs if isinstance(configured_subs, list) else None
     runway = float(report.get("subscription_runway_mult", 1.0) or 1.0)
     cum_saved = int(report.get("cumulative_tokens_saved", 0) or 0)
     dir_saved = int(report.get("direct_tokens_saved", 0) or 0)
@@ -1624,10 +1667,22 @@ def format_subscription_burst_table(report: dict[str, Any]) -> str:
         "─" * 106,
     ]
 
-    for label, h_data in (
-        ("Google AI Ultra / Antigravity", agy),
-        ("Claude Max / Claude Code", cl),
-    ):
+    rows: list[tuple[str, dict[str, Any]]] = [
+        (
+            _resolve_configured_plan_label("antigravity", "Google AI Ultra / Antigravity", subs_list),
+            agy,
+        ),
+        (
+            _resolve_configured_plan_label("claude_code", "Claude Max / Claude Code", subs_list),
+            cl,
+        ),
+    ]
+    if gb:
+        rows.append(
+            (_resolve_configured_plan_label("grok_build", "SuperGrok / Grok Build", subs_list), gb)
+        )
+
+    for label, h_data in rows:
         s7 = f"${float(h_data.get('spend_7d_usd', 0.0)):,.2f}"
         s28 = f"${float(h_data.get('spend_28d_usd', 0.0)):,.2f}"
         pday = f"${float(h_data.get('peak_day_usd', 0.0)):,.2f}"

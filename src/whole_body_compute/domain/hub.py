@@ -1273,11 +1273,11 @@ def verify_recipe_for_execution(
 
 
 def get_bundled_seed_dir() -> Path | None:
-    """Locate bundled signed Hub seed catalog (`hub_seed/` or `docs/hub/`)."""
+    """Locate bundled signed Hub seed catalog (`hub_seed/` or `site/hub/`)."""
     pkg_seed = Path(__file__).resolve().parents[1] / "hub_seed"
     if (pkg_seed / "index.json").is_file():
         return pkg_seed
-    repo_hub = Path(__file__).resolve().parents[3] / "docs" / "hub"
+    repo_hub = Path(__file__).resolve().parents[3] / "site" / "hub"
     if (repo_hub / "index.json").is_file():
         return repo_hub
     return None

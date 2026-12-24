@@ -350,7 +350,7 @@ class ReconScoutChunkingMixin:
             qual_name = f"{sym.parent_class}.{sym.name}" if sym.parent_class else sym.name
 
             block_lines = [
-                f"# AST Symbol: {qual_name} [L{s_start}-L{s_end}] (score={final_scores.get(idx, 0.0):.1f})"
+                f"# AST Symbol: {qual_name} [L{s_start}-L{s_end}]"
             ]
             for ln in range(s_start, s_end + 1):
                 block_lines.append(f"L{ln}: {lines[ln - 1]}")

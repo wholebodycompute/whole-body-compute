@@ -152,29 +152,85 @@ def _apply_runaway_thread_circuit_breaker(ctx: PreToolContext) -> None:
         )
 
 
+def _count_transcript_planner_turns(tp: Path) -> int:
+    """Count Antigravity `PLANNER_RESPONSE` entries in a transcript file in O(1) memory."""
+    count = 0
+    try:
+        with open(tp, "rb") as fh:
+            for line in fh:
+                if b'"PLANNER_RESPONSE"' in line:
+                    count += 1
+    except OSError:
+        return 0
+    return count
+
+
+def _resolve_subagent_transcript_path(conv_id: str, payload: dict[str, Any] | None) -> Path | None:
+    """Return an existing transcript file path from hook payload or Antigravity brain logs."""
+    if isinstance(payload, dict):
+        tp_raw = str(payload.get("transcriptPath") or payload.get("transcript_path") or "").strip()
+        if tp_raw:
+            tp = Path(tp_raw)
+            if tp.is_file():
+                return tp
+    cid = str(conv_id or "").strip()
+    if cid and cid not in ("local", "global"):
+        env_brain = os.environ.get("AGY_BRAIN_DIR") or os.environ.get("ANTIGRAVITY_BRAIN_DIR")
+        brain_dir = Path(env_brain).expanduser() if env_brain else (Path.home() / ".gemini" / "antigravity" / "brain")
+        logs_dir = brain_dir / cid / ".system_generated" / "logs"
+        for name in ("transcript_full.jsonl", "transcript.jsonl"):
+            cand = logs_dir / name
+            if cand.is_file():
+                return cand
+    return None
+
+
 def _apply_subagent_turn_circuit_breaker(ctx: PreToolContext) -> None:
-    """Hard turn cap for subagents (25 for wbc-scout, 40 for wbc-builder) forcing synthesis."""
+    """Hard planner-turn cap for subagents (25 for wbc-scout/wbc-bench, 40 for wbc-builder) forcing synthesis."""
     if (
         not ctx.hook_is_subagent
         or wbc_bool_env("WBC_DISABLE_STEP_BREAKER")
         or not wbc_bool_env("WBC_STRICT_SLICE_GATE", default=True)
     ):
         return
+    gated_tools = (
+        set(READ_TOOL_NAMES)
+        | set(SHELL_TOOL_NAMES)
+        | set(SEARCH_DIR_TOOL_NAMES)
+        | {"terminal", "call_mcp_tool"}
+    )
+    if ctx.tool_name not in gated_tools and not ctx.is_goose_view_call:
+        return
+    subagent_type = _resolve_subagent_type(ctx.conv_id, ctx.payload, ctx.audit_log_path)
     if ctx.tool_name in set(SHELL_TOOL_NAMES) | {"terminal"}:
         cmd_raw = str(ctx.args.get("CommandLine") or ctx.args.get("command") or ctx.args.get("cmd") or "")
         if "body flush" in cmd_raw:
             return
-    gated_tools = set(READ_TOOL_NAMES) | set(SHELL_TOOL_NAMES) | set(SEARCH_DIR_TOOL_NAMES) | {"terminal"}
-    if ctx.tool_name not in gated_tools and not ctx.is_goose_view_call:
-        return
-    subagent_type = _resolve_subagent_type(ctx.conv_id, ctx.payload, ctx.audit_log_path)
+        if subagent_type == "wbc-bench" and any(
+            flag in cmd_raw
+            for flag in ("--evaluate", "--compile-map", "--cleanup", "--verify-clean")
+        ):
+            return
     is_scout_role = "scout" in subagent_type or "research" in subagent_type
-    turn_cap = (
-        wbc_int_env("WBC_SUBAGENT_TURN_CAP_SCOUT", 25)
-        if is_scout_role
-        else wbc_int_env("WBC_SUBAGENT_TURN_CAP_BUILDER", 40)
-    )
-    effective_turn = max(int(ctx.step_idx or 0), int(ctx.c_state.get("total_tool_turns", 0) or 0) + 1)
+    if subagent_type == "wbc-bench":
+        turn_cap = wbc_int_env("WBC_SUBAGENT_TURN_CAP_BENCH", 25)
+    elif is_scout_role:
+        turn_cap = wbc_int_env("WBC_SUBAGENT_TURN_CAP_SCOUT", 25)
+    else:
+        turn_cap = wbc_int_env("WBC_SUBAGENT_TURN_CAP_BUILDER", 40)
+
+    intero = getattr(ctx.sensory_vector, "interoception", None)
+    planner_turns = int(getattr(intero, "planner_turns", 0) or 0)
+    if planner_turns > 0:
+        effective_turn = planner_turns
+    else:
+        tp = _resolve_subagent_transcript_path(ctx.conv_id, ctx.payload)
+        counted = _count_transcript_planner_turns(tp) if tp is not None else 0
+        if counted > 0:
+            effective_turn = counted
+        else:
+            effective_turn = max(int(ctx.step_idx or 0), int(ctx.c_state.get("total_tool_turns", 0) or 0) + 1)
+
     if effective_turn >= turn_cap:
         ctx.decision = "deny"
         ctx.stage_triggered = 1

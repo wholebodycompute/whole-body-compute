@@ -251,7 +251,7 @@ GATE_DISPLAY_NAMES: dict[str, str] = {
     "monolith_read_recon_gate": "AST Monolith Recon",
     "read_autoslice_window": "AST Read Auto-Slice",
     "recon_scout_sufficiency": "Scout Sufficiency",
-    "stdout_compaction": "Shell Output Compactor",
+    "stdout_compaction": "Command Reflex Gate",
     "foveal_hands_chain": "Eyes + Hands Chain",
     "context_snowball_guard": "Context Snowball Guard",
     "local_edit_test_promotion": "Local QA Loop Promoter",

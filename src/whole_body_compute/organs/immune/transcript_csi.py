@@ -445,7 +445,7 @@ def _evaluate_bench_polling_advisory(
     payload: dict[str, Any],
     is_subagent: bool,
 ) -> str:
-    """Detect root carbon/hydrogen benchmark polling loops and return a soft advisory."""
+    """Detect root benchmark polling loops on any root model and return a soft advisory."""
     if is_subagent:
         return ""
     model_str = str(
@@ -453,8 +453,7 @@ def _evaluate_bench_polling_advisory(
         or payload.get("activeModel")
         or os.environ.get("WBC_ACTIVE_MODEL", "")
     ).strip()
-    if not model_str or _LIGHT_MODEL_RE.search(model_str) or not _HEAVY_ROOT_MODEL_RE.search(model_str):
-        return ""
+    model_label = model_str or "root"
 
     state = _BENCH_POLL_STATE.setdefault(conv_id, {})
 
@@ -490,10 +489,10 @@ def _evaluate_bench_polling_advisory(
         return ""
 
     return (
-        f"[🏎️ BBB Benchmark Polling Advisory (poll #{poll_count} on {model_str})]: "
-        "Root carbon/hydrogen turns re-ingest full context on every timer/task poll. "
-        "Stop polling via schedule/manage_task and delegate single-flight benchmark, eval, or training runs to "
-        'invoke_subagent(TypeName="wbc-bench", Model="flash_lite", Workspace="inherit") for a <=300-token scorecard.'
+        f"[🏎️ BBB Benchmark Polling Advisory (poll #{poll_count} on {model_label})]: "
+        "Root model turns re-ingest full context on every timer/task poll. "
+        "Stop polling via schedule/manage_task; use `uv run python scripts/bench_supervisor.py` or delegate single-flight benchmark, eval, or training runs to "
+        'invoke_subagent(TypeName="wbc-bench", Model="flash", Workspace="inherit") for a <=300-token scorecard.'
     )
 
 

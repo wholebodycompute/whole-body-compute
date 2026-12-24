@@ -176,12 +176,26 @@ def _build_commit_savings_summary(res: dict[str, Any], feat_attr: dict[str, Any]
     try:
         from whole_body_compute.finops.shield.savings import get_savings_summary
 
-        s_today = get_savings_summary(window="today")
+        s_today = get_savings_summary(
+            window="today",
+            include_benchmarks=False,
+            skip_side_effects=True,
+        )
         if isinstance(s_today, dict):
-            today_tokens = max(today_tokens, int(s_today.get("direct_tokens_saved") or 0))
-            raw_usd = float(s_today.get("api_dollars_saved_est") or 0.0)
-            if raw_usd > today_usd:
-                today_usd = round(raw_usd, 4)
+            direct_tok = max(0, int(s_today.get("direct_tokens_saved") or 0))
+            api_usd = max(0.0, float(s_today.get("api_dollars_saved_est") or 0.0))
+            sr = s_today.get("savings_range") if isinstance(s_today.get("savings_range"), dict) else {}
+            comps = sr.get("components") if isinstance(sr.get("components"), dict) else {}
+            flush_tok = max(0, int(comps.get("flush_delta_tokens") or 0))
+            flush_usd = max(0.0, float(comps.get("flush_delta_usd") or 0.0))
+            proxy_loc_usd = max(0.0, float(comps.get("proxy_local_offload_usd") or 0.0))
+            rec_tok = direct_tok + flush_tok
+            rec_usd = round(
+                max(api_usd + flush_usd + proxy_loc_usd, float(sr.get("direct_realistic_usd") or 0.0)),
+                4,
+            )
+            today_tokens = max(today_tokens, rec_tok)
+            today_usd = max(today_usd, rec_usd)
             today_events = max(today_events, int(s_today.get("total_events") or 0))
     except Exception:
         pass

@@ -331,6 +331,9 @@ def _compute_flush_continuation_delta(
             seen_child_lineage[c_sid] = (p_sid, p_ctx, l_bot or "antigravity", l_repo, l_ts)
 
     for c_sid, (_p_sid, p_ctx, l_bot, _l_repo, l_ts) in seen_child_lineage.items():
+        # Compare each child only to its immediate parent context to avoid double-counting chains.
+        eff_p_ctx = p_ctx
+
         # Observed turns from ledger and/or transcript
         child_ledger_turns = 0
         for (b_k, s_k), (_sc, n_t, _ru) in session_cum_map.items():
@@ -343,19 +346,25 @@ def _compute_flush_continuation_delta(
         if since_ts is not None and l_ts > 0 and l_ts < float(since_ts) and child_ledger_turns == 0:
             continue
 
-        eff_child_turns = min(35, max(child_ledger_turns, child_t_turns))
+        turn_ctxs = (
+            [int(x) for x in (child_t_info.get("turn_ctx_tokens") or []) if int(x or 0) > 0]
+            if child_t_info
+            else []
+        )
+        # Include observed planner/API calls (turn_ctx_tokens) so agentic threads with few user prompts
+        # still credit avoided context replays per call (capped at 35 calls per hop).
+        eff_child_turns = min(35, max(child_ledger_turns, child_t_turns, len(turn_ctxs)))
         if eff_child_turns <= 0:
             continue
         child_rate = float(session_rate_map.get(c_sid, effective_price_per_m) or effective_price_per_m)
-        turn_ctxs = list(child_t_info.get("turn_ctx_tokens") or []) if child_t_info else []
         child_delta_tok = 0
         for t_idx in range(eff_child_turns):
-            if t_idx < len(turn_ctxs) and int(turn_ctxs[t_idx]) > 0:
-                c_ctx_t = int(turn_ctxs[t_idx])
+            if t_idx < len(turn_ctxs):
+                c_ctx_t = turn_ctxs[t_idx]
             else:
                 # Conservative fresh-thread growth curve (~4.5k handoff + ~1.5k/turn)
                 c_ctx_t = 4_500 + t_idx * 1_500
-            child_delta_tok += max(0, p_ctx - c_ctx_t)
+            child_delta_tok += max(0, eff_p_ctx - c_ctx_t)
         if child_delta_tok > 0:
             flush_delta_tokens += child_delta_tok
             flush_delta_floor_usd += (child_delta_tok / 1_000_000.0) * (child_rate * 0.10)

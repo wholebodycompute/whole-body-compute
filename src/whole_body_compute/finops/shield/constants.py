@@ -151,6 +151,14 @@ _ORGAN_PULSE_EVENT_TYPES = frozenset(
         "pal_workflow_replay",
         "proxy_prompt_cache",
         "proxy_subscription_quota_shift",
+        "memory_recall_served",
+        "cognitive_capsule_served",
+        "rem_sleep_consolidation",
+        "hot_map_direct_hit",
+        "rule_map_direct_hit",
+        "local_draft_offload",
+        "local_smoke_offload",
+        "local_bench_supervision",
     }
 )
 SHIELD_LEDGER_SCHEMA_VERSION = 2

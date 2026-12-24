@@ -38,6 +38,55 @@ ORGAN_DISPLAY_NAMES: dict[str, str] = {
     "screen_local_digest": "Screen Local Digest",
 }
 
+COMMAND_REFLEX_MODE_GROUPS: dict[str, str] = {
+    "stdout_compaction": "Shell Output Compactor",
+    "native_body_flush": "Context Flush (Native)",
+    "spinal_short_circuit": "Spinal Short-Circuit",
+    "native_body_commit": "Git Commit (Native)",
+    "reflex_graduated_local": "Local Reflex Shortcut",
+    "pretool_git_rewrite": "Pre-Tool Cmd Rewrites",
+    "pretool_json_rewrite": "Pre-Tool Cmd Rewrites",
+    "pretool_inspection_fastpath": "Pre-Tool Cmd Rewrites",
+    "wait_ms_before_async_heal": "Pre-Tool Cmd Rewrites",
+}
+
+
+def _expand_command_reflex_rows(
+    by_action_mode: dict[str, Any],
+) -> list[tuple[str, dict[str, Any], float]]:
+    """Split `command_reflex` into clear sub-rows using `summary['by_action_mode']`."""
+    grouped: dict[str, dict[str, Any]] = {}
+    for key, val in by_action_mode.items():
+        if not str(key).startswith("command_reflex:") or not isinstance(val, dict):
+            continue
+        mode = str(val.get("action_mode") or str(key).split(":", 1)[1]).strip()
+        label = COMMAND_REFLEX_MODE_GROUPS.get(mode, "Command Reflex (Other)")
+        bucket = grouped.setdefault(
+            label,
+            {
+                "events": 0,
+                "tokens_saved": 0,
+                "est_usd_saved": 0.0,
+                "time_saved_sec": 0.0,
+                "secrets_blocked": 0,
+            },
+        )
+        bucket["events"] += int(val.get("interceptions", val.get("events", 0)) or 0)
+        bucket["tokens_saved"] += int(
+            val.get("direct_tokens_saved", val.get("tokens_saved", 0)) or 0
+        )
+        bucket["est_usd_saved"] += float(
+            val.get("est_usd_saved", val.get("usd_saved", 0.0)) or 0.0
+        )
+        bucket["time_saved_sec"] += float(val.get("time_saved_sec", 0.0) or 0.0)
+        bucket["secrets_blocked"] += int(val.get("secrets_blocked", 0) or 0)
+
+    out: list[tuple[str, dict[str, Any], float]] = []
+    for label, stats in grouped.items():
+        stats["est_usd_saved"] = round(float(stats["est_usd_saved"]), 4)
+        out.append((label, stats, float(stats["est_usd_saved"])))
+    return out
+
 
 def _vis_len(text: str) -> int:
     """Compute approximate terminal display width accounting for wide emojis and variation selectors."""
@@ -202,11 +251,36 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
     else:
         usd_line = f"Est. API Dollars Saved: ${usd_est:,.2f} (direct + 90%-cached @ ${price_rate:.2f}/1M)"
     sr = summary.get("savings_range")
+    sr_dict = sr if isinstance(sr, dict) else {}
+    sr_comps = sr_dict.get("components") or {}
+    flush_tok = max(0, int(sr_comps.get("flush_delta_tokens", 0) or 0))
+    if "flush_delta_floor_usd" in sr_comps:
+        flush_floor_usd = max(0.0, float(sr_comps.get("flush_delta_floor_usd", 0.0) or 0.0))
+    elif flush_tok > 0:
+        flush_floor_usd = (flush_tok / 1_000_000.0) * (price_rate * 0.10)
+    else:
+        flush_floor_usd = 0.0
+    sr_floor_usd = max(0.0, float(sr_dict.get("floor_usd", 0.0) or 0.0))
+    sr_direct_realistic_usd = max(
+        0.0, float(sr_dict.get("direct_realistic_usd", 0.0) or 0.0)
+    )
+    fallback_usd = round(max(usd_est, unified_usd) + flush_floor_usd, 2)
+    if "direct_realistic_usd" in sr_dict and sr_direct_realistic_usd > 0.0:
+        headline_usd = round(max(sr_direct_realistic_usd, fallback_usd), 2)
+    else:
+        headline_usd = round(max(sr_floor_usd, fallback_usd), 2)
+    used_range_headline = headline_usd > unified_usd + 0.005
+    unified_label = (
+        "(Direct + Proxy + Local/Hermes + Flush)"
+        if used_range_headline
+        else "(Shield + Proxy + Local/Hermes)"
+    )
+
     range_lines: list[str] = []
-    if isinstance(sr, dict) and ("realistic_usd" in sr or "floor_usd" in sr):
-        r_usd = float(sr.get("realistic_usd", 0.0) or 0.0)
-        f_usd = float(sr.get("floor_usd", 0.0) or 0.0)
-        c_usd = float(sr.get("ceiling_usd", 0.0) or 0.0)
+    if sr_dict and ("realistic_usd" in sr_dict or "floor_usd" in sr_dict):
+        r_usd = float(sr_dict.get("realistic_usd", 0.0) or 0.0)
+        f_usd = float(sr_dict.get("floor_usd", 0.0) or 0.0)
+        c_usd = float(sr_dict.get("ceiling_usd", 0.0) or 0.0)
         r_pill = f"(${f_usd:,.2f} verified - ${c_usd:,.2f} peak API)"
         full_range_str = f"Savings Range:          Realistic (${r_usd:,.2f}) {r_pill}"
         if len(full_range_str) > width - 4:
@@ -225,10 +299,10 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
         *(
             [
                 _box_line(
-                    f"Unified Dollars Saved:  ${unified_usd:,.2f} (Shield + Proxy + Local/Hermes)"
+                    f"Unified Dollars Saved:  ${headline_usd:,.2f} {unified_label}"
                 )
             ]
-            if unified_usd > usd_est + 0.005
+            if headline_usd > usd_est + 0.005
             else []
         ),
         _box_line(usd_line),
@@ -305,12 +379,21 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
     ]
 
     by_event = summary.get("by_event_type") or {}
+    by_action_mode = summary.get("by_action_mode") or {}
+    cr_sub_rows = _expand_command_reflex_rows(by_action_mode) if isinstance(by_action_mode, dict) else []
     if by_event:
         lines.append("")
         lines.append("📊 Savings by Organ & Tool:")
         active_rows: list[tuple[str, dict[str, Any], float]] = []
         sec_only_rows: list[tuple[str, dict[str, Any]]] = []
         for etype, stats in by_event.items():
+            if str(etype) == "command_reflex" and cr_sub_rows:
+                for sub_name, sub_stats, sub_usd in cr_sub_rows:
+                    if int(sub_stats.get("tokens_saved", 0) or 0) <= 0 and sub_usd <= 0.0:
+                        sec_only_rows.append((sub_name, sub_stats))
+                    else:
+                        active_rows.append((sub_name, sub_stats, sub_usd))
+                continue
             disp_name = ORGAN_DISPLAY_NAMES.get(str(etype), str(etype))
             ev_usd = float(stats.get("est_usd_saved", stats.get("usd_saved", 0.0)) or 0.0)
             if int(stats.get("tokens_saved", 0) or 0) <= 0 and ev_usd <= 0.0:

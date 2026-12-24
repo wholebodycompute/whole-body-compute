@@ -19,6 +19,53 @@ _TITLE_RE = re.compile(r"(?m)^#\s+(.+?)\s*$")
 _PHASE_HEADER_RE = re.compile(r"(?im)^#{2,4}\s+(Phase\b[^\n]*)")
 _PHASE_TABLE_RE = re.compile(r"(?im)^\|\s*\*{0,2}(Phase\b[^|\n]*?)\*{0,2}\s*\|")
 _PIPELINE_STATE_RE = re.compile(r"```yaml\s+pipeline-state\r?\n(.*?)```", re.DOTALL)
+_DOC_STATE_RE = re.compile(r"```yaml\s+doc-state\r?\n(.*?)```", re.DOTALL)
+_ROADMAP_ID_RE = re.compile(r"^###[ \t]+`?([A-Za-z0-9._-]+)`?\.[ \t]", re.MULTILINE)
+
+
+def _normalize_roadmap_ids(raw_values: list[str] | None, plan_content: str) -> list[str]:
+    """Resolve roadmap slug IDs from CLI flags or the plan's `yaml doc-state` block."""
+    ids: list[str] = []
+    for raw in raw_values or []:
+        for tok in raw.split(","):
+            slug = tok.strip().strip("\"'`")
+            if slug and slug not in ids:
+                ids.append(slug)
+    if not ids:
+        m = _DOC_STATE_RE.search(plan_content[:1500])
+        if m:
+            try:
+                loaded = yaml.safe_load(m.group(1))
+            except yaml.YAMLError:
+                loaded = None
+            if isinstance(loaded, dict):
+                single = loaded.get("roadmap_id")
+                multi = loaded.get("roadmap_ids")
+                if isinstance(single, str) and single.strip():
+                    ids.append(single.strip())
+                if isinstance(multi, list):
+                    for item in multi:
+                        slug = str(item).strip()
+                        if slug and slug not in ids:
+                            ids.append(slug)
+    return ids
+
+
+def _validate_roadmap_ids(roadmap_ids: list[str], pipelines_path: Path) -> list[str]:
+    """Return non-fatal warnings if roadmap_ids are missing or absent from sibling ROADMAP.md."""
+    if not roadmap_ids:
+        return ["No roadmap_id linked (pass --roadmap-id <slug> or add roadmap_id to yaml doc-state)"]
+    roadmap_path = pipelines_path.parent / "ROADMAP.md"
+    if not roadmap_path.is_file():
+        return []
+    rm_text = roadmap_path.read_text(encoding="utf-8", errors="ignore")
+    known = {m.group(1) for m in _ROADMAP_ID_RE.finditer(rm_text)}
+    if not known:
+        return []
+    unknown = [rid for rid in roadmap_ids if rid not in known]
+    if unknown:
+        return [f"Unknown roadmap_id(s) not found in {roadmap_path.name}: {', '.join(unknown)}"]
+    return []
 
 
 def _extract_title_and_phases(content: str, fallback_name: str) -> tuple[str, list[str]]:
@@ -58,10 +105,12 @@ def _build_milestone_section(
     plan_path_str: str,
     phases: list[str],
     today_str: str,
+    roadmap_ids: list[str] | None = None,
 ) -> str:
     """Format a milestone section for `.agents/ACTIVE_PIPELINES.md`."""
+    tag = f" [roadmap: {', '.join(roadmap_ids)}]" if roadmap_ids else ""
     lines = [
-        f"### 📐 {title} (`{today_str}`)",
+        f"### 📐 {title} (`{today_str}`){tag}",
         f"- **Plan**: `{plan_path_str}`",
         "- **Milestones (1-Phase-Per-Flush)**:",
     ]
@@ -113,6 +162,7 @@ def _sync_pipeline_state_yaml(
     title: str,
     plan_path_str: str,
     phases: list[str],
+    roadmap_ids: list[str] | None = None,
 ) -> str:
     """Update the `yaml pipeline-state` block in sync with the registered plan."""
     banner = f"{title} Queued ({len(phases)} phases)"
@@ -128,6 +178,12 @@ def _sync_pipeline_state_yaml(
         state["up_next_summary"] = up_next
         state["active_next_items"] = list(phases)
         state["next_resume_prompt"] = resume_prompt
+        if roadmap_ids:
+            existing = list(state.get("roadmap_ids") or []) if isinstance(state.get("roadmap_ids"), list) else []
+            for rid in roadmap_ids:
+                if rid not in existing:
+                    existing.append(rid)
+            state["roadmap_ids"] = existing
         dumped = yaml.safe_dump(state, sort_keys=False, allow_unicode=True).rstrip()
         replacement = f"```yaml pipeline-state\n{dumped}\n```"
         return doc[: match.start()] + replacement + doc[match.end() :]
@@ -140,6 +196,7 @@ def _sync_pipeline_state_yaml(
         "active_next_items": list(phases),
         "next_resume_prompt": resume_prompt,
         "queued_resume_prompt": "",
+        "roadmap_ids": list(roadmap_ids or []),
         "launch_ids": [],
     }
     dumped = yaml.safe_dump(state, sort_keys=False, allow_unicode=True).rstrip()
@@ -195,9 +252,13 @@ def _handle_register(args: argparse.Namespace, is_json: bool) -> int:
 
     content = plan_path.read_text(encoding="utf-8")
     title, phases = _extract_title_and_phases(content, plan_path.stem)
+    roadmap_ids = _normalize_roadmap_ids(getattr(args, "roadmap_ids", None), content)
+    warnings = _validate_roadmap_ids(roadmap_ids, pipelines_path)
     plan_path_str = str(plan_path)
     today_str = date.today().isoformat()
-    section_text = _build_milestone_section(title, plan_path_str, phases, today_str)
+    section_text = _build_milestone_section(
+        title, plan_path_str, phases, today_str, roadmap_ids=roadmap_ids
+    )
 
     if pipelines_path.is_file():
         doc = pipelines_path.read_text(encoding="utf-8")
@@ -215,6 +276,7 @@ def _handle_register(args: argparse.Namespace, is_json: bool) -> int:
         title=title,
         plan_path_str=plan_path_str,
         phases=phases,
+        roadmap_ids=roadmap_ids,
     )
     pipelines_path.write_text(updated, encoding="utf-8")
 
@@ -224,11 +286,15 @@ def _handle_register(args: argparse.Namespace, is_json: bool) -> int:
         "plan_path": plan_path_str,
         "pipelines_path": str(pipelines_path),
         "phases": phases,
+        "roadmap_ids": roadmap_ids,
+        "warnings": warnings,
     }
     if is_json:
         print(json.dumps(payload, indent=2))
     else:
         print(f"Registered '{title}' ({len(phases)} phase(s)) -> {pipelines_path}")
+        for w in warnings:
+            print(f"WARNING: {w}")
     return 0
 
 

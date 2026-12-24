@@ -50,6 +50,12 @@
       --term-text: #F4F4F5;
       --term-muted: #A1A1AA;
       --term-prompt: #34D399;
+      /* Scrollbar tokens (matches cool-slate cabinet palette) */
+      --scrollbar-thumb: rgba(100, 116, 139, 0.42);
+      --scrollbar-thumb-hover: rgba(51, 65, 85, 0.68);
+      --scrollbar-thumb-active: rgba(15, 23, 42, 0.84);
+      --scrollbar-track: transparent;
+      --scrollbar-track-main: transparent;
     }
 
     * {
@@ -60,6 +66,83 @@
 
     html {
       scrollbar-gutter: stable;
+      scroll-behavior: smooth;
+    }
+
+    /* Firefox fallback (kept inside @supports so Chrome 121+ does NOT disable ::-webkit-scrollbar) */
+    @supports not selector(::-webkit-scrollbar) {
+      * {
+        scrollbar-width: thin;
+        scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+      }
+
+      html {
+        scrollbar-width: thin;
+        scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track-main);
+      }
+    }
+
+    /* Global sleek floating pill scrollbars (WebKit / Chromium / Safari / Electron) */
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+
+    ::-webkit-scrollbar-track {
+      background: var(--scrollbar-track);
+      border-radius: 999px;
+    }
+
+    ::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+      min-height: 32px;
+      min-width: 32px;
+      transition: background 140ms ease;
+    }
+
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-thumb-hover);
+      background-clip: content-box;
+    }
+
+    ::-webkit-scrollbar-thumb:active {
+      background: var(--scrollbar-thumb-active);
+      background-clip: content-box;
+    }
+
+    ::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+
+    /* Main page scrollbar: slim floating pill with transparent track */
+    html::-webkit-scrollbar {
+      width: 10px;
+      height: 10px;
+    }
+
+    html::-webkit-scrollbar-track {
+      background: var(--scrollbar-track-main);
+    }
+
+    html::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+      min-height: 44px;
+    }
+
+    html::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-thumb-hover);
+      background-clip: content-box;
+    }
+
+    html::-webkit-scrollbar-thumb:active {
+      background: var(--scrollbar-thumb-active);
+      background-clip: content-box;
     }
 
     body {
@@ -106,6 +189,40 @@
       align-items: center;
       gap: 10px;
       min-width: 0;
+    }
+
+    .nav-back-btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      padding: 0;
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      flex-shrink: 0;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+      transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+    }
+
+    .nav-back-btn:hover {
+      background: var(--surface-subtle);
+      border-color: var(--text-muted);
+      transform: translateX(-1px);
+    }
+
+    .nav-back-btn svg {
+      width: 15px;
+      height: 15px;
+      stroke: currentColor;
+      stroke-width: 2.2;
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
     }
 
     .brand-mark {
@@ -841,25 +958,6 @@
       max-height: 394px;
       overflow-y: auto;
       padding-right: 6px;
-      scrollbar-width: thin;
-      scrollbar-color: #D1D5DB transparent;
-    }
-
-    .pillar-list-scroll::-webkit-scrollbar {
-      width: 6px;
-    }
-
-    .pillar-list-scroll::-webkit-scrollbar-track {
-      background: transparent;
-    }
-
-    .pillar-list-scroll::-webkit-scrollbar-thumb {
-      background: #D1D5DB;
-      border-radius: 999px;
-    }
-
-    .pillar-list-scroll::-webkit-scrollbar-thumb:hover {
-      background: #9CA3AF;
     }
 
     .pillar-item {
@@ -2178,9 +2276,23 @@
     #panel-tab-today .today-inspector-drawer .today-detail-header {
       flex-direction: column;
       align-items: flex-start;
-      gap: 8px;
+      gap: 4px;
       margin-bottom: 10px;
     }
+
+    #panel-tab-today .today-inspector-drawer .today-detail-meta-line { font-size: 11px; line-height: 1.4; color: var(--text-muted); word-break: break-word; }
+    #panel-tab-today .today-inspector-drawer .today-detail-actions-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid var(--border); }
+    #panel-tab-today .today-inspector-drawer .today-detail-actions-bar .today-btn-primary,
+    #panel-tab-today .today-inspector-drawer .today-detail-actions-bar .today-btn-secondary { padding: 5px 10px; font-size: 11.5px; line-height: 1.2; }
+    #panel-tab-today .today-inspector-drawer .today-detail-callout { font-size: 12px; line-height: 1.45; color: var(--text); margin-bottom: 6px; }
+    #panel-tab-today .today-inspector-drawer .today-detail-submeta { font-size: 11px; line-height: 1.35; color: var(--text-muted); margin-top: 2px; }
+    #panel-tab-today .today-inspector-drawer .today-inspector-disclosure { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 7px; }
+    #panel-tab-today .today-inspector-drawer .today-inspector-disclosure > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary); user-select: none; line-height: 1.35; }
+    #panel-tab-today .today-inspector-drawer .today-inspector-disclosure > summary::-webkit-details-marker { display: none; }
+    #panel-tab-today .today-inspector-drawer .today-inspector-disclosure > summary::before { content: "▸"; font-size: 10px; color: var(--text-muted); display: inline-block; transition: transform 120ms ease-out; flex-shrink: 0; }
+    #panel-tab-today .today-inspector-drawer .today-inspector-disclosure[open] > summary::before { transform: rotate(90deg); }
+    #panel-tab-today .today-inspector-drawer .today-inspector-disclosure > summary:hover { color: var(--text); }
+    #panel-tab-today .today-inspector-drawer .today-inspector-disclosure-body { margin-top: 6px; }
 
     #panel-tab-today .today-inspector-drawer .today-meta-chips {
       gap: 5px;
@@ -2542,6 +2654,19 @@
       flex-shrink: 0;
     }
 
+    #panel-tab-today .today-sideq-tag {
+      font-size: 10px;
+      font-weight: 600;
+      color: #6d28d9;
+      background: rgba(124, 58, 237, 0.10);
+      border: 1px solid rgba(124, 58, 237, 0.30);
+      border-radius: 9999px;
+      padding: 0 5px;
+      margin-left: 6px;
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
+
     #panel-tab-today .today-bench-tag {
       font-size: 10px;
       font-weight: 600;
@@ -2625,9 +2750,50 @@
       outline-offset: 1px;
     }
 
-    #panel-tab-today .today-ledger-table.hide-today-cost .today-cost-col {
+    #panel-tab-today .today-view-menu-wrap { position: relative; display: inline-flex; align-items: center; }
+    #panel-tab-today .today-view-menu-btn {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 9px; border-radius: 4px;
+      font-size: 11px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--surface-subtle);
+      color: var(--text-secondary); cursor: pointer;
+      transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+    #panel-tab-today .today-view-menu-btn:hover,
+    #panel-tab-today .today-view-menu-btn[aria-expanded="true"] {
+      background: var(--surface); border-color: var(--sheet-border); color: var(--text);
+    }
+    #panel-tab-today .today-view-menu-btn:focus-visible { outline: 2px solid #475569; outline-offset: 1px; }
+    #panel-tab-today .today-view-menu-caret { transition: transform 0.12s ease; opacity: 0.75; }
+    #panel-tab-today .today-view-menu-btn[aria-expanded="true"] .today-view-menu-caret { transform: rotate(180deg); }
+    #panel-tab-today .today-view-menu-panel {
+      position: absolute; top: calc(100% + 6px); right: 0; z-index: 60;
+      min-width: 176px; padding: 6px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--surface);
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
+    }
+    #panel-tab-today .today-view-menu-panel.hidden { display: none; }
+    #panel-tab-today .today-view-menu-group { display: flex; flex-direction: column; gap: 1px; }
+    #panel-tab-today .today-view-menu-heading {
+      padding: 4px 8px 3px; font-size: 9.5px; font-weight: 700;
+      letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-tertiary, var(--text-secondary)); opacity: 0.72;
+    }
+    #panel-tab-today .today-view-menu-item {
+      width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 5px;
+      gap: 8px; font-size: 11.5px;
+    }
+    #panel-tab-today .today-view-menu-item:hover { background: var(--surface-subtle); }
+    #panel-tab-today .today-view-menu-sep { height: 1px; margin: 5px 4px; background: var(--border); }
+
+    #panel-tab-today .today-ledger-table.hide-today-cost .today-cost-col,
+    #panel-tab-today .today-ledger-table.hide-today-saved .today-saved-col {
       display: none;
     }
+
+    #panel-tab-today .today-ledger-table td.ctx-near-cliff { background: rgba(245, 158, 11, 0.12); }
+    #panel-tab-today .today-ledger-table tbody tr:hover td.ctx-near-cliff { background: rgba(245, 158, 11, 0.20); }
+    #panel-tab-today .today-ledger-table td.ctx-over-cliff { background: rgba(224, 0, 42, 0.08); }
+    #panel-tab-today .today-ledger-table tbody tr:hover td.ctx-over-cliff { background: rgba(224, 0, 42, 0.14); }
 
     /* Full-Width Multi-Column Thread Details Ledger Table */
     #panel-tab-today .today-ledger-card {
@@ -2786,6 +2952,7 @@
 
     #panel-tab-today .today-thread-cell-inner .today-running-tag,
     #panel-tab-today .today-thread-cell-inner .today-active-tag,
+    #panel-tab-today .today-thread-cell-inner .today-sideq-tag,
     #panel-tab-today .today-thread-cell-inner .today-subagent-tag {
       margin-left: 0;
       flex-shrink: 0;
@@ -2829,6 +2996,9 @@
     #panel-tab-today .today-ledger-table td.cell-blue {
       color: var(--blue);
     }
+
+    #panel-tab-today .today-ledger-table td.cell-cold { background: #EFF6FF; }
+    #panel-tab-today .today-ledger-table tbody tr:hover td.cell-cold { background: #DBEAFE; }
 
     #panel-tab-today .today-ledger-table td.cell-green {
       color: var(--green);
@@ -2909,6 +3079,48 @@
       white-space: nowrap;
     }
 
+    #panel-tab-today .today-burn-cue-cliff {
+      color: var(--cta-red);
+      font-weight: 600;
+    }
+
+    #panel-tab-today .today-ctx-stack {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 2px;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+
+    #panel-tab-today .today-ctx-cliff-badge {
+      appearance: none;
+      border: none;
+      background: transparent;
+      padding: 0;
+      margin: 0;
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 1.15;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    #panel-tab-today .today-ctx-cliff-badge.is-over {
+      color: var(--cta-red);
+    }
+
+    #panel-tab-today .today-ctx-cliff-badge.is-near {
+      color: var(--amber);
+    }
+
+    #panel-tab-today .today-ctx-cliff-badge:hover,
+    #panel-tab-today .today-ctx-cliff-badge:focus-visible {
+      text-decoration: underline;
+      text-underline-offset: 2px;
+      outline: none;
+    }
+
     #panel-tab-today .today-ctx-cell {
       display: inline-flex;
       align-items: center;
@@ -2923,7 +3135,7 @@
       height: 6px;
       border-radius: 999px;
       background: var(--border);
-      overflow: hidden;
+      overflow: visible;
       flex-shrink: 0;
     }
 
@@ -2934,7 +3146,125 @@
       top: 0;
       bottom: 0;
       width: 1px;
-      background: rgba(15, 23, 42, 0.35);
+      background: rgba(15, 23, 42, 0.25);
+      pointer-events: none;
+    }
+
+    #panel-tab-today .today-ctx-cliff-tick {
+      position: absolute;
+      top: -2px;
+      bottom: -2px;
+      width: 2px;
+      transform: translateX(-1px);
+      background: #d97706;
+      border-radius: 1px;
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    #panel-tab-today .today-ctx-cliff-tick.is-crossed {
+      background: var(--cta-red);
+      box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.22);
+    }
+
+    #panel-tab-today .today-ctx-th-help {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 13px;
+      height: 13px;
+      margin-left: 4px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+      font-size: 9px;
+      font-weight: 700;
+      line-height: 1;
+      vertical-align: middle;
+      cursor: help;
+      text-transform: none;
+      letter-spacing: 0;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+
+    #panel-tab-today .today-ctx-th-help:hover,
+    #panel-tab-today .today-ctx-th-help:focus-visible {
+      background: var(--text);
+      color: var(--surface);
+      border-color: var(--text);
+      outline: none;
+    }
+
+    #panel-tab-today .today-ctx-legend-popover {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 440px;
+      max-width: min(440px, calc(100vw - 24px));
+      padding: 16px 18px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      box-shadow: 0 16px 40px rgba(15, 23, 42, 0.25);
+      color: var(--text);
+      font-size: 13px;
+      line-height: 1.48;
+      text-align: left;
+      z-index: 999;
+      pointer-events: none;
+    }
+
+    #panel-tab-today .today-ctx-legend-popover .today-cliff-pop-title {
+      font-size: 14.5px;
+    }
+
+    #panel-tab-today .today-ctx-legend-popover .today-cliff-pop-table {
+      font-size: 12.5px;
+      gap: 4px;
+    }
+
+    #panel-tab-today .today-ctx-legend-popover.hidden {
+      display: none;
+    }
+
+    #panel-tab-today .today-ctx-legend-svg {
+      display: block;
+      width: 100%;
+      height: 128px;
+      margin: 6px 0 12px;
+    }
+
+    #panel-tab-today .today-ctx-legend-items {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      margin-bottom: 12px;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    #panel-tab-today .today-ctx-legend-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      line-height: 1.45;
+    }
+
+    #panel-tab-today .today-ctx-legend-swatch {
+      width: 3px;
+      min-width: 3px;
+      height: 14px;
+      border-radius: 1px;
+      margin-top: 2px;
+    }
+
+    #panel-tab-today .today-ctx-legend-swatch.cliff {
+      background: linear-gradient(180deg, #d97706 0%, #dc2626 100%);
+    }
+
+    #panel-tab-today .today-ctx-legend-swatch.hygiene {
+      background: rgba(15, 23, 42, 0.38);
     }
 
     #panel-tab-today .today-ctx-mini-fill {
@@ -3309,6 +3639,25 @@
 
     #panel-tab-today .today-feature-saved {
       color: var(--green);
+    }
+
+    #panel-tab-today .today-feature-section-row {
+      cursor: default;
+      background: var(--surface-subtle);
+    }
+
+    #panel-tab-today .today-feature-section-row:hover {
+      background: var(--surface-subtle);
+    }
+
+    #panel-tab-today .today-feature-section-row td {
+      font-size: 9.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      padding: 5px 14px;
+      border-top: 1px solid var(--border);
     }
 
     #panel-tab-today .today-feature-continue-btn {
@@ -3744,6 +4093,277 @@
       background: var(--cta-red);
     }
 
+    #panel-tab-today .today-cat-fill.is-saved {
+      background: var(--green);
+    }
+
+    #panel-tab-today .today-savings-head-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    #panel-tab-today .today-savings-total-pill {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--green);
+      background: color-mix(in srgb, var(--green) 11%, transparent);
+      border: 1px solid color-mix(in srgb, var(--green) 24%, transparent);
+      border-radius: 999px;
+      padding: 1px 7px;
+      white-space: nowrap;
+    }
+
+    #panel-tab-today .today-savings-meta {
+      color: var(--text-muted);
+      font-size: 10.5px;
+      margin-left: 6px;
+      font-weight: 400;
+    }
+
+    #panel-tab-today .today-cat-usd.is-saved {
+      color: var(--green);
+    }
+
+    #panel-tab-today .today-savings-footer {
+      border-top: 1px solid var(--border);
+      background: var(--surface-subtle);
+      font-size: 11px;
+      line-height: 1.35;
+      color: var(--text-muted);
+    }
+
+    #panel-tab-today .today-savings-foot-rollups {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 8px 14px;
+    }
+
+    #panel-tab-today .today-savings-foot-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    #panel-tab-today .today-savings-foot-label {
+      color: var(--text-secondary);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    #panel-tab-today .today-savings-foot-val {
+      color: var(--green);
+      font-weight: 500;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    #panel-tab-today .today-savings-foot-row.is-more {
+      margin-top: 2px;
+    }
+
+    #panel-tab-today .today-savings-more-link {
+      appearance: none;
+      border: none;
+      background: none;
+      padding: 0;
+      font: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+
+    #panel-tab-today .today-savings-more-link:hover {
+      color: var(--text);
+      text-decoration: underline;
+    }
+
+    #panel-tab-today .today-savings-foot-guards {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 14px 10px;
+    }
+
+    #panel-tab-today .today-savings-foot-rollups + .today-savings-foot-guards {
+      border-top: 1px solid var(--border);
+    }
+
+    #panel-tab-today .today-savings-foot-kicker {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    #panel-tab-today .today-savings-chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    #panel-tab-today .today-savings-chip {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 10.5px;
+      line-height: 1.3;
+      white-space: nowrap;
+    }
+
+    #panel-tab-today .today-savings-chip-count {
+      color: var(--text);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #panel-tab-today .today-savings-chip-label {
+      color: var(--text-muted);
+    }
+
+    /* Spend & Savings tab: full Savings by Tool table */
+    .spend-sav-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .spend-sav-table thead th {
+      padding: 9px 12px;
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+      background: var(--surface-subtle);
+    }
+
+    .spend-sav-table thead th.align-right,
+    .spend-sav-table tbody td.align-right {
+      text-align: right;
+    }
+
+    .spend-sav-table tbody tr {
+      border-bottom: 1px solid var(--border);
+      transition: background 0.12s ease;
+    }
+
+    .spend-sav-table tbody tr:last-child {
+      border-bottom: none;
+    }
+
+    .spend-sav-table tbody tr:hover {
+      background: var(--surface-subtle);
+    }
+
+    .spend-sav-table tbody td {
+      padding: 10px 12px;
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+
+    .spend-sav-table tbody td.spend-sav-tool {
+      font-family: inherit;
+      font-weight: 500;
+      color: var(--text);
+    }
+
+    .spend-sav-table tbody td.spend-sav-usd {
+      font-weight: 600;
+      color: var(--green);
+    }
+
+    .spend-sav-table tbody td.spend-sav-tok {
+      font-weight: 500;
+      color: var(--text);
+    }
+
+    .spend-sav-table tbody td.spend-sav-muted {
+      color: var(--text-muted);
+    }
+
+    .spend-sav-table tbody td.spend-sav-time-pos {
+      color: var(--green);
+    }
+
+    .spend-sav-table tbody tr.spend-sav-group-row {
+      background: var(--surface-subtle);
+      border-top: 1px solid var(--border);
+    }
+
+    .spend-sav-table tbody tr.spend-sav-group-row:hover {
+      background: var(--surface-subtle);
+    }
+
+    .spend-sav-table tbody tr.spend-sav-group-row td {
+      padding: 6px 12px;
+      font-size: 10.5px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+    }
+
+    .spend-sav-share-cell {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      min-width: 108px;
+    }
+
+    .spend-sav-share-track {
+      width: 56px;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--surface-subtle);
+      border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    .spend-sav-share-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--green);
+    }
+
+    .spend-sav-share-pct {
+      min-width: 38px;
+      text-align: right;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+    }
+
+    .spend-sav-guard-pill {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 6px;
+      font-size: 9.5px;
+      font-weight: 500;
+      border-radius: 999px;
+      color: var(--text-muted);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      vertical-align: middle;
+    }
+
     #panel-tab-today .today-hint-strip {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -3839,18 +4459,151 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 6px;
       font-size: 11px;
       font-weight: 600;
       color: var(--text-muted);
       font-variant-numeric: tabular-nums;
+      position: relative;
+    }
+
+    #panel-tab-today .today-ctx-head-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    #panel-tab-today .today-ctx-cliff-help {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+      font-size: 9.5px;
+      font-weight: 700;
+      line-height: 1;
+      cursor: help;
+      flex-shrink: 0;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+
+    #panel-tab-today .today-ctx-cliff-help:hover,
+    #panel-tab-today .today-ctx-cliff-help:focus-visible {
+      background: var(--text);
+      color: var(--surface);
+      border-color: var(--text);
+      outline: none;
+    }
+
+    #panel-tab-today .today-ctx-cliff-popover {
+      display: none;
+      position: absolute;
+      top: calc(100% + 7px);
+      right: 0;
+      width: 344px;
+      max-width: min(344px, 90vw);
+      padding: 13px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.24);
+      color: var(--text);
+      font-weight: 400;
+      font-size: 12px;
+      line-height: 1.42;
+      text-align: left;
+      z-index: 60;
+      pointer-events: none;
+    }
+
+    #panel-tab-today .today-ctx-cliff-help:hover .today-ctx-cliff-popover,
+    #panel-tab-today .today-ctx-cliff-help:focus-visible .today-ctx-cliff-popover,
+    #panel-tab-today .today-ctx-cliff-help:focus-within .today-ctx-cliff-popover {
+      display: block;
+    }
+
+    #panel-tab-today .today-cliff-pop-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    #panel-tab-today .today-cliff-pop-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    #panel-tab-today .today-cliff-pop-badge {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(217, 119, 6, 0.14);
+      color: #b45309;
+      white-space: nowrap;
+    }
+
+    #panel-tab-today .today-cliff-pop-badge.is-crossed {
+      background: rgba(220, 38, 38, 0.14);
+      color: var(--cta-red);
+    }
+
+    #panel-tab-today .today-cliff-pop-svg {
+      display: block;
+      width: 100%;
+      height: 92px;
+      margin-bottom: 8px;
+    }
+
+    #panel-tab-today .today-cliff-pop-note {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      margin-bottom: 8px;
+      line-height: 1.42;
+    }
+
+    #panel-tab-today .today-cliff-pop-table {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    #panel-tab-today .today-cliff-pop-row {
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+      gap: 12px;
+      padding: 2px 5px;
+      border-radius: 4px;
+      color: var(--text-muted);
+    }
+
+    #panel-tab-today .today-cliff-pop-row.is-active {
+      background: var(--surface-subtle);
+      color: var(--text);
+      font-weight: 600;
     }
 
     #panel-tab-today .today-ctx-track {
+      position: relative;
       width: 100%;
       height: 6px;
       background: var(--surface-subtle);
       border-radius: 9999px;
-      overflow: hidden;
+      overflow: visible;
     }
 
     #panel-tab-today .today-ctx-fill {
@@ -4120,6 +4873,220 @@
       opacity: 0.55;
       cursor: default;
     }
+    /* ==================== TODAY LOCAL PM REVIEWER ($0.00) ==================== */
+    #panel-tab-today .today-pm-card {
+      margin-top: 10px;
+      padding: 10px 11px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    #panel-tab-today .today-pm-card.is-cold-hint {
+      border-color: rgba(217, 119, 6, 0.45);
+      background: rgba(217, 119, 6, 0.04);
+    }
+
+    #panel-tab-today .today-pm-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    #panel-tab-today .today-pm-title-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    #panel-tab-today .today-pm-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--text);
+      letter-spacing: 0.01em;
+    }
+
+    #panel-tab-today .today-pm-free-tag {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: rgba(16, 185, 129, 0.14);
+      color: #059669;
+    }
+
+    #panel-tab-today .today-pm-stage-pill {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      background: rgba(59, 130, 246, 0.12);
+      color: #2563eb;
+    }
+
+    #panel-tab-today .today-pm-stage-pill.stage-ready_to_ship {
+      background: rgba(16, 185, 129, 0.15);
+      color: #059669;
+    }
+
+    #panel-tab-today .today-pm-stage-pill.stage-verifying {
+      background: rgba(139, 92, 246, 0.14);
+      color: #7c3aed;
+    }
+
+    #panel-tab-today .today-pm-stage-pill.stage-blocked {
+      background: rgba(220, 38, 38, 0.14);
+      color: #dc2626;
+    }
+
+    #panel-tab-today .today-pm-stage-pill.stage-scoping,
+    #panel-tab-today .today-pm-stage-pill.stage-planning {
+      background: rgba(217, 119, 6, 0.14);
+      color: #b45309;
+    }
+
+    #panel-tab-today .today-pm-sub {
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--text-secondary);
+      margin: 0;
+    }
+
+    #panel-tab-today .today-pm-meta {
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+
+    #panel-tab-today .today-pm-savings-box {
+      padding: 7px 9px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 11.5px;
+      line-height: 1.4;
+    }
+
+    #panel-tab-today .today-pm-savings-box.rec-start_fresh {
+      border-color: rgba(217, 119, 6, 0.5);
+      background: rgba(217, 119, 6, 0.07);
+    }
+
+    #panel-tab-today .today-pm-savings-box.rec-archive_done,
+    #panel-tab-today .today-pm-savings-box.rec-offload_local {
+      border-color: rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.06);
+    }
+
+    #panel-tab-today .today-pm-savings-head {
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 2px;
+    }
+
+    #panel-tab-today .today-pm-section-label {
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      margin-bottom: 3px;
+    }
+
+    #panel-tab-today .today-pm-list {
+      margin: 0;
+      padding-left: 16px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--text);
+    }
+
+    #panel-tab-today .today-pm-list li {
+      margin-bottom: 3px;
+    }
+
+    #panel-tab-today .today-pm-checklist {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    #panel-tab-today .today-pm-checklist label {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    #panel-tab-today .today-pm-checklist input[type="checkbox"] {
+      margin-top: 2px;
+      flex-shrink: 0;
+    }
+
+    #panel-tab-today .today-pm-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 2px;
+    }
+
+    #panel-tab-today .today-pm-actions .today-btn-primary,
+    #panel-tab-today .today-pm-actions .today-btn-secondary {
+      padding: 5px 10px;
+      font-size: 11.5px;
+      line-height: 1.2;
+    }
+
+    #panel-tab-today .today-pm-head-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    #panel-tab-today .today-pm-scenario-select {
+      font-size: 10.5px;
+      font-weight: 600;
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    #panel-tab-today .today-pm-check-count {
+      font-weight: 500;
+      text-transform: none;
+      letter-spacing: 0;
+      color: var(--text-secondary);
+      margin-left: 4px;
+    }
+
+    #panel-tab-today .today-pm-offline {
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--text-secondary);
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px dashed var(--border-strong);
+      background: var(--surface);
+    }
   </style>
 </head>
 <body>
@@ -4129,6 +5096,9 @@
   <header>
     <div class="header-inner">
       <div class="brand">
+        <button id="nav-back-btn" type="button" class="nav-back-btn hidden" data-nav-back-btn="1" aria-label="Back" title="Back" onclick="returnFromNavJump()">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
         <a href="/" class="brand-link">
           <img class="brand-mark" src="/assets/logo-wbc-mark.svg" alt="Whole Body Compute" width="36" height="36" />
           <span><span class="brand-accent">W</span>hole <span class="brand-accent">B</span>ody <span class="brand-accent">C</span>ompute</span>
@@ -4153,7 +5123,7 @@
           <span class="header-stat-label">RAM Free</span>
           <span id="stat-ram-free" class="header-stat-val">-- GB</span>
         </span>
-        <button id="btn-open-feedback" type="button" class="btn btn-xs" onclick="openFeedbackModal()">Feedback / Bug</button>
+        <button id="btn-open-feedback" type="button" class="btn btn-xs" onclick="openFeedbackModal()">Feedback</button>
       </div>
     </div>
   </header>
@@ -4187,26 +5157,45 @@
               <div class="today-ledger-controls">
                 <span id="today-attention-pill" class="today-attention-pill mono">0 pending</span>
                 <button id="today-running-pill" type="button" class="today-running-pill mono hidden" title="Filter ledger to currently running threads" aria-pressed="false" onclick="toggleTodayRunningFilter()">0 running</button>
-                <label class="today-archived-toggle mono" title="Bidirectional sync: follow active Antigravity thread &amp; open clicked Antigravity threads">
-                  <input id="today-follow-active" type="checkbox" onchange="toggleTodayFollowActive(this.checked)">
-                  <span>Follow active</span>
-                </label>
-                <label class="today-archived-toggle mono" title="Include archived or flushed threads">
-                  <input id="today-show-archived" type="checkbox" onchange="toggleTodayShowArchived(this.checked)">
-                  <span>Archived</span>
-                </label>
-                <label class="today-archived-toggle mono" title="Include benchmark threads (e.g. ALE-v11, /tmp/wbc_*) in ledger and coach totals">
-                  <input id="today-show-benchmarks" type="checkbox" onchange="toggleTodayShowBenchmarks(this.checked)">
-                  <span>Benchmarks</span>
-                </label>
-                <label class="today-archived-toggle mono" title="Show or hide child subagent threads in the ledger">
-                  <input id="today-show-subagents" type="checkbox" checked onchange="toggleTodayShowSubagents(this.checked)">
-                  <span>Subagents</span>
-                </label>
-                <label class="today-archived-toggle mono" title="Show or hide cost columns in the thread ledger">
-                  <input id="today-show-cost" type="checkbox" checked onchange="toggleTodayShowCost(this.checked)">
-                  <span>Cost</span>
-                </label>
+                <div id="today-view-menu-wrap" class="today-view-menu-wrap">
+                  <button id="today-view-menu-btn" type="button" class="today-view-menu-btn mono" aria-haspopup="true" aria-expanded="false" aria-controls="today-view-menu-panel" onclick="toggleTodayViewMenu()">
+                    <span>View</span>
+                    <svg class="today-view-menu-caret" width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.5L6 8L9.5 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <div id="today-view-menu-panel" class="today-view-menu-panel hidden" role="menu" aria-label="View options">
+                    <div class="today-view-menu-group">
+                      <div class="today-view-menu-heading mono">Threads</div>
+                      <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Bidirectional sync: follow active Antigravity thread &amp; open clicked Antigravity threads">
+                        <input id="today-follow-active" type="checkbox" onchange="toggleTodayFollowActive(this.checked)">
+                        <span>Follow active</span>
+                      </label>
+                      <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Include archived threads">
+                        <input id="today-show-archived" type="checkbox" onchange="toggleTodayShowArchived(this.checked)">
+                        <span>Archived</span>
+                      </label>
+                      <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Include benchmark threads (e.g. ALE-v11, /tmp/wbc_*) in ledger and coach totals">
+                        <input id="today-show-benchmarks" type="checkbox" onchange="toggleTodayShowBenchmarks(this.checked)">
+                        <span>Benchmarks</span>
+                      </label>
+                      <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide child subagent threads in the ledger">
+                        <input id="today-show-subagents" type="checkbox" checked onchange="toggleTodayShowSubagents(this.checked)">
+                        <span>Subagents</span>
+                      </label>
+                    </div>
+                    <div class="today-view-menu-sep" role="separator"></div>
+                    <div class="today-view-menu-group">
+                      <div class="today-view-menu-heading mono">Columns</div>
+                      <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide cost columns in the thread ledger">
+                        <input id="today-show-cost" type="checkbox" checked onchange="toggleTodayShowCost(this.checked)">
+                        <span>Cost</span>
+                      </label>
+                      <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide actual realized BBB savings column in the thread ledger">
+                        <input id="today-show-saved" type="checkbox" checked onchange="toggleTodayShowSaved(this.checked)">
+                        <span>Saved</span>
+                      </label>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -4226,12 +5215,14 @@
                   <tr>
                     <th class="today-sort-th" data-sort="thread" onclick="setTodayLedgerSort(this.dataset.sort)">Thread<span class="sort-arrow"></span></th>
                     <th class="align-right today-sort-th" data-sort="turns" onclick="setTodayLedgerSort(this.dataset.sort)">Turns<span class="sort-arrow"></span></th>
-                    <th class="today-sort-th" data-sort="context" onclick="setTodayLedgerSort(this.dataset.sort)">Context<span class="sort-arrow"></span></th>
+                    <th class="today-sort-th" data-sort="context" onclick="setTodayLedgerSort(this.dataset.sort)">Context<span class="today-ctx-th-help" tabindex="0" role="button" aria-label="Explain context bar lines and pricing cliff" onclick="event.stopPropagation(); showTodayCtxLegendPopover(this)" onmouseenter="showTodayCtxLegendPopover(this)" onmouseleave="hideTodayCtxLegendPopover()" onfocus="showTodayCtxLegendPopover(this)" onblur="hideTodayCtxLegendPopover()">?</span><span class="sort-arrow"></span></th>
                     <th class="align-right today-sort-th today-cost-col" data-sort="cost" onclick="setTodayLedgerSort(this.dataset.sort)">Cost<span class="sort-arrow"></span></th>
-                    <th class="align-right today-sort-th today-cost-col" data-sort="cost_per_turn" onclick="setTodayLedgerSort(this.dataset.sort)" title="Marginal next-message cost (uncached) and multiplier vs a fresh thread (<1¢). Hover a cell for cached rate & 10-msg savings.">Next Msg<span class="sort-arrow"></span></th>
+                    <th class="align-right today-sort-th today-cost-col" data-sort="quota" onclick="setTodayLedgerSort(this.dataset.sort)" title="Share of subscription quota window (5h / weekly) used by this thread">Quota<span class="sort-arrow"></span></th>
+                    <th class="align-right today-sort-th today-cost-col" data-sort="cost_per_turn" onclick="setTodayLedgerSort(this.dataset.sort)" title="Marginal next-message cost (uncached) and multiplier vs a fresh thread (<1¢). Hover a cell for cached rate.">Next Msg Cost<span class="sort-arrow"></span></th>
+                    <th class="align-right today-sort-th today-saved-col" data-sort="saved" onclick="setTodayLedgerSort(this.dataset.sort)" title="Actual realized BBB savings recorded in shield_savings_ledger for this thread">Saved<span class="sort-arrow"></span></th>
                     <th class="today-sort-th" data-sort="model" onclick="setTodayLedgerSort(this.dataset.sort)">Model<span class="sort-arrow"></span></th>
                     <th class="today-sort-th" data-sort="harness" onclick="setTodayLedgerSort(this.dataset.sort)">Harness<span class="sort-arrow"></span></th>
-                    <th class="align-right today-sort-th" data-sort="age" onclick="setTodayLedgerSort(this.dataset.sort)">Age<span class="sort-arrow"></span></th>
+                    <th class="align-right today-sort-th" data-sort="age" onclick="setTodayLedgerSort(this.dataset.sort)">Last Active<span class="sort-arrow"></span></th>
                     <th class="align-right">Action</th>
                     <th>Signals</th>
                     <th class="today-sort-th" data-sort="state" onclick="setTodayLedgerSort(this.dataset.sort)">State<span class="sort-arrow"></span></th>
@@ -4239,11 +5230,57 @@
                 </thead>
                 <tbody id="today-ledger-tbody" class="mono">
                   <tr>
-                    <td colspan="11" class="cell-muted">Loading active threads…</td>
+                    <td colspan="13" class="cell-muted">Loading active threads…</td>
                   </tr>
                 </tbody>
               </table>
               <div id="today-ledger-footer" class="today-ledger-footer hidden"></div>
+            </div>
+            <div id="today-ctx-legend-popover" class="today-ctx-legend-popover hidden" role="tooltip" aria-hidden="true">
+              <div class="today-cliff-pop-head">
+                <span class="today-cliff-pop-title">Reading the Context bar</span>
+              </div>
+              <svg class="today-ctx-legend-svg" viewBox="0 0 360 112" aria-hidden="true">
+                <!-- Labels above (anchored cleanly to edges so zero overlap or clipping) -->
+                <text x="16" y="15" text-anchor="start" font-size="11" font-weight="700" fill="#d97706">Pricing cliff (200K / 272K)</text>
+                <line x1="126" y1="20" x2="126" y2="39" stroke="#d97706" stroke-width="1.3" stroke-dasharray="3 2"/>
+                <text x="344" y="15" text-anchor="end" font-size="11" font-weight="600" fill="currentColor" fill-opacity="0.78">65% hygiene mark</text>
+                <line x1="229" y1="20" x2="229" y2="41" stroke="#64748b" stroke-width="1.3" stroke-dasharray="3 2"/>
+                <!-- Track anatomy -->
+                <rect x="16" y="42" width="328" height="14" rx="7" fill="currentColor" fill-opacity="0.14"/>
+                <rect x="16" y="42" width="108" height="14" rx="7" fill="#10b981"/>
+                <!-- Pricing cliff tick (amber/red) -->
+                <rect x="124" y="37" width="4" height="24" rx="1.5" fill="#d97706"/>
+                <!-- 65% hygiene tick (subtle gray) -->
+                <line x1="229" y1="42" x2="229" y2="56" stroke="#0f172a" stroke-opacity="0.5" stroke-width="2"/>
+                <!-- Scale below -->
+                <text x="16" y="77" text-anchor="start" font-size="10.5" fill="currentColor" fill-opacity="0.65" font-family="ui-monospace,monospace">0%</text>
+                <text x="126" y="77" text-anchor="middle" font-size="10.5" font-weight="700" fill="#d97706" font-family="ui-monospace,monospace">amber → red</text>
+                <text x="344" y="77" text-anchor="end" font-size="10.5" fill="currentColor" fill-opacity="0.65" font-family="ui-monospace,monospace">100%</text>
+                <!-- Color key -->
+                <rect x="16" y="92" width="14" height="7" rx="3.5" fill="#10b981"/>
+                <text x="35" y="99" font-size="10.5" fill="currentColor" fill-opacity="0.8">&lt;50% healthy</text>
+                <rect x="128" y="92" width="14" height="7" rx="3.5" fill="#f59e0b"/>
+                <text x="147" y="99" font-size="10.5" fill="currentColor" fill-opacity="0.8">50–74% warm</text>
+                <rect x="242" y="92" width="14" height="7" rx="3.5" fill="#dc2626"/>
+                <text x="261" y="99" font-size="10.5" fill="currentColor" fill-opacity="0.8">≥75% full</text>
+              </svg>
+              <div class="today-ctx-legend-items">
+                <div class="today-ctx-legend-item">
+                  <span class="today-ctx-legend-swatch cliff"></span>
+                  <span><strong>Amber/red tick (pricing cliff):</strong> Past the threshold, the <em>entire request</em> jumps to long-context pricing (2× input, 1.5×–2× output) - not just overflow tokens. <strong>Red = crossed.</strong></span>
+                </div>
+                <div class="today-ctx-legend-item">
+                  <span class="today-ctx-legend-swatch hygiene"></span>
+                  <span><strong>Gray tick (65% mark):</strong> Soft reminder to compact or start fresh before bloat slows replies and lowers quality.</span>
+                </div>
+              </div>
+              <div class="today-cliff-pop-table">
+                <div class="today-cliff-pop-row"><span>Anthropic Claude</span><span class="mono">200K</span><span class="mono">2× / 1.5×</span></div>
+                <div class="today-cliff-pop-row"><span>xAI Grok</span><span class="mono">200K</span><span class="mono">2× / 2×</span></div>
+                <div class="today-cliff-pop-row"><span>Google Gemini (Pro)</span><span class="mono">200K</span><span class="mono">2× / 1.5×</span></div>
+                <div class="today-cliff-pop-row"><span>OpenAI GPT-5/6</span><span class="mono">272K</span><span class="mono">2× / 1.5×</span></div>
+              </div>
             </div>
           </section>
         </section>
@@ -4298,7 +5335,7 @@
               </section>
             </div>
 
-            <aside class="today-col" aria-label="Features shipped today and spend by work category">
+            <aside class="today-col" aria-label="Features shipped today and spend by category">
               <div class="today-features-group today-col">
                 <div class="today-col-head">
                   <h2 class="today-col-title">Features shipped today</h2>
@@ -4308,7 +5345,20 @@
                 </div>
               </div>
               <div class="today-col-head">
-                <h2 class="today-col-title">Spend by work category <span id="today-cat-window" class="today-col-meta mono">Today</span></h2>
+                <h2 class="today-col-title">Top savings tools</h2>
+                <span class="today-savings-head-right">
+                  <span id="today-savings-total-pill" class="today-savings-total-pill mono hidden"></span>
+                  <button type="button" class="today-btn-link mono" onclick="openSavingsToolsDetails()">Details →</button>
+                </span>
+              </div>
+              <div class="today-cat-card">
+                <div id="today-savings-tools-list" class="today-cat-list">
+                  <div class="today-muted-note">Loading today's savings breakdown…</div>
+                </div>
+                <div id="today-savings-tools-footer" class="today-savings-footer hidden"></div>
+              </div>
+              <div class="today-col-head" style="margin-top: 6px;">
+                <h2 class="today-col-title">Spend by category</h2>
                 <button type="button" class="today-btn-link mono" onclick="switchTab('spend')">Details →</button>
               </div>
               <div class="today-cat-card">
@@ -4840,6 +5890,40 @@
           </div>
         </section>
 
+        <!-- Full Savings by Tool Breakdown -->
+        <section id="spend-savings-tools-section" class="card">
+          <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+            <div>
+              <h2 class="card-title">Savings by tool</h2>
+              <div id="spend-savings-tools-sub" class="metric-sub mono">Full breakdown across token-saving tools and zero-token guards</div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <button id="spend-savings-tools-back-btn" type="button" class="btn btn-xs hidden" onclick="returnFromNavJump()">← Back to Today</button>
+              <span id="spend-savings-tools-pill" class="pill good mono hidden"></span>
+            </div>
+          </div>
+          <div style="overflow-x:auto; margin: 0 -14px; border-top: 1px solid var(--border);">
+            <table class="spend-sav-table" aria-label="Savings by tool breakdown">
+              <thead>
+                <tr>
+                  <th>Tool</th>
+                  <th class="align-right">Events</th>
+                  <th class="align-right">Raw → Sent</th>
+                  <th class="align-right">Tokens Saved</th>
+                  <th class="align-right">Share</th>
+                  <th class="align-right">Est. USD</th>
+                  <th class="align-right">Avg Latency</th>
+                  <th class="align-right">Time Saved</th>
+                </tr>
+              </thead>
+              <tbody id="spend-savings-tools-tbody" class="mono">
+                <tr><td colspan="8" class="spend-sav-muted">Loading savings breakdown…</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div id="spend-savings-tools-footer" class="today-savings-footer mono hidden" style="margin:0 -14px -12px; padding:8px 14px; border-top:1px solid var(--border); border-radius:0 0 6px 6px; font-size:11px; color:var(--text-muted); background:var(--surface-subtle);"></div>
+        </section>
+
         <!-- 1-Click Shareable Compute Conditioning Receipt Card -->
         <section class="card">
           <div class="card-header">
@@ -4928,15 +6012,33 @@
 
       <!-- ==================== MINT VIEW 3: SUBSCRIPTIONS & ROI ==================== -->
       <div id="mint-view-subscriptions" class="mint-view-panel hidden">
+        <section id="mint-subs-extension-card" class="card" style="margin-bottom:12px;">
+          <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <h2 class="card-title">Empirical Subscription Extension</h2>
+                <span id="mint-subs-ext-pill" class="pill mono">--</span>
+              </div>
+              <div class="metric-sub">Real % of each flat-rate bar burned &amp; how much longer it lasts with WBC · <span class="mono">Δ% vanilla / Δ% +WBC</span></div>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <button id="btn-spend-probe-quotas" type="button" class="btn btn-xs" onclick="probeLiveSubscriptionQuotas()">Probe Live Quota %</button>
+              <button type="button" class="btn btn-xs btn-primary" onclick="openFinopsModal()">Manage Plans &amp; Keys</button>
+            </div>
+          </div>
+          <div id="mint-subs-extension-grid" class="mint-subs-grid">
+            <div class="empty-state mono">Loading calibration profiles…</div>
+          </div>
+        </section>
+
         <section class="card">
           <div class="card-header">
             <div>
               <h2 class="card-title">Subscriptions, Metered APIs &amp; Local Silicon ROI</h2>
-              <div class="metric-sub">Monthly flat-rate plans vs. API-equivalent value extracted — spot zombie plans &amp; metered spillover</div>
+              <div class="metric-sub">Monthly flat-rate plans vs. API-equivalent value extracted - spot zombie plans &amp; metered spillover</div>
             </div>
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <span id="mint-subs-roi-summary" class="pill mono">--</span>
-              <button type="button" class="btn btn-xs btn-primary" onclick="openFinopsModal()">Manage Plans &amp; Keys</button>
             </div>
           </div>
           <div id="mint-subs-grid" class="mint-subs-grid">
@@ -5276,8 +6378,12 @@
             <h3 class="card-title">Monthly Subscriptions</h3>
             <span id="subs-modal-total" class="pill mono">0 active · $0/mo</span>
           </div>
-          <button type="button" class="btn btn-xs" onclick="toggleCustomSubForm()">+ Other App</button>
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <button id="btn-probe-live-quotas" type="button" class="btn btn-xs" onclick="probeLiveSubscriptionQuotas()">Probe Live Quota %</button>
+            <button type="button" class="btn btn-xs" onclick="toggleCustomSubForm()">+ Other App</button>
+          </div>
         </div>
+        <div id="subs-probe-status" class="mono hidden" style="font-size:10.5px; color:var(--text-muted); margin-bottom:6px; padding:6px 8px; background:var(--surface-subtle); border:1px solid var(--border); border-radius:6px;"></div>
         <div id="subs-form-list" style="display:flex; flex-direction:column; gap:6px;"></div>
         <div id="subs-custom-list" style="display:flex; flex-direction:column; gap:6px; margin-top:6px;"></div>
         <div id="subs-custom-form" class="hidden" style="display:grid; grid-template-columns: 1.4fr 0.9fr 0.7fr 1.3fr auto; gap:6px; margin-top:10px; align-items:center; padding-top:10px; border-top:1px solid var(--border);">
@@ -5441,6 +6547,9 @@
       showCost: (() => {
         try { return window.localStorage.getItem('wbc_today_show_cost') !== '0'; } catch (_) { return true; }
       })(),
+      showSaved: (() => {
+        try { return window.localStorage.getItem('wbc_today_show_saved') !== '0'; } catch (_) { return true; }
+      })(),
       followActive: (() => {
         try { return window.localStorage.getItem('wbc_today_follow_active') === '1'; } catch (_) { return false; }
       })(),
@@ -5533,6 +6642,27 @@
       if (!isSelectionGuardActive()) scheduleDeferredLiveFlush();
     });
 
+    function hardResetDashboardState() {
+      try {
+        const toRemove = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const key = window.localStorage.key(i);
+          if (key && key.startsWith('wbc_')) toRemove.push(key);
+        }
+        toRemove.forEach((key) => window.localStorage.removeItem(key));
+      } catch (_) {}
+      try {
+        window.location.reload();
+      } catch (_) {}
+    }
+
+    document.addEventListener('keydown', (evt) => {
+      if (!(evt.metaKey || evt.ctrlKey) || !evt.shiftKey) return;
+      if (String(evt.key || '').toLowerCase() !== 'r') return;
+      evt.preventDefault();
+      hardResetDashboardState();
+    }, true);
+
     function showToast(msg) {
       const el = document.getElementById('toast');
       if (!el) return;
@@ -5602,9 +6732,219 @@
       }, delayMs);
     }
 
-    function switchTab(tabName) {
+    let _navReturnContext = null;
+    const _navHistory = [{ tab: 'today', scrollY: 0 }];
+    let _navHistoryIndex = 0;
+
+    const _NAV_TAB_LABELS = {
+      today: 'Today',
+      coach: 'Progress',
+      spend: 'Spend & Savings',
+      readiness: 'Readiness & Conditioning',
+    };
+
+    function _isNativeMacDashboard() {
+      return Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wbcNavState);
+    }
+
+    function _postNativeNavState() {
+      if (!_isNativeMacDashboard()) return;
+      try {
+        const backEntry = _navHistoryIndex > 0 ? _navHistory[_navHistoryIndex - 1] : null;
+        const fwdEntry = _navHistoryIndex < _navHistory.length - 1 ? _navHistory[_navHistoryIndex + 1] : null;
+        const canGoBack = Boolean(backEntry || _navReturnContext);
+        const canGoForward = Boolean(fwdEntry);
+        const backLabel = backEntry
+          ? (_NAV_TAB_LABELS[backEntry.tab] || backEntry.tab)
+          : (_navReturnContext ? (_navReturnContext.fromLabel || _NAV_TAB_LABELS[_navReturnContext.fromTab] || 'previous view') : '');
+        const forwardLabel = fwdEntry ? (_NAV_TAB_LABELS[fwdEntry.tab] || fwdEntry.tab) : '';
+        window.webkit.messageHandlers.wbcNavState.postMessage({
+          canGoBack,
+          canGoForward,
+          backLabel,
+          forwardLabel,
+        });
+      } catch (_) {}
+    }
+
+    function _syncNavReturnButton() {
+      const label = _navReturnContext
+        ? (_navReturnContext.fromLabel || _NAV_TAB_LABELS[_navReturnContext.fromTab] || 'previous view')
+        : '';
+      const topBtn = document.getElementById('nav-back-btn');
+      if (topBtn) {
+        if (_isNativeMacDashboard()) {
+          // Native macOS toolbar owns Back/Forward controls next to the traffic lights.
+          topBtn.classList.add('hidden');
+        } else if (_navReturnContext) {
+          topBtn.setAttribute('aria-label', `Back to ${label}`);
+          topBtn.setAttribute('title', `Back to ${label}`);
+          topBtn.classList.remove('hidden');
+        } else {
+          topBtn.classList.add('hidden');
+        }
+      }
+      const sectionBtn = _navReturnContext && _navReturnContext.backBtnId
+        ? document.getElementById(_navReturnContext.backBtnId)
+        : null;
+      document.querySelectorAll('[data-nav-back-btn]').forEach((el) => {
+        if (el !== topBtn && el !== sectionBtn) el.classList.add('hidden');
+      });
+      if (sectionBtn && _navReturnContext) {
+        sectionBtn.textContent = `← Back to ${label}`;
+        sectionBtn.setAttribute('data-nav-back-btn', '1');
+        sectionBtn.classList.remove('hidden');
+      }
+      _postNativeNavState();
+    }
+
+    function setNavReturnContext(ctx) {
+      if (!ctx || !ctx.fromTab || ctx.fromTab === ctx.targetTab) {
+        clearNavReturnContext();
+        return;
+      }
+      _navReturnContext = {
+        fromTab: ctx.fromTab,
+        fromLabel: ctx.fromLabel || _NAV_TAB_LABELS[ctx.fromTab] || ctx.fromTab,
+        targetTab: ctx.targetTab || activeTab,
+        scrollY: Math.max(0, Number(ctx.scrollY || 0)),
+        backBtnId: ctx.backBtnId || '',
+        reason: ctx.reason || '',
+      };
+      _syncNavReturnButton();
+    }
+
+    function clearNavReturnContext() {
+      const prevBtnId = _navReturnContext && _navReturnContext.backBtnId;
+      _navReturnContext = null;
+      if (prevBtnId) {
+        const prevBtn = document.getElementById(prevBtnId);
+        if (prevBtn) prevBtn.classList.add('hidden');
+      }
+      document.querySelectorAll('[data-nav-back-btn]').forEach((el) => el.classList.add('hidden'));
+      _postNativeNavState();
+    }
+
+    function returnFromNavJump() {
+      const ctx = _navReturnContext;
+      if (!ctx || !ctx.fromTab) {
+        return wbcNavGoBack();
+      }
+      clearNavReturnContext();
+      if (_navHistoryIndex > 0 && _navHistory[_navHistoryIndex - 1].tab === ctx.fromTab) {
+        _navHistoryIndex -= 1;
+        switchTab(ctx.fromTab, { source: 'back_button', fromHistory: true });
+      } else {
+        switchTab(ctx.fromTab, { source: 'back_button' });
+      }
+      const targetY = Math.max(0, Number(ctx.scrollY || 0));
+      setTimeout(() => {
+        try {
+          window.scrollTo({ top: targetY, behavior: 'smooth' });
+        } catch (_) {
+          window.scrollTo(0, targetY);
+        }
+      }, 40);
+      _postNativeNavState();
+      return true;
+    }
+
+    function wbcNavGoBack() {
+      if (_navHistoryIndex > 0) {
+        if (_navHistory[_navHistoryIndex]) {
+          _navHistory[_navHistoryIndex].scrollY = Math.max(0, Number(window.scrollY || window.pageYOffset || 0));
+        }
+        _navHistoryIndex -= 1;
+        const target = _navHistory[_navHistoryIndex];
+        clearNavReturnContext();
+        switchTab(target.tab, { source: 'back_button', fromHistory: true });
+        const targetY = Math.max(0, Number(target.scrollY || 0));
+        setTimeout(() => {
+          try {
+            window.scrollTo({ top: targetY, behavior: 'smooth' });
+          } catch (_) {
+            window.scrollTo(0, targetY);
+          }
+        }, 40);
+        _postNativeNavState();
+        return true;
+      }
+      if (_navReturnContext && _navReturnContext.fromTab) {
+        return returnFromNavJump();
+      }
+      return false;
+    }
+
+    function wbcNavGoForward() {
+      if (_navHistoryIndex < _navHistory.length - 1) {
+        if (_navHistory[_navHistoryIndex]) {
+          _navHistory[_navHistoryIndex].scrollY = Math.max(0, Number(window.scrollY || window.pageYOffset || 0));
+        }
+        _navHistoryIndex += 1;
+        const target = _navHistory[_navHistoryIndex];
+        clearNavReturnContext();
+        switchTab(target.tab, { source: 'forward_button', fromHistory: true });
+        const targetY = Math.max(0, Number(target.scrollY || 0));
+        setTimeout(() => {
+          try {
+            window.scrollTo({ top: targetY, behavior: 'smooth' });
+          } catch (_) {
+            window.scrollTo(0, targetY);
+          }
+        }, 40);
+        _postNativeNavState();
+        return true;
+      }
+      return false;
+    }
+
+    function wbcSyncNavState() {
+      _syncNavReturnButton();
+      _postNativeNavState();
+    }
+
+    window.setNavReturnContext = setNavReturnContext;
+    window.clearNavReturnContext = clearNavReturnContext;
+    window.returnFromNavJump = returnFromNavJump;
+    window.wbcNavGoBack = wbcNavGoBack;
+    window.wbcNavGoForward = wbcNavGoForward;
+    window.wbcSyncNavState = wbcSyncNavState;
+
+    function switchTab(tabName, opts = {}) {
       const normalized = ['today', 'coach', 'spend', 'readiness'].includes(tabName) ? tabName : 'today';
+      const prevTab = activeTab;
+      const source = (opts && opts.source) ? String(opts.source) : 'click';
+      const fromHistory = Boolean(opts && opts.fromHistory);
+      if (!(opts && opts.keepReturnContext)) {
+        clearNavReturnContext();
+      }
+      if (!fromHistory && prevTab !== normalized) {
+        if (_navHistory[_navHistoryIndex]) {
+          _navHistory[_navHistoryIndex].scrollY = Math.max(0, Number(window.scrollY || window.pageYOffset || 0));
+        }
+        if (source === 'deep_link' && _navHistory.length === 1 && _navHistoryIndex === 0) {
+          _navHistory[0] = { tab: normalized, scrollY: 0 };
+        } else {
+          if (_navHistoryIndex < _navHistory.length - 1) {
+            _navHistory.splice(_navHistoryIndex + 1);
+          }
+          _navHistory.push({ tab: normalized, scrollY: 0 });
+          if (_navHistory.length > 50) {
+            _navHistory.shift();
+          }
+          _navHistoryIndex = _navHistory.length - 1;
+        }
+      }
+      if (prevTab === 'today' && normalized !== 'today' && typeof flushTodayDwell === 'function') {
+        flushTodayDwell('tab_switch', false);
+      }
       activeTab = normalized;
+      if (prevTab !== normalized && typeof trackHudEvent === 'function') {
+        trackHudEvent('wbc_hud_tab_viewed', { tab: normalized, from_tab: prevTab, source });
+      }
+      if (normalized === 'today' && typeof startTodayDwellTimer === 'function') {
+        startTodayDwellTimer();
+      }
       document.body.classList.toggle('tab-today-active', normalized === 'today');
       document.querySelectorAll('.nav-tab-btn').forEach((btn) => {
         const isTarget = btn.getAttribute('data-tab') === normalized;
@@ -5623,6 +6963,7 @@
       } else if (!secondaryTabsBooted) {
         runSecondaryTabsBoot();
       }
+      _postNativeNavState();
     }
 
     function applyDeepLinkFromUrl() {
@@ -5672,15 +7013,144 @@
           }
         }
         if (['today', 'coach', 'spend', 'readiness'].includes(tabParam)) {
-          switchTab(tabParam);
+          switchTab(tabParam, { source: 'deep_link' });
           if (tabParam === 'spend') switchMintView(mintState.view);
         } else if (['today', 'coach', 'spend', 'readiness'].includes(hash)) {
-          switchTab(hash);
+          switchTab(hash, { source: 'deep_link' });
           if (hash === 'spend') switchMintView(mintState.view);
         }
       } catch (_) {}
     }
 
+    /* ================= ZERO-PII DASHBOARD UI TRACKING ================= */
+    const _UI_TRACK_ENDPOINT = '/api/telemetry/ui-event';
+    const _UI_TRACK_MAX_BATCH = 20;
+    const _UI_TRACK_FLUSH_MS = 350;
+    let _uiTrackQueue = [];
+    let _uiTrackTimer = null;
+    let _todayDwellStartedMs = 0;
+
+    function _normalizeHarnessSlug(val) {
+      const s = String(val || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+      if (!s) return undefined;
+      const allowed = new Set([
+        'antigravity', 'claude', 'claude_code', 'codex', 'cursor',
+        'gemini', 'opencode', 'windsurf', 'aider', 'other', 'all',
+      ]);
+      return allowed.has(s) ? s : 'other';
+    }
+
+    function _getTodayTrackCounts() {
+      const d = (typeof todayCoachState === 'object' && todayCoachState && todayCoachState.data)
+        ? todayCoachState.data
+        : null;
+      if (!d) return {};
+      let threadCount = 0;
+      if (Array.isArray(d.harnesses)) {
+        for (const h of d.harnesses) {
+          if (h && Array.isArray(h.threads)) threadCount += h.threads.length;
+        }
+      }
+      const activeLeakCount = Array.isArray(d.active_leaks) ? d.active_leaks.length : 0;
+      const coachCardCount = Array.isArray(d.cards) ? d.cards.length : 0;
+      const runningCount = Number.isFinite(Number(d.running_count))
+        ? Number(d.running_count)
+        : (Array.isArray(d.running_thread_ids) ? d.running_thread_ids.length : 0);
+      return {
+        thread_count: threadCount,
+        active_leak_count: activeLeakCount,
+        coach_card_count: coachCardCount,
+        running_count: runningCount,
+      };
+    }
+
+    function flushHudEvents(useBeacon = false) {
+      if (_uiTrackTimer) {
+        clearTimeout(_uiTrackTimer);
+        _uiTrackTimer = null;
+      }
+      if (!_uiTrackQueue.length) return;
+      const batch = _uiTrackQueue.splice(0, _UI_TRACK_MAX_BATCH);
+      const body = JSON.stringify({ events: batch });
+      try {
+        if (useBeacon && navigator && typeof navigator.sendBeacon === 'function') {
+          const blob = new Blob([body], { type: 'application/json' });
+          navigator.sendBeacon(_UI_TRACK_ENDPOINT, blob);
+        } else if (typeof fetch === 'function') {
+          fetch(_UI_TRACK_ENDPOINT, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body,
+            keepalive: Boolean(useBeacon),
+          }).catch(() => {});
+        }
+      } catch (_) {}
+      if (_uiTrackQueue.length) {
+        _uiTrackTimer = setTimeout(() => flushHudEvents(false), _UI_TRACK_FLUSH_MS);
+      }
+    }
+
+    function trackHudEvent(eventName, properties = {}) {
+      if (!eventName || typeof eventName !== 'string') return;
+      const props = (properties && typeof properties === 'object') ? { ...properties } : {};
+      if (props.harness !== undefined) {
+        const h = _normalizeHarnessSlug(props.harness);
+        if (h) props.harness = h;
+        else delete props.harness;
+      }
+      _uiTrackQueue.push({ event: eventName, properties: props });
+      if (_uiTrackQueue.length >= _UI_TRACK_MAX_BATCH) {
+        flushHudEvents(false);
+        return;
+      }
+      if (!_uiTrackTimer) {
+        _uiTrackTimer = setTimeout(() => flushHudEvents(false), _UI_TRACK_FLUSH_MS);
+      }
+    }
+
+    function startTodayDwellTimer() {
+      if (document.hidden || activeTab !== 'today') return;
+      if (!_todayDwellStartedMs) _todayDwellStartedMs = Date.now();
+    }
+
+    function flushTodayDwell(reason = 'hidden', useBeacon = false) {
+      if (!_todayDwellStartedMs) return;
+      const elapsedSec = (Date.now() - _todayDwellStartedMs) / 1000;
+      _todayDwellStartedMs = 0;
+      if (elapsedSec < 2) return;
+      trackHudEvent('wbc_hud_today_viewed', {
+        dwell_sec: Math.round(elapsedSec * 10) / 10,
+        reason,
+        ..._getTodayTrackCounts(),
+      });
+      if (useBeacon) flushHudEvents(true);
+    }
+
+    function trackTodayAction(action, section, extra = {}) {
+      if (!action) return;
+      trackHudEvent('wbc_hud_today_action', {
+        action: String(action),
+        section: String(section || 'today'),
+        ...extra,
+      });
+    }
+
+    window.trackHudEvent = trackHudEvent;
+    window.trackTodayAction = trackTodayAction;
+    window.flushHudEvents = flushHudEvents;
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        flushTodayDwell('hidden', true);
+        flushHudEvents(true);
+      } else if (activeTab === 'today') {
+        startTodayDwellTimer();
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      flushTodayDwell('unload', true);
+      flushHudEvents(true);
+    });
     /* ================= DAILY ACTIVE COACH (TODAY) ================= */
     const _TODAY_COACH_SWR_KEY = 'wbc_today_coach_swr_v1';
     const _TODAY_CATS_SWR_KEY = 'wbc_today_cats_swr_v1';
@@ -5801,6 +7271,11 @@
       const hid = harnessId ? String(harnessId) : null;
       const tid = threadId ? String(threadId) : null;
       const isAuto = Boolean(opts && opts.auto);
+      if (!isAuto && typeof trackTodayAction === 'function') {
+        trackTodayAction(tid ? 'select_thread' : 'select_harness', tid ? 'ledger' : 'tree', {
+          harness: hid || 'all',
+        });
+      }
       if (!isAuto && todayCoachState.followActive) {
         if (hid === 'antigravity' && tid) {
           todayCoachState.echoTargetThreadId = tid;
@@ -5829,6 +7304,9 @@
 
     function closeTodayInspector() {
       todayCoachState.filterThread = null;
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('close_inspector', 'inspector');
+      }
       if (todayCoachState.data) {
         renderTodayUI(todayCoachState.data);
       }
@@ -5836,6 +7314,9 @@
 
     function toggleTodayRunningFilter() {
       todayCoachState.filterRunningOnly = !todayCoachState.filterRunningOnly;
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('toggle_running_filter', 'header', { value: todayCoachState.filterRunningOnly });
+      }
       if (todayCoachState.data) {
         renderTodayUI(todayCoachState.data);
       }
@@ -5843,6 +7324,9 @@
 
     function toggleTodayFollowActive(checked) {
       todayCoachState.followActive = Boolean(checked);
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('toggle_follow_active', 'header', { value: todayCoachState.followActive });
+      }
       try { window.localStorage.setItem('wbc_today_follow_active', todayCoachState.followActive ? '1' : '0'); } catch (_) {}
       if (todayCoachState.followActive) {
         if (todayCoachState.data && todayCoachState.data.active_thread_id) {
@@ -5859,8 +7343,36 @@
       }
     }
 
+    function toggleTodayViewMenu(forceOpen) {
+      const panel = document.getElementById('today-view-menu-panel');
+      const btn = document.getElementById('today-view-menu-btn');
+      if (!panel || !btn) return;
+      const shouldOpen = typeof forceOpen === 'boolean' ? forceOpen : panel.classList.contains('hidden');
+      panel.classList.toggle('hidden', !shouldOpen);
+      btn.setAttribute('aria-expanded', shouldOpen ? 'true' : 'false');
+    }
+
+    document.addEventListener('click', (evt) => {
+      const wrap = document.getElementById('today-view-menu-wrap');
+      const panel = document.getElementById('today-view-menu-panel');
+      if (!wrap || !panel || panel.classList.contains('hidden')) return;
+      if (!wrap.contains(evt.target)) toggleTodayViewMenu(false);
+    });
+
+    document.addEventListener('keydown', (evt) => {
+      if (evt.key !== 'Escape') return;
+      const panel = document.getElementById('today-view-menu-panel');
+      if (!panel || panel.classList.contains('hidden')) return;
+      toggleTodayViewMenu(false);
+      const btn = document.getElementById('today-view-menu-btn');
+      if (btn) btn.focus();
+    });
+
     function toggleTodayShowSubagents(checked) {
       todayCoachState.showSubagents = Boolean(checked);
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('toggle_subagents', 'header', { value: todayCoachState.showSubagents });
+      }
       try { window.localStorage.setItem('wbc_today_show_subagents', todayCoachState.showSubagents ? '1' : '0'); } catch (_) {}
       if (todayCoachState.data) {
         renderTodayUI(todayCoachState.data);
@@ -5869,6 +7381,9 @@
 
     function toggleTodayShowCost(checked) {
       todayCoachState.showCost = Boolean(checked);
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('toggle_cost', 'header', { value: todayCoachState.showCost });
+      }
       try { window.localStorage.setItem('wbc_today_show_cost', todayCoachState.showCost ? '1' : '0'); } catch (_) {}
       const tableEl = document.querySelector('.today-ledger-table');
       if (tableEl) tableEl.classList.toggle('hide-today-cost', !todayCoachState.showCost);
@@ -5877,9 +7392,22 @@
       }
     }
 
+    function toggleTodayShowSaved(checked) {
+      todayCoachState.showSaved = Boolean(checked);
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('toggle_saved', 'header', { value: todayCoachState.showSaved });
+      }
+      try { window.localStorage.setItem('wbc_today_show_saved', todayCoachState.showSaved ? '1' : '0'); } catch (_) {}
+      const tableEl = document.querySelector('.today-ledger-table');
+      if (tableEl) tableEl.classList.toggle('hide-today-saved', !todayCoachState.showSaved);
+      if (todayCoachState.data) {
+        renderTodayUI(todayCoachState.data);
+      }
+    }
+
     function setTodayLedgerSort(col) {
       const cur = todayCoachState.ledgerSort || { col: 'default', dir: 'desc' };
-      const defaultDescCols = new Set(['context', 'turns', 'cost', 'cost_per_turn', 'state', 'age']);
+      const defaultDescCols = new Set(['context', 'turns', 'cost', 'saved', 'cost_per_turn', 'state', 'age']);
       const primaryDir = defaultDescCols.has(col) ? 'desc' : 'asc';
       if (cur.col === col) {
         if (cur.dir === primaryDir) {
@@ -5889,6 +7417,12 @@
         }
       } else {
         todayCoachState.ledgerSort = { col, dir: primaryDir };
+      }
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('sort_ledger', 'ledger', {
+          value: todayCoachState.ledgerSort.col,
+          dir: todayCoachState.ledgerSort.dir,
+        });
       }
       if (todayCoachState.data) {
         renderTodayUI(todayCoachState.data);
@@ -5903,6 +7437,9 @@
       } else {
         todayCoachState.ledgerLimit = 10;
       }
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('ledger_limit', 'ledger', { value: String(mode || 'reset') });
+      }
       if (todayCoachState.data) {
         renderTodayUI(todayCoachState.data);
       }
@@ -5910,6 +7447,9 @@
 
     function toggleTodayShowArchived(checked) {
       todayCoachState.showArchived = Boolean(checked);
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('toggle_archived', 'header', { value: todayCoachState.showArchived });
+      }
       if (todayCoachState.data) {
         renderTodayUI(todayCoachState.data);
       }
@@ -5918,6 +7458,9 @@
 
     function toggleTodayShowBenchmarks(checked) {
       todayCoachState.showBenchmarks = Boolean(checked);
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('toggle_benchmarks', 'header', { value: todayCoachState.showBenchmarks });
+      }
       try { window.localStorage.setItem('wbc_today_show_benchmarks', todayCoachState.showBenchmarks ? '1' : '0'); } catch (_) {}
       if (todayCoachState.data) {
         renderTodayUI(todayCoachState.data);
@@ -5928,6 +7471,12 @@
     function toggleTodayHarness(harnessId) {
       const cur = todayCoachState.openHarnesses[harnessId];
       todayCoachState.openHarnesses[harnessId] = cur === undefined ? false : !cur;
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('toggle_harness', 'tree', {
+          harness: String(harnessId || ''),
+          value: todayCoachState.openHarnesses[harnessId],
+        });
+      }
       if (todayCoachState.data) {
         renderTodayUI(todayCoachState.data);
       }
@@ -5943,6 +7492,9 @@
         todayCoachState.harnessThreadLimits[hid] = (Number.isFinite(cur) ? cur : 7) + 7;
       } else {
         todayCoachState.harnessThreadLimits[hid] = 7;
+      }
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('harness_thread_limit', 'tree', { harness: hid, value: String(mode || 'reset') });
       }
       if (todayCoachState.data) {
         renderTodayUI(todayCoachState.data);
@@ -5996,6 +7548,9 @@
         } catch (_) {}
         showToast('Copied /model command');
         return;
+      }
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('copy_prompt', 'inspector');
       }
       showToast('Prompt copied');
     }
@@ -6094,7 +7649,32 @@
       if (action === 'start_chat') {
         await _copyTextToClipboard(promptText);
       }
-      showToast('Handoff copied — open a new chat & paste');
+      showToast('Handoff copied - open a new chat & paste');
+    }
+
+    function showTodayCtxLegendPopover(anchor) {
+      const pop = document.getElementById('today-ctx-legend-popover');
+      if (!pop || !anchor || typeof anchor.getBoundingClientRect !== 'function') return;
+      pop.classList.remove('hidden');
+      pop.setAttribute('aria-hidden', 'false');
+      const rect = anchor.getBoundingClientRect();
+      const popW = pop.offsetWidth || 440;
+      const popH = pop.offsetHeight || 350;
+      let left = rect.left + (rect.width / 2) - (popW / 2);
+      left = Math.max(12, Math.min(window.innerWidth - popW - 12, left));
+      let top = rect.bottom + 8;
+      if (top + popH > window.innerHeight - 12 && rect.top > popH + 16) {
+        top = rect.top - popH - 8;
+      }
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+    }
+
+    function hideTodayCtxLegendPopover() {
+      const pop = document.getElementById('today-ctx-legend-popover');
+      if (!pop) return;
+      pop.classList.add('hidden');
+      pop.setAttribute('aria-hidden', 'true');
     }
 
     async function handleTodayThreadOpen(hid, tid, model) {
@@ -6154,6 +7734,9 @@
           method: 'POST',
         });
         if (res && res.status === 'ok') {
+          if (!silent && typeof trackTodayAction === 'function') {
+            trackTodayAction('open_in_antigravity', 'inspector', { harness: 'antigravity' });
+          }
           if (res.thread_sync) {
             applyTodayThreadSync(res.thread_sync, { fromManualOpen: true });
           }
@@ -6178,6 +7761,9 @@
           body: JSON.stringify({ archived: true }),
         });
         if (res && res.status === 'ok' && res.archived === true) {
+          if (typeof trackTodayAction === 'function') {
+            trackTodayAction('archive_thread', 'inspector', { harness: 'antigravity', value: isParent ? 'parent' : 'single' });
+          }
           showToast(isParent ? 'Archived parent thread in Antigravity' : 'Archived in Antigravity');
           if (todayCoachState.filterThread === threadId || isParent) {
             closeTodayInspector();
@@ -6541,12 +8127,9 @@
         ? Number(d.fresh_msg_effective_usd)
         : ((d.fresh_msg_uncached_usd !== undefined && d.fresh_msg_uncached_usd !== null) ? Number(d.fresh_msg_uncached_usd) : null);
       const freshMult = (d.fresh_multiplier !== undefined && d.fresh_multiplier !== null && Number(d.fresh_multiplier) > 0) ? Number(d.fresh_multiplier) : null;
-      const save10Eff = (d.save_10_msgs_effective_usd !== undefined && d.save_10_msgs_effective_usd !== null && Number(d.save_10_msgs_effective_usd) > 0)
-        ? Number(d.save_10_msgs_effective_usd)
-        : ((d.save_10_msgs_uncached_usd !== undefined && d.save_10_msgs_uncached_usd !== null && Number(d.save_10_msgs_uncached_usd) > 0) ? Number(d.save_10_msgs_uncached_usd) : null);
       const cacheTag = d.cache_state === 'warm' ? ' warm' : (d.cache_state === 'cold' ? ' cold' : '');
       const freshStartTitle = nextEff !== null
-        ? `Next msg ${_formatTodayMarginalShort(nextEff)}${cacheTag} here vs ${_formatTodayFreshShort(freshEff)} fresh${freshMult !== null && freshMult >= 2 ? ` (${Math.round(freshMult)}x)` : ''}${save10Eff !== null && save10Eff >= 0.05 ? ` · save ~$${save10Eff.toFixed(2)} over next 10 msgs` : ''} -> Start fresh`
+        ? `Next msg ${_formatTodayMarginalShort(nextEff)}${cacheTag} here vs ${_formatTodayFreshShort(freshEff)} fresh${freshMult !== null && freshMult >= 2 ? ` (${Math.round(freshMult)}x)` : ''} -> Start fresh`
         : 'Start a fresh thread to reset context bloat';
       if ((r.ctxPct !== null && r.ctxPct >= _TODAY_HIGH_CTX_PCT) || /start a fresh (chat|thread)|start new/i.test(prompt)) {
         return { text: 'Start fresh', cls: (r.lvl === 'card' || (r.ctxPct !== null && r.ctxPct >= 75)) ? 'cell-urgent is-action' : 'cell-warn is-action', title: freshStartTitle };
@@ -6568,6 +8151,448 @@
       return { text: 'ok', cls: 'cell-green', chip: false };
     }
 
+    /* ================= TODAY LOCAL PM REVIEWER ($0.00) ================= */
+    const _DEFAULT_PM_SCENARIOS = [
+      { id: 'pm_review', label: 'PM Review', description: 'Feature stage, summary, action items, savings call, and handoff' },
+      { id: 'handoff_only', label: 'Handoff Brief', description: 'Fast continuation brief for switching threads' },
+      { id: 'risk_check', label: 'Risk Check', description: 'Blockers, dirty-tree risks, and unverified assumptions' },
+    ];
+
+    const todayPmReviewState = {
+      byKey: Object.create(null),
+      scenarioByThread: Object.create(null),
+      scenarios: _DEFAULT_PM_SCENARIOS.slice(),
+    };
+
+    function _pmReviewKey(hid, tid) {
+      return `${String(hid || '').trim()}:${String(tid || '').trim()}`;
+    }
+
+    function _getActivePmScenario(hid, tid) {
+      const tkey = _pmReviewKey(hid, tid);
+      return String(todayPmReviewState.scenarioByThread[tkey] || 'pm_review');
+    }
+
+    function _pmReviewEntryKey(hid, tid, scenarioId) {
+      const sc = String(scenarioId || _getActivePmScenario(hid, tid) || 'pm_review').trim() || 'pm_review';
+      return `${_pmReviewKey(hid, tid)}:${sc}`;
+    }
+
+    function changeTodayPmScenario(hid, tid, scenarioId) {
+      const harnessId = String(hid || '').trim();
+      const threadId = String(tid || '').trim();
+      const sc = String(scenarioId || 'pm_review').trim() || 'pm_review';
+      todayPmReviewState.scenarioByThread[_pmReviewKey(harnessId, threadId)] = sc;
+      const ekey = _pmReviewEntryKey(harnessId, threadId, sc);
+      if (todayPmReviewState.byKey[ekey]) {
+        if (todayCoachState.data) renderTodayUI(todayCoachState.data);
+        return;
+      }
+      runTodayPmReview(harnessId, threadId, { scenario: sc });
+    }
+
+    function _renderPmScenarioSelect(hid, tid, activeScenario, disabled) {
+      const opts = Array.isArray(todayPmReviewState.scenarios) && todayPmReviewState.scenarios.length
+        ? todayPmReviewState.scenarios
+        : _DEFAULT_PM_SCENARIOS;
+      if (opts.length <= 1) return '';
+      const optionsHtml = opts.map((s) => {
+        const sid = String(s.id || '');
+        const label = String(s.label || sid);
+        const sel = sid === activeScenario ? ' selected' : '';
+        return `<option value="${escapeHtml(sid)}"${sel}>${escapeHtml(label)}</option>`;
+      }).join('');
+      return (
+        `<select class="today-pm-scenario-select mono" aria-label="Review mode"${disabled ? ' disabled' : ''} ` +
+        `data-hid="${escapeHtml(hid)}" data-tid="${escapeHtml(tid)}" ` +
+        `onchange="changeTodayPmScenario(this.dataset.hid, this.dataset.tid, this.value)">` +
+        `${optionsHtml}</select>`
+      );
+    }
+
+    function _findTodayThreadContext(hid, tid) {
+      const harnesses = Array.isArray(todayCoachState.data && todayCoachState.data.harnesses)
+        ? todayCoachState.data.harnesses
+        : [];
+      for (const h of harnesses) {
+        if (!h || !Array.isArray(h.threads)) continue;
+        if (hid && String(h.id || '') !== hid) continue;
+        const match = h.threads.find((t) => t && String(t.id || '') === tid);
+        if (match) return { harnessObj: h, threadObj: match };
+      }
+      for (const h of harnesses) {
+        if (!h || !Array.isArray(h.threads)) continue;
+        const match = h.threads.find((t) => t && String(t.id || '') === tid);
+        if (match) return { harnessObj: h, threadObj: match };
+      }
+      return { harnessObj: null, threadObj: null };
+    }
+
+    function _buildPmFinalContinuationPrompt(entry, threadObj) {
+      const rev = (entry && entry.data && entry.data.review) ? entry.data.review : null;
+      if (!rev) return '';
+      let base = String(rev.continuation_prompt || '').trim();
+      const allItems = Array.isArray(rev.action_items) ? rev.action_items : [];
+      const checked = Array.isArray(entry.checkedItems) ? entry.checkedItems : null;
+      if (allItems.length && checked && checked.length === allItems.length) {
+        const selected = allItems.filter((_, idx) => Boolean(checked[idx]));
+        const unselectedCount = allItems.length - selected.length;
+        if (unselectedCount > 0) {
+          const focusBlock = selected.length
+            ? `Focus specifically on these selected action items:\n${selected.map((it) => `- ${it}`).join('\n')}`
+            : 'Focus on confirming current state and wrapping up cleanly.';
+          base = base ? `${base}\n\n${focusBlock}` : focusBlock;
+        }
+      }
+      if (!base) {
+        const name = String((threadObj && (threadObj.name || threadObj.id)) || 'this thread');
+        base = `Fresh thread continuing "${name}". Check git status, review remaining action items, and continue.`;
+      }
+      return base;
+    }
+
+    function toggleTodayPmActionItem(hid, tid, idx, isChecked) {
+      const scenario = _getActivePmScenario(hid, tid);
+      const key = _pmReviewEntryKey(hid, tid, scenario);
+      const entry = todayPmReviewState.byKey[key];
+      if (!entry || !Array.isArray(entry.checkedItems)) return;
+      if (idx >= 0 && idx < entry.checkedItems.length) {
+        entry.checkedItems[idx] = Boolean(isChecked);
+      }
+      const total = entry.checkedItems.length;
+      const selected = entry.checkedItems.filter(Boolean).length;
+      const countEl = document.querySelector(`.today-pm-check-count[data-pm-key="${CSS.escape(key)}"]`);
+      if (countEl) {
+        countEl.textContent = selected < total ? `(${selected}/${total} included)` : '';
+      }
+    }
+
+    async function runTodayPmReview(hid, tid, opts = {}) {
+      const harnessId = String(hid || '').trim();
+      const threadId = String(tid || '').trim();
+      if (!threadId) return;
+      const scenario = String((opts && opts.scenario) || _getActivePmScenario(harnessId, threadId) || 'pm_review').trim() || 'pm_review';
+      todayPmReviewState.scenarioByThread[_pmReviewKey(harnessId, threadId)] = scenario;
+      const key = _pmReviewEntryKey(harnessId, threadId, scenario);
+      const force = Boolean(opts && opts.force);
+      const prev = todayPmReviewState.byKey[key] || {};
+      if (prev.loading) return;
+
+      todayPmReviewState.byKey[key] = {
+        ...prev,
+        scenario,
+        loading: true,
+        error: null,
+      };
+      if (todayCoachState.data) renderTodayUI(todayCoachState.data);
+
+      const { threadObj } = _findTodayThreadContext(harnessId, threadId);
+      const d = (threadObj && threadObj.detail && typeof threadObj.detail === 'object') ? threadObj.detail : {};
+      const threadMeta = {
+        name: String((threadObj && threadObj.name) || threadId),
+        project: String((threadObj && threadObj.project) || ''),
+        model: String(d.model || ''),
+        turn_count: typeof d.turn_count === 'number' ? d.turn_count : null,
+        context_pct: typeof d.context_pct === 'number' ? d.context_pct : null,
+        tokens: typeof d.tokens === 'number' ? d.tokens : null,
+        cache_state: String(d.cache_state || ''),
+        cache_drop_cause: String(d.cache_drop_cause || ''),
+        spend_usd: typeof d.spend_usd === 'number' ? d.spend_usd : null,
+        next_msg_effective_usd: typeof d.next_msg_effective_usd === 'number' ? d.next_msg_effective_usd : null,
+        fresh_msg_effective_usd: typeof d.fresh_msg_effective_usd === 'number' ? d.fresh_msg_effective_usd : null,
+        reason: String(d.reason || ''),
+      };
+
+      try {
+        const res = await fetchJson('/api/coach/thread/review', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            harness_id: harnessId,
+            thread_id: threadId,
+            scenario,
+            force,
+            thread_meta: threadMeta,
+          }),
+        });
+        if (res && Array.isArray(res.scenarios) && res.scenarios.length) {
+          todayPmReviewState.scenarios = res.scenarios;
+        }
+        const items = (res && res.review && Array.isArray(res.review.action_items))
+          ? res.review.action_items
+          : [];
+        todayPmReviewState.byKey[key] = {
+          scenario,
+          loading: false,
+          data: res,
+          error: (res && res.status !== 'ok') ? String(res.hint || res.error || 'Local review unavailable') : null,
+          checkedItems: items.map(() => true),
+        };
+      } catch (err) {
+        todayPmReviewState.byKey[key] = {
+          scenario,
+          loading: false,
+          data: null,
+          error: (err && err.message) ? String(err.message) : 'Could not reach local reviewer',
+          checkedItems: [],
+        };
+      }
+      if (todayCoachState.data) renderTodayUI(todayCoachState.data);
+    }
+
+    async function launchTodayPmContinuation(hid, tid, mode) {
+      const harnessId = String(hid || '').trim();
+      const threadId = String(tid || '').trim();
+      const scenario = _getActivePmScenario(harnessId, threadId);
+      const key = _pmReviewEntryKey(harnessId, threadId, scenario);
+      const entry = todayPmReviewState.byKey[key];
+      const { harnessObj, threadObj } = _findTodayThreadContext(harnessId, threadId);
+      const promptText = _buildPmFinalContinuationPrompt(entry, threadObj);
+      if (!promptText) return;
+
+      const rev = (entry && entry.data && entry.data.review) ? entry.data.review : {};
+      const pmTelemetry = {
+        stage: String(rev.stage || ''),
+        model: String((entry && entry.data && entry.data.model) || ''),
+        savings_rec: String((rev.savings_call && rev.savings_call.recommendation) || ''),
+      };
+      const threadName = String((threadObj && (threadObj.name || threadObj.id)) || threadId);
+      const harnessName = String((harnessObj && harnessObj.name) || harnessId);
+
+      if (mode === 'copy') {
+        await _copyTextToClipboard(promptText);
+        showToast('PM handoff copied - paste in a fresh thread');
+        fetchJson('/api/coach/today/action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'copy',
+            card_id: `pm_review:${threadId}`,
+            session_id: threadId,
+            recipe: 'pm_review',
+            harness: harnessId,
+            stack_size: 2,
+            target: `${harnessName} · ${threadName}`,
+            title: `Continue: ${threadName}`,
+            ...pmTelemetry,
+          }),
+        }).catch(() => {});
+        return;
+      }
+
+      const canStartAntigravity = Boolean(todayCoachState.antigravityAvailable) && (harnessId === 'antigravity' || !harnessId);
+      const action = canStartAntigravity ? 'start_chat' : 'copy';
+
+      if (action === 'copy') {
+        await _copyTextToClipboard(promptText);
+      }
+      try {
+        const updated = await fetchJson('/api/coach/today/action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action,
+            card_id: `pm_review:${threadId}`,
+            session_id: threadId,
+            recipe: 'pm_review',
+            harness: harnessId,
+            stack_size: 2,
+            target: `${harnessName} · ${threadName}`,
+            project: String((threadObj && threadObj.project) || ''),
+            project_id: String((threadObj && threadObj.project_id) || ''),
+            title: `Continue: ${threadName}`,
+            prompt: promptText,
+            ...pmTelemetry,
+          }),
+        });
+        if (updated) {
+          todayCoachState.lastFetchedMs = Date.now();
+          renderTodayUI(updated);
+          if (action === 'start_chat') {
+            const actionRes = updated.action_result || {};
+            if (actionRes.linked_conversation_id) {
+              showToast(`Started fresh thread for "${threadName}" in Antigravity`);
+              return;
+            }
+            await _copyTextToClipboard(promptText);
+            showToast('PM handoff copied - open a new chat & paste');
+            return;
+          }
+          showToast('PM handoff copied - open a new chat & paste');
+          return;
+        }
+      } catch (_) {}
+      await _copyTextToClipboard(promptText);
+      showToast('PM handoff copied - open a new chat & paste');
+    }
+
+    function renderTodayPmReviewSection(selectedThreadObj, selectedHarnessObj, d, isSubagentThread, isDetailColdHeavy) {
+      if (!selectedThreadObj || isSubagentThread) return '';
+      const hid = String((selectedHarnessObj && selectedHarnessObj.id) || todayCoachState.filterHarness || '');
+      if (hid === 'local_metal' || selectedThreadObj.is_hardware) return '';
+      const tid = String(selectedThreadObj.id || '');
+      if (!tid) return '';
+
+      const activeScenario = _getActivePmScenario(hid, tid);
+      const key = _pmReviewEntryKey(hid, tid, activeScenario);
+      const entry = todayPmReviewState.byKey[key] || null;
+      const coldCls = isDetailColdHeavy ? ' is-cold-hint' : '';
+
+      if (!entry) {
+        const idleSub = isDetailColdHeavy
+          ? 'Cold cache detected - review locally for free and launch a fresh continuation thread instead of re-warming.'
+          : 'Analyze feature stage, remaining action items, and compute savings locally on Metal.';
+        const btnCls = isDetailColdHeavy ? 'btn today-btn-primary' : 'today-btn-secondary';
+        return (
+          `<section class="today-pm-card${coldCls}" aria-label="Local PM Review">` +
+          `<div class="today-pm-head">` +
+          `<div class="today-pm-title-wrap">` +
+          `<span class="today-pm-title">PM Review</span>` +
+          `<span class="today-pm-free-tag mono">$0.00 local</span>` +
+          `</div>` +
+          `<div class="today-pm-head-controls">` +
+          _renderPmScenarioSelect(hid, tid, activeScenario, false) +
+          `<button type="button" class="${btnCls}" data-hid="${escapeHtml(hid)}" data-tid="${escapeHtml(tid)}" onclick="runTodayPmReview(this.dataset.hid, this.dataset.tid)">Review thread</button>` +
+          `</div>` +
+          `</div>` +
+          `<p class="today-pm-sub">${escapeHtml(idleSub)}</p>` +
+          `</section>`
+        );
+      }
+
+      if (entry.loading) {
+        return (
+          `<section class="today-pm-card${coldCls}" aria-label="Local PM Review">` +
+          `<div class="today-pm-head">` +
+          `<div class="today-pm-title-wrap">` +
+          `<span class="today-pm-title">PM Review</span>` +
+          `<span class="today-pm-free-tag mono">$0.00 local</span>` +
+          `</div>` +
+          `<div class="today-pm-head-controls">` +
+          _renderPmScenarioSelect(hid, tid, activeScenario, true) +
+          `<span class="today-pm-meta mono">Running…</span>` +
+          `</div>` +
+          `</div>` +
+          `<p class="today-pm-sub">Reading bounded thread digest &amp; git state on local Metal…</p>` +
+          `</section>`
+        );
+      }
+
+      if (!entry.data || entry.data.status !== 'ok' || !entry.data.review) {
+        const msg = String(entry.error || (entry.data && (entry.data.hint || entry.data.error)) || 'Local Metal server unavailable.');
+        return (
+          `<section class="today-pm-card" aria-label="Local PM Review">` +
+          `<div class="today-pm-head">` +
+          `<div class="today-pm-title-wrap">` +
+          `<span class="today-pm-title">PM Review</span>` +
+          `<span class="today-pm-free-tag mono">$0.00 local</span>` +
+          `</div>` +
+          `<div class="today-pm-head-controls">` +
+          _renderPmScenarioSelect(hid, tid, activeScenario, false) +
+          `<button type="button" class="today-btn-secondary" data-hid="${escapeHtml(hid)}" data-tid="${escapeHtml(tid)}" onclick="runTodayPmReview(this.dataset.hid, this.dataset.tid, { force: true })">Retry</button>` +
+          `</div>` +
+          `</div>` +
+          `<div class="today-pm-offline">${escapeHtml(msg)}</div>` +
+          `</section>`
+        );
+      }
+
+      const rev = entry.data.review;
+      const stage = String(rev.stage || 'building');
+      const stageLabel = String(rev.stage_label || stage);
+      const modelName = String(entry.data.model || 'local');
+      const metaTag = entry.data.cached
+        ? `${modelName} · cached`
+        : (typeof entry.data.latency_ms === 'number' ? `${modelName} · ${(entry.data.latency_ms / 1000).toFixed(1)}s` : modelName);
+
+      const sc = (rev.savings_call && typeof rev.savings_call === 'object') ? rev.savings_call : {};
+      const scRec = String(sc.recommendation || 'continue_here');
+      const savingsBoxHtml = sc.headline
+        ? `<div class="today-pm-savings-box rec-${escapeHtml(scRec)}">` +
+          `<div class="today-pm-savings-head">${escapeHtml(sc.headline)}</div>` +
+          (sc.detail ? `<div>${escapeHtml(sc.detail)}</div>` : '') +
+          `</div>`
+        : '';
+
+      const stageGateHtml = rev.stage_gate
+        ? `<p class="today-pm-sub"><strong>Stage gate:</strong> ${escapeHtml(rev.stage_gate)}</p>`
+        : '';
+
+      const summaryList = Array.isArray(rev.summary) ? rev.summary : [];
+      const summaryHtml = summaryList.length
+        ? `<div><div class="today-pm-section-label">Summary</div><ul class="today-pm-list">${summaryList.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ul></div>`
+        : '';
+
+      const actionItems = Array.isArray(rev.action_items) ? rev.action_items : [];
+      const checkedArr = Array.isArray(entry.checkedItems) ? entry.checkedItems : actionItems.map(() => true);
+      const selectedItemCount = checkedArr.filter((v) => v !== false).length;
+      const checkCountLabel = (actionItems.length && selectedItemCount < actionItems.length)
+        ? `(${selectedItemCount}/${actionItems.length} included)`
+        : '';
+      const actionsHtml = actionItems.length
+        ? `<div><div class="today-pm-section-label">Action items <span class="today-pm-check-count mono" data-pm-key="${escapeHtml(key)}">${escapeHtml(checkCountLabel)}</span></div><ul class="today-pm-checklist">` +
+          actionItems.map((it, idx) => {
+            const isChecked = checkedArr[idx] !== false;
+            return (
+              `<li><label>` +
+              `<input type="checkbox"${isChecked ? ' checked' : ''} data-hid="${escapeHtml(hid)}" data-tid="${escapeHtml(tid)}" data-idx="${idx}" onchange="toggleTodayPmActionItem(this.dataset.hid, this.dataset.tid, Number(this.dataset.idx), this.checked)">` +
+              `<span>${escapeHtml(it)}</span>` +
+              `</label></li>`
+            );
+          }).join('') +
+          `</ul></div>`
+        : '';
+
+      const nextStepHtml = rev.recommended_next_step
+        ? `<div><div class="today-pm-section-label">Next step</div><p class="today-pm-sub">${escapeHtml(rev.recommended_next_step)}</p></div>`
+        : '';
+
+      const contPrompt = String(rev.continuation_prompt || '').trim();
+      const autoOpenCont = scRec === 'start_fresh';
+      const contPromptHtml = contPrompt
+        ? `<details class="today-inspector-disclosure"${autoOpenCont ? ' open' : ''}>` +
+          `<summary>Fresh-thread handoff prompt</summary>` +
+          `<div class="today-inspector-disclosure-body">` +
+          `<div class="today-prompt-shell"><pre class="today-prompt mono">${escapeHtml(contPrompt)}</pre></div>` +
+          `</div>` +
+          `</details>`
+        : '';
+
+      const canStartAgy = Boolean(todayCoachState.antigravityAvailable) && (hid === 'antigravity' || !hid);
+      const primaryStartBtn = contPrompt
+        ? `<button type="button" class="btn today-btn-primary" data-hid="${escapeHtml(hid)}" data-tid="${escapeHtml(tid)}" onclick="launchTodayPmContinuation(this.dataset.hid, this.dataset.tid, 'start')">${canStartAgy ? 'Start new thread' : 'Copy handoff'}</button>`
+        : '';
+      const copyBtn = (contPrompt && canStartAgy)
+        ? `<button type="button" class="today-btn-secondary" data-hid="${escapeHtml(hid)}" data-tid="${escapeHtml(tid)}" onclick="launchTodayPmContinuation(this.dataset.hid, this.dataset.tid, 'copy')">Copy handoff</button>`
+        : '';
+      const archiveCtaBtn = (scRec === 'archive_done' && hid === 'antigravity')
+        ? `<button type="button" class="today-btn-secondary" data-tid="${escapeHtml(tid)}" onclick="archiveAntigravityThread(this.dataset.tid)">Archive thread</button>`
+        : '';
+
+      return (
+        `<section class="today-pm-card${scRec === 'start_fresh' ? ' is-cold-hint' : ''}" aria-label="Local PM Review">` +
+        `<div class="today-pm-head">` +
+        `<div class="today-pm-title-wrap">` +
+        `<span class="today-pm-title">PM Review</span>` +
+        `<span class="today-pm-stage-pill stage-${escapeHtml(stage)}">${escapeHtml(stageLabel)}</span>` +
+        `<span class="today-pm-free-tag mono">$0.00</span>` +
+        `</div>` +
+        `<div class="today-pm-head-controls">` +
+        _renderPmScenarioSelect(hid, tid, activeScenario, false) +
+        `<button type="button" class="today-btn-link" data-hid="${escapeHtml(hid)}" data-tid="${escapeHtml(tid)}" onclick="runTodayPmReview(this.dataset.hid, this.dataset.tid, { force: true })" title="Re-run local PM review">Refresh</button>` +
+        `</div>` +
+        `</div>` +
+        `<div class="today-pm-meta mono">${escapeHtml(metaTag)}</div>` +
+        stageGateHtml +
+        savingsBoxHtml +
+        summaryHtml +
+        actionsHtml +
+        nextStepHtml +
+        contPromptHtml +
+        `<div class="today-pm-actions">${primaryStartBtn}${copyBtn}${archiveCtaBtn}</div>` +
+        `</section>`
+      );
+    }
     function renderTodayUI(data) {
       const isNewData = data !== todayCoachState.data;
       todayCoachState.data = data;
@@ -6605,8 +8630,13 @@
       if (showSubagentsCb) showSubagentsCb.checked = Boolean(todayCoachState.showSubagents);
       const showCostCb = document.getElementById('today-show-cost');
       if (showCostCb) showCostCb.checked = Boolean(todayCoachState.showCost);
+      const showSavedCb = document.getElementById('today-show-saved');
+      if (showSavedCb) showSavedCb.checked = Boolean(todayCoachState.showSaved);
       const ledgerTableEl = document.querySelector('.today-ledger-table');
-      if (ledgerTableEl) ledgerTableEl.classList.toggle('hide-today-cost', !todayCoachState.showCost);
+      if (ledgerTableEl) {
+        ledgerTableEl.classList.toggle('hide-today-cost', !todayCoachState.showCost);
+        ledgerTableEl.classList.toggle('hide-today-saved', !todayCoachState.showSaved);
+      }
       const liveAgyRunningSet = todayCoachState.hasRunningSync
         ? new Set((todayCoachState.runningThreadIds || []).map(String))
         : null;
@@ -6627,7 +8657,7 @@
         const archivedFiltered = todayCoachState.showArchived
           ? rawThreads
           : rawThreads.filter((t) => !(
-              t && (t.archived === true || t.is_archived === true || t.flushed === true || String(t.status || '').toLowerCase() === 'archived')
+              t && (t.archived === true || t.is_archived === true || String(t.status || '').toLowerCase() === 'archived')
             ));
         const benchFiltered = (todayCoachState.showBenchmarks || todayCoachState.showArchived)
           ? archivedFiltered
@@ -6874,6 +8904,12 @@
           const turnCount = (typeof d.turn_count === 'number' && !Number.isNaN(d.turn_count) && d.turn_count > 0) ? Math.round(d.turn_count) : null;
           const modelName = d.model ? String(d.model) : '';
           const costUsd = (d.spend_usd !== undefined && d.spend_usd !== null && !Number.isNaN(Number(d.spend_usd))) ? Number(d.spend_usd) : null;
+          const q5 = (typeof d.quota_5h_pct === 'number' && !Number.isNaN(d.quota_5h_pct)) ? d.quota_5h_pct : null;
+          const q7 = (typeof d.quota_weekly_pct === 'number' && !Number.isNaN(d.quota_weekly_pct)) ? d.quota_weekly_pct : null;
+          const quotaSortVal = q5 !== null ? q5 : (q7 !== null ? q7 : null);
+          const savedUsd = (d.saved_usd !== undefined && d.saved_usd !== null && !Number.isNaN(Number(d.saved_usd)) && Number(d.saved_usd) > 0) ? Number(d.saved_usd) : null;
+          const tokensSaved = (d.tokens_saved !== undefined && d.tokens_saved !== null && Number(d.tokens_saved) > 0) ? Math.round(Number(d.tokens_saved)) : 0;
+          const bbbIntercepts = (d.bbb_intercepts !== undefined && d.bbb_intercepts !== null && Number(d.bbb_intercepts) > 0) ? Math.round(Number(d.bbb_intercepts)) : 0;
           const costPerTurn = (costUsd !== null && costUsd > 0 && turnCount !== null && turnCount >= 1) ? (costUsd / turnCount) : null;
           const nextMsgUncached = (d.next_msg_uncached_usd !== undefined && d.next_msg_uncached_usd !== null && !Number.isNaN(Number(d.next_msg_uncached_usd)) && Number(d.next_msg_uncached_usd) > 0) ? Number(d.next_msg_uncached_usd) : null;
           const nextMsgCached = (d.next_msg_cached_usd !== undefined && d.next_msg_cached_usd !== null && !Number.isNaN(Number(d.next_msg_cached_usd)) && Number(d.next_msg_cached_usd) > 0) ? Number(d.next_msg_cached_usd) : null;
@@ -6883,15 +8919,31 @@
           const freshMult = (d.fresh_multiplier !== undefined && d.fresh_multiplier !== null && !Number.isNaN(Number(d.fresh_multiplier)) && Number(d.fresh_multiplier) > 0) ? Number(d.fresh_multiplier) : null;
           const freshBaselineTok = (d.fresh_baseline_tokens !== undefined && d.fresh_baseline_tokens !== null && Number(d.fresh_baseline_tokens) > 0) ? Math.round(Number(d.fresh_baseline_tokens)) : null;
           const cacheState = (d.cache_state === 'warm' || d.cache_state === 'cold') ? d.cache_state : null;
-          const save10Uncached = (d.save_10_msgs_uncached_usd !== undefined && d.save_10_msgs_uncached_usd !== null && !Number.isNaN(Number(d.save_10_msgs_uncached_usd)) && Number(d.save_10_msgs_uncached_usd) > 0) ? Number(d.save_10_msgs_uncached_usd) : null;
-          const save10Cached = (d.save_10_msgs_cached_usd !== undefined && d.save_10_msgs_cached_usd !== null && !Number.isNaN(Number(d.save_10_msgs_cached_usd)) && Number(d.save_10_msgs_cached_usd) > 0) ? Number(d.save_10_msgs_cached_usd) : null;
-          const hasSave10Effective = d.save_10_msgs_effective_usd !== undefined && d.save_10_msgs_effective_usd !== null && !Number.isNaN(Number(d.save_10_msgs_effective_usd));
-          const save10Effective = hasSave10Effective
-            ? (Number(d.save_10_msgs_effective_usd) > 0 ? Number(d.save_10_msgs_effective_usd) : null)
-            : save10Uncached;
           const updatedAt = (d.updated_at !== undefined && d.updated_at !== null && !Number.isNaN(Number(d.updated_at))) ? Number(d.updated_at) : 0;
           const isRunning = Boolean(t && t.is_running);
-          ledgerRows.push({ hid, hname, t, lvl, d, ctxPct, turnCount, modelName, costUsd, costPerTurn, nextMsgUncached, nextMsgCached, nextMsgEffective, freshMsgUncached, freshMsgEffective, freshMult, freshBaselineTok, cacheState, save10Uncached, save10Cached, save10Effective, updatedAt, isRunning, rank: levelRank[lvl] || 0 });
+          const cliffPct = (typeof d.long_context_threshold_pct === 'number' && d.long_context_threshold_pct > 0 && d.long_context_threshold_pct < 100)
+            ? Math.round(d.long_context_threshold_pct)
+            : null;
+          const cliffTok = (typeof d.long_context_threshold_tokens === 'number' && d.long_context_threshold_tokens > 0)
+            ? d.long_context_threshold_tokens
+            : 200000;
+          const cliffInMult = (typeof d.long_context_input_multiplier === 'number' && d.long_context_input_multiplier > 1)
+            ? d.long_context_input_multiplier
+            : 2;
+          const cliffOutMult = (typeof d.long_context_output_multiplier === 'number' && d.long_context_output_multiplier > 1)
+            ? d.long_context_output_multiplier
+            : 1.5;
+          const cliffProvider = (typeof d.long_context_provider === 'string' && d.long_context_provider)
+            ? d.long_context_provider
+            : '';
+          const cliffRateNote = `${cliffProvider ? `${cliffProvider} ` : ''}${cliffInMult}× in / ${cliffOutMult}× out`;
+          const cliffInclusive = cliffProvider.toLowerCase() === 'xai';
+          const isOverCliff = Boolean(cliffPct !== null && (
+            (typeof d.tokens === 'number' && d.tokens > 0)
+              ? (cliffInclusive ? d.tokens >= cliffTok : d.tokens > cliffTok)
+              : (ctxPct !== null && (cliffInclusive ? ctxPct >= cliffPct : ctxPct > cliffPct))
+          ));
+          ledgerRows.push({ hid, hname, t, lvl, d, ctxPct, turnCount, modelName, costUsd, q5, q7, quotaSortVal, savedUsd, tokensSaved, bbbIntercepts, costPerTurn, nextMsgUncached, nextMsgCached, nextMsgEffective, freshMsgUncached, freshMsgEffective, freshMult, freshBaselineTok, cacheState, updatedAt, isRunning, cliffPct, cliffTok, cliffInMult, cliffOutMult, cliffProvider, cliffRateNote, cliffInclusive, isOverCliff, rank: levelRank[lvl] || 0 });
         }
       }
       const sortState = todayCoachState.ledgerSort || { col: 'default', dir: 'desc' };
@@ -6912,6 +8964,10 @@
             return sortMult * ((a.turnCount ?? -1) - (b.turnCount ?? -1));
           case 'cost':
             return sortMult * ((a.costUsd ?? -1) - (b.costUsd ?? -1));
+          case 'quota':
+            return sortMult * ((a.quotaSortVal ?? -1) - (b.quotaSortVal ?? -1));
+          case 'saved':
+            return sortMult * ((a.savedUsd ?? -1) - (b.savedUsd ?? -1));
           case 'cost_per_turn':
             return sortMult * (((a.nextMsgEffective ?? a.costPerTurn) ?? -1) - ((b.nextMsgEffective ?? b.costPerTurn) ?? -1));
           case 'age':
@@ -6939,14 +8995,15 @@
       const burnCueEl = document.getElementById('today-burn-cue');
       if (burnCueEl) {
         const activeNonHw = ledgerRows.filter((r) => r.hid !== 'local_metal');
-        const hotRows = activeNonHw.filter((r) => _isTodayThreadHot(r.ctxPct, r.costUsd, r.lvl, false));
+        const hotRows = activeNonHw.filter((r) => r.isOverCliff || _isTodayThreadHot(r.ctxPct, r.costUsd, r.lvl, false));
         if (!activeNonHw.length) {
           burnCueEl.classList.add('hidden');
           burnCueEl.classList.remove('is-hot');
           burnCueEl.innerHTML = '';
         } else if (hotRows.length > 0) {
           const topHot = hotRows.slice().sort((a, b) =>
-            (Number(b.isRunning) - Number(a.isRunning))
+            (Number(b.isOverCliff) - Number(a.isOverCliff))
+            || (Number(b.isRunning) - Number(a.isRunning))
             || (Number(b.cacheState === 'warm') - Number(a.cacheState === 'warm'))
             || ((b.ctxPct ?? 0) - (a.ctxPct ?? 0))
             || ((b.nextMsgEffective ?? 0) - (a.nextMsgEffective ?? 0))
@@ -6963,7 +9020,10 @@
           } else if (topHot.costUsd !== null && topHot.costUsd > 0) {
             topStats.push(_formatTodayCost(topHot.costUsd, Boolean(topHot.d.spend_estimated)));
           }
-          const topStatsText = topStats.length ? ` (${escapeHtml(topStats.join(' · '))})` : '';
+          const topCliffHtml = topHot.isOverCliff
+            ? ` · <span class="today-burn-cue-cliff mono">over ${escapeHtml(fmtCompact(topHot.cliffTok))} cliff (${escapeHtml(String(topHot.cliffInMult))}× in / ${escapeHtml(String(topHot.cliffOutMult))}× out)</span>`
+            : '';
+          const topStatsText = (topStats.length || topCliffHtml) ? ` (${escapeHtml(topStats.join(' · '))}${topCliffHtml})` : '';
           const moreHotText = hotRows.length > 1 ? ` <span class="cell-muted">+${hotRows.length - 1} more</span>` : '';
           const topLeadBtn = `<button type="button" class="today-btn-link" style="font-weight:600;color:var(--text);text-decoration:underline;text-underline-offset:2px;padding:0;" data-hid="${escapeHtml(topHot.hid)}" data-tid="${escapeHtml(topTid)}" onclick="selectTodayFilter(this.dataset.hid, this.dataset.tid); const el = document.getElementById('today-thread-detail'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });">${escapeHtml(topLead)}</button>`;
           burnCueEl.classList.remove('hidden');
@@ -6984,7 +9044,7 @@
       const visibleLedgerRows = Number.isFinite(limit) ? ledgerRows.slice(0, limit) : ledgerRows;
       if (tbodyEl) {
         if (!visibleLedgerRows.length) {
-          tbodyEl.innerHTML = '<tr><td colspan="11" class="cell-muted">No active threads yet today.</td></tr>';
+          tbodyEl.innerHTML = '<tr><td colspan="13" class="cell-muted">No active threads yet today.</td></tr>';
         } else {
           tbodyEl.innerHTML = visibleLedgerRows.map((r) => {
             const tid = String(r.t.id || '');
@@ -7003,15 +9063,54 @@
             const ctxFillCls = r.ctxPct !== null
               ? (r.ctxPct >= 75 ? 'bad' : (r.ctxPct >= 50 ? 'warn' : ''))
               : '';
+            const { cliffPct, cliffTok, cliffInMult, cliffOutMult, cliffProvider, cliffRateNote, cliffInclusive, isOverCliff } = r;
+            const ctxWindowTok = (typeof r.d.context_window === 'number' && r.d.context_window > 0) ? r.d.context_window : null;
+            const hasTokens = typeof r.d.tokens === 'number' && r.d.tokens > 0;
+            const isApproachingCliff = Boolean(!isOverCliff && cliffPct !== null && hasTokens && r.d.tokens >= cliffTok * 0.85);
+            const ctxTickHtml = cliffPct !== null
+              ? `<span class="today-ctx-cliff-tick${isOverCliff ? ' is-crossed' : ''}" style="left:${cliffPct}%"></span>`
+              : '';
+            const ctxTitleParts = [];
+            if (r.ctxPct !== null) {
+              if (hasTokens && ctxWindowTok) {
+                ctxTitleParts.push(`~${fmtCompact(r.d.tokens)} / ${fmtCompact(ctxWindowTok)} (${r.ctxPct}%)`);
+              } else {
+                ctxTitleParts.push(`${r.ctxPct}% context used`);
+              }
+              if (cliffPct !== null) {
+                ctxTitleParts.push(isOverCliff
+                  ? `OVER ${fmtCompact(cliffTok)} long-context tier (${cliffPct}%, ${cliffRateNote})`
+                  : `${fmtCompact(cliffTok)} pricing cliff at ${cliffPct}% (${cliffRateNote})`);
+              }
+            }
+            const ctxTitleAttr = ctxTitleParts.length ? ` title="${escapeHtml(ctxTitleParts.join(' · '))}"` : '';
+            const ctxCliffBadge = isOverCliff
+              ? (() => {
+                const overTitle = hasTokens
+                  ? `${fmtCompact(r.d.tokens)} ${cliffInclusive ? '>=' : '>'} ${fmtCompact(cliffTok)} (${cliffRateNote})`
+                  : `${r.ctxPct}% > ${cliffPct}% (${fmtCompact(cliffTok)} cliff, ${cliffRateNote})`;
+                return `<button type="button" class="today-ctx-cliff-badge is-over mono" title="${escapeHtml(overTitle)}" onclick="event.stopPropagation(); showTodayCtxLegendPopover(this)" onmouseenter="showTodayCtxLegendPopover(this)" onmouseleave="hideTodayCtxLegendPopover()" onfocus="showTodayCtxLegendPopover(this)" onblur="hideTodayCtxLegendPopover()">${escapeHtml(String(cliffInMult))}× rate</button>`;
+              })()
+              : (isApproachingCliff
+                ? (() => {
+                  const remTok = Math.max(0, cliffTok - r.d.tokens);
+                  const nearTitle = `${fmtCompact(r.d.tokens)} / ${fmtCompact(cliffTok)} (${cliffRateNote})`;
+                  return `<button type="button" class="today-ctx-cliff-badge is-near mono" title="${escapeHtml(nearTitle)}" onclick="event.stopPropagation(); showTodayCtxLegendPopover(this)" onmouseenter="showTodayCtxLegendPopover(this)" onmouseleave="hideTodayCtxLegendPopover()" onfocus="showTodayCtxLegendPopover(this)" onblur="hideTodayCtxLegendPopover()">${escapeHtml(fmtCompact(remTok))} to ${escapeHtml(String(cliffInMult))}×</button>`;
+                })()
+                : '');
             const ctxHtml = r.ctxPct !== null
-              ? `<span class="today-ctx-cell">` +
-                `<span class="today-ctx-mini-track" aria-hidden="true"><span class="today-ctx-mini-fill ${ctxFillCls}" style="width:${Math.max(2, Math.min(100, r.ctxPct))}%"></span></span>` +
+              ? `<span class="today-ctx-stack">` +
+                `<span class="today-ctx-cell"${ctxTitleAttr}>` +
+                `<span class="today-ctx-mini-track" aria-hidden="true"><span class="today-ctx-mini-fill ${ctxFillCls}" style="width:${Math.max(2, Math.min(100, r.ctxPct))}%"></span>${ctxTickHtml}</span>` +
                 `<span>${r.ctxPct}%</span>` +
+                `</span>` +
+                ctxCliffBadge +
                 `</span>`
               : '\u2014';
-            const ctxCls = (r.ctxPct !== null && r.ctxPct >= 75)
+            const ctxCls = ((r.ctxPct !== null && r.ctxPct >= 75)
               ? 'cell-urgent'
-              : ((r.ctxPct !== null && r.ctxPct >= _TODAY_HIGH_CTX_PCT) ? 'cell-warn' : 'cell-muted');
+              : ((r.ctxPct !== null && (r.ctxPct >= _TODAY_HIGH_CTX_PCT || isOverCliff)) ? 'cell-warn' : 'cell-muted'))
+              + (isOverCliff ? ' ctx-over-cliff' : (isApproachingCliff ? ' ctx-near-cliff' : ''));
             const turnsText = r.turnCount !== null ? String(r.turnCount) : '—';
             const sigText = _todaySignalSummary(r.d, r.lvl, String(r.t.note || ''));
             const sigCls = r.lvl === 'card' ? 'cell-urgent' : (r.lvl === 'chip' ? 'cell-warn' : 'cell-muted');
@@ -7022,9 +9121,6 @@
               ? `<br><span class="mono" style="font-size:10px;color:#f59e0b;font-weight:600;" title="${escapeHtml(`${coldMisses} cold cache miss${coldMisses === 1 ? '' : 'es'}${coldTokNote}`)}">${coldMisses} cold</span>`
               : '';
             const isColdNow = r.cacheState === 'cold' && ((typeof r.d.tokens === 'number' && r.d.tokens >= 50000) || (r.ctxPct !== null && r.ctxPct >= 25));
-            const nextColdTag = isColdNow
-              ? ` <span class="mono" style="font-size:10px;color:#f87171;font-weight:600;" title="Cache expired - next message will likely re-read the full context uncached">cold</span>`
-              : '';
             const perTurnText = (r.nextMsgEffective !== null && r.nextMsgEffective > 0)
               ? `${_formatTodayMarginalShort(r.nextMsgEffective)}${(r.freshMult !== null && r.freshMult >= 2) ? ` ${Math.round(r.freshMult)}x` : ''}`
               : ((r.costPerTurn !== null && r.costPerTurn > 0)
@@ -7042,22 +9138,76 @@
               }
               const baseLabel = r.freshBaselineTok ? `${Math.round(r.freshBaselineTok / 1000)}K baseline` : 'fresh';
               perTurnParts.push(`vs ${_formatTodayFreshShort(r.freshMsgEffective)} fresh (${baseLabel}${(r.freshMult !== null && r.freshMult >= 2) ? `, ${Math.round(r.freshMult)}x` : ''})`);
-              if (r.save10Effective !== null && r.save10Effective >= 0.01) {
-                perTurnParts.push(`Save ~$${r.save10Effective.toFixed(2)} over next 10 msgs`);
-              }
             }
             if (r.costPerTurn !== null && r.costPerTurn > 0) {
               perTurnParts.push(`Avg: ${_formatTodayCost(r.costPerTurn, Boolean(r.d.spend_estimated))}/turn`);
             }
+            if (isOverCliff) {
+              perTurnParts.push(`${cliffInMult}× cliff active`);
+            }
+            if (isColdNow) {
+              perTurnParts.push('Cache expired - next message will likely re-read the full context uncached');
+            }
             const perTurnTitle = perTurnParts.length ? perTurnParts.join(' · ') : 'Next message marginal cost';
             const perTurnVal = r.nextMsgEffective ?? r.costPerTurn ?? 0;
-            const perTurnCls = perTurnVal >= 0.25
+            const perTurnCls = ((perTurnVal >= 0.25 || isOverCliff)
               ? 'cell-urgent'
-              : (perTurnVal >= 0.10 ? 'cell-warn' : 'cell-muted');
+              : (perTurnVal >= 0.10 ? 'cell-warn' : 'cell-muted')) + (isColdNow ? ' cell-cold' : '');
             const costCls = (r.costUsd !== null && r.costUsd >= _TODAY_HIGH_COST_USD)
               ? 'cell-warn'
               : ((r.costUsd !== null && r.costUsd >= 1) ? 'cell-primary' : 'cell-muted');
-            const costTitle = (r.costUsd !== null && r.costUsd > 0 && r.d.spend_estimated) ? ' title="Estimated API-equivalent cost"' : '';
+            const costTitleParts = [];
+            if (r.costUsd !== null && r.costUsd > 0 && r.d.spend_estimated) costTitleParts.push('Estimated API-equivalent cost');
+            const q5 = r.q5;
+            const q7 = r.q7;
+            const realSubUsd = (typeof r.d.real_sub_usd === 'number' && !Number.isNaN(r.d.real_sub_usd) && r.d.real_sub_usd > 0) ? r.d.real_sub_usd : null;
+            const threadsPerWin = (typeof r.d.threads_per_window_est === 'number' && !Number.isNaN(r.d.threads_per_window_est) && r.d.threads_per_window_est > 0) ? r.d.threads_per_window_est : null;
+            const qEstSuffix = r.d.quota_calibrated === false ? ' est.' : '';
+            const qParts = [];
+            if (q5 !== null && q5 > 0) qParts.push(`${q5.toFixed(1)}% 5h`);
+            if (q7 !== null && q7 > 0) qParts.push(`${q7.toFixed(1)}% wk`);
+            const quotaCellHtml = qParts.length
+              ? qParts.map((p) => `<span style="display:block;white-space:nowrap;">${escapeHtml(p)}</span>`).join('')
+              : '—';
+            const quotaTitleParts = [];
+            if (realSubUsd !== null) quotaTitleParts.push(`$${realSubUsd.toFixed(4)} real sub${qEstSuffix}`);
+            if (threadsPerWin !== null) quotaTitleParts.push(`~${Math.round(threadsPerWin)} threads/${q5 !== null ? '5h' : 'wk'}`);
+            if (r.d.quota_plan_label) quotaTitleParts.push(`${r.d.quota_plan_label} (${r.d.quota_calibrated ? 'Calibrated' : 'Prior (est.)'})`);
+            const quotaTitle = quotaTitleParts.length ? ` title="${escapeHtml(quotaTitleParts.join(' · '))}"` : '';
+            if (realSubUsd !== null) costTitleParts.push(`$${realSubUsd.toFixed(4)} real sub${qEstSuffix}`);
+            if (threadsPerWin !== null) costTitleParts.push(`~${Math.round(threadsPerWin)} threads/${q5 !== null ? '5h' : 'wk'}`);
+            if (r.d.quota_plan_label) costTitleParts.push(`${r.d.quota_plan_label} (${r.d.quota_calibrated ? 'Calibrated' : 'Prior (est.)'})`);
+            const costTitle = costTitleParts.length ? ` title="${escapeHtml(costTitleParts.join(' · '))}"` : '';
+            const savedQ5 = (typeof r.d.saved_quota_5h_pct === 'number' && r.d.saved_quota_5h_pct > 0) ? r.d.saved_quota_5h_pct : null;
+            const savedQ7 = (typeof r.d.saved_quota_weekly_pct === 'number' && r.d.saved_quota_weekly_pct > 0) ? r.d.saved_quota_weekly_pct : null;
+            const savedQText = savedQ5 !== null
+              ? `${savedQ5.toFixed(1)}% 5h${qEstSuffix}`
+              : (savedQ7 !== null ? `${savedQ7.toFixed(1)}% wk${qEstSuffix}` : '');
+            const savedQSubLine = savedQText
+              ? `<br><span class="mono" style="font-size:10px;color:var(--good, #10b981);white-space:nowrap;">${escapeHtml(savedQText)}</span>`
+              : '';
+            const savedText = (r.savedUsd !== null && r.savedUsd > 0)
+              ? (r.savedUsd < 0.01 ? '<$0.01' : `$${r.savedUsd.toFixed(2)}`)
+              : '—';
+            const savedCls = (r.savedUsd !== null && r.savedUsd > 0) ? 'cell-green' : 'cell-muted';
+            const savedTitle = (() => {
+              if (r.bbbIntercepts <= 0) return ' title="No BBB savings recorded for this thread yet"';
+              const rate = Number(r.d.saved_rate_per_1m_usd || 0);
+              const cliffTag = r.d.saved_cliff_applied ? ', 2× long-context' : '';
+              const rateStr = rate > 0 ? ` @ $${rate.toFixed(2)}/1M${cliffTag}` : '';
+              const lines = [
+                `Direct BBB savings: ${r.tokensSaved.toLocaleString()} tok across ${r.bbbIntercepts} intercept${r.bbbIntercepts === 1 ? '' : 's'} ($${(r.savedUsd || 0).toFixed(4)}${rateStr})`
+              ];
+              const compTok = Number(r.d.compounded_tokens_saved || 0);
+              const compCached = Number(r.d.compounded_saved_cached_usd || 0);
+              const compUncached = Number(r.d.compounded_saved_uncached_usd || 0);
+              if (compTok > r.tokensSaved && r.turnCount && r.turnCount > 1) {
+                lines.push(
+                  `Est. compounded (${r.turnCount} turns, midpoint): ~${compTok.toLocaleString()} tok ($${compCached.toFixed(2)} cached - $${compUncached.toFixed(2)} uncached)`
+                );
+              }
+              return ` title="${escapeHtml(lines.join('\n'))}"`;
+            })();
             const modelText = r.modelName || '—';
             const ageText = r.d.age_label ? String(r.d.age_label) : '—';
             const primaryCls = (r.lvl === 'card' || r.lvl === 'chip' || isHot) ? 'cell-primary' : '';
@@ -7066,8 +9216,12 @@
             const actionTitle = actionInfo.title ? ` title="${escapeHtml(actionInfo.title)}"` : '';
             const actionCellHtml = `<span class="today-action-text ${actionInfo.cls}"${actionTitle}>${escapeHtml(actionInfo.text)}</span>`;
             const isSubagent = Boolean(r.t.is_subagent || r.d.is_subagent);
+            const isSideQuestion = Boolean(r.t.is_side_question || r.d.is_side_question);
             const isBench = Boolean(r.t.is_benchmark || r.d.is_benchmark);
             const isArch = Boolean(r.t.archived || r.t.is_archived || r.d.archived);
+            const sideqTagHtml = isSideQuestion
+              ? '<span class="today-sideq-tag mono" title="Side question forked from parent conversation (inherits parent context cost)">side q</span>'
+              : '';
             const subagentTagHtml = isSubagent
               ? '<span class="today-subagent-tag mono" title="Child subagent conversation">subagent</span>'
               : '';
@@ -7082,11 +9236,13 @@
               : (isFocused ? '<span class="today-active-tag mono" title="Focused thread in Antigravity">active</span>' : '');
             return (
               `<tr class="${isSelected ? 'selected' : ''}${isFocused ? ' is-focused' : ''}${isRunning ? ' is-running' : ''}${isDimmed ? ' dimmed' : ''}" data-hid="${escapeHtml(r.hid)}" data-tid="${escapeHtml(tid)}" onclick="if (!hasActiveTextSelection()) selectTodayFilter(this.dataset.hid, this.dataset.tid)"${fullReason}>` +
-              `<td class="cell-thread ${primaryCls}"><span class="today-thread-cell-inner"><span class="today-thread-cell-name">${escapeHtml(r.t.name || tid)}</span>${benchTagHtml}${subagentTagHtml}${archivedTagHtml}${threadTagHtml}</span></td>` +
+              `<td class="cell-thread ${primaryCls}"><span class="today-thread-cell-inner"><span class="today-thread-cell-name">${escapeHtml(r.t.name || tid)}</span>${benchTagHtml}${sideqTagHtml}${subagentTagHtml}${archivedTagHtml}${threadTagHtml}</span></td>` +
               `<td class="align-right cell-muted">${escapeHtml(turnsText)}</td>` +
               `<td class="${ctxCls}">${ctxHtml}</td>` +
               `<td class="align-right today-cost-col ${costCls}"${costTitle}>${escapeHtml(costText)}${costColdBadge}</td>` +
-              `<td class="align-right today-cost-col ${perTurnCls}" style="white-space:nowrap" title="${escapeHtml(perTurnTitle)}">${escapeHtml(perTurnText)}${nextColdTag}</td>` +
+              `<td class="align-right today-cost-col mono cell-muted" style="font-size:10.5px;line-height:1.35;"${quotaTitle}>${quotaCellHtml}</td>` +
+              `<td class="align-right today-cost-col ${perTurnCls}" style="white-space:nowrap" title="${escapeHtml(perTurnTitle)}">${escapeHtml(perTurnText)}</td>` +
+              `<td class="align-right today-saved-col ${savedCls}"${savedTitle}>${escapeHtml(savedText)}${savedQSubLine}</td>` +
               `<td class="cell-muted">${escapeHtml(modelText)}</td>` +
               `<td class="${primaryCls}">${escapeHtml(r.hname)}</td>` +
               `<td class="align-right cell-muted">${escapeHtml(ageText)}</td>` +
@@ -7166,41 +9322,58 @@
           const ctxPct = hasCtx ? Math.max(0, Math.min(100, Math.round(Number(d.context_pct)))) : 0;
           const ctxFillCls = ctxPct >= 80 ? 'bad' : (ctxPct >= 65 ? 'warn' : (ctxPct >= 40 ? 'blue' : ''));
 
-          const chips = [];
-          if (d.model) chips.push(`<span class="today-meta-chip mono">${escapeHtml(d.model)}</span>`);
-          if (typeof d.tokens === 'number' && d.tokens > 0) chips.push(`<span class="today-meta-chip mono">${escapeHtml(fmtCompact(d.tokens))} tok</span>`);
-          if (typeof d.turn_count === 'number' && d.turn_count > 0) chips.push(`<span class="today-meta-chip mono">${d.turn_count} turn${d.turn_count === 1 ? '' : 's'}</span>`);
-          if (typeof d.spend_usd === 'number' && d.spend_usd > 0) chips.push(`<span class="today-meta-chip mono">${escapeHtml(_formatTodayCost(d.spend_usd, Boolean(d.spend_estimated)))}</span>`);
+          const metaParts = [escapeHtml(hname)];
+          if (d.model) metaParts.push(escapeHtml(d.model));
+          if (typeof d.turn_count === 'number' && d.turn_count > 0) metaParts.push(`${d.turn_count} turn${d.turn_count === 1 ? '' : 's'}`);
+          if (typeof d.spend_usd === 'number' && d.spend_usd > 0) metaParts.push(escapeHtml(_formatTodayCost(d.spend_usd, Boolean(d.spend_estimated))));
+          if (d.age_label) metaParts.push(escapeHtml(d.age_label));
+          if (selectedThreadObj.note === 'watching') metaParts.push('watching');
+
+          const dq5 = (typeof d.quota_5h_pct === 'number' && !Number.isNaN(d.quota_5h_pct)) ? d.quota_5h_pct : null;
+          const dq7 = (typeof d.quota_weekly_pct === 'number' && !Number.isNaN(d.quota_weekly_pct)) ? d.quota_weekly_pct : null;
+          const dqEstSuffix = d.quota_calibrated === false ? ' est.' : '';
+          const dqParts = [];
+          if (dq5 !== null && dq5 > 0) dqParts.push(`${dq5.toFixed(1)}% 5h`);
+          if (dq7 !== null && dq7 > 0) dqParts.push(`${dq7.toFixed(1)}% wk`);
+          const quotaMetaParts = [];
+          if (dqParts.length) {
+            const dSubParts = [];
+            if (typeof d.real_sub_usd === 'number' && d.real_sub_usd > 0) dSubParts.push(`$${d.real_sub_usd.toFixed(4)} real sub${dqEstSuffix}`);
+            if (typeof d.threads_per_window_est === 'number' && d.threads_per_window_est > 0) {
+              dSubParts.push(`~${Math.round(d.threads_per_window_est)} threads/${dq5 !== null ? '5h' : 'wk'}`);
+            }
+            if (d.quota_plan_label) dSubParts.push(`${d.quota_plan_label} (${d.quota_calibrated ? 'Calibrated' : 'Prior (est.)'})`);
+            quotaMetaParts.push(`<span title="${escapeHtml(dSubParts.join(' · ') || 'Estimated subscription quota %')}">${escapeHtml(dqParts.join(' · ') + dqEstSuffix)}</span>`);
+          }
+          if (typeof d.real_sub_usd === 'number' && d.real_sub_usd > 0) {
+            const dWinLabel = dq5 !== null ? '5h' : 'wk';
+            const dRunwaySuffix = (typeof d.threads_per_window_est === 'number' && d.threads_per_window_est > 0)
+              ? ` · ~${Math.round(d.threads_per_window_est)} threads/${dWinLabel}`
+              : '';
+            quotaMetaParts.push(`<span style="color:#10b981;">${escapeHtml(`$${d.real_sub_usd.toFixed(2)} real sub${dRunwaySuffix}`)}</span>`);
+          }
+
+          const cacheNoteParts = [];
           if (typeof d.cache_hit_pct === 'number' && !Number.isNaN(d.cache_hit_pct)) {
             const hitPct = Math.max(0, Math.min(100, Math.round(d.cache_hit_pct)));
-            const hitStyle = hitPct >= 70
-              ? 'border-color:rgba(16,185,129,0.45); color:#10b981;'
-              : (hitPct >= 40 ? 'border-color:rgba(245,158,11,0.45); color:#f59e0b;' : 'border-color:rgba(248,113,113,0.45); color:#f87171;');
             const dropParts = [];
             if (typeof d.cache_ttl_misses === 'number' && d.cache_ttl_misses > 0) dropParts.push(`${d.cache_ttl_misses} idle TTL`);
             if (typeof d.cache_prefix_misses === 'number' && d.cache_prefix_misses > 0) dropParts.push(`${d.cache_prefix_misses} prefix shift`);
             const hitTitle = dropParts.length
               ? `Session prompt-cache hit rate (${dropParts.join(', ')})`
               : 'Session prompt-cache hit rate across metered input tokens';
-            chips.push(`<span class="today-meta-chip mono" style="${hitStyle}" title="${escapeHtml(hitTitle)}">${hitPct}% cache hit</span>`);
+            cacheNoteParts.push(`<span title="${escapeHtml(hitTitle)}">${hitPct}% cache hit</span>`);
           }
           if (typeof d.cold_cache_misses === 'number' && d.cold_cache_misses > 0) {
             const coldTokLabel = (typeof d.cold_cache_tokens === 'number' && d.cold_cache_tokens > 0) ? ` (${fmtCompact(d.cold_cache_tokens)} uncached tok)` : '';
-            chips.push(`<span class="today-meta-chip mono" style="border-color:rgba(245,158,11,0.45); color:#f59e0b;" title="${escapeHtml(`${d.cold_cache_misses} large turn${d.cold_cache_misses === 1 ? '' : 's'} with zero cache read${coldTokLabel}`)}">${d.cold_cache_misses} cold cache</span>`);
+            cacheNoteParts.push(`<span title="${escapeHtml(`${d.cold_cache_misses} large turn${d.cold_cache_misses === 1 ? '' : 's'} with zero cache read${coldTokLabel}`)}">${d.cold_cache_misses} cold cache</span>`);
           }
-          if (d.cache_state === 'cold' && typeof d.tokens === 'number' && d.tokens >= 50000) {
-            const causeLabel = d.cache_drop_cause === 'ttl_expired'
+          const isCacheColdHeavy = d.cache_state === 'cold' && typeof d.tokens === 'number' && d.tokens >= 50000;
+          const coldCauseLabel = isCacheColdHeavy
+            ? (d.cache_drop_cause === 'ttl_expired'
               ? 'cache cold · TTL expired'
-              : (d.cache_drop_cause === 'prefix_invalidated' ? 'cache cold · prefix shift' : 'cache cold');
-            const causeTitle = d.cache_drop_cause === 'ttl_expired'
-              ? 'Prompt cache expired while idle (TTL elapsed) - your next message will re-read context uncached.'
-              : (d.cache_drop_cause === 'prefix_invalidated'
-                ? 'Prompt cache dropped mid-thread (prefix/tool/system change) - check recent prompt/tool edits.'
-                : 'Prompt cache is cold - your next message will likely re-read the full context uncached. Consider starting a new thread.');
-            chips.push(`<span class="today-meta-chip mono" style="border-color:rgba(248,113,113,0.45); color:#f87171;" title="${escapeHtml(causeTitle)}">${escapeHtml(causeLabel)}</span>`);
-          }
-          if (d.age_label) chips.push(`<span class="today-meta-chip mono">updated ${escapeHtml(d.age_label)}</span>`);
-          if (selectedThreadObj.note === 'watching') chips.push('<span class="today-meta-chip mono">watching</span>');
+              : (d.cache_drop_cause === 'prefix_invalidated' ? 'cache cold · prefix shift' : 'cache cold'))
+            : '';
 
           const detailSpendUsd = (typeof d.spend_usd === 'number' && d.spend_usd > 0) ? d.spend_usd : null;
           const isDetailHot = _isTodayThreadHot(hasCtx ? ctxPct : null, detailSpendUsd, lvl, hid === 'local_metal');
@@ -7217,19 +9390,19 @@
           let marginalHtml = '';
           if (!isSubagentThread && dNextEff !== null && dNextEff > 0) {
             const isWarm = d.cache_state === 'warm';
-            const nowLabel = isWarm ? 'warm cache' : (d.cache_state === 'cold' ? 'cold cache' : 'uncached');
-            const mParts = [`<strong>~${escapeHtml(_formatTodayMarginalShort(dNextEff))}</strong> (${nowLabel})`];
+            const nowLabel = coldCauseLabel || (isWarm ? 'warm cache' : (d.cache_state === 'cold' ? 'cold cache' : 'uncached'));
+            const mParts = [`<strong>~${escapeHtml(_formatTodayMarginalShort(dNextEff))}</strong> (${escapeHtml(nowLabel)})`];
             if (isWarm && dNextUncached !== null) {
               mParts.push(`<strong>~${escapeHtml(_formatTodayMarginalShort(dNextUncached))}</strong> if cache expires`);
             } else if (!isWarm && dNextCached !== null) {
               mParts.push(`~${escapeHtml(_formatTodayMarginalShort(dNextCached))} when warm`);
             }
             if (dFreshEff !== null) {
-              mParts.push(`vs <strong>${escapeHtml(_formatTodayFreshShort(dFreshEff))}</strong> in a new chat${dMult ? ` (${dMult}x)` : ''}`);
+              mParts.push(`vs <strong>${escapeHtml(_formatTodayFreshShort(dFreshEff))}</strong> in a new chat${dMult ? ` (${dMult}×)` : ''}`);
             }
             marginalHtml =
-              `<div class="today-detail-reason" style="font-size:12px;margin-top:4px;">` +
-              `<span class="cell-muted mono" style="font-size:11px;">Next msg (API equiv.):</span> ` +
+              `<div class="today-detail-callout">` +
+              `<span class="cell-muted mono" style="font-size:11px;">Next msg:</span> ` +
               mParts.join(' · ') +
               `</div>`;
           }
@@ -7244,11 +9417,12 @@
           todayCoachState.selectedOverkillCopy = (overkillCta && overkillCta.action === 'copy')
             ? { hid, tid }
             : null;
+          const startFreshBtnCls = (isDetailHot && (ctxPct >= 40 || d.overkill_cta)) ? 'btn today-btn-primary' : 'today-btn-secondary';
           const detailPrimaryBtn = (overkillCta && overkillCta.action === 'open_thread')
             ? `<button type="button" class="btn today-btn-primary" data-hid="${escapeHtml(hid)}" data-tid="${escapeHtml(tid)}" data-model="${escapeHtml(String(overkillCta.model || d.model || ''))}" onclick="handleTodayThreadOpen(this.dataset.hid, this.dataset.tid, this.dataset.model)" title="Open this Antigravity thread to switch models and watch for downgrade">Open thread</button>`
             : (overkillCta && overkillCta.action === 'copy'
               ? `<button type="button" class="btn today-btn-primary" onclick="copyTodayThreadPrompt()">Copy /model</button>`
-              : `<button type="button" class="btn today-btn-primary" data-hid="${escapeHtml(hid)}" data-tid="${escapeHtml(tid)}" onclick="handleTodayRowStartFresh(event, this.dataset.hid, this.dataset.tid)">Start new thread</button>`);
+              : `<button type="button" class="${startFreshBtnCls}" data-hid="${escapeHtml(hid)}" data-tid="${escapeHtml(tid)}" onclick="handleTodayRowStartFresh(event, this.dataset.hid, this.dataset.tid)">Start new thread</button>`);
           const splitHintObj = (d.split_hint && typeof d.split_hint === 'object') ? d.split_hint : null;
           const hasIgnoreSplit = Boolean(
             Array.isArray(d.hints)
@@ -7265,19 +9439,117 @@
             ? `<button type="button" class="today-btn-link" onclick="ignoreTodayThreadSplitHint()">Ignore split</button>`
             : '';
 
+          const dCliffPct = (typeof d.long_context_threshold_pct === 'number' && d.long_context_threshold_pct > 0 && d.long_context_threshold_pct < 100)
+            ? Math.round(d.long_context_threshold_pct)
+            : null;
+          const dCliffTok = (typeof d.long_context_threshold_tokens === 'number' && d.long_context_threshold_tokens > 0)
+            ? d.long_context_threshold_tokens
+            : 200000;
+          const dCliffInMult = (typeof d.long_context_input_multiplier === 'number' && d.long_context_input_multiplier > 1)
+            ? d.long_context_input_multiplier
+            : 2;
+          const dCliffOutMult = (typeof d.long_context_output_multiplier === 'number' && d.long_context_output_multiplier > 1)
+            ? d.long_context_output_multiplier
+            : 1.5;
+          const dCliffProvider = (typeof d.long_context_provider === 'string' && d.long_context_provider)
+            ? d.long_context_provider
+            : '';
+          const dCliffInclusive = dCliffProvider.toLowerCase() === 'xai';
+          const dCliffOp = dCliffInclusive ? '≥' : '>';
+          const dOverCliff = Boolean(dCliffPct !== null && (
+            (typeof d.tokens === 'number' && d.tokens > 0)
+              ? (dCliffInclusive ? d.tokens >= dCliffTok : d.tokens > dCliffTok)
+              : (hasCtx && (dCliffInclusive ? ctxPct >= dCliffPct : ctxPct > dCliffPct))
+          ));
+          const dCtxWin = (typeof d.context_window === 'number' && d.context_window > 0) ? d.context_window : null;
+          const dCtxTickHtml = dCliffPct !== null
+            ? `<span class="today-ctx-cliff-tick${dOverCliff ? ' is-crossed' : ''}" style="left:${dCliffPct}%" title="${escapeHtml(`${fmtCompact(dCliffTok)} long-context pricing tier (${dCliffPct}%)`)}"></span>`
+            : '';
+          const dCtxRightParts = [`${ctxPct}%`];
+          if (typeof d.tokens === 'number' && d.tokens > 0 && dCtxWin) {
+            dCtxRightParts.push(`${fmtCompact(d.tokens)} / ${fmtCompact(dCtxWin)}`);
+          }
+          if (dCliffPct !== null) {
+            dCtxRightParts.push(dOverCliff
+              ? `<span style="color:var(--cta-red);font-weight:700;">${dCliffOp}${escapeHtml(fmtCompact(dCliffTok))} tier</span>`
+              : `<span style="color:#d97706;">${escapeHtml(fmtCompact(dCliffTok))} cliff @ ${dCliffPct}%</span>`);
+          }
+          let dCliffHelpHtml = '';
+          if (dCliffPct !== null) {
+            const xPad = 16;
+            const xSpan = 280;
+            const cliffX = Math.round(xPad + (Math.max(10, Math.min(90, dCliffPct)) / 100) * xSpan);
+            const nowPctClamped = Math.max(0, Math.min(100, Number(ctxPct) || 0));
+            const nowX = Math.round(xPad + (nowPctClamped / 100) * xSpan);
+            const nowY = (dOverCliff || nowPctClamped >= dCliffPct) ? 26 : 56;
+            const cliffStroke = dOverCliff ? '#dc2626' : '#d97706';
+            const highFill = dOverCliff ? 'rgba(220,38,38,0.18)' : 'rgba(217,119,6,0.15)';
+            const popNote = dOverCliff
+              ? `Crossed ${escapeHtml(fmtCompact(dCliffTok))}. The entire request bills at ${dCliffInMult}× in / ${dCliffOutMult}× out. Start fresh or trim context to return to 1×.`
+              : `Past ${escapeHtml(fmtCompact(dCliffTok))}, the entire request shifts to ${dCliffInMult}× in / ${dCliffOutMult}× out - not just the overflow tokens.`;
+            const providerRows = [
+              { id: 'Anthropic', label: 'Anthropic Claude', cliff: '200K', mult: '2× / 1.5×' },
+              { id: 'xAI', label: 'xAI Grok', cliff: '200K', mult: '2× / 2×' },
+              { id: 'Google', label: 'Google Gemini (Pro)', cliff: '200K', mult: '2× / 1.5×' },
+              { id: 'OpenAI', label: 'OpenAI GPT-5/6', cliff: '272K', mult: '2× / 1.5×' },
+            ].map((p) => {
+              const active = dCliffProvider && p.id.toLowerCase() === dCliffProvider.toLowerCase();
+              return `<div class="today-cliff-pop-row${active ? ' is-active' : ''}">` +
+                `<span>${escapeHtml(p.label)}</span>` +
+                `<span class="mono">${escapeHtml(p.cliff)}</span>` +
+                `<span class="mono">${escapeHtml(p.mult)}</span>` +
+                `</div>`;
+            }).join('');
+            const cliffBadgeText = `${dCliffProvider ? `${dCliffProvider} · ` : ''}${dCliffOp}${fmtCompact(dCliffTok)}`;
+            const maxLabel = dCtxWin ? fmtCompact(dCtxWin) : 'Max';
+            const rateLabelAnchor = cliffX > 205 ? 'end' : 'start';
+            const rateLabelX = cliffX > 205 ? cliffX - 5 : cliffX + 6;
+            dCliffHelpHtml =
+              `<span class="today-ctx-cliff-help" tabindex="0" role="button" aria-label="Explain long-context pricing cliff">?` +
+              `<div class="today-ctx-cliff-popover" role="tooltip">` +
+              `<div class="today-cliff-pop-head">` +
+              `<span class="today-cliff-pop-title">Long-context pricing cliff</span>` +
+              `<span class="today-cliff-pop-badge${dOverCliff ? ' is-crossed' : ''}">${escapeHtml(cliffBadgeText)}</span>` +
+              `</div>` +
+              `<svg class="today-cliff-pop-svg" viewBox="0 0 312 88" aria-hidden="true">` +
+              `<rect x="${xPad}" y="56" width="${Math.max(0, cliffX - xPad)}" height="12" fill="rgba(16,185,129,0.16)" rx="1"/>` +
+              `<rect x="${cliffX}" y="26" width="${Math.max(0, xPad + xSpan - cliffX)}" height="42" fill="${highFill}" rx="1"/>` +
+              `<line x1="${xPad}" y1="68" x2="${xPad + xSpan}" y2="68" stroke="currentColor" stroke-opacity="0.22" stroke-width="1"/>` +
+              `<polyline points="${xPad},56 ${cliffX},56 ${cliffX},26 ${xPad + xSpan},26" fill="none" stroke="${cliffStroke}" stroke-width="2.2" stroke-linejoin="round"/>` +
+              `<line x1="${cliffX}" y1="10" x2="${cliffX}" y2="70" stroke="${cliffStroke}" stroke-width="1.3" stroke-dasharray="3 2"/>` +
+              `<text x="${xPad + 2}" y="50" font-size="10" fill="currentColor" fill-opacity="0.78" font-family="ui-monospace,monospace">1× base</text>` +
+              `<text x="${rateLabelX}" y="18" text-anchor="${rateLabelAnchor}" font-size="10.5" font-weight="700" fill="${cliffStroke}" font-family="ui-monospace,monospace">${dCliffInMult}× in / ${dCliffOutMult}× out</text>` +
+              `<line x1="${nowX}" y1="${nowY}" x2="${nowX}" y2="68" stroke="#0f172a" stroke-opacity="0.45" stroke-width="1.2"/>` +
+              `<circle cx="${nowX}" cy="${nowY}" r="4.2" fill="${cliffStroke}" stroke="#ffffff" stroke-width="1.4"/>` +
+              `<text x="${xPad}" y="83" text-anchor="start" font-size="10" fill="currentColor" fill-opacity="0.65" font-family="ui-monospace,monospace">0</text>` +
+              `<text x="${cliffX}" y="83" text-anchor="middle" font-size="10" font-weight="700" fill="${cliffStroke}" font-family="ui-monospace,monospace">${escapeHtml(fmtCompact(dCliffTok))}</text>` +
+              `<text x="${xPad + xSpan}" y="83" text-anchor="end" font-size="10" fill="currentColor" fill-opacity="0.65" font-family="ui-monospace,monospace">${escapeHtml(maxLabel)}</text>` +
+              `</svg>` +
+              `<div class="today-cliff-pop-note">${popNote}</div>` +
+              `<div class="today-cliff-pop-table">${providerRows}</div>` +
+              `</div></span>`;
+          }
           const ctxHtml = hasCtx
             ? `<div class="today-ctx-meter">` +
-              `<div class="today-ctx-head"><span>Context window</span><span class="mono">${ctxPct}%</span></div>` +
-              `<div class="today-ctx-track"><div class="today-ctx-fill ${ctxFillCls}" style="width:${ctxPct}%"></div></div>` +
+              `<div class="today-ctx-head"><span>Context window</span><span class="today-ctx-head-right"><span class="mono">${dCtxRightParts.join(' · ')}</span>${dCliffHelpHtml}</span></div>` +
+              `<div class="today-ctx-track"><div class="today-ctx-fill ${ctxFillCls}" style="width:${ctxPct}%"></div>${dCtxTickHtml}</div>` +
               `</div>`
             : '';
-          const chipsHtml = chips.length ? `<div class="today-meta-chips">${chips.join('')}</div>` : '';
+          const metaLineHtml = `<div class="today-detail-meta-line mono">${metaParts.join(' · ')}</div>` +
+            (quotaMetaParts.length ? `<div class="today-detail-submeta mono">${quotaMetaParts.join(' · ')}</div>` : '');
+          const cacheNoteHtml = cacheNoteParts.length
+            ? `<div class="today-detail-submeta mono">${cacheNoteParts.join(' · ')}</div>`
+            : '';
           const topTools = Array.isArray(d.top_tool_bloat) ? d.top_tool_bloat.filter((t) => t && t.tool && Number(t.tokens_est) > 0).slice(0, 3) : [];
+          const toolBloatOpen = isDetailHot && ctxPct >= 20;
+          const toolSummaryPreview = topTools.slice(0, 2).map((t) => `${escapeHtml(String(t.tool))} ${escapeHtml(fmtCompact(Number(t.tokens_est)))}`).join(' · ');
           const toolBloatHtml = topTools.length
-            ? `<div class="today-detail-reason" style="font-size:11.5px;margin-top:6px;">` +
-              `<span class="cell-muted mono" style="font-size:11px;">Top context sources:</span> ` +
-              topTools.map((t) => `<span class="mono">${escapeHtml(String(t.tool))}</span> ~${escapeHtml(fmtCompact(Number(t.tokens_est)))} tok`).join(' · ') +
-              `</div>`
+            ? `<details class="today-inspector-disclosure"${toolBloatOpen ? ' open' : ''}>` +
+              `<summary><span class="mono">Top context sources:</span> <span class="cell-muted mono">${toolSummaryPreview}</span></summary>` +
+              `<div class="today-inspector-disclosure-body today-detail-submeta mono">` +
+              topTools.map((t) => `${escapeHtml(String(t.tool))} ~${escapeHtml(fmtCompact(Number(t.tokens_est)))} tok`).join(' · ') +
+              `</div>` +
+              `</details>`
             : '';
           let promptReasonText = '';
           if (promptText && !d.suggested_prompt) {
@@ -7303,36 +9575,46 @@
             promptReasonText = `Why: ${String(d.reason)}`;
           }
           const promptReasonHtml = promptReasonText
-            ? `<div class="today-detail-reason" style="font-size:12px;margin:10px 0 4px;"><strong>${escapeHtml(promptReasonText.slice(0, 4))}</strong>${escapeHtml(promptReasonText.slice(4))}</div>`
+            ? `<div class="today-detail-reason" style="font-size:11.5px;margin:0 0 6px;"><strong>${escapeHtml(promptReasonText.slice(0, 4))}</strong>${escapeHtml(promptReasonText.slice(4))}</div>`
             : '';
 
+          const promptAutoOpen = Boolean(isDetailHot && ctxPct >= 40) || Boolean(d.suggested_prompt && selectedThreadObj.note === 'watching');
           const promptHtml = promptText
-            ? promptReasonHtml +
+            ? `<details class="today-inspector-disclosure"${promptAutoOpen ? ' open' : ''}>` +
+              `<summary>Suggested handoff prompt</summary>` +
+              `<div class="today-inspector-disclosure-body">` +
+              promptReasonHtml +
               `<div class="today-prompt-shell">` +
               `<pre class="today-prompt mono">${escapeHtml(promptText)}</pre>` +
               `</div>` +
-              `<div class="today-actions">` +
-              `<div class="today-actions-left">` +
-              detailPrimaryBtn +
               `</div>` +
-              ignoreSplitBtn +
-              `</div>`
-            : (ignoreSplitBtn
-              ? `<div class="today-actions"><div class="today-actions-left"></div>${ignoreSplitBtn}</div>`
-              : '');
+              `</details>`
+            : '';
 
           const hasOverkillOpenBtn = Boolean(overkillCta && overkillCta.action === 'open_thread');
+          const isSideQuestionThread = Boolean(selectedThreadObj.is_side_question || d.is_side_question);
           const parentTid = String(selectedThreadObj.parent_conversation_id || d.parent_conversation_id || '').trim();
           const detailSubagentPill = isSubagentThread
             ? `<span class="today-subagent-tag mono" style="margin-left:0;" title="Child subagent conversation">subagent</span>`
-            : '';
-          const detailOpenThreadBtn = (hid === 'antigravity' && isSubagentThread && parentTid)
-            ? `<button type="button" class="today-btn-secondary" style="padding:4px 10px; font-size:11px;" data-tid="${escapeHtml(parentTid)}" onclick="openAntigravityThread(this.dataset.tid, { selectInDashboard: true })" title="Open the parent conversation in Antigravity">Open parent thread</button>`
+            : (isSideQuestionThread
+              ? `<span class="today-sideq-tag mono" style="margin-left:0;" title="Side question forked from parent conversation (inherits parent context cost)">side q</span>`
+              : '');
+          const detailOpenThreadBtn = (hid === 'antigravity' && (isSubagentThread || isSideQuestionThread) && parentTid)
+            ? `<button type="button" class="today-btn-secondary" data-tid="${escapeHtml(parentTid)}" onclick="openAntigravityThread(this.dataset.tid, { selectInDashboard: true })" title="Open the parent conversation in Antigravity">Open parent thread</button>`
             : ((hid === 'antigravity' && tid && !hasOverkillOpenBtn && !isSubagentThread)
-              ? `<button type="button" class="today-btn-secondary" style="padding:4px 10px; font-size:11px;" data-tid="${escapeHtml(tid)}" onclick="openAntigravityThread(this.dataset.tid)" title="Open this conversation in Antigravity">Open thread</button>`
+              ? `<button type="button" class="today-btn-secondary" data-tid="${escapeHtml(tid)}" onclick="openAntigravityThread(this.dataset.tid)" title="Open this conversation in Antigravity">Open thread</button>`
               : '');
           const detailArchiveBtn = (hid === 'antigravity' && tid && !isSubagentThread)
-            ? `<button type="button" class="today-btn-secondary" style="padding:4px 10px; font-size:11px;" data-tid="${escapeHtml(tid)}" onclick="archiveAntigravityThread(this.dataset.tid)" title="Archive this conversation in Antigravity (hides here once confirmed)">Archive</button>`
+            ? `<button type="button" class="today-btn-secondary" data-tid="${escapeHtml(tid)}" onclick="archiveAntigravityThread(this.dataset.tid)" title="Archive this conversation in Antigravity (hides here once confirmed)">Archive</button>`
+            : '';
+          const showTopStartFreshBtn = Boolean(promptText || overkillCta);
+          const actionsBarParts = [detailOpenThreadBtn, detailArchiveBtn, showTopStartFreshBtn ? detailPrimaryBtn : '', ignoreSplitBtn].filter(Boolean);
+          const actionsBarHtml = actionsBarParts.length
+            ? `<div class="today-detail-actions-bar">${actionsBarParts.join('')}</div>`
+            : '';
+
+          const pmReviewHtml = (typeof renderTodayPmReviewSection === 'function')
+            ? renderTodayPmReviewSection(selectedThreadObj, selectedHarnessObj, d, isSubagentThread, isDetailColdHeavy)
             : '';
 
           detailEl.classList.remove('hidden');
@@ -7348,17 +9630,15 @@
             `<span class="pill ${badge.cls}">${escapeHtml(badge.label)}</span>` +
             detailSubagentPill +
             `</div>` +
-            `<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">` +
-            `<span class="today-card-target mono">${escapeHtml(hname)}</span>` +
-            detailOpenThreadBtn +
-            detailArchiveBtn +
+            metaLineHtml +
             `</div>` +
-            `</div>` +
-            `<div class="today-detail-reason">${escapeHtml(reason)}</div>` +
+            actionsBarHtml +
             marginalHtml +
+            `<div class="today-detail-reason">${escapeHtml(reason)}</div>` +
+            cacheNoteHtml +
             ctxHtml +
-            chipsHtml +
             toolBloatHtml +
+            pmReviewHtml +
             promptHtml +
             `</article>`;
         } else {
@@ -7666,25 +9946,61 @@
           const featTotal = earlierFeatures.length;
           const featLimit = Number(todayCoachState.earlierFeaturesLimit) || 5;
           const visibleFeatures = earlierFeatures.slice(0, featLimit);
-          const rowsHtml = visibleFeatures.map((f) => {
+          const renderFeatureRow = (f) => {
             const key = String(f.feature || 'general');
             const isActive = activeFeature === key;
+            const commits = Number(f.commits || 0);
+            const events = Number(f.events || 0);
+            const hasLinkedSavingsEvents = events > commits;
             const savedUsd = Number(f.cost_saved_usd || 0);
-            const savedTok = fmtTokShort(f.tokens_saved);
-            const savedLabel = savedUsd >= 0.005 ? `$${savedUsd.toFixed(2)}` : (savedTok || '—');
-            const savedCell = savedLabel !== '—'
-              ? `<td class="num mono today-feature-saved" title="Cost: $${Number(f.cost_usd || 0).toFixed(2)} · Saved: $${savedUsd.toFixed(2)} · ${Number(f.local_offloads || 0)} local offloads · ${Number(f.bbb_intercepts || 0)} BBB shields">${escapeHtml(savedLabel)}</td>`
-              : `<td class="num mono cell-muted">—</td>`;
+            const tokensSaved = Number(f.tokens_saved || 0);
+            const savedTok = fmtTokShort(tokensSaved);
+            const offloads = Number(f.local_offloads || 0);
+            const bbb = Number(f.bbb_intercepts || 0);
+            const detailBits = [
+              `Cost: $${Number(f.cost_usd || 0).toFixed(2)}`,
+              `Saved: $${savedUsd.toFixed(2)}`,
+              savedTok ? `${savedTok} tokens` : '',
+              offloads > 0 ? `${offloads} local offload${offloads === 1 ? '' : 's'}` : '',
+              bbb > 0 ? `${bbb} BBB shield${bbb === 1 ? '' : 's'}` : '',
+            ].filter(Boolean).join(' · ');
+            let savedCell;
+            if (savedUsd >= 0.005) {
+              savedCell = `<td class="num mono today-feature-saved" title="${escapeHtml(detailBits)}">$${savedUsd.toFixed(2)}</td>`;
+            } else if (savedTok) {
+              savedCell = `<td class="num mono today-feature-saved" title="${escapeHtml(detailBits)}">${escapeHtml(savedTok)}</td>`;
+            } else if (hasLinkedSavingsEvents) {
+              savedCell = `<td class="num mono cell-muted" title="No savings recorded across linked thread/flush events · ${escapeHtml(detailBits)}">$0.00</td>`;
+            } else {
+              savedCell = `<td class="num mono cell-muted" title="Unattributed — commit only; no linked thread or flush savings yet">—</td>`;
+            }
             const continueLabel = antigravityAvailable ? 'Continue →' : 'Copy prompt';
             return (
               `<tr class="${isActive ? 'is-active' : ''}" data-feature-key="${escapeHtml(key)}" title="Filter timeline by ${escapeHtml(key)}">` +
               `<td><span class="today-feature-name">${escapeHtml(fmtFeatLabel(key))}</span></td>` +
-              `<td class="num mono">${Number(f.commits || 0)}</td>` +
+              `<td class="num mono">${commits}</td>` +
               savedCell +
               `<td class="num"><button type="button" class="today-feature-continue-btn" data-continue-feature="${escapeHtml(key)}">${continueLabel}</button></td>` +
               `</tr>`
             );
-          }).join('');
+          };
+          const shippedRows = visibleFeatures.filter((f) => Number(f.commits || 0) > 0);
+          const activeThreadRows = visibleFeatures.filter((f) => Number(f.commits || 0) === 0);
+          const rowsParts = [];
+          shippedRows.forEach((f) => rowsParts.push(renderFeatureRow(f)));
+          if (activeThreadRows.length) {
+            rowsParts.push(
+              `<tr class="today-feature-section-row"><td colspan="4">Active threads (no commits yet)</td></tr>`
+            );
+            activeThreadRows.forEach((f) => rowsParts.push(renderFeatureRow(f)));
+          }
+          const rowsHtml = rowsParts.join('');
+          const unlinkedShippedCount = earlierFeatures.filter(
+            (f) => Number(f.commits || 0) > 0 && Number(f.events || 0) <= Number(f.commits || 0) && Number(f.cost_saved_usd || 0) < 0.005 && !fmtTokShort(Number(f.tokens_saved || 0))
+          ).length;
+          const unlinkedNoteHtml = unlinkedShippedCount > 0
+            ? `<div class="today-earlier-more-note mono cell-muted" style="font-size:10px;opacity:0.78;padding:4px 6px 0;" title="Commit-only scopes without a linked thread or flush event cannot be joined to exact dollar savings yet.">${unlinkedShippedCount} commit-only scope${unlinkedShippedCount === 1 ? '' : 's'} not yet linked to a thread (shown as —)</div>`
+            : '';
           const featMoreHtml = featTotal > 5
             ? `<div class="today-earlier-more-wrap">` +
               `<button type="button" id="today-earlier-features-more-btn" class="today-earlier-more-btn">` +
@@ -7696,12 +10012,16 @@
             `<thead><tr><th>Feature</th><th class="num">Commits</th><th class="num">Saved</th><th class="num">Action</th></tr></thead>` +
             `<tbody>${rowsHtml}</tbody>` +
             `</table>` +
+            unlinkedNoteHtml +
             featMoreHtml;
-          featStripEl.querySelectorAll('tbody tr').forEach((tr) => {
+          featStripEl.querySelectorAll('tbody tr[data-feature-key]').forEach((tr) => {
             const fKey = tr.getAttribute('data-feature-key') || '';
             tr.addEventListener('click', () => {
               if (hasActiveTextSelection()) return;
               todayCoachState.filterFeature = todayCoachState.filterFeature === fKey ? null : fKey;
+              if (typeof trackTodayAction === 'function') {
+                trackTodayAction('earlier_filter_feature', 'features', { value: Boolean(todayCoachState.filterFeature) });
+              }
               renderTodayUI(todayCoachState.data);
             });
             tr.addEventListener('mouseenter', () => _applyEarlierCrossHighlight('', fKey));
@@ -7710,6 +10030,9 @@
           featStripEl.querySelectorAll('.today-feature-continue-btn').forEach((btn) => {
             btn.addEventListener('click', (ev) => {
               ev.stopPropagation();
+              if (typeof trackTodayAction === 'function') {
+                trackTodayAction('feature_continue', 'features');
+              }
               _handleFeatureContinue(btn.getAttribute('data-continue-feature') || 'general');
             });
           });
@@ -7717,6 +10040,9 @@
           if (featMoreBtn) {
             featMoreBtn.onclick = () => {
               todayCoachState.earlierFeaturesLimit = featLimit < featTotal ? featTotal : 5;
+              if (typeof trackTodayAction === 'function') {
+                trackTodayAction('features_limit', 'features', { value: featLimit < featTotal ? 'more' : 'less' });
+              }
               renderTodayUI(todayCoachState.data);
             };
           }
@@ -7744,6 +10070,9 @@
           filterBarEl.querySelectorAll('[data-kind-filter]').forEach((btn) => {
             btn.addEventListener('click', () => {
               todayCoachState.earlierKindFilter = btn.getAttribute('data-kind-filter') || 'all';
+              if (typeof trackTodayAction === 'function') {
+                trackTodayAction('earlier_filter_kind', 'earlier', { value: todayCoachState.earlierKindFilter });
+              }
               renderTodayUI(todayCoachState.data);
             });
           });
@@ -8048,11 +10377,6 @@
     function renderTodayWorkCategories(bundle) {
       const el = document.getElementById('today-cat-list');
       if (!el) return;
-      const winEl = document.getElementById('today-cat-window');
-      if (winEl) {
-        const rawWin = String((bundle && (bundle.window || (bundle.spend && bundle.spend.window))) || 'today');
-        winEl.textContent = rawWin.toLowerCase() === 'today' ? 'Today' : rawWin;
-      }
       const cats = Array.isArray(bundle && bundle.spend && bundle.spend.by_category)
         ? bundle.spend.by_category
         : [];
@@ -8069,7 +10393,6 @@
         return Number(b.tokens || 0) - Number(a.tokens || 0);
       });
       el.innerHTML = sorted.map((c) => {
-        const icon = c.icon ? `${escapeHtml(c.icon)} ` : '';
         const label = escapeHtml(c.label || c.category || 'Other');
         const amt = Math.max(0, Number(c.api_equiv_usd || 0));
         const share = totalApiEquiv > 0 ? Math.max(0, Math.min(100, (amt / totalApiEquiv) * 100)) : 0;
@@ -8077,7 +10400,7 @@
         return (
           `<div class="today-cat-row" data-cat-name="${label}">` +
           `<div class="today-cat-top">` +
-          `<span class="today-cat-name">${icon}${label}</span>` +
+          `<span class="today-cat-name">${label}</span>` +
           `<span class="today-cat-nums mono">` +
           `<span class="today-cat-usd" title="API-equivalent usage since local midnight (excludes fixed daily subscription allocation)">${fmtUsd(amt)}</span>` +
           `<span class="today-cat-pct">${Math.round(share)}%</span>` +
@@ -9348,7 +11671,7 @@
         appId: 'xai',
         label: 'xAI / Grok',
         provider: 'xai',
-        harnesses: ['grok_bot', 'grok'],
+        harnesses: ['grok_build', 'grok_bot', 'grok'],
         plans: [
           { planId: 'supergrok', label: 'SuperGrok', usd: 30 },
           { planId: 'x_premium_plus', label: 'X Premium+', usd: 40 },
@@ -9409,10 +11732,91 @@
       }) || null;
     }
 
+    let subscriptionCalibrationProfiles = {};
+    let subscriptionLastProbes = {};
+    let subscriptionCalibrationLoaded = false;
+
+    function findCalibrationForApp(app, sub) {
+      const profiles = subscriptionCalibrationProfiles || {};
+      const sid = sub ? String(sub.id || '').toLowerCase() : '';
+      const mapByApp = {
+        claude: ['claude_pro_20', 'claude_max_5x_100', 'claude_max_20x_200'],
+        google_ai: ['google_ai_ultra_20x_200', 'google_ai_ultra_5x_100'],
+        xai: ['xai_supergrok_30'],
+      };
+      if (sid && profiles[sid]) return profiles[sid];
+      const candidates = mapByApp[app.appId] || [];
+      for (const pid of candidates) {
+        if (profiles[pid]) return profiles[pid];
+      }
+      return null;
+    }
+
+    async function fetchSubscriptionCalibration() {
+      try {
+        const res = await fetchJson('/api/finops/subscriptions/calibration');
+        if (res && res.profiles) {
+          subscriptionCalibrationProfiles = res.profiles;
+          subscriptionLastProbes = (res.last_probes && typeof res.last_probes === 'object') ? res.last_probes : {};
+          subscriptionCalibrationLoaded = true;
+          renderSubscriptionsModal((universalBundle?.spend || {}).subscriptions || []);
+          if (typeof renderMintSubscriptionExtension === 'function') {
+            renderMintSubscriptionExtension((universalBundle && universalBundle.spend) || {});
+          }
+        }
+      } catch (_) {}
+    }
+
+    async function probeLiveSubscriptionQuotas() {
+      const btn = document.getElementById('btn-probe-live-quotas');
+      const spendBtn = document.getElementById('btn-spend-probe-quotas');
+      const statusEl = document.getElementById('subs-probe-status');
+      if (btn) { btn.disabled = true; btn.textContent = 'Probing...'; }
+      if (spendBtn) { spendBtn.disabled = true; spendBtn.textContent = 'Probing...'; }
+      if (statusEl) {
+        statusEl.classList.remove('hidden');
+        statusEl.textContent = 'Running 0-token quota probes across Claude Code, Grok Build, and Antigravity…';
+      }
+      try {
+        const res = await fetchJson('/api/finops/subscriptions/probe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ harness: 'all' }),
+        }, 35000);
+        if (res && res.profiles && typeof res.profiles === 'object') {
+          subscriptionCalibrationProfiles = { ...subscriptionCalibrationProfiles, ...res.profiles };
+        }
+        if (res && res.last_probes && typeof res.last_probes === 'object') {
+          subscriptionLastProbes = { ...subscriptionLastProbes, ...res.last_probes };
+        }
+        const results = (res && res.results) || {};
+        const parts = [];
+        for (const [h, info] of Object.entries(results)) {
+          if (!info || typeof info !== 'object') continue;
+          const p5 = info.used_5h_pct !== null && info.used_5h_pct !== undefined ? `${info.used_5h_pct}% 5h` : '';
+          const p7 = info.used_7d_pct !== null && info.used_7d_pct !== undefined ? `${info.used_7d_pct}% wk` : '';
+          const vals = [p5, p7].filter(Boolean).join(' / ') || (info.error ? `err: ${info.error}` : 'n/a');
+          parts.push(`${h}: ${vals}`);
+        }
+        if (statusEl) statusEl.textContent = parts.length ? parts.join('  ·  ') : 'Probe completed (no quota values returned).';
+        if (typeof renderMintSubscriptionExtension === 'function') {
+          renderMintSubscriptionExtension((universalBundle && universalBundle.spend) || {});
+        }
+        showToast(parts.length ? 'Live quota % updated' : 'Probe returned no readings');
+      } catch (_) {
+        if (statusEl) statusEl.textContent = 'Live quota probe failed - check app windows or run scripts/probe_subscription_quotas.py.';
+        showToast('Live quota probe failed');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = 'Probe Live Quota %'; }
+        if (spendBtn) { spendBtn.disabled = false; spendBtn.textContent = 'Probe Live Quota %'; }
+      }
+    }
+
     function openFinopsModal() {
       const modal = document.getElementById('finops-config-modal');
       if (modal) modal.classList.remove('hidden');
       renderSubscriptionsModal((universalBundle?.spend || {}).subscriptions || []);
+      fetchSubscriptionCalibration();
       fetchProvidersStatus();
     }
 
@@ -9471,12 +11875,19 @@
           `<option value="custom"${selectedVal === 'custom' ? ' selected' : ''}>Custom $/mo...</option>`,
         ].join('');
 
+        const calProf = isActive ? findCalibrationForApp(app, sub) : null;
+        const calBadgeHtml = calProf
+          ? (calProf.calibrated
+            ? `<span class="pill good mono" style="font-size:9.5px; padding:1px 6px;" title="Empirically calibrated (${escapeHtml(String(calProf.source || 'empirical'))})">Calibrated</span>`
+            : `<span class="pill mono" style="font-size:9.5px; padding:1px 6px;" title="Using default prior weights">Prior</span>`)
+          : '';
+
         return `
           <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 10px; background:var(--surface-subtle); border:1px solid ${isActive ? 'var(--good-border, rgba(22,163,74,0.35))' : 'var(--border)'}; border-radius:8px; flex-wrap:wrap;">
             <div style="min-width:0; display:flex; align-items:center; gap:8px;">
               <span style="width:7px; height:7px; border-radius:50%; flex-shrink:0; background:${isActive ? '#16A34A' : 'var(--border-strong)'};"></span>
               <div>
-                <div style="font-weight:600; font-size:12px;">${escapeHtml(app.label)}</div>
+                <div style="font-weight:600; font-size:12px; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">${escapeHtml(app.label)} ${calBadgeHtml}</div>
                 <div class="mono" style="font-size:10.5px; color:var(--text-muted);">${escapeHtml(app.harnesses.join(', '))}</div>
               </div>
             </div>
@@ -10572,6 +12983,93 @@
       }).join('');
     }
 
+    const EMPIRICAL_EXTENSION_BASELINES = {
+      claude_pro_20: { ext_mult: 2.0, delta_pct: -50.0, label: '2.00× (paired A/B)' },
+    };
+
+    function renderMintSubscriptionExtension(spend) {
+      const grid = document.getElementById('mint-subs-extension-grid');
+      if (!grid) return;
+      if (typeof subscriptionCalibrationLoaded !== 'undefined' && !subscriptionCalibrationLoaded && typeof fetchSubscriptionCalibration === 'function') {
+        subscriptionCalibrationLoaded = true;
+        fetchSubscriptionCalibration();
+      }
+      const profiles = (typeof subscriptionCalibrationProfiles === 'object' && subscriptionCalibrationProfiles) ? subscriptionCalibrationProfiles : {};
+      const lastProbes = (typeof subscriptionLastProbes === 'object' && subscriptionLastProbes) ? subscriptionLastProbes : {};
+      const orderedIds = ['claude_pro_20', 'xai_supergrok_30', 'google_ai_ultra_20x_200'];
+      const knownIds = [...orderedIds];
+      Object.keys(profiles).forEach((pid) => { if (!knownIds.includes(pid)) knownIds.push(pid); });
+
+      const cards = knownIds.map((pid) => profiles[pid]).filter(Boolean);
+      const calCount = cards.filter((p) => p && p.calibrated).length;
+      setText('mint-subs-ext-pill', cards.length ? `${calCount}/${cards.length} Calibrated` : 'No profiles');
+
+      if (!cards.length) {
+        grid.innerHTML = `<div class="empty-state mono">Click &ldquo;Probe Live Quota %&rdquo; to read current 5h and weekly meters at $0.00.</div>`;
+        return;
+      }
+
+      const barRow = (label, pctVal, resetStr) => {
+        if (pctVal === null || pctVal === undefined || Number.isNaN(Number(pctVal))) return '';
+        const clamped = Math.max(0, Math.min(100, Number(pctVal)));
+        const color = clamped >= 85 ? 'var(--bad, #dc2626)' : (clamped >= 60 ? 'var(--amber, #d97706)' : 'var(--blue-bar, #0284c7)');
+        const resetHtml = resetStr ? ` <span style="color:var(--text-muted); font-size:9.5px;">· resets ${escapeHtml(String(resetStr))}</span>` : '';
+        return `
+          <div style="margin-top:6px;">
+            <div style="display:flex; justify-content:space-between; font-size:10.5px;">
+              <span style="color:var(--text-muted);">${escapeHtml(label)}${resetHtml}</span>
+              <span style="font-weight:700;">${clamped.toFixed(clamped % 1 ? 1 : 0)}%</span>
+            </div>
+            <div style="height:6px; background:var(--border); border-radius:999px; overflow:hidden; margin-top:2px;">
+              <div style="height:100%; width:${Math.max(2, clamped)}%; background:${color}; border-radius:999px;"></div>
+            </div>
+          </div>
+        `;
+      };
+
+      grid.innerHTML = cards.map((prof) => {
+        const pid = String(prof.plan_id || '');
+        const isCal = Boolean(prof.calibrated);
+        const monthly = Number(prof.monthly_usd || 0);
+        const probe = lastProbes[pid] || null;
+        const emp = EMPIRICAL_EXTENSION_BASELINES[pid] || null;
+        const badgeHtml = isCal
+          ? `<span class="pill good mono" style="font-size:9.5px; padding:1px 6px;">Calibrated</span>`
+          : `<span class="pill mono" style="font-size:9.5px; padding:1px 6px;" title="No positive meter tick recorded yet">Prior · est.</span>`;
+        const extHtml = emp
+          ? `<span class="good" style="font-weight:700;">${escapeHtml(emp.label)}</span>`
+          : `<span style="color:var(--text-muted);">Pending tick · est.</span>`;
+        const effValHtml = emp
+          ? `~$${(monthly * emp.ext_mult).toFixed(0)}/mo eff.`
+          : `$${monthly.toFixed(0)}/mo base`;
+        const unitCapTxt = prof.weekly_only
+          ? `$${Number(prof.api_equiv_usd_per_1pct_weekly || 0).toFixed(2)}/1% wk${isCal ? '' : ' est.'}`
+          : `$${Number(prof.api_equiv_usd_per_1pct_5h || 0).toFixed(2)}/1% 5h${isCal ? '' : ' est.'}`;
+        const barsHtml = probe
+          ? (barRow('5h bar', prof.weekly_only ? null : probe.used_5h_pct, probe.resets_5h_at)
+            + barRow('Weekly bar', probe.used_7d_pct, probe.resets_7d_at))
+          : `<div style="margin-top:6px; font-size:10.5px; color:var(--text-muted);">No live probe yet - click &ldquo;Probe Live Quota %&rdquo;</div>`;
+
+        return `
+          <div class="mint-entity-card">
+            <div>
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                <span class="mono" style="font-size:10.5px; color:var(--text-muted); text-transform:uppercase;">${escapeHtml(prof.harness || '')} · $${monthly.toFixed(0)}/mo</span>
+                ${badgeHtml}
+              </div>
+              <div style="font-size:13.5px; font-weight:700; margin-top:4px;">${escapeHtml(prof.plan_label || pid)}</div>
+              ${barsHtml}
+            </div>
+            <div class="mint-entity-box mono">
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Extension</span>${extHtml}</div>
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Effective Value</span><span>${escapeHtml(effValHtml)}</span></div>
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Meter Rate</span><span>${escapeHtml(unitCapTxt)}</span></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
     function renderMintSpendAll(bundle) {
       const spend = (bundle && bundle.spend) || {};
       renderMintPaceAndStack(spend);
@@ -10579,6 +13077,7 @@
       renderMintOutcomes(spend);
       renderMintGauges(spend);
       renderMintTransactions(spend);
+      renderMintSubscriptionExtension(spend);
       renderMintSubscriptions(spend);
       renderMintProjects(spend);
     }
@@ -11161,6 +13660,12 @@
         }, 1400);
       }
       if (typeof showToast === 'function') showToast(hasPrompt ? 'Copied fix prompt' : 'Copied fix command');
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('leak_copy', 'leaks', {
+          leak_id: leak && leak.id ? String(leak.id) : undefined,
+          value: hasPrompt ? 'prompt' : 'cmd',
+        });
+      }
     }
 
     async function _dismissTodayLeak(idx, btn) {
@@ -11307,6 +13812,384 @@
 
     if (typeof todayCoachState === 'object' && todayCoachState && todayCoachState.data) {
       renderTodayActiveLeaks(todayCoachState.data);
+    }
+    /* ================= TODAY TOP SAVINGS TOOLS CARD & SPEND TABLE ================= */
+    function _fmtSavTokShort(n) {
+      const v = Number(n || 0);
+      if (v >= 1000000) return `${Math.floor(v / 1000000)}M`;
+      if (v >= 1000) return `${Math.round(v / 1000)}k`;
+      return v > 0 ? String(v) : '0';
+    }
+
+    function _fmtSavUsd(n) {
+      const v = Math.max(0, Number(n || 0));
+      if (v === 0) return '$0.00';
+      if (v < 0.01) return '<$0.01';
+      return `$${v.toFixed(2)}`;
+    }
+
+    function _escSav(val) {
+      if (typeof escapeHtml === 'function') return escapeHtml(val);
+      if (val === null || val === undefined) return '';
+      return String(val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function renderTodaySavingsTools(snap) {
+      const listEl = document.getElementById('today-savings-tools-list');
+      const pillEl = document.getElementById('today-savings-total-pill');
+      const footEl = document.getElementById('today-savings-tools-footer');
+      if (!listEl) return;
+
+      const sav = (snap && snap.today_savings && typeof snap.today_savings === 'object')
+        ? snap.today_savings
+        : null;
+      if (!sav) {
+        if (pillEl) pillEl.classList.add('hidden');
+        if (footEl) footEl.classList.add('hidden');
+        listEl.innerHTML = '<div class="today-muted-note">No savings recorded yet today.</div>';
+        return;
+      }
+
+      const totalTok = Math.max(0, Number(sav.total_tokens_saved ?? sav.direct_tokens_saved ?? 0));
+      const totalUsd = Math.max(0, Number(sav.total_dollars_saved_est ?? sav.direct_realistic_usd ?? sav.api_dollars_saved_est ?? 0));
+      const shieldUsd = Math.max(0, Number(sav.shield_api_dollars_saved_est ?? sav.api_dollars_saved_est ?? totalUsd));
+      const reconUsd = Math.max(0, Number(sav.reconciliation_rollup_usd ?? 0));
+      const subOffloadUsd = Math.max(0, Number(sav.subagent_offload_usd ?? 0));
+      const tools = Array.isArray(sav.top_tools) ? sav.top_tools : [];
+      const protections = Array.isArray(sav.protection_counts) ? sav.protection_counts : [];
+      const moreCount = Math.max(0, Number(sav.more_tools_count || 0));
+
+      if (pillEl) {
+        if (totalTok > 0 || totalUsd > 0) {
+          pillEl.textContent = `${_fmtSavTokShort(totalTok)} tok = ${_fmtSavUsd(totalUsd)}`;
+          pillEl.classList.remove('hidden');
+        } else {
+          pillEl.classList.add('hidden');
+        }
+      }
+
+      if (!tools.length) {
+        listEl.innerHTML = '<div class="today-muted-note">No savings recorded yet today.</div>';
+      } else {
+        listEl.innerHTML = tools.map((t) => {
+          const label = _escSav(t.label || t.event_type || 'Other');
+          const events = Math.max(0, Number(t.events || 0));
+          const isRollup = Boolean(t.is_rollup);
+          const isFlush = t.event_type === 'thread_flush_delta';
+          const showAsCount = events > 0 && (!isRollup || isFlush);
+          const tok = Math.max(0, Number(t.tokens_saved || 0));
+          const usd = Math.max(0, Number(t.est_usd_saved || 0));
+          const metaText = showAsCount ? `${events}x` : 'rollup';
+          const tokText = tok > 0 ? _fmtSavTokShort(tok) : '';
+          const title = showAsCount
+            ? `${label}: ${events}x · ${tok.toLocaleString()} tok · ${_fmtSavUsd(usd)}`
+            : `${label}: ${tok > 0 ? `${tok.toLocaleString()} tok · ` : ''}${_fmtSavUsd(usd)}`;
+          return (
+            `<div class="today-cat-row" title="${_escSav(title)}">` +
+            `<div class="today-cat-top">` +
+            `<span class="today-cat-name">${label} <span class="today-savings-meta mono">${metaText}</span></span>` +
+            `<span class="today-cat-nums mono">` +
+            `<span class="today-savings-meta">${tokText}</span>` +
+            `<span class="today-cat-usd is-saved">${_fmtSavUsd(usd)}</span>` +
+            `</span>` +
+            `</div>` +
+            `</div>`
+          );
+        }).join('');
+      }
+
+      if (footEl) {
+        const rollupRows = [];
+        const hasRollupRows = tools.some((t) => Boolean(t.is_rollup));
+        if (reconUsd >= 0.01) {
+          rollupRows.push(
+            `<div class="today-savings-foot-row">` +
+              `<span class="today-savings-foot-label">Re-ingest &amp; output rollups</span>` +
+              `<span class="today-savings-foot-val mono">+${_fmtSavUsd(reconUsd)}</span>` +
+            `</div>`
+          );
+        } else if (!hasRollupRows && (totalUsd - shieldUsd) >= 0.01) {
+          rollupRows.push(
+            `<div class="today-savings-foot-row">` +
+              `<span class="today-savings-foot-label">Output &amp; workflow rollups</span>` +
+              `<span class="today-savings-foot-val mono">+${_fmtSavUsd(totalUsd - shieldUsd)}</span>` +
+            `</div>`
+          );
+        }
+        if (subOffloadUsd >= 0.01) {
+          rollupRows.push(
+            `<div class="today-savings-foot-row">` +
+              `<span class="today-savings-foot-label">Subagent offload</span>` +
+              `<span class="today-savings-foot-val mono">+${_fmtSavUsd(subOffloadUsd)}</span>` +
+            `</div>`
+          );
+        }
+        if (moreCount > 0) {
+          rollupRows.push(
+            `<div class="today-savings-foot-row is-more">` +
+              `<button type="button" class="today-savings-more-link" onclick="openSavingsToolsDetails()">` +
+                `+${moreCount} more tool${moreCount === 1 ? '' : 's'} →` +
+              `</button>` +
+            `</div>`
+          );
+        }
+
+        const guardChips = protections
+          .filter((p) => Number(p && p.count || 0) > 0 && p && p.label)
+          .map((p) => (
+            `<span class="today-savings-chip">` +
+              `<span class="today-savings-chip-count mono">${Number(p.count || 0).toLocaleString()}</span>` +
+              `<span class="today-savings-chip-label">${_escSav(p.label)}</span>` +
+            `</span>`
+          ));
+
+        const sections = [];
+        if (rollupRows.length) {
+          sections.push(`<div class="today-savings-foot-rollups">${rollupRows.join('')}</div>`);
+        }
+        if (guardChips.length) {
+          sections.push(
+            `<div class="today-savings-foot-guards">` +
+              `<div class="today-savings-foot-kicker">Also today</div>` +
+              `<div class="today-savings-chip-list">${guardChips.join('')}</div>` +
+            `</div>`
+          );
+        }
+
+        if (sections.length) {
+          footEl.innerHTML = sections.join('');
+          footEl.classList.remove('hidden');
+        } else {
+          footEl.innerHTML = '';
+          footEl.classList.add('hidden');
+        }
+      }
+    }
+
+    let _spendSavingsToolsReqId = 0;
+
+    function renderSpendSavingsTools(data) {
+      const tbody = document.getElementById('spend-savings-tools-tbody');
+      const pill = document.getElementById('spend-savings-tools-pill');
+      const sub = document.getElementById('spend-savings-tools-sub');
+      const foot = document.getElementById('spend-savings-tools-footer');
+      if (!tbody) return;
+
+      const tools = Array.isArray(data && data.tools) ? data.tools : [];
+      const winLabel = String((data && data.window) || 'today').toUpperCase();
+      const totalTok = Math.max(0, Number((data && (data.total_tokens_saved ?? data.direct_tokens_saved)) || 0));
+      const totalUsd = Math.max(0, Number((data && (data.total_dollars_saved_est ?? data.direct_realistic_usd ?? data.api_dollars_saved_est)) || 0));
+      const shieldUsd = Math.max(0, Number((data && (data.shield_api_dollars_saved_est ?? data.api_dollars_saved_est)) ?? totalUsd));
+      const reconUsd = Math.max(0, Number((data && data.reconciliation_rollup_usd) || 0));
+      const subOffloadUsd = Math.max(0, Number((data && data.subagent_offload_usd) || 0));
+      const totalEvents = Math.max(0, Number((data && data.total_events) || 0));
+      const timeDisp = String((data && data.time_saved_display) || '');
+
+      if (pill) {
+        if (totalTok > 0 || totalUsd > 0) {
+          pill.textContent = `${_fmtSavTokShort(totalTok)} tok = ${_fmtSavUsd(totalUsd)}`;
+          pill.classList.remove('hidden');
+        } else {
+          pill.classList.add('hidden');
+        }
+      }
+      if (sub) {
+        sub.textContent = `${winLabel} · ${totalEvents.toLocaleString()} events${timeDisp ? ` · ${timeDisp} saved` : ''}`;
+      }
+
+      if (!tools.length) {
+        tbody.innerHTML = '<tr><td colspan="8" class="spend-sav-muted">No savings events recorded in this window.</td></tr>';
+        if (foot) foot.classList.add('hidden');
+        return;
+      }
+
+      const fmtRow = (t) => {
+        const label = _escSav(t.label || t.event_type || 'Other');
+        const events = Math.max(0, Number(t.events || 0));
+        const rawTok = Math.max(0, Number(t.raw_tokens || 0));
+        const compTok = Math.max(0, Number(t.compressed_tokens || 0));
+        const tokSaved = Math.max(0, Number(t.tokens_saved || 0));
+        const share = Math.max(0, Math.min(100, Number(t.share_pct || 0)));
+        const usd = Math.max(0, Number(t.est_usd_saved || 0));
+        const latMs = Math.max(0, Number(t.avg_latency_ms || 0));
+        const tRaw = String(t.time_saved_display || '').trim();
+        const tIsPos = tRaw && tRaw !== '0.0s' && tRaw !== '0s' && !tRaw.startsWith('-');
+        const tDisp = (tRaw && tRaw !== '0.0s' && tRaw !== '0s') ? _escSav(tRaw) : ' - ';
+        const isRollup = Boolean(t.is_rollup);
+        const isFlush = t.event_type === 'thread_flush_delta';
+        const eventsDisp = events > 0 ? events.toLocaleString() : ' - ';
+        const guardTag = t.is_guard
+          ? '<span class="spend-sav-guard-pill mono">guard</span>'
+          : (isRollup && !(isFlush && events > 0) ? '<span class="spend-sav-guard-pill mono">rollup</span>' : '');
+        const rawPair = (rawTok > 0 || compTok > 0)
+          ? `${_fmtSavTokShort(rawTok)} <span style="opacity:0.55">→</span> ${_fmtSavTokShort(compTok)}`
+          : ' - ';
+        const shareHtml = (tokSaved > 0 || usd > 0) && share > 0
+          ? `<div class="spend-sav-share-cell">` +
+              `<span class="spend-sav-share-track"><span class="spend-sav-share-fill" style="width:${share.toFixed(1)}%"></span></span>` +
+              `<span class="spend-sav-share-pct">${share.toFixed(1)}%</span>` +
+            `</div>`
+          : ' - ';
+        const tokTitle = tokSaved > 0 ? ` title="${tokSaved.toLocaleString()} tokens saved"` : '';
+        const latDisp = latMs >= 1000 ? `${(latMs / 1000).toFixed(2)}s` : (latMs > 0 ? `${latMs.toFixed(0)}ms` : ' - ');
+        return (
+          `<tr>` +
+          `<td class="spend-sav-tool">${label}${guardTag}</td>` +
+          `<td class="align-right">${eventsDisp}</td>` +
+          `<td class="align-right spend-sav-muted">${rawPair}</td>` +
+          `<td class="align-right ${tokSaved > 0 ? 'spend-sav-tok' : 'spend-sav-muted'}"${tokTitle}>${tokSaved > 0 ? _fmtSavTokShort(tokSaved) : ' - '}</td>` +
+          `<td class="align-right">${shareHtml}</td>` +
+          `<td class="align-right ${usd > 0 ? 'spend-sav-usd' : 'spend-sav-muted'}">${usd > 0 ? _fmtSavUsd(usd) : ' - '}</td>` +
+          `<td class="align-right spend-sav-muted">${latDisp}</td>` +
+          `<td class="align-right ${tIsPos ? 'spend-sav-time-pos' : 'spend-sav-muted'}">${tDisp}</td>` +
+          `</tr>`
+        );
+      };
+
+      const savingTools = tools.filter((t) => !t.is_guard);
+      const guardTools = tools.filter((t) => t.is_guard);
+      const rowsHtml = savingTools.map(fmtRow);
+      if (guardTools.length) {
+        rowsHtml.push(
+          `<tr class="spend-sav-group-row"><td colspan="8">Zero-token guards &amp; nudges (${guardTools.length})</td></tr>`
+        );
+        rowsHtml.push(...guardTools.map(fmtRow));
+      }
+      tbody.innerHTML = rowsHtml.join('');
+
+      if (foot) {
+        const parts = [];
+        const hasRollupRows = tools.some((t) => Boolean(t.is_rollup));
+        if (reconUsd >= 0.01) {
+          parts.push(`Total includes +${_fmtSavUsd(reconUsd)} from re-ingest & output rollups`);
+        } else if (!hasRollupRows && (totalUsd - shieldUsd) >= 0.01) {
+          parts.push(`Total includes +${_fmtSavUsd(totalUsd - shieldUsd)} from output & workflow rollups`);
+        }
+        if (subOffloadUsd >= 0.01) {
+          parts.push(`+${_fmtSavUsd(subOffloadUsd)} subagent offload (shown separately on Progress)`);
+        }
+        const secBlocked = Math.max(0, Number((data && data.secrets_blocked) || 0));
+        if (secBlocked > 0) {
+          parts.push(`${secBlocked} secret${secBlocked === 1 ? '' : 's'} blocked`);
+        }
+        if (parts.length) {
+          foot.textContent = parts.join(' · ');
+          foot.classList.remove('hidden');
+        } else {
+          foot.classList.add('hidden');
+        }
+      }
+    }
+
+    const _spendSavingsToolsCache = {};
+
+    async function fetchSpendSavingsTools(winOverride) {
+      const tbody = document.getElementById('spend-savings-tools-tbody');
+      if (!tbody) return;
+      const win = String(winOverride || (typeof activeSpendWindow === 'string' ? activeSpendWindow : 'today') || 'today');
+      if (_spendSavingsToolsCache[win]) {
+        renderSpendSavingsTools(_spendSavingsToolsCache[win]);
+      }
+      const reqId = ++_spendSavingsToolsReqId;
+      try {
+        const data = typeof fetchJson === 'function'
+          ? await fetchJson(`/api/savings/tools?window=${encodeURIComponent(win)}`, {}, 15000)
+          : await (await fetch(`/api/savings/tools?window=${encodeURIComponent(win)}`)).json();
+        if (reqId !== _spendSavingsToolsReqId) return;
+        if (data && data.status === 'ok') {
+          _spendSavingsToolsCache[win] = data;
+          renderSpendSavingsTools(data);
+        } else if (!_spendSavingsToolsCache[win]) {
+          tbody.innerHTML = '<tr><td colspan="8" class="cell-muted">Unable to load savings breakdown.</td></tr>';
+        }
+      } catch (_) {
+        if (reqId !== _spendSavingsToolsReqId) return;
+        if (!_spendSavingsToolsCache[win]) {
+          tbody.innerHTML = '<tr><td colspan="8" class="cell-muted">Unable to load savings breakdown.</td></tr>';
+        }
+      }
+    }
+
+    function openSavingsToolsDetails() {
+      const fromTab = typeof activeTab === 'string' ? activeTab : 'today';
+      const fromScrollY = Number(window.scrollY || window.pageYOffset || 0);
+      if (typeof switchTab === 'function') {
+        switchTab('spend', { source: 'savings_tools_jump', keepReturnContext: true });
+      }
+      if (typeof switchMintView === 'function') switchMintView('overview');
+      if (fromTab && fromTab !== 'spend' && typeof setNavReturnContext === 'function') {
+        setNavReturnContext({
+          fromTab,
+          targetTab: 'spend',
+          scrollY: fromScrollY,
+          backBtnId: 'spend-savings-tools-back-btn',
+          reason: 'savings_tools_details',
+        });
+      }
+      if (typeof trackHudEvent === 'function') {
+        trackHudEvent('wbc_hud_nav_jump', {
+          from_tab: fromTab,
+          to_tab: 'spend',
+          section: 'spend-savings-tools-section',
+        });
+      }
+      setTimeout(() => {
+        const sec = document.getElementById('spend-savings-tools-section');
+        if (!sec) return;
+        sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        sec.style.transition = 'box-shadow 0.25s ease';
+        sec.style.boxShadow = '0 0 0 2px var(--green)';
+        setTimeout(() => { sec.style.boxShadow = ''; }, 1400);
+      }, 60);
+    }
+
+    window.renderTodaySavingsTools = renderTodaySavingsTools;
+    window.renderSpendSavingsTools = renderSpendSavingsTools;
+    window.fetchSpendSavingsTools = fetchSpendSavingsTools;
+    window.openSavingsToolsDetails = openSavingsToolsDetails;
+
+    if (typeof window.renderTodayUI === 'function' && !window.renderTodayUI.__wbcSavingsToolsWrapped) {
+      const _origRenderTodayUIForSavings = window.renderTodayUI;
+      const _wrappedRenderTodayUIForSavings = function renderTodayUIWithSavingsTools(data) {
+        _origRenderTodayUIForSavings(data);
+        renderTodaySavingsTools(data);
+      };
+      _wrappedRenderTodayUIForSavings.__wbcSavingsToolsWrapped = true;
+      window.renderTodayUI = _wrappedRenderTodayUIForSavings;
+      renderTodayUI = _wrappedRenderTodayUIForSavings;
+    }
+
+    if (typeof window.setSpendWindow === 'function' && !window.setSpendWindow.__wbcSavingsToolsWrapped) {
+      const _origSetSpendWindow = window.setSpendWindow;
+      const _wrappedSetSpendWindow = function setSpendWindowWithSavingsTools(win) {
+        const res = _origSetSpendWindow(win);
+        fetchSpendSavingsTools(win);
+        return res;
+      };
+      _wrappedSetSpendWindow.__wbcSavingsToolsWrapped = true;
+      window.setSpendWindow = _wrappedSetSpendWindow;
+      setSpendWindow = _wrappedSetSpendWindow;
+    }
+
+    if (typeof window.switchTab === 'function' && !window.switchTab.__wbcSavingsToolsWrapped) {
+      const _origSwitchTab = window.switchTab;
+      const _wrappedSwitchTab = function switchTabWithSavingsTools(tab, opts) {
+        const res = _origSwitchTab(tab, opts);
+        if (tab === 'spend') fetchSpendSavingsTools();
+        return res;
+      };
+      _wrappedSwitchTab.__wbcSavingsToolsWrapped = true;
+      window.switchTab = _wrappedSwitchTab;
+      switchTab = _wrappedSwitchTab;
+    }
+
+    if (typeof todayCoachState === 'object' && todayCoachState && todayCoachState.data) {
+      renderTodaySavingsTools(todayCoachState.data);
     }
     /* ================= FEEDBACK & SUPPORT BUNDLE MODAL ================= */
     let activeFeedbackCategory = 'bug';
@@ -11903,6 +14786,18 @@
 
     /* ================= BOOT ================= */
     applyDeepLinkFromUrl();
+    if (typeof trackHudEvent === 'function') {
+      const hasDeepLink = Boolean(window.location.search || window.location.hash);
+      trackHudEvent('wbc_hud_session_started', {
+        tab: activeTab,
+        deep_link: hasDeepLink,
+        follow_active: Boolean(todayCoachState && todayCoachState.followActive),
+        has_swr_cache: Boolean(todayCoachState && todayCoachState.loaded),
+      });
+    }
+    if (activeTab === 'today' && typeof startTodayDwellTimer === 'function') {
+      startTodayDwellTimer();
+    }
     initWebSocket(false);
     fetchFallbackVitals();
     if (activeTab === 'today') {

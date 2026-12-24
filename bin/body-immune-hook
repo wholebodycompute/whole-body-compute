@@ -1014,7 +1014,6 @@ elif [ "$PHASE" = "post" ]; then
       *'"name":"update_focus"'*|*'"name": "update_focus"'*) POST_FAST_OK=1; POST_TOOL="update_focus" ;;
       *'"name":"update_steps"'*|*'"name": "update_steps"'*) POST_FAST_OK=1; POST_TOOL="update_steps" ;;
       *'"name":"send_message"'*|*'"name": "send_message"'*) POST_FAST_OK=1; POST_TOOL="send_message" ;;
-      *'"name":"invoke_subagent"'*|*'"name": "invoke_subagent"'*|*'"tool_name":"invoke_subagent"'*|*'"tool_name": "invoke_subagent"'*) POST_FAST_OK=1; POST_TOOL="invoke_subagent" ;;
       *'"name":"ask_question"'*|*'"name": "ask_question"'*) POST_FAST_OK=1; POST_TOOL="ask_question" ;;
     esac
     if [ "$POST_FAST_OK" = "1" ]; then
@@ -1050,9 +1049,11 @@ elif [ "$PHASE" = "post" ]; then
           ;;
       esac
       POST_TARGET="$(printf '%s' "$POST_TARGET" | tr '\n\r\t"\\`' '      ' | cut -c 1-80)"
+      POST_CID="$(printf '%s' "${CID_VAL:-global}" | tr -cd 'A-Za-z0-9_-' | cut -c 1-64)"
+      [ -n "$POST_CID" ] || POST_CID="global"
       AUDIT_LOG="${WBC_IMMUNE_AUDIT_PATH:-${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_DIR:-$HOME/.whole_body_compute}/immune_audit.jsonl}}"
       [ -d "${AUDIT_LOG%/*}" ] || mkdir -p "${AUDIT_LOG%/*}" 2>/dev/null || true
-      printf '{"timestamp":%s.0,"phase":"post","fast_path":true,"conversation_id":"global","step_idx":0,"tool":"%s","target":"%s","file_changed":false,"ast_syntax_valid":true,"assertions_preserved":true,"secret_in_output":false,"post_output_sliced":false,"direct_tokens_saved":0,"quadratic_tokens_saved":0,"latency_ms":0.8}\n' "$TS" "$POST_TOOL" "$POST_TARGET" >> "$AUDIT_LOG" 2>/dev/null || true
+      printf '{"timestamp":%s.0,"phase":"post","fast_path":true,"conversation_id":"%s","step_idx":0,"tool":"%s","target":"%s","file_changed":false,"ast_syntax_valid":true,"assertions_preserved":true,"secret_in_output":false,"post_output_sliced":false,"direct_tokens_saved":0,"quadratic_tokens_saved":0,"latency_ms":0.8}\n' "$TS" "$POST_CID" "$POST_TOOL" "$POST_TARGET" >> "$AUDIT_LOG" 2>/dev/null || true
       write_dedup_cache "$POST_OUT"
       printf '%s\n' "$POST_OUT"
       exit 0

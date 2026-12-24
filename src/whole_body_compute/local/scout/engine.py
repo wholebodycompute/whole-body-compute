@@ -503,7 +503,11 @@ class ReconScout(ReconScoutChunkingMixin, ReconScoutBackendsMixin):
             f"Objective: {query}\n\n"
             f"Target: {resolved_path}{truncation_note} ({file_size} bytes, ~{input_tokens} tokens)\n\n"
             f"```\n{selected_content}\n```\n\n"
-            f"Provide: 1) Direct Summary / Answer to Objective, 2) Key Symbols & Line Ranges, 3) Concrete Findings & Details (do not invent errors or bugs if none exist).{budget_hint}"
+            "Provide:\n"
+            "1) Direct Summary / Answer to Objective (answer directly from the code; do NOT echo or paraphrase the Objective line)\n"
+            "2) Key Symbols & Line Ranges (only real symbols and exact [Lstart-Lend] ranges shown above; NO invented names or numeric scores)\n"
+            "3) Concrete Findings & Details (do not invent errors or bugs if none exist)."
+            f"{budget_hint}"
         )
 
         return _cache_and_fin(await self._dispatch_llm_backends(

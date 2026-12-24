@@ -931,7 +931,6 @@ def _is_archived_session(obj: dict[str, Any]) -> bool:
     return bool(
         obj.get("archived")
         or obj.get("is_archived")
-        or obj.get("flushed")
         or str(obj.get("status") or "").lower() == "archived"
     )
 
@@ -994,6 +993,27 @@ def _load_antigravity_summaries_meta() -> tuple[set[str], dict[str, dict[str, st
                         "agent_name": str(agent_name or "").strip(),
                         "parent_id": str(parent_id or "").strip(),
                     }
+            with contextlib.suppress(sqlite3.Error):
+                rows = conn.execute(
+                    "SELECT conversation_id, parent_id FROM conversation_parents"
+                ).fetchall()
+                for cid, parent_id in rows:
+                    cid_s = str(cid or "").strip()
+                    pid_s = str(parent_id or "").strip()
+                    if not cid_s or not pid_s:
+                        continue
+                    cur = meta_by_id.get(cid_s)
+                    if cur is None:
+                        meta_by_id[cid_s] = {
+                            "title": "",
+                            "agent_name": "",
+                            "parent_id": pid_s,
+                            "is_side_question": "1",
+                        }
+                    elif not cur.get("parent_id"):
+                        cur["parent_id"] = pid_s
+                        if not cur.get("agent_name"):
+                            cur["is_side_question"] = "1"
         finally:
             conn.close()
     except (sqlite3.Error, OSError):
@@ -1082,9 +1102,20 @@ def _collect_grok_build_sessions(
             # Skip credit-gated / aborted 0-token sessions so they don't emit false-positive overkill chips.
             continue
         model = str(sess.get("primary_model") or "grok-4.7")
-        live_ctx_tokens = round(in_tok / max(1, turns)) if (turns > 0 and in_tok > 0) else in_tok
+        raw_live_ctx = int(sess.get("live_context_tokens") or 0)
+        live_ctx_tokens = (
+            raw_live_ctx
+            if raw_live_ctx > 0
+            else (round(in_tok / max(1, turns)) if (turns > 0 and in_tok > 0) else in_tok)
+        )
         ctx_window = resolve_model_context_window(model, harness_id="grok_build")
         csi = min(1.0, round(live_ctx_tokens / max(1, ctx_window), 3))
+        if live_ctx_tokens > 0:
+            ctx_pct_source = "estimated"
+            ctx_pct: int | None = min(100, round(100 * live_ctx_tokens / max(1, ctx_window)))
+        else:
+            ctx_pct_source = "unknown"
+            ctx_pct = None
         ws_paths = sess.get("workspace_paths") or []
         cwd = str(ws_paths[0]).strip() if isinstance(ws_paths, list) and ws_paths else ""
         raw_title = str(sess.get("title") or "").strip()
@@ -1097,8 +1128,8 @@ def _collect_grok_build_sessions(
             "cwd": cwd,
             "csi": csi,
             "ctx_window": ctx_window,
-            "ctx_pct": None,
-            "ctx_pct_source": "unknown",
+            "ctx_pct": ctx_pct,
+            "ctx_pct_source": ctx_pct_source,
             "live_context_tokens": live_ctx_tokens,
             "input_tokens": in_tok,
             "output_tokens": out_tok,
@@ -1194,8 +1225,15 @@ def _collect_grok_bot_sessions(
         live_ctx_tokens = int(bot["live_context_tokens"]) if has_exact_ctx else (round(in_tok / max(1, turns)) if (turns > 0 and in_tok > 0) else in_tok)
         ctx_window = resolve_model_context_window("grok-4", harness_id="grok_bot")
         csi = min(1.0, round(live_ctx_tokens / max(1, ctx_window), 3))
-        ctx_pct_source = "exact" if has_exact_ctx else "unknown"
-        ctx_pct: int | None = min(100, round(100 * live_ctx_tokens / max(1, ctx_window))) if has_exact_ctx else None
+        if has_exact_ctx:
+            ctx_pct_source = "exact"
+            ctx_pct: int | None = min(100, round(100 * live_ctx_tokens / max(1, ctx_window)))
+        elif live_ctx_tokens > 0:
+            ctx_pct_source = "estimated"
+            ctx_pct = min(100, round(100 * live_ctx_tokens / max(1, ctx_window)))
+        else:
+            ctx_pct_source = "unknown"
+            ctx_pct = None
         raw_name = str(bot.get("name") or "").strip()
         out.append(_join_immune_signals({
             "id": bid,
@@ -1285,14 +1323,17 @@ def collect_active_harness_threads(
         )
 
     archived_agy_ids, agy_meta = _load_antigravity_summaries_meta()
+    exclude_ids = set(archived_agy_ids) if not include_archived else None
     agy = get_active_conversations_telemetry(
         brain_dir=brain_dir,
         dot_store=dot_store,
         fade_window_hours=eff_hours,
-        include_flushed=include_archived,
+        include_flushed=True,
+        include_archived=include_archived,
+        exclude_conv_ids=exclude_ids,
         sort_by="recent",
         now_ts=now,
-        max_conversations=60 if include_archived else 20,
+        max_conversations=60,
         min_mtime=cutoff,
     )
     agy_convs = list(agy.get("conversations") or [])
@@ -1362,7 +1403,12 @@ def collect_active_harness_threads(
         meta_entry = agy_meta.get(cid) or {}
         parent_cid = str(meta_entry.get("parent_id") or "").strip()
         agent_name = str(meta_entry.get("agent_name") or "").strip()
-        if parent_cid or agent_name:
+        is_side_q = bool(meta_entry.get("is_side_question")) and not agent_name
+        if is_side_q:
+            sess_dict["is_side_question"] = True
+            if parent_cid:
+                sess_dict["parent_conversation_id"] = parent_cid
+        elif parent_cid or agent_name:
             sess_dict["is_subagent"] = True
             if parent_cid:
                 sess_dict["parent_conversation_id"] = parent_cid

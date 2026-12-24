@@ -207,8 +207,13 @@ class ReconScoutBackendsMixin:
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": wire_prompt},
                 ],
-                "temperature": 0.2,
+                "temperature": 0.15,
                 "max_tokens": max_toks,
+                "repetition_penalty": 1.15,
+                "repeat_penalty": 1.15,
+                "frequency_penalty": 0.35,
+                "presence_penalty": 0.15,
+                "stop": ["\n### 4)", "\n4) ", "\n\n\n\n"],
                 "stream": False,
                 "kv_bits": 4,
                 "kv_group_size": 64,
@@ -307,7 +312,13 @@ class ReconScoutBackendsMixin:
             ],
             "stream": False,
             "keep_alive": keep_alive_val,
-            "options": {"temperature": 0.2, "num_predict": 220},
+            "options": {
+                "temperature": 0.15,
+                "num_predict": 220,
+                "repeat_penalty": 1.15,
+                "frequency_penalty": 0.35,
+                "presence_penalty": 0.15,
+            },
         }
         if "tev1" in selected_model.lower() or "qwen3" in selected_model.lower():
             payload["think"] = False
@@ -593,8 +604,19 @@ class ReconScoutBackendsMixin:
             _SCOUT_PROSE_LOG_CTX.reset(_ctx_tok)
 
         if metal_findings:
+            from .grounding import sanitize_and_ground_scout_output
+
+            grounded_findings = sanitize_and_ground_scout_output(
+                metal_findings,
+                raw_content=raw_content,
+                target_path=target_path,
+                query=query,
+                resolved_budget=resolved_budget,
+                resolved_max_chars=resolved_max_chars,
+                symbol_index=getattr(self, "symbol_index", None),
+            )
             return make_savings_result(
-                target=target_path, query=query, findings=metal_findings,
+                target=target_path, query=query, findings=grounded_findings,
                 input_tokens=input_tokens, start_time=start_time,
                 model_name=f"metal/{metal_model}", is_local=True,
                 read_latency_ms=read_latency_ms, ingress_mode="unified_ram",
@@ -614,8 +636,19 @@ class ReconScoutBackendsMixin:
 
         ollama_model, ollama_findings = self._query_ollama(prompt, self.DEFAULT_SCOUT_INSTRUCTIONS)
         if ollama_findings:
+            from .grounding import sanitize_and_ground_scout_output
+
+            grounded_ollama = sanitize_and_ground_scout_output(
+                ollama_findings,
+                raw_content=raw_content,
+                target_path=target_path,
+                query=query,
+                resolved_budget=resolved_budget,
+                resolved_max_chars=resolved_max_chars,
+                symbol_index=getattr(self, "symbol_index", None),
+            )
             return make_savings_result(
-                target=target_path, query=query, findings=ollama_findings,
+                target=target_path, query=query, findings=grounded_ollama,
                 input_tokens=input_tokens, start_time=start_time,
                 model_name=f"ollama/{ollama_model}", is_local=True,
                 read_latency_ms=read_latency_ms, ingress_mode="unified_ram",
@@ -624,11 +657,22 @@ class ReconScoutBackendsMixin:
 
         if self.engine.is_installed and self.engine.model_exists:
             try:
+                from .grounding import sanitize_and_ground_scout_output
+
                 findings = await self.engine.chat_text(
                     prompt=prompt, system_instructions=self.DEFAULT_SCOUT_INSTRUCTIONS, tools=[],
                 )
+                grounded_local = sanitize_and_ground_scout_output(
+                    findings,
+                    raw_content=raw_content,
+                    target_path=target_path,
+                    query=query,
+                    resolved_budget=resolved_budget,
+                    resolved_max_chars=resolved_max_chars,
+                    symbol_index=getattr(self, "symbol_index", None),
+                )
                 return make_savings_result(
-                    target=target_path, query=query, findings=findings,
+                    target=target_path, query=query, findings=grounded_local,
                     input_tokens=input_tokens, start_time=start_time,
                     model_name=self.engine.model_name, is_local=True,
                     read_latency_ms=read_latency_ms, ingress_mode="unified_ram",

@@ -584,6 +584,31 @@ def run_ide_stop_hook(
                         run_dir=run_dir,
                         notify_server=(run_dir is None),
                     )
+    with contextlib.suppress(Exception):
+        from .passive_context_attribution import attribute_passive_context_hits
+
+        cwd_raw = data.get("cwd") or data.get("workspace_root")
+        if not cwd_raw and isinstance(data.get("workspace_roots"), list) and data["workspace_roots"]:
+            cwd_raw = data["workspace_roots"][0]
+        tp_raw = str(data.get("transcript_path") or data.get("transcriptPath") or "").strip() or None
+        sid_raw = (
+            str(
+                data.get("session_id")
+                or data.get("sessionId")
+                or data.get("conversationId")
+                or data.get("conversation_id")
+                or data.get("composerId")
+                or ""
+            ).strip()
+            or None
+        )
+        bot_val = "claude-code" if harness == "claude_code" else (harness if harness != "generic" else None)
+        attribute_passive_context_hits(
+            repo_root=Path(str(cwd_raw)).expanduser() if cwd_raw else None,
+            transcript_path=tp_raw,
+            bot_name=bot_val,
+            session_id=sid_raw,
+        )
     if harness in ("claude_code", "hermes"):
         return {}
     inject_steps: list[dict[str, str]] = []

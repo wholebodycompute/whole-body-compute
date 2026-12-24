@@ -275,6 +275,43 @@ def _auto_heal_em_dash_python_comments_only(text: str) -> tuple[str, int]:
     return ("".join(lines), total_cnt) if changed else (text, 0)
 
 
+_FENCE_MARKER_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+
+
+def _split_markdown_fences(text: str) -> list[tuple[bool, str]]:
+    """Split markdown text into `(is_fenced_code, chunk)` pairs in O(N) time."""
+    if "```" not in text and "~~~" not in text:
+        return [(False, text)]
+    segments: list[tuple[bool, str]] = []
+    buf: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line in text.splitlines(keepends=True):
+        m = _FENCE_MARKER_RE.match(line)
+        if not in_fence and m:
+            if buf:
+                segments.append((False, "".join(buf)))
+                buf = []
+            marker = m.group(1)
+            in_fence = True
+            fence_char = marker[0]
+            fence_len = len(marker)
+            buf.append(line)
+        elif in_fence and m and m.group(1)[0] == fence_char and len(m.group(1)) >= fence_len:
+            buf.append(line)
+            segments.append((True, "".join(buf)))
+            buf = []
+            in_fence = False
+            fence_char = ""
+            fence_len = 0
+        else:
+            buf.append(line)
+    if buf:
+        segments.append((in_fence, "".join(buf)))
+    return segments
+
+
 def auto_heal_machine_marks(
     text: str,
     file_path: str = "",
@@ -285,6 +322,7 @@ def auto_heal_machine_marks(
     Unified Multi-Vector Machine-Mark Auto-Heal:
     Coordinates extended dash healing, invisible watermark stripping, smart quote
     straightening in code, CJK token leakage scrubbing, and lexical slop detection/healing.
+    Fenced code blocks in markdown/prose files are preserved verbatim.
     """
     if not text:
         return {
@@ -297,6 +335,44 @@ def auto_heal_machine_marks(
             "cjk_healed": 0,
             "triggers": [],
         }
+
+    ext = Path(file_path).suffix.lower() if file_path else ""
+    is_md_or_prose = ext in (".md", ".markdown", ".mdx") or (heal_lexical and not ext)
+    if is_md_or_prose and ("```" in text or "~~~" in text):
+        segments = _split_markdown_fences(text)
+        if any(is_fence for is_fence, _ in segments):
+            out_parts: list[str] = []
+            totals = {
+                "em_dash_healed": 0,
+                "invisible_healed": 0,
+                "smart_quote_healed": 0,
+                "lexical_healed": 0,
+                "cjk_healed": 0,
+            }
+            seen_triggers: list[str] = []
+            for is_fence, chunk in segments:
+                if is_fence:
+                    out_parts.append(chunk)
+                    continue
+                res = auto_heal_machine_marks(
+                    chunk,
+                    file_path=file_path,
+                    heal_lexical=heal_lexical,
+                    heal_dashes=heal_dashes,
+                )
+                out_parts.append(res["text"])
+                for k in totals:
+                    totals[k] += int(res.get(k, 0))
+                for tr in res.get("triggers") or []:
+                    if tr not in seen_triggers:
+                        seen_triggers.append(tr)
+            total = sum(totals.values())
+            return {
+                "text": "".join(out_parts),
+                "total_healed": total,
+                **totals,
+                "triggers": seen_triggers,
+            }
 
     triggers: list[str] = []
     is_py_code = bool(file_path and Path(file_path).suffix.lower() in (".py", ".pyi"))

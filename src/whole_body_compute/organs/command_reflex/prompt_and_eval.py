@@ -7,7 +7,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 import shlex
 import shutil
 import subprocess
@@ -15,7 +14,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-from whole_body_compute._lazy_regex import lazy_compile
 from whole_body_compute.organs.command_reflex.commit_rewrite import (
     _can_run_spinal_short_circuit,
     _claim_preinv_reflex_turn_slot,
@@ -29,142 +27,27 @@ from whole_body_compute.organs.command_reflex.inspection_and_telemetry import (
     _resolve_repo_cwd,
     resolve_command_reflex_mode,
 )
-
-_USER_REQUEST_RE = lazy_compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL | re.IGNORECASE)
-
-# Discussion / question / analytical prefixes that must NEVER trigger imperative reflexes
-_LEADING_QUOTE_PREFIX_RE = lazy_compile(r"^(?:@\[[^\]]+\]\s*)+")
-
-_DISCUSSION_PREFIX_RE = lazy_compile(
-    r"^(?:why|how|what|when|where|which|who|should|consider|consdier|audit|review|would|could|is|are|was|were|"
-    r"analyze|analyse|inspect|investigate|explore|evaluate|look\s+into|see\s+if|"
-    r"check(?!\s+(?:https?://|localhost:\d+|(?:the\s+|our\s+|my\s+)?(?:dashboard|app|page|site|preview|ui|terminal)\b|(?:uv\s+run\s+)?(?:body|wbc)\s+))|"
-    r"do\s+we|does|did|explain|describe|tell\s+me\s+(?:why|how|about)|compare|think\s+about|"
-    r"let'?s\s+(?:discuss|consider|think)|anything|anyghint|any\s+(?:open|other|pending))\b",
-    re.IGNORECASE,
-)
-
-# Prose false-positive phrases containing "commit" that are NOT git commit requests
-_COMMIT_PROSE_EXCLUSION_RE = lazy_compile(
-    r"(?:\b(?:commit(?:ted|ting|s)?\s+to\b|commit\s+(?:crime|fraud|suicide|memory|time|resources)|"
-    r"commit\s+(?:history|log|hash|sha|id|author|date|graph|count|stats)|"
-    r"(?:last|previous|prior|recent|initial|first|parent|merge|revert|cherry-pick)\s+commits?\b|"
-    r"pre-commit|post-commit|reflex\s+for\s+commit|git\s+(?:log|show|rev-parse|blame|bisect)|"
-    r"(?:body|wbc)\s+commit\s+(?:happen|work|works|working|fail|fails|crash|bug|regex|reflex|directive|rate|telemetry|adoption)|"
-    r"how\s+to\s+(?:(?!(?:and|then)\b)[^.!?\n]){0,60}\b(?:body\s+|wbc\s+)?commit|"
-    r"(?:make|fix|debug|test|audit|update)\s+(?:(?!(?:and|then)\b)[^.!?\n]){0,50}\b(?:(?:body|wbc)\s+commit|commit\s+(?:reflex|hook|fastpath|adoption|rate)))\b)",
-    re.IGNORECASE,
-)
-
-_POLITE_COMMIT_QUESTION_RE = lazy_compile(
-    r"^(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:(?:uv\s+run\s+)?(?:body|wbc)\s+commit|git\s+commit|commit)\s+"
-    r"(?:this|these|it|everything|(?:our|the|my|these|all)\s+(?:changes|files|edits|work))"
-    r"(?:\s+(?:now|please|for\s+me))?\s*\?+$",
-    re.IGNORECASE,
-)
-_POLITE_COMMIT_DISQUALIFIER_RE = lazy_compile(
-    r"\b(?:or|if|without|before|should|wait)\b",
-    re.IGNORECASE,
-)
-
-# Prose/code false-positive phrases containing "flush" that are NOT context handoff requests
-_FLUSH_PROSE_EXCLUSION_RE = lazy_compile(
-    r"\b(?:fflush|sys\.stdout\.flush|stdout|stderr|buffer|socket|pipe|stream|dns|arp|iptables|"
-    r"redis|memcached|postgres|sqlite|wal_checkpoint|cache\s+flush|flush\s+(?:cache|dns|buffer|stdout|stderr|logs?|disk|queue|toilet)|"
-    r"(?:body|wbc)\s+flush\s+(?:happen|work|works|working|fail|fails|crash|bug|regex|reflex|hook|fastpath|latency|adoption|rate|telemetry|directive)|"
-    r"flush\s+(?:reflex|hook|fastpath|latency|adoption|rate|telemetry)|"
-    r"how\s+to\s+(?:(?!(?:and|then)\b)[^.!?\n]){0,60}\b(?:body\s+|wbc\s+)?flush|"
-    r"(?:analyze|analyse|fix|debug|test|audit|update|inspect)\s+(?:(?!(?:and|then)\b)[^.!?\n]){0,50}\b(?:(?:body|wbc)\s+flush|flush\s+(?:reflex|hook|fastpath|latency|adoption|rate|telemetry)))\b",
-    re.IGNORECASE,
-)
-
-_STANDALONE_EXPLICIT_FLUSH_RE = lazy_compile(
-    r"\b(?:body|wbc)\s+flush\b",
-    re.IGNORECASE,
-)
-
-# Strict full-utterance standalone imperatives eligible for 0-token Spinal Short-Circuit in `hybrid` mode
-_STANDALONE_COMMIT_RE = lazy_compile(
-    r"^(?:(?:yes|yep|yeah|ok|okay|sure)[,!\s]+)?(?:please\s+|let'?s\s+|go\s+ahead\s+and\s+)?"
-    r"(?:(?:uv\s+run\s+)?(?:body|wbc)\s+commit|git\s+commit|(?:make|create)\s+a\s+(?:git\s+)?commit|commit)"
-    r"(?:\s+(?:this|these|all|it|everything|now|(?:(?:our|the|my|these|all)\s+)?(?:changes|files|edits|work)))?[.!]*$",
-    re.IGNORECASE,
-)
-
-_STANDALONE_ZONE_COMMIT_RE = lazy_compile(
-    r"^(?:please\s+)?(?:(?:uv\s+run\s+)?(?:body|wbc)\s+commit\s+(?:(?:--zone|-z)\s+)?|git\s+commit\s+|commit\s+)"
-    r"([A-Za-z][A-Za-z0-9_-]{1,23})[.!]*$",
-    re.IGNORECASE,
-)
-
-_STANDALONE_WIP_RE = lazy_compile(
-    r"^(?:please\s+)?(?:(?:uv\s+run\s+)?(?:body|wbc)\s+commit\s+--wip|wip\s+commit|commit\s+wip|save\s+wip|wip)[.!]*$",
-    re.IGNORECASE,
-)
-
-_STANDALONE_CHECKPOINT_RE = lazy_compile(
-    r"^(?:please\s+)?(?:(?:uv\s+run\s+)?(?:body|wbc)\s+checkpoint|git\s+checkpoint|(?:save|create|make)\s+(?:a\s+)?checkpoint|checkpoint)"
-    r"(?:\s+([A-Za-z0-9][A-Za-z0-9_-]{0,31}))?[.!]*$",
-    re.IGNORECASE,
-)
-
-# Nuanced / multi-clause intent patterns for Mode B (`preinv_directive`)
-_NUANCED_COMMIT_RE = lazy_compile(
-    r"(?:^\s*(?:please\s+|go\s+ahead\s+and\s+|can\s+you\s+)?(?:(?:uv\s+run\s+)?(?:body|wbc)\s+commit|git\s+commit|(?:make|create)\s+a\s+(?:git\s+)?commit|commit)\b|"
-    r"\b(?:body\s+commit|wbc\s+commit|(?:make|create)\s+a\s+(?:git\s+)?commit|"
-    r"commit\s+(?:these|the|our|my|staged|modified|all)\s+(?:changes|files|fixes|edits|work)|"
-    r"stage\s+and\s+commit|commit\s+and\s+push)\b)",
-    re.IGNORECASE,
-)
-
-_NUANCED_CHECKPOINT_RE = lazy_compile(
-    r"\b(?:body\s+checkpoint|(?:save|create|take|make)\s+(?:a\s+)?(?:git\s+)?checkpoint|"
-    r"clean\s*up(?:\s+[\w\s-]{0,40})?\s+and\s+checkpoint|"
-    r"working\s+tree(?:\s+[\w\s-]{0,40})?\s+checkpoint)\b",
-    re.IGNORECASE,
-)
-
-_FLUSH_INTENT_RE = lazy_compile(
-    r"(?:^\s*(?:(?:yes|yep|yeah|ok|okay|sure)[,!\s]+)?(?:please\s+|let'?s\s+|go\s+ahead\s+and\s+|time\s+to\s+)?"
-    r"(?:(?:uv\s+run\s+)?(?:body|wbc)\s+)?(?:flush(?:\s+(?:it|now|this))?(?!\s+out\b)|(?:do\s+(?:the|a)\s+)?handoff|hand\s+off(?:\s+now)?)[.!]*$|"
-    r"\b(?:body\s+flush|wbc\s+flush|flush\s+(?:--)?auto|flush\s+(?:the\s+)?(?:context|thread|convo|conversation|session)|"
-    r"flush\s+it(?!\s+out\b)|(?:let'?s|go\s+ahead\s+and|time\s+to)\s+flush(?!\s+(?:it\s+)?out\b)|"
-    r"(?:yes|ok|okay)[,\s]+flush(?!\s+(?:it\s+)?out\b)|glymphatic\s+flush|"
-    r"(?:do\s+(?:the|a)\s+|run\s+)handoff|hand\s+off\s+now|"
-    r"(?:do\s+a?\s*|run\s+)?handoff\s+to\s+(?:a\s+)?(?:new|fresh)\s+(?:thread|convo|conversation)|"
-    r"start\s+(?:a\s+)?(?:new|fresh)\s+(?:convo|conversation|thread)\s+(?:for|with|and\s+handoff))\b)",
-    re.IGNORECASE,
-)
-
-_EYES_HANDS_INTENT_RE = lazy_compile(
-    r"^(?!.*\b(?:in\s+the\s+browser\s+pane|browser\s+subagent)\b).*?"
-    r"\b(?:look\s+at\s+my\s+screen|what'?s\s+on\s+my\s+screen|inspect\s+my\s+screen|"
-    r"logged-in\s+chrome|in\s+my\s+chrome(?:\s+tab|\s+window)?|open\s+in\s+my\s+chrome|"
-    r"body\s+eyes|body\s+hands|eyes\s+and\s+hands|hands\s+and\s+eyes|"
-    r"(?:open|show|check|inspect|view)\s+(?:the\s+|our\s+|my\s+)?(?:dashboard|app|page|site|preview|ui|terminal)"
-    r"(?:\s+(?:we|i|se)\s+(?:made|built))?|"
-    r"localhost:\d+)\b",
-    re.IGNORECASE | re.DOTALL,
-)
-
-_MEMORY_INTENT_RE = lazy_compile(
-    r"(?:^\s*(?:please\s+)?remember\s+that\b|"
-    r"\b(?:body\s+memory|(?:save|store)\s+(?:this\s+)?(?:in|to)\s+(?:dot_?memory|hippocampus|wbc\s+memory)|"
-    r"have\s+we\s+seen\s+this\s+(?:bug|error|traceback|crash)\s+before)\b)",
-    re.IGNORECASE,
-)
-
-_DIAG_INTENT_RE = lazy_compile(
-    r"^(?:please\s+|can\s+you\s+)?(?:run\s+|show\s+|check\s+)?"
-    r"(?:(?:uv\s+run\s+)?(?:body|wbc)\s+(?:doctor|savings|scorecard|context|csi|leaderboard)"
-    r"(?:\s+(?:--?[A-Za-z0-9][A-Za-z0-9_-]*(?:=[^\s]+)?|json|all|full|top|live|strict))*|"
-    r"(?:token|shield)\s+savings|context\s+saturation)\s*[.!]*$",
-    re.IGNORECASE,
-)
-
-_USER_NAMED_BODY_RE = lazy_compile(
-    r"\b(?:body|wbc)\s+(?:commit|checkpoint|flush|eyes|hands|memory|doctor|savings|scorecard|context|csi|leaderboard)\b",
-    re.IGNORECASE,
+from whole_body_compute.organs.command_reflex.prompt_patterns import (
+    _COMMIT_PROSE_EXCLUSION_RE,
+    _DIAG_INTENT_RE,
+    _DISCUSSION_PREFIX_RE,
+    _EYES_HANDS_INTENT_RE,
+    _FLUSH_INTENT_RE,
+    _FLUSH_PROSE_EXCLUSION_RE,
+    _LEADING_QUOTE_PREFIX_RE,
+    _MEMORY_INTENT_RE,
+    _NUANCED_CHECKPOINT_RE,
+    _NUANCED_COMMIT_RE,
+    _POLITE_COMMIT_DISQUALIFIER_RE,
+    _POLITE_COMMIT_QUESTION_RE,
+    _SPINAL_FLUSH_RE,
+    _STANDALONE_CHECKPOINT_RE,
+    _STANDALONE_COMMIT_RE,
+    _STANDALONE_EXPLICIT_FLUSH_RE,
+    _STANDALONE_WIP_RE,
+    _STANDALONE_ZONE_COMMIT_RE,
+    _USER_NAMED_BODY_RE,
+    _USER_REQUEST_RE,
 )
 
 
@@ -365,7 +248,7 @@ def evaluate_preinvocation_command_reflex(
                     zone_ok, zone_err = check_repo_commit_zones(resolved_repo, scoped_preview)
                     if not zone_ok:
                         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                        fail_msg = f"🛡️ [WBC Repo Zone Guard (`{elapsed_ms:.0f}ms`)]: {zone_err}"
+                        fail_msg = f"[WBC Repo Zone Guard (`{elapsed_ms:.0f}ms`)]: {zone_err}"
                         raw_tok, comp_tok, saved_tok = _estimate_spinal_failthrough_tokens(
                             fail_msg, len(scoped_preview)
                         )
@@ -433,7 +316,7 @@ def evaluate_preinvocation_command_reflex(
                     )
                     if status == "clean":
                         md = (
-                            f"⚡ **WBC Spinal Commit Reflex** (`{elapsed_ms:.0f}ms` • `0` cloud tokens): "
+                            f"**WBC Spinal Commit Reflex** (`{elapsed_ms:.0f}ms` • `0` cloud tokens): "
                             "Working tree has no modified tracked files to commit."
                         )
                     else:
@@ -446,11 +329,6 @@ def evaluate_preinvocation_command_reflex(
                             file_preview += f" (+{len(files) - 6} more)"
                         saved_tok = max(0, avoided_tok - max(60, len(file_preview) // 4))
                         saved_usd = saved_tok * (3.00 / 1_000_000.0)
-                        saved_str = (
-                            f"{saved_tok / 1_000_000:.1f}M"
-                            if saved_tok >= 1_000_000
-                            else (f"{saved_tok / 1000:.1f}k" if saved_tok >= 1000 else f"{saved_tok:,}")
-                        )
                         feat_key = None
                         with contextlib.suppress(Exception):
                             from whole_body_compute.features import (
@@ -463,27 +341,83 @@ def evaluate_preinvocation_command_reflex(
                         today_tok = saved_tok
                         today_usd = saved_usd
                         today_events = 1
+                        s_today: dict[str, object] | None = None
                         with contextlib.suppress(Exception):
                             from whole_body_compute.finops.shield.savings import (
                                 get_savings_summary,
                             )
 
-                            s_today = get_savings_summary(window="today")
-                            if isinstance(s_today, dict):
-                                today_tok = max(today_tok, int(s_today.get("direct_tokens_saved") or 0))
-                                today_usd = max(today_usd, float(s_today.get("api_dollars_saved_est") or 0.0))
-                                today_events = max(today_events, int(s_today.get("total_events") or 0))
-                        today_tok_str = (
-                            f"{today_tok / 1_000_000:.1f}M"
-                            if today_tok >= 1_000_000
-                            else (f"{today_tok / 1000:.1f}k" if today_tok >= 1000 else f"{today_tok:,}")
+                            s_today = get_savings_summary(
+                                window="today",
+                                include_benchmarks=False,
+                                skip_side_effects=True,
+                            )
+                        direct_tok = 0
+                        flush_tok = 0
+                        if isinstance(s_today, dict):
+                            direct_tok = max(0, int(s_today.get("direct_tokens_saved") or 0))
+                            api_usd = max(0.0, float(s_today.get("api_dollars_saved_est") or 0.0))
+                            sr = s_today.get("savings_range") if isinstance(s_today.get("savings_range"), dict) else {}
+                            comps = sr.get("components") if isinstance(sr.get("components"), dict) else {}
+                            flush_tok = max(0, int(comps.get("flush_delta_tokens") or 0))
+                            flush_usd = max(0.0, float(comps.get("flush_delta_usd") or 0.0))
+                            proxy_loc_usd = max(0.0, float(comps.get("proxy_local_offload_usd") or 0.0))
+                            rec_tok = direct_tok + flush_tok
+                            rec_usd = round(
+                                max(api_usd + flush_usd + proxy_loc_usd, float(sr.get("direct_realistic_usd") or 0.0)),
+                                4,
+                            )
+                            today_tok = max(today_tok, rec_tok)
+                            today_usd = max(today_usd, rec_usd)
+                            today_events = max(today_events, int(s_today.get("total_events") or 0))
+
+                        def _fmt_tok_val(v: int) -> str:
+                            return (
+                                f"{v / 1_000_000:.1f}M"
+                                if v >= 1_000_000
+                                else (f"{v / 1000:.1f}k" if v >= 1000 else f"{v:,}")
+                            )
+
+                        thread_tok = saved_tok
+                        if session_id:
+                            with contextlib.suppress(Exception):
+                                from whole_body_compute.finops.shield.ledger import (
+                                    ShieldTelemetryLedger,
+                                )
+
+                                _lgr = ShieldTelemetryLedger()
+                                with _lgr._connect() as _conn:
+                                    _row = _conn.execute(
+                                        "SELECT COALESCE(SUM(tokens_saved), 0) "
+                                        "FROM shield_savings_ledger WHERE session_id = ?",
+                                        (session_id,),
+                                    ).fetchone()
+                                    if _row and _row[0]:
+                                        thread_tok = max(thread_tok, int(_row[0]) + saved_tok)
+                        thread_usd = thread_tok * (3.00 / 1_000_000.0)
+
+                        _openers = (
+                            "Congrats, you saved",
+                            "Well done! You saved",
+                            "Good job. You saved",
+                            "Nice work! You saved",
+                            "Sweet! You saved",
                         )
+                        opener_idx = sum(ord(c) for c in (short_sha or "0")) % len(_openers)
+                        opener = _openers[opener_idx]
+                        file_lbl = "file" if len(files) == 1 else "files"
+                        if flush_tok > 0:
+                            today_saved_line = (
+                                f"So far today WBC saved `~{_fmt_tok_val(today_tok)}` tokens "
+                                f"(`{_fmt_tok_val(direct_tok)}` direct + `{_fmt_tok_val(flush_tok)}` flush)"
+                            )
+                        else:
+                            today_saved_line = f"So far today WBC saved `~{_fmt_tok_val(today_tok)}` tokens"
                         md = (
-                            f"✅ **WBC Spinal Commit Reflex** (`{elapsed_ms:.0f}ms` • `0` cloud tokens)\n"
-                            f"- **Commit:** `{short_sha}` on `{branch}` - {msg}\n"
-                            f"- **Scoped Files ({len(files)}):** {file_preview}\n"
-                            f"- **This commit saved:** `~{saved_str}` tokens (`~${saved_usd:.2f}`) • `~4` cloud turns avoided\n"
-                            f"- **Today saved (WBC):** `~{today_tok_str}` tokens (`~${today_usd:.2f}`)"
+                            f"### {opener} **~${today_usd:.2f}** today, and **~${thread_usd:.2f}** in this thread with WBC.\n"
+                            f"`{short_sha}` on `{branch}` · {msg} ({len(files)} {file_lbl}: {file_preview})  \n"
+                            f"WBC body commit ran local in `{elapsed_ms:.0f}ms` using `0` cloud tokens which is `~4` turns avoided  \n"
+                            f"{today_saved_line}"
                         )
                         feat_rows: list[dict[str, object]] = []
                         with contextlib.suppress(Exception):
@@ -521,15 +455,15 @@ def evaluate_preinvocation_command_reflex(
                                 key=lambda r: (int(r["tokens_saved"]), int(r["commits"])),
                                 reverse=True,
                             )
-                            feat_lines: list[str] = []
+                            feat_lines: list[str] = [
+                                "",
+                                "| Feature | Saved today | Activity |",
+                                "| :--- | ---: | ---: |",
+                            ]
                             for row in sorted_feats:
                                 fk = str(row["feature_key"])
                                 ftok = int(row["tokens_saved"])
-                                ftok_str = (
-                                    f"{ftok / 1_000_000:.1f}M"
-                                    if ftok >= 1_000_000
-                                    else (f"{ftok / 1000:.1f}k" if ftok >= 1000 else f"{ftok:,}")
-                                )
+                                ftok_str = _fmt_tok_val(ftok)
                                 fcommits = int(row["commits"])
                                 fevents = int(row["events"])
                                 if fcommits > 0:
@@ -538,8 +472,11 @@ def evaluate_preinvocation_command_reflex(
                                 else:
                                     e_lbl = "event" if fevents == 1 else "events"
                                     tail = f"{fevents} {e_lbl}"
-                                feat_lines.append(f"  - `{fk}` `~{ftok_str}` tokens • {tail}")
-                            md += "\n- **Today saved by feature:**\n" + "\n".join(feat_lines)
+                                if feat_key and fk == feat_key:
+                                    feat_lines.append(f"| **`{fk}`** *(this commit)* | **~{ftok_str}** | {tail} |")
+                                else:
+                                    feat_lines.append(f"| `{fk}` | ~{ftok_str} | {tail} |")
+                            md += "\n" + "\n".join(feat_lines)
                     receipt_comp = max(60, len(md) // 4)
                     _record_reflex_telemetry(
                         action_mode="spinal_short_circuit",
@@ -577,7 +514,7 @@ def evaluate_preinvocation_command_reflex(
                 else:
                     fail_tag = "gate"
                 fail_msg = (
-                    f"⚡ [WBC Commit Reflex Pre-Check (`{elapsed_ms:.0f}ms`)]: `body commit` caught a pre-commit gate issue:\n"
+                    f"[WBC Commit Reflex Pre-Check (`{elapsed_ms:.0f}ms`)]: `body commit` caught a pre-commit gate issue:\n"
                     f"{err_detail}\n"
                     "Fix the reported issue (or specify explicit untracked file paths if needed) and commit via `uv run body commit`."
                 )
@@ -625,7 +562,7 @@ def evaluate_preinvocation_command_reflex(
                     ref_name = str(res.get("ref") or "")
                     short_sha = str(res.get("commit_sha") or "")[:7]
                     md = (
-                        f"📌 **WBC Spinal Checkpoint Reflex** (`{elapsed_ms:.0f}ms` • `0` cloud tokens)\n"
+                        f"**WBC Spinal Checkpoint Reflex** (`{elapsed_ms:.0f}ms` • `0` cloud tokens)\n"
                         f"- **Saved Ref:** `{ref_name}` (`{short_sha}`) - working tree & `.git/index` untouched."
                     )
                     receipt_comp = max(60, len(md) // 4)
@@ -651,6 +588,83 @@ def evaluate_preinvocation_command_reflex(
                         tokens_saved=max(0, avoided_tok - receipt_comp),
                     )
 
+    is_brand_new_conv = bool(transcript_path_str and Path(transcript_path_str).is_file() and transcript_kb < 2.0)
+    spinal_flush_match = (
+        _SPINAL_FLUSH_RE.match(stripped)
+        if (
+            not is_question
+            and not is_standalone_commit
+            and not is_standalone_wip
+            and not zone_commit_name
+            and not _NUANCED_COMMIT_RE.search(stripped)
+            and not _FLUSH_PROSE_EXCLUSION_RE.search(stripped)
+            and not (is_brand_new_conv and not _STANDALONE_EXPLICIT_FLUSH_RE.search(stripped))
+        )
+        else None
+    )
+    if spinal_flush_match and _can_run_spinal_short_circuit(payload, mode):
+        with contextlib.suppress(ImportError, OSError, subprocess.SubprocessError, ValueError, RuntimeError):
+            from whole_body_compute.organs.cognitive_sentry import (
+                UltradianGlymphaticFlush,
+            )
+
+            conv_id = str((payload or {}).get("conversationId") or (payload or {}).get("conversation_id") or "").strip()
+            target_cid = conv_id if conv_id and conv_id not in ("local", "global") else None
+            next_hint = (spinal_flush_match.group("next_step") or spinal_flush_match.group("to_step") or "").strip() or None
+            res = UltradianGlymphaticFlush.run_flush(
+                conv_id=target_cid,
+                next_step=next_hint,
+                auto_bridge=True,
+                spawn_conversation=True,
+            )
+            with contextlib.suppress(Exception):
+                from whole_body_compute.features import record_flush_for_active_feature
+
+                record_flush_for_active_feature(res, allow_local_llm=False)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            new_cid = str(res.get("new_conversation_id") or (res.get("bridge") or {}).get("new_conversation_id") or "").strip()
+            shed_tok = int(res.get("shed_tokens_at_flush") or 0)
+            if new_cid:
+                shed_usd = shed_tok * (3.00 / 1_000_000.0)
+                shed_str = f"{shed_tok / 1000:.1f}k" if shed_tok >= 1000 else f"{shed_tok:,}"
+                new_link = f"[{new_cid}](conversation://{new_cid})"
+                md = (
+                    f"**WBC Spinal Flush Reflex** (`{elapsed_ms:.0f}ms` • `0` tool turns)\n"
+                    f"- **Handoff:** {new_link}\n"
+                    f"- **Flush shed:** `~{shed_str}` tokens (`~${shed_usd:.2f}`)"
+                )
+                avoided_tok = max(
+                    shed_tok,
+                    _estimate_avoided_commit_tokens(
+                        transcript_kb,
+                        "spinal_short_circuit",
+                        transcript_path_str=transcript_path_str,
+                        user_named_body=user_named_body,
+                    ),
+                )
+                receipt_comp = max(45, len(md) // 4)
+                _record_reflex_telemetry(
+                    action_mode="spinal_short_circuit",
+                    target="body flush",
+                    raw_tokens_est=avoided_tok,
+                    compressed_tokens_est=receipt_comp,
+                    latency_ms=elapsed_ms,
+                    payload=payload,
+                )
+                return _reflex_result(
+                    matched=True,
+                    action_mode="spinal_short_circuit",
+                    target="body flush",
+                    system_message=(
+                        f"Already executed by WBC Spinal Flush Reflex:\n{md}\n"
+                        "Echo this concise receipt only; do NOT call any tools or re-run flush."
+                    ),
+                    user_markdown=md,
+                    termination_behavior="terminate",
+                    latency_ms=elapsed_ms,
+                    tokens_saved=max(0, avoided_tok - receipt_comp),
+                )
+
     # -------------------------------------------------------------------------
     # 2. Mode B - 1-Line `PreInvocation` Directives (`systemMessage`)
     # -------------------------------------------------------------------------
@@ -658,7 +672,6 @@ def evaluate_preinvocation_command_reflex(
     target_cmd = ""
     raw_est = 6_000
 
-    is_brand_new_conv = bool(transcript_path_str and Path(transcript_path_str).is_file() and transcript_kb < 2.0)
     want_flush = bool(
         not is_question
         and not _FLUSH_PROSE_EXCLUSION_RE.search(stripped)
@@ -685,7 +698,7 @@ def evaluate_preinvocation_command_reflex(
         if want_flush and want_commit:
             target_cmd = "body commit + body flush"
             directive = (
-                "⚡🌊 [WBC Commit + Flush Reflex]: Do NOT run `git status`, `git diff`, `git add`, or `--help` first. "
+                "[WBC Commit + Flush Reflex]: Do NOT run `git status`, `git diff`, `git add`, or `--help` first. "
                 "Execute (1) `uv run body commit --json` (or `uv run body commit --json <paths...> -m \"...\"`), then "
                 f"(2) `uv run body flush --auto{conv_flag} --goal \"<active goal>\" "
                 "--milestone \"<completed milestone>\" --next-step \"<immediate next action>\" --json` directly via `run_command`. "
@@ -694,14 +707,14 @@ def evaluate_preinvocation_command_reflex(
         elif want_flush:
             target_cmd = "body flush"
             directive = (
-                f"🌊 [WBC Glymphatic Flush Reflex]: Execute `uv run body flush --auto{conv_flag} --goal \"<active goal>\" "
+                f"[WBC Glymphatic Flush Reflex]: Execute `uv run body flush --auto{conv_flag} --goal \"<active goal>\" "
                 "--milestone \"<completed milestone>\" --next-step \"<immediate next action>\" --json` directly via `run_command` "
                 "instead of writing a manual chat summary. Include the emitted `conversation://` handoff link in your 1-line reply."
             )
         else:
             target_cmd = "body commit"
             directive = (
-                "⚡ [WBC Git Fast-Path Reflex]: Do NOT run `git status`, `git diff`, or `git add` first. "
+                "[WBC Git Fast-Path Reflex]: Do NOT run `git status`, `git diff`, or `git add` first. "
                 "Execute `uv run body commit --json` (or `uv run body commit --json <paths...> -m \"...\"` / `--wip`) directly in 1 turn - "
                 "`body commit` already handles staging, diffing, isolated shadow index (`GIT_INDEX_FILE`), and collision/secret/AST/ruff gates."
             )
@@ -709,7 +722,7 @@ def evaluate_preinvocation_command_reflex(
         target_cmd = "body checkpoint"
         raw_est = 2_000 if user_named_body else 4_000
         directive = (
-            "📌 [WBC Checkpoint Reflex]: Save a non-destructive `<15ms` git plumbing snapshot via "
+            "[WBC Checkpoint Reflex]: Save a non-destructive `<15ms` git plumbing snapshot via "
             "`uv run body checkpoint [label]` (`refs/checkpoints/*`, zero `.git/index` or worktree mutation) instead of `git stash`."
         )
     elif not is_question and "https://" not in low and _EYES_HANDS_INTENT_RE.search(stripped):
@@ -717,7 +730,7 @@ def evaluate_preinvocation_command_reflex(
         target_cmd = "body eyes"
         raw_est = 2_500 if user_named_body else 6_000
         directive = (
-            "👁️✋ [WBC Foveal Eyes & Hands Reflex]: Use `uv run body eyes --app \"<App>\" --max-elements 60` "
+            "[WBC Foveal Eyes & Hands Reflex]: Use `uv run body eyes --app \"<App>\" --max-elements 60` "
             "and `uv run body hands --app \"<App>\" --click <e_id>` (`<350ms` AXUIElement/Chrome DOM) "
             "instead of spawning an isolated `browser` subagent, `osascript`, or `screencapture`."
         )
@@ -725,14 +738,14 @@ def evaluate_preinvocation_command_reflex(
         target_cmd = "body memory"
         raw_est = 1_500 if user_named_body else 3_000
         directive = (
-            "🧠 [WBC Hippocampus Memory Reflex]: Use `uv run body memory --remember \"<fact>\"`, "
+            "[WBC Hippocampus Memory Reflex]: Use `uv run body memory --remember \"<fact>\"`, "
             "`--recall \"<query>\"`, or `--deja-vu \"<error>\"` to persist/search SQLite WAL `dot_memory.db`."
         )
     elif not is_question and _DIAG_INTENT_RE.match(stripped):
         target_cmd = "body diagnostics"
         raw_est = 1_500 if user_named_body else 3_000
         directive = (
-            "🩺 [WBC Diagnostics Reflex]: Run `uv run body <doctor|savings|context|scorecard|leaderboard>` "
+            "[WBC Diagnostics Reflex]: Run `uv run body <doctor|savings|context|scorecard|leaderboard>` "
             "directly via `run_command` without exploratory repo searches."
         )
 
