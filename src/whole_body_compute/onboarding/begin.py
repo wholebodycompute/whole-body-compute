@@ -49,25 +49,11 @@ MULTI_HARNESS_TOOL_MATCHER = (
 BBB_SHIELD_MARKER = "<!-- WBC-BBB-SHIELD -->"
 BBB_SHIELD_END_MARKER = "<!-- /WBC-BBB-SHIELD -->"
 
-FALLBACK_AGENT_EFFICIENCY_RULE = """# Whole Body Compute: Bicameral Compute & The Blood-Brain Barrier
+FALLBACK_AGENT_EFFICIENCY_RULE = """# Whole Body Compute: Bicameral Compute & Blood-Brain Barrier (`body-immune-hook`)
 
-This workspace runs **Whole Body Compute (WBC)** (`body-immune-hook`, `<5ms` pure Python/AST, 0 GB RAM) for fast local Apple Silicon reflexes, crash/log triage, and token-shielded context.
-
-## 1. Zero-Polling & Bounded Shell (Top Bloat Guard)
-- **Never poll** background tasks; wait for reactive completion. Use `WaitMsBeforeAsync: 10000` for fast sync commands (`<10s`).
-- **Bound high-volume CLI output** to prevent truncation cascades: `rg -m 50` (or `body memory --where <symbol>` first), `git diff --stat`, `git log -n 10 --oneline`, `uv run ruff check --output-format=concise`, `uv run pytest <target> -q --tb=short`, `ls -la | head -n 60`.
-
-## 2. Full-Context Reading & `<5ms` Monster-File / Log Triage
-- **Normal files (`<= 800 lines` Antigravity / `<= 2,000 lines` Claude Code)**: Read directly in one turn for full context.
-- **Monster files (`> 800L` / `> 2,000L`) & multi-file sweeps**: Pre-digest locally (`$0.00`) before paging or repeated `rg`:
-  - AST symbol slices (`<3ms`, 0 GB RAM): `local_scout` MCP (`slices: ["path.py:Symbol", "path.py:100-180"]`) or `body scout --slice "path.py:Symbol"`
-  - Semantic file/dir/log/container digest (`:9379` Metal): `local_scout` MCP (`target: "<path>", query: "<q>", budget: "compact"`) or `body scout "<path>" -q "<q>"` (supports `docker://<container>:/abs/path`)
-  - Then `read_file` (`StartLine`/`EndLine` `<= 160L`) only for the exact edit window.
-- **Logs & crashes (`*.log`, `*.err`, `transcript.jsonl`)**: BBB extracts `Traceback`/`ERROR` inline (`<5ms`); for deeper queries run `body scout <log_path> -q "<q>"`.
-
-## 3. Vitals, Frontier Edits & Git Safety
-- Hardware/savings checks: `body doctor` | `body savings` | `body coach` (instead of ad-hoc `ps aux`/`vm_stat`).
-- Edit natively (`edit_file`/`write_file`). Never run destructive git commands (`git reset --hard`, `git checkout --`, `git clean -fd`) without explicit user confirmation.
+- **Shell & Polling:** Never poll background tasks; use `WaitMsBeforeAsync: 10000` for fast sync commands. Bound output (`rg -m 50`, `git diff --stat`, `git log -n 10 --oneline`, `ls -la | head -n 60`, `uv run ruff check --output-format=concise`, `uv run pytest <target> -q --tb=short`).
+- **Reading & Triage:** Read files `<= 800 lines` (Antigravity) / `<= 2,000 lines` (Claude Code) directly. For larger files, multi-file sweeps, or logs, use `local_scout` MCP (`slices` for `<3ms` AST symbols; `target`+`query` for `:9379` digest) or `body scout`, then `read_file` only the exact `<=160L` edit window.
+- **Symbols, Vitals & Git:** Prefer `body memory --where <sym>` over raw `rg`. Use `body doctor` / `body savings` / `body coach` for vitals. Edit natively (`edit_file`/`write_file`). Never run destructive git (`reset --hard`, `checkout --`, `clean -fd`) without confirmation.
 """
 
 

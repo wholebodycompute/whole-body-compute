@@ -862,6 +862,97 @@
       font-size: 11.5px;
     }
 
+    .day0-chart-block {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .day0-chart-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .day0-factor-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .day0-factor-pill {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: opacity 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+    }
+
+    .day0-factor-pill.active {
+      background: var(--surface);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    .day0-factor-pill.muted {
+      opacity: 0.42;
+    }
+
+    .day0-factor-pill-val {
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+    }
+
+    .day0-factor-pill.active .day0-factor-pill-val {
+      color: var(--text);
+    }
+
+    .day0-chart-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .day0-chart-stage {
+      position: relative;
+      width: 100%;
+    }
+
+    .day0-factors-tooltip {
+      position: absolute;
+      top: 8px;
+      left: 12px;
+      z-index: 12;
+      pointer-events: none;
+      min-width: 230px;
+      max-width: 310px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(17, 24, 39, 0.95);
+      color: #F9FAFB;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.18);
+      font-size: 11px;
+      line-height: 1.4;
+    }
+
     .missed-pro-card {
       background: #FFFBEB;
       border: 1px solid #FDE68A;
@@ -2417,17 +2508,11 @@
       font-weight: 600;
     }
 
-    #panel-tab-today .today-thread-btn.is-focused {
-      box-shadow: inset 2px 0 0 var(--accent, #3b82f6);
-    }
-
     #panel-tab-today .today-thread-btn.is-running {
-      box-shadow: inset 2px 0 0 var(--green, #10b981);
       background: rgba(16, 185, 129, 0.08);
     }
 
     #panel-tab-today .today-thread-btn.is-running.is-focused {
-      box-shadow: inset 2px 0 0 var(--accent, #3b82f6), inset 4px 0 0 var(--green, #10b981);
       background: rgba(16, 185, 129, 0.10);
     }
 
@@ -2592,18 +2677,37 @@
       transition: background 120ms ease-out, border-color 120ms ease-out;
     }
 
-    #panel-tab-today .today-running-pill::before {
-      content: "";
-      width: 6px;
-      height: 6px;
-      border-radius: 9999px;
-      background: var(--green, #10b981);
-      animation: todayRunningPulse 1.6s ease-in-out infinite;
+    #panel-tab-today .today-ekg-icon {
+      width: 15px;
+      height: 11px;
+      flex-shrink: 0;
+      display: block;
     }
 
-    @keyframes todayRunningPulse {
-      0%, 100% { opacity: 1; transform: scale(1); }
-      50% { opacity: 0.45; transform: scale(0.85); }
+    #panel-tab-today .today-ekg-icon-sm {
+      width: 13px;
+      height: 9px;
+    }
+
+    #panel-tab-today .today-ekg-icon path {
+      stroke-dasharray: 28;
+      stroke-dashoffset: 28;
+      animation: todayRunningEkg 1.6s ease-in-out infinite;
+    }
+
+    @keyframes todayRunningEkg {
+      0% { stroke-dashoffset: 28; opacity: 0.3; }
+      40% { stroke-dashoffset: 0; opacity: 1; }
+      75% { stroke-dashoffset: 0; opacity: 0.85; }
+      100% { stroke-dashoffset: -28; opacity: 0.2; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #panel-tab-today .today-ekg-icon path {
+        animation: none;
+        stroke-dashoffset: 0;
+        opacity: 1;
+      }
     }
 
     #panel-tab-today .today-running-pill:hover {
@@ -2618,15 +2722,13 @@
     }
 
     #panel-tab-today .today-running-tag {
-      font-size: 10px;
-      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 14px;
+      height: 12px;
+      flex-shrink: 0;
       color: var(--green, #10b981);
-      background: rgba(16, 185, 129, 0.10);
-      border: 1px solid rgba(16, 185, 129, 0.28);
-      border-radius: 9999px;
-      padding: 0 5px;
-      margin-left: 6px;
-      vertical-align: middle;
     }
 
     #panel-tab-today .today-active-tag {
@@ -2897,17 +2999,14 @@
     }
 
     #panel-tab-today .today-ledger-table tbody tr.is-focused {
-      box-shadow: inset 2px 0 0 var(--accent, #3b82f6);
       background: rgba(59, 130, 246, 0.05);
     }
 
     #panel-tab-today .today-ledger-table tbody tr.is-running {
-      box-shadow: inset 2px 0 0 var(--green, #10b981);
       background: rgba(16, 185, 129, 0.06);
     }
 
     #panel-tab-today .today-ledger-table tbody tr.is-running.is-focused {
-      box-shadow: inset 2px 0 0 var(--accent, #3b82f6), inset 4px 0 0 var(--green, #10b981);
       background: rgba(16, 185, 129, 0.08);
     }
 
@@ -4992,6 +5091,12 @@
       margin-bottom: 2px;
     }
 
+    #panel-tab-today .today-pm-savings-actions {
+      margin-top: 6px;
+      display: flex;
+      gap: 6px;
+    }
+
     #panel-tab-today .today-pm-section-label {
       font-size: 10.5px;
       font-weight: 700;
@@ -5087,6 +5192,204 @@
       border: 1px dashed var(--border-strong);
       background: var(--surface);
     }
+    /* Today Ledger: Per-Column Visibility & Sticky Resizable Thread Column */
+    #panel-tab-today .today-view-menu-heading-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 8px 3px;
+    }
+
+    #panel-tab-today .today-view-menu-heading-row .today-view-menu-heading {
+      padding: 0;
+    }
+
+    #panel-tab-today .today-view-menu-reset {
+      appearance: none;
+      border: none;
+      background: transparent;
+      padding: 0;
+      font-family: inherit;
+      font-size: 9.5px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+
+    #panel-tab-today .today-view-menu-reset:hover {
+      color: var(--text);
+      text-decoration: underline;
+    }
+
+    #panel-tab-today .today-view-menu-reset.hidden {
+      display: none;
+    }
+
+    #panel-tab-today .today-view-menu-cols-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1px 4px;
+    }
+
+    #panel-tab-today .today-view-menu-panel {
+      min-width: 248px;
+    }
+
+    #panel-tab-today .today-view-menu-item.is-locked {
+      opacity: 0.65;
+      cursor: default;
+    }
+
+    #panel-tab-today .today-view-menu-item.is-locked input[type="checkbox"] {
+      cursor: default;
+    }
+
+    #panel-tab-today .today-view-menu-badge {
+      margin-left: auto;
+      font-size: 9px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      opacity: 0.85;
+    }
+
+    /* Per-column hide toggles */
+    #panel-tab-today .today-ledger-table.hide-col-turns .today-col-turns,
+    #panel-tab-today .today-ledger-table.hide-col-tokens .today-col-tokens,
+    #panel-tab-today .today-ledger-table.hide-col-context .today-col-context,
+    #panel-tab-today .today-ledger-table.hide-col-cost .today-col-cost,
+    #panel-tab-today .today-ledger-table.hide-col-quota .today-col-quota,
+    #panel-tab-today .today-ledger-table.hide-col-next_msg .today-col-next_msg,
+    #panel-tab-today .today-ledger-table.hide-col-saved .today-col-saved,
+    #panel-tab-today .today-ledger-table.hide-col-model .today-col-model,
+    #panel-tab-today .today-ledger-table.hide-col-harness .today-col-harness,
+    #panel-tab-today .today-ledger-table.hide-col-age .today-col-age,
+    #panel-tab-today .today-ledger-table.hide-col-action .today-col-action,
+    #panel-tab-today .today-ledger-table.hide-col-signals .today-col-signals,
+    #panel-tab-today .today-ledger-table.hide-col-state .today-col-state {
+      display: none;
+    }
+
+    /* Use separate border model so sticky column borders never detach in Safari/Chrome */
+    #panel-tab-today .today-ledger-table {
+      border-collapse: separate;
+      border-spacing: 0;
+    }
+
+    #panel-tab-today .today-ledger-table thead th {
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--border);
+    }
+
+    #panel-tab-today .today-ledger-table tbody td {
+      border-bottom: 1px solid var(--border);
+    }
+
+    #panel-tab-today .today-ledger-table tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    /* Frozen / sticky Thread column with draggable width */
+    #panel-tab-today .today-ledger-table th.today-col-thread,
+    #panel-tab-today .today-ledger-table td.cell-thread {
+      position: sticky;
+      left: 0;
+      width: var(--today-thread-col-w, 260px);
+      min-width: var(--today-thread-col-w, 260px);
+      max-width: var(--today-thread-col-w, 260px);
+      box-sizing: border-box;
+      border-right: 1px solid transparent;
+      transition: border-right-color 120ms ease, box-shadow 120ms ease;
+    }
+
+    #panel-tab-today .today-ledger-table th.today-col-thread {
+      z-index: 4;
+      background: var(--surface-subtle);
+      padding-left: 28px;
+      padding-right: 14px;
+    }
+
+    #panel-tab-today .today-ledger-table td.cell-thread {
+      z-index: 2;
+      background: var(--surface);
+      padding-right: 12px;
+    }
+
+    #panel-tab-today .today-ledger-table tbody tr:hover td.cell-thread,
+    #panel-tab-today .today-ledger-table tbody tr.selected td.cell-thread {
+      background: var(--surface-subtle);
+    }
+
+    #panel-tab-today .today-ledger-table tbody tr.is-focused td.cell-thread {
+      background: color-mix(in srgb, var(--surface) 95%, #3b82f6 5%);
+    }
+
+    #panel-tab-today .today-ledger-table tbody tr.is-running td.cell-thread {
+      background: color-mix(in srgb, var(--surface) 94%, #10b981 6%);
+    }
+
+    #panel-tab-today .today-ledger-table tbody tr.is-running.is-focused td.cell-thread {
+      background: color-mix(in srgb, var(--surface) 92%, #10b981 8%);
+    }
+
+    /* Divider shadow appears when horizontally scrolled past left edge */
+    #panel-tab-today .today-ledger-card.is-scrolled-x .today-ledger-table th.today-col-thread,
+    #panel-tab-today .today-ledger-card.is-scrolled-x .today-ledger-table td.cell-thread {
+      border-right-color: var(--border-strong, var(--border));
+      box-shadow: 6px 0 12px -6px rgba(15, 23, 42, 0.16);
+    }
+
+    #panel-tab-today .today-ledger-card.is-scrolled-x .today-ledger-table tbody tr.is-focused td.cell-thread {
+      box-shadow: 6px 0 12px -6px rgba(15, 23, 42, 0.16);
+    }
+
+    #panel-tab-today .today-ledger-card.is-scrolled-x .today-ledger-table tbody tr.is-running td.cell-thread {
+      box-shadow: 6px 0 12px -6px rgba(15, 23, 42, 0.16);
+    }
+
+    #panel-tab-today .today-ledger-card.is-scrolled-x .today-ledger-table tbody tr.is-running.is-focused td.cell-thread {
+      box-shadow: 6px 0 12px -6px rgba(15, 23, 42, 0.16);
+    }
+
+    /* Draggable column resize handle on Thread header */
+    #panel-tab-today .today-col-resizer {
+      position: absolute;
+      top: 0;
+      right: -3px;
+      bottom: 0;
+      width: 9px;
+      cursor: col-resize;
+      z-index: 6;
+      touch-action: none;
+    }
+
+    #panel-tab-today .today-col-resizer::after {
+      content: "";
+      position: absolute;
+      top: 6px;
+      bottom: 6px;
+      left: 4px;
+      width: 1px;
+      background: var(--border);
+      opacity: 0.7;
+      transition: background-color 120ms ease, width 120ms ease, opacity 120ms ease;
+    }
+
+    #panel-tab-today .today-ledger-table th.today-col-thread:hover .today-col-resizer::after,
+    #panel-tab-today .today-col-resizer:hover::after,
+    #panel-tab-today .today-col-resizer.is-dragging::after {
+      background: var(--accent, #3b82f6);
+      width: 2px;
+      left: 3.5px;
+      opacity: 1;
+    }
+
+    body.today-col-resizing,
+    body.today-col-resizing * {
+      cursor: col-resize !important;
+      user-select: none !important;
+    }
   </style>
 </head>
 <body>
@@ -5156,7 +5459,7 @@
               </div>
               <div class="today-ledger-controls">
                 <span id="today-attention-pill" class="today-attention-pill mono">0 pending</span>
-                <button id="today-running-pill" type="button" class="today-running-pill mono hidden" title="Filter ledger to currently running threads" aria-pressed="false" onclick="toggleTodayRunningFilter()">0 running</button>
+                <button id="today-running-pill" type="button" class="today-running-pill mono hidden" title="Filter ledger to currently running threads" aria-pressed="false" onclick="toggleTodayRunningFilter()"><svg class="today-ekg-icon" viewBox="0 0 20 12" fill="none" aria-hidden="true"><path d="M1 6h4l2-4 3 8 2-5 1.5 1H19" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span id="today-running-pill-label">0 running</span></button>
                 <div id="today-view-menu-wrap" class="today-view-menu-wrap">
                   <button id="today-view-menu-btn" type="button" class="today-view-menu-btn mono" aria-haspopup="true" aria-expanded="false" aria-controls="today-view-menu-panel" onclick="toggleTodayViewMenu()">
                     <span>View</span>
@@ -5184,15 +5487,69 @@
                     </div>
                     <div class="today-view-menu-sep" role="separator"></div>
                     <div class="today-view-menu-group">
-                      <div class="today-view-menu-heading mono">Columns</div>
-                      <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide cost columns in the thread ledger">
-                        <input id="today-show-cost" type="checkbox" checked onchange="toggleTodayShowCost(this.checked)">
-                        <span>Cost</span>
+                      <div class="today-view-menu-heading-row">
+                        <div class="today-view-menu-heading mono">Columns</div>
+                        <button id="today-cols-reset-btn" type="button" class="today-view-menu-reset mono hidden" onclick="resetTodayLedgerColumns()">Reset</button>
+                      </div>
+                      <label class="today-archived-toggle today-view-menu-item is-locked mono" role="menuitemcheckbox" aria-checked="true" title="Thread column is pinned on the left — drag its right edge to resize">
+                        <input id="today-col-toggle-thread" type="checkbox" checked disabled>
+                        <span>Thread</span>
+                        <span class="today-view-menu-badge">pinned</span>
                       </label>
-                      <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide actual realized BBB savings column in the thread ledger">
-                        <input id="today-show-saved" type="checkbox" checked onchange="toggleTodayShowSaved(this.checked)">
-                        <span>Saved</span>
-                      </label>
+                      <div class="today-view-menu-cols-grid">
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Turns column">
+                          <input id="today-col-toggle-turns" data-col-key="turns" type="checkbox" checked onchange="toggleTodayLedgerColumn('turns', this.checked)">
+                          <span>Turns</span>
+                        </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide cumulative Tokens column">
+                          <input id="today-col-toggle-tokens" data-col-key="tokens" type="checkbox" onchange="toggleTodayLedgerColumn('tokens', this.checked)">
+                          <span>Tokens</span>
+                        </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Context column">
+                          <input id="today-col-toggle-context" data-col-key="context" type="checkbox" checked onchange="toggleTodayLedgerColumn('context', this.checked)">
+                          <span>Context</span>
+                        </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Cost column">
+                          <input id="today-col-toggle-cost" data-col-key="cost" type="checkbox" checked onchange="toggleTodayLedgerColumn('cost', this.checked)">
+                          <span>Cost</span>
+                        </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Quota column">
+                          <input id="today-col-toggle-quota" data-col-key="quota" type="checkbox" checked onchange="toggleTodayLedgerColumn('quota', this.checked)">
+                          <span>Quota</span>
+                        </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Next Msg Cost column">
+                          <input id="today-col-toggle-next_msg" data-col-key="next_msg" type="checkbox" checked onchange="toggleTodayLedgerColumn('next_msg', this.checked)">
+                          <span>Next Msg</span>
+                        </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Saved column">
+                          <input id="today-col-toggle-saved" data-col-key="saved" type="checkbox" checked onchange="toggleTodayLedgerColumn('saved', this.checked)">
+                          <span>Saved</span>
+                        </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Model column">
+                          <input id="today-col-toggle-model" data-col-key="model" type="checkbox" checked onchange="toggleTodayLedgerColumn('model', this.checked)">
+                          <span>Model</span>
+                        </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Harness column">
+                          <input id="today-col-toggle-harness" data-col-key="harness" type="checkbox" checked onchange="toggleTodayLedgerColumn('harness', this.checked)">
+                          <span>Harness</span>
+                        </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Last Active column">
+                          <input id="today-col-toggle-age" data-col-key="age" type="checkbox" checked onchange="toggleTodayLedgerColumn('age', this.checked)">
+                          <span>Last Active</span>
+                        </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Action column">
+                          <input id="today-col-toggle-action" data-col-key="action" type="checkbox" checked onchange="toggleTodayLedgerColumn('action', this.checked)">
+                          <span>Action</span>
+                        </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Signals column">
+                          <input id="today-col-toggle-signals" data-col-key="signals" type="checkbox" checked onchange="toggleTodayLedgerColumn('signals', this.checked)">
+                          <span>Signals</span>
+                        </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide State column">
+                          <input id="today-col-toggle-state" data-col-key="state" type="checkbox" checked onchange="toggleTodayLedgerColumn('state', this.checked)">
+                          <span>State</span>
+                        </label>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -5213,24 +5570,25 @@
               <table class="today-ledger-table" aria-label="Thread Details Ledger">
                 <thead>
                   <tr>
-                    <th class="today-sort-th" data-sort="thread" onclick="setTodayLedgerSort(this.dataset.sort)">Thread<span class="sort-arrow"></span></th>
-                    <th class="align-right today-sort-th" data-sort="turns" onclick="setTodayLedgerSort(this.dataset.sort)">Turns<span class="sort-arrow"></span></th>
-                    <th class="today-sort-th" data-sort="context" onclick="setTodayLedgerSort(this.dataset.sort)">Context<span class="today-ctx-th-help" tabindex="0" role="button" aria-label="Explain context bar lines and pricing cliff" onclick="event.stopPropagation(); showTodayCtxLegendPopover(this)" onmouseenter="showTodayCtxLegendPopover(this)" onmouseleave="hideTodayCtxLegendPopover()" onfocus="showTodayCtxLegendPopover(this)" onblur="hideTodayCtxLegendPopover()">?</span><span class="sort-arrow"></span></th>
-                    <th class="align-right today-sort-th today-cost-col" data-sort="cost" onclick="setTodayLedgerSort(this.dataset.sort)">Cost<span class="sort-arrow"></span></th>
-                    <th class="align-right today-sort-th today-cost-col" data-sort="quota" onclick="setTodayLedgerSort(this.dataset.sort)" title="Share of subscription quota window (5h / weekly) used by this thread">Quota<span class="sort-arrow"></span></th>
-                    <th class="align-right today-sort-th today-cost-col" data-sort="cost_per_turn" onclick="setTodayLedgerSort(this.dataset.sort)" title="Marginal next-message cost (uncached) and multiplier vs a fresh thread (<1¢). Hover a cell for cached rate.">Next Msg Cost<span class="sort-arrow"></span></th>
-                    <th class="align-right today-sort-th today-saved-col" data-sort="saved" onclick="setTodayLedgerSort(this.dataset.sort)" title="Actual realized BBB savings recorded in shield_savings_ledger for this thread">Saved<span class="sort-arrow"></span></th>
-                    <th class="today-sort-th" data-sort="model" onclick="setTodayLedgerSort(this.dataset.sort)">Model<span class="sort-arrow"></span></th>
-                    <th class="today-sort-th" data-sort="harness" onclick="setTodayLedgerSort(this.dataset.sort)">Harness<span class="sort-arrow"></span></th>
-                    <th class="align-right today-sort-th" data-sort="age" onclick="setTodayLedgerSort(this.dataset.sort)">Last Active<span class="sort-arrow"></span></th>
-                    <th class="align-right">Action</th>
-                    <th>Signals</th>
-                    <th class="today-sort-th" data-sort="state" onclick="setTodayLedgerSort(this.dataset.sort)">State<span class="sort-arrow"></span></th>
+                    <th class="today-sort-th today-col-thread" data-sort="thread" onclick="if (!todayCoachState._suppressSortClick) setTodayLedgerSort(this.dataset.sort)">Thread<span class="sort-arrow"></span><span class="today-col-resizer" role="separator" aria-orientation="vertical" aria-label="Resize Thread column" title="Drag to resize Thread column (double-click to reset)" onclick="event.stopPropagation()" onpointerdown="startTodayThreadResize(event)" ondblclick="resetTodayThreadWidth(event)"></span></th>
+                    <th class="align-right today-sort-th today-col-turns" data-sort="turns" onclick="setTodayLedgerSort(this.dataset.sort)">Turns<span class="sort-arrow"></span></th>
+                    <th class="align-right today-sort-th today-col-tokens" data-sort="tokens" onclick="setTodayLedgerSort(this.dataset.sort)" title="Cumulative tokens across turns (hover a cell for In / Cache read / Cache write / Out breakdown)">Tokens<span class="sort-arrow"></span></th>
+                    <th class="today-sort-th today-col-context" data-sort="context" onclick="setTodayLedgerSort(this.dataset.sort)">Context<span class="today-ctx-th-help" tabindex="0" role="button" aria-label="Explain context bar lines and pricing cliff" onclick="event.stopPropagation(); showTodayCtxLegendPopover(this)" onmouseenter="showTodayCtxLegendPopover(this)" onmouseleave="hideTodayCtxLegendPopover()" onfocus="showTodayCtxLegendPopover(this)" onblur="hideTodayCtxLegendPopover()">?</span><span class="sort-arrow"></span></th>
+                    <th class="align-right today-sort-th today-cost-col today-col-cost" data-sort="cost" onclick="setTodayLedgerSort(this.dataset.sort)">Cost<span class="sort-arrow"></span></th>
+                    <th class="align-right today-sort-th today-cost-col today-col-quota" data-sort="quota" onclick="setTodayLedgerSort(this.dataset.sort)" title="Share of subscription quota window (5h / weekly) used by this thread">Quota<span class="sort-arrow"></span></th>
+                    <th class="align-right today-sort-th today-cost-col today-col-next_msg" data-sort="cost_per_turn" onclick="setTodayLedgerSort(this.dataset.sort)" title="Marginal next-message cost (uncached) and multiplier vs a fresh thread (<1¢). Hover a cell for cached rate.">Next Msg Cost<span class="sort-arrow"></span></th>
+                    <th class="align-right today-sort-th today-saved-col today-col-saved" data-sort="saved" onclick="setTodayLedgerSort(this.dataset.sort)" title="Actual realized BBB savings recorded in shield_savings_ledger for this thread">Saved<span class="sort-arrow"></span></th>
+                    <th class="today-sort-th today-col-model" data-sort="model" onclick="setTodayLedgerSort(this.dataset.sort)">Model<span class="sort-arrow"></span></th>
+                    <th class="today-sort-th today-col-harness" data-sort="harness" onclick="setTodayLedgerSort(this.dataset.sort)">Harness<span class="sort-arrow"></span></th>
+                    <th class="align-right today-sort-th today-col-age" data-sort="age" onclick="setTodayLedgerSort(this.dataset.sort)">Last Active<span class="sort-arrow"></span></th>
+                    <th class="align-right today-col-action">Action</th>
+                    <th class="today-col-signals">Signals</th>
+                    <th class="today-sort-th today-col-state" data-sort="state" onclick="setTodayLedgerSort(this.dataset.sort)">State<span class="sort-arrow"></span></th>
                   </tr>
                 </thead>
                 <tbody id="today-ledger-tbody" class="mono">
                   <tr>
-                    <td colspan="13" class="cell-muted">Loading active threads…</td>
+                    <td colspan="14" class="cell-muted">Loading active threads…</td>
                   </tr>
                 </tbody>
               </table>
@@ -5435,11 +5793,11 @@
         </div>
       </section>
 
-      <!-- Day-0 Efficiency Lift Card -->
+      <!-- Day-0 Comparison Card -->
       <section id="day0-lift-card" class="card">
         <div class="card-header">
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <h2 class="card-title">Day-0 Efficiency Lift</h2>
+            <h2 class="card-title">Day-0 Comparison</h2>
           </div>
           <span id="day0-headline-lift" class="pill good mono">1.0x Efficiency</span>
         </div>
@@ -5459,6 +5817,51 @@
           <div class="day0-cell">
             <span class="day0-cell-label">Avg Thread API-Equiv</span>
             <div id="day0-thread-usd" class="day0-cell-vals mono">--</div>
+          </div>
+        </div>
+        <div class="day0-chart-block">
+          <div class="day0-chart-toolbar">
+            <div class="day0-factor-pills" role="group" aria-label="Toggle Day-0 Comparison factors">
+              <button type="button" class="day0-factor-pill active" data-day0-factor="cost_step" onclick="toggleDay0LiftFactor('cost_step')">
+                <span class="legend-dot" style="background:#16A34A;"></span>
+                <span>Cost / Step</span>
+                <span id="day0-legend-val-cost_step" class="day0-factor-pill-val mono">--</span>
+              </button>
+              <button type="button" class="day0-factor-pill active" data-day0-factor="tok_step" onclick="toggleDay0LiftFactor('tok_step')">
+                <span class="legend-dot" style="background:#0284C7;"></span>
+                <span>Input Tok / Step</span>
+                <span id="day0-legend-val-tok_step" class="day0-factor-pill-val mono">--</span>
+              </button>
+              <button type="button" class="day0-factor-pill active" data-day0-factor="marathon" onclick="toggleDay0LiftFactor('marathon')">
+                <span class="legend-dot" style="background:#D97706;"></span>
+                <span>Marathon Rate</span>
+                <span id="day0-legend-val-marathon" class="day0-factor-pill-val mono">--</span>
+              </button>
+              <button type="button" class="day0-factor-pill active" data-day0-factor="thread_usd" onclick="toggleDay0LiftFactor('thread_usd')">
+                <span class="legend-dot" style="background:#7C3AED;"></span>
+                <span>Avg Thread API-Equiv</span>
+                <span id="day0-legend-val-thread_usd" class="day0-factor-pill-val mono">--</span>
+              </button>
+            </div>
+            <div class="day0-chart-controls">
+              <div class="view-toggle" role="group" aria-label="Day-0 Comparison chart time range">
+                <button id="day0-lift-win-7d" type="button" onclick="setDay0LiftChartWindow('7d')">7d</button>
+                <button id="day0-lift-win-30d" type="button" class="active" onclick="setDay0LiftChartWindow('30d')">30d</button>
+                <button id="day0-lift-win-all" type="button" onclick="setDay0LiftChartWindow('all')">All</button>
+              </div>
+              <div class="view-toggle" role="group" aria-label="Day-0 Comparison smoothing">
+                <button id="day0-lift-smooth-rolling" type="button" class="active" onclick="setDay0LiftSmoothMode('rolling')" title="Trailing 7-day weighted cohort average">7d Avg</button>
+                <button id="day0-lift-smooth-daily" type="button" onclick="setDay0LiftSmoothMode('daily')" title="Single-day values">Daily</button>
+              </div>
+              <div class="view-toggle" role="group" aria-label="Day-0 Comparison axis mode">
+                <button id="day0-lift-axis-lift" type="button" onclick="setDay0LiftAxisMode('lift')" title="Higher = greater efficiency lift vs Day-0 baseline">Lift (+%)</button>
+                <button id="day0-lift-axis-delta" type="button" class="active" onclick="setDay0LiftAxisMode('delta')" title="% change vs Day-0 baseline (matches KPI cards above)">Δ vs Day-0</button>
+              </div>
+            </div>
+          </div>
+          <div id="day0-lift-chart-stage" class="day0-chart-stage">
+            <svg id="day0-factors-lift-svg" class="chart-svg" viewBox="0 0 760 220" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Day-0 Comparison over time across all 4 factors"></svg>
+            <div id="day0-factors-tooltip" class="day0-factors-tooltip hidden" aria-hidden="true"></div>
           </div>
         </div>
       </section>
@@ -6550,6 +6953,33 @@
       showSaved: (() => {
         try { return window.localStorage.getItem('wbc_today_show_saved') !== '0'; } catch (_) { return true; }
       })(),
+      hiddenCols: (() => {
+        try {
+          const raw = window.localStorage.getItem('wbc_today_hidden_cols');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) return parsed.map(String);
+          }
+          const seeded = ['tokens'];
+          if (window.localStorage.getItem('wbc_today_show_cost') === '0') {
+            seeded.push('cost', 'quota', 'next_msg');
+          }
+          if (window.localStorage.getItem('wbc_today_show_saved') === '0') {
+            seeded.push('saved');
+          }
+          return seeded;
+        } catch (_) {
+          return ['tokens'];
+        }
+      })(),
+      threadColWidth: (() => {
+        try {
+          const w = Number(window.localStorage.getItem('wbc_today_thread_col_w'));
+          if (Number.isFinite(w) && w >= 140 && w <= 640) return Math.round(w);
+        } catch (_) {}
+        return 260;
+      })(),
+      _suppressSortClick: false,
       followActive: (() => {
         try { return window.localStorage.getItem('wbc_today_follow_active') === '1'; } catch (_) { return false; }
       })(),
@@ -7379,30 +7809,154 @@
       }
     }
 
-    function toggleTodayShowCost(checked) {
-      todayCoachState.showCost = Boolean(checked);
+    const _TODAY_LEDGER_COLS = ['turns', 'tokens', 'context', 'cost', 'quota', 'next_msg', 'saved', 'model', 'harness', 'age', 'action', 'signals', 'state'];
+    const _TODAY_DEFAULT_HIDDEN_COLS = ['tokens'];
+    const _TODAY_THREAD_COL_DEFAULT_W = 260;
+    const _TODAY_THREAD_COL_MIN_W = 140;
+    const _TODAY_THREAD_COL_MAX_W = 640;
+
+    function _getHiddenColsSet() {
+      const list = Array.isArray(todayCoachState.hiddenCols) ? todayCoachState.hiddenCols : _TODAY_DEFAULT_HIDDEN_COLS;
+      return new Set(list.filter((k) => _TODAY_LEDGER_COLS.includes(k)));
+    }
+
+    function _isDefaultHiddenCols(hiddenSet) {
+      if (hiddenSet.size !== _TODAY_DEFAULT_HIDDEN_COLS.length) return false;
+      return _TODAY_DEFAULT_HIDDEN_COLS.every((k) => hiddenSet.has(k));
+    }
+
+    function _persistTodayHiddenCols(hiddenSet) {
+      todayCoachState.hiddenCols = Array.from(hiddenSet);
+      todayCoachState.showCost = !(hiddenSet.has('cost') && hiddenSet.has('quota') && hiddenSet.has('next_msg'));
+      todayCoachState.showSaved = !hiddenSet.has('saved');
+      try {
+        window.localStorage.setItem('wbc_today_hidden_cols', JSON.stringify(todayCoachState.hiddenCols));
+        window.localStorage.setItem('wbc_today_show_cost', todayCoachState.showCost ? '1' : '0');
+        window.localStorage.setItem('wbc_today_show_saved', todayCoachState.showSaved ? '1' : '0');
+      } catch (_) {}
+    }
+
+    function applyTodayLedgerColumnPrefs() {
+      const hiddenSet = _getHiddenColsSet();
+      const tableEl = document.querySelector('#panel-tab-today .today-ledger-table');
+      if (tableEl) {
+        for (const col of _TODAY_LEDGER_COLS) {
+          tableEl.classList.toggle(`hide-col-${col}`, hiddenSet.has(col));
+        }
+        tableEl.classList.remove('hide-today-cost', 'hide-today-saved');
+        const w = Number(todayCoachState.threadColWidth);
+        if (Number.isFinite(w) && w >= _TODAY_THREAD_COL_MIN_W && w <= _TODAY_THREAD_COL_MAX_W) {
+          tableEl.style.setProperty('--today-thread-col-w', `${Math.round(w)}px`);
+        } else {
+          tableEl.style.setProperty('--today-thread-col-w', `${_TODAY_THREAD_COL_DEFAULT_W}px`);
+        }
+      }
+      for (const col of _TODAY_LEDGER_COLS) {
+        const cb = document.getElementById(`today-col-toggle-${col}`);
+        if (cb) cb.checked = !hiddenSet.has(col);
+      }
+      const resetBtn = document.getElementById('today-cols-reset-btn');
+      if (resetBtn) resetBtn.classList.toggle('hidden', _isDefaultHiddenCols(hiddenSet));
+      bindTodayLedgerScrollState();
+    }
+
+    function toggleTodayLedgerColumn(colKey, visible) {
+      if (!_TODAY_LEDGER_COLS.includes(colKey)) return;
+      const hiddenSet = _getHiddenColsSet();
+      if (visible) hiddenSet.delete(colKey);
+      else hiddenSet.add(colKey);
+      _persistTodayHiddenCols(hiddenSet);
       if (typeof trackTodayAction === 'function') {
-        trackTodayAction('toggle_cost', 'header', { value: todayCoachState.showCost });
+        trackTodayAction('toggle_column', 'header', { value: colKey, visible: Boolean(visible) });
       }
-      try { window.localStorage.setItem('wbc_today_show_cost', todayCoachState.showCost ? '1' : '0'); } catch (_) {}
-      const tableEl = document.querySelector('.today-ledger-table');
-      if (tableEl) tableEl.classList.toggle('hide-today-cost', !todayCoachState.showCost);
-      if (todayCoachState.data) {
-        renderTodayUI(todayCoachState.data);
+      applyTodayLedgerColumnPrefs();
+    }
+
+    function resetTodayLedgerColumns() {
+      _persistTodayHiddenCols(new Set(_TODAY_DEFAULT_HIDDEN_COLS));
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('reset_columns', 'header');
       }
+      applyTodayLedgerColumnPrefs();
+    }
+
+    function toggleTodayShowCost(checked) {
+      const hiddenSet = _getHiddenColsSet();
+      for (const k of ['cost', 'quota', 'next_msg']) {
+        if (checked) hiddenSet.delete(k);
+        else hiddenSet.add(k);
+      }
+      _persistTodayHiddenCols(hiddenSet);
+      applyTodayLedgerColumnPrefs();
     }
 
     function toggleTodayShowSaved(checked) {
-      todayCoachState.showSaved = Boolean(checked);
-      if (typeof trackTodayAction === 'function') {
-        trackTodayAction('toggle_saved', 'header', { value: todayCoachState.showSaved });
+      toggleTodayLedgerColumn('saved', checked);
+    }
+
+    function bindTodayLedgerScrollState() {
+      const card = document.querySelector('#panel-tab-today .today-ledger-card');
+      if (!card || card.dataset.scrollBound === '1') return;
+      card.dataset.scrollBound = '1';
+      const syncScroll = () => {
+        card.classList.toggle('is-scrolled-x', card.scrollLeft > 1);
+      };
+      card.addEventListener('scroll', syncScroll, { passive: true });
+      syncScroll();
+    }
+
+    function startTodayThreadResize(evt) {
+      if (!evt || evt.button > 0) return;
+      evt.preventDefault();
+      evt.stopPropagation();
+      const handle = evt.currentTarget;
+      const th = handle && handle.closest ? handle.closest('th') : null;
+      const tableEl = document.querySelector('#panel-tab-today .today-ledger-table');
+      if (!th || !tableEl) return;
+      const startX = evt.clientX;
+      const startW = Math.round(th.getBoundingClientRect().width) || _TODAY_THREAD_COL_DEFAULT_W;
+      let moved = false;
+      handle.classList.add('is-dragging');
+      document.body.classList.add('today-col-resizing');
+
+      const onMove = (e) => {
+        const dx = e.clientX - startX;
+        if (Math.abs(dx) > 2) moved = true;
+        const nextW = Math.max(_TODAY_THREAD_COL_MIN_W, Math.min(_TODAY_THREAD_COL_MAX_W, Math.round(startW + dx)));
+        todayCoachState.threadColWidth = nextW;
+        tableEl.style.setProperty('--today-thread-col-w', `${nextW}px`);
+      };
+
+      const onUp = () => {
+        document.removeEventListener('pointermove', onMove);
+        document.removeEventListener('pointerup', onUp);
+        document.removeEventListener('pointercancel', onUp);
+        handle.classList.remove('is-dragging');
+        document.body.classList.remove('today-col-resizing');
+        try {
+          window.localStorage.setItem('wbc_today_thread_col_w', String(todayCoachState.threadColWidth || _TODAY_THREAD_COL_DEFAULT_W));
+        } catch (_) {}
+        if (moved) {
+          todayCoachState._suppressSortClick = true;
+          window.setTimeout(() => { todayCoachState._suppressSortClick = false; }, 120);
+        }
+      };
+
+      document.addEventListener('pointermove', onMove);
+      document.addEventListener('pointerup', onUp);
+      document.addEventListener('pointercancel', onUp);
+    }
+
+    function resetTodayThreadWidth(evt) {
+      if (evt) {
+        evt.preventDefault();
+        evt.stopPropagation();
       }
-      try { window.localStorage.setItem('wbc_today_show_saved', todayCoachState.showSaved ? '1' : '0'); } catch (_) {}
-      const tableEl = document.querySelector('.today-ledger-table');
-      if (tableEl) tableEl.classList.toggle('hide-today-saved', !todayCoachState.showSaved);
-      if (todayCoachState.data) {
-        renderTodayUI(todayCoachState.data);
-      }
+      todayCoachState.threadColWidth = _TODAY_THREAD_COL_DEFAULT_W;
+      try {
+        window.localStorage.setItem('wbc_today_thread_col_w', String(_TODAY_THREAD_COL_DEFAULT_W));
+      } catch (_) {}
+      applyTodayLedgerColumnPrefs();
     }
 
     function setTodayLedgerSort(col) {
@@ -8426,6 +8980,12 @@
       showToast('PM handoff copied - open a new chat & paste');
     }
 
+    async function copyLocalQaCommand() {
+      const cmd = 'uv run python scripts/local_qa_gate.py';
+      await _copyTextToClipboard(cmd);
+      showToast('Copied local QA gate command');
+    }
+
     function renderTodayPmReviewSection(selectedThreadObj, selectedHarnessObj, d, isSubagentThread, isDetailColdHeavy) {
       if (!selectedThreadObj || isSubagentThread) return '';
       const hid = String((selectedHarnessObj && selectedHarnessObj.id) || todayCoachState.filterHarness || '');
@@ -8507,10 +9067,14 @@
 
       const sc = (rev.savings_call && typeof rev.savings_call === 'object') ? rev.savings_call : {};
       const scRec = String(sc.recommendation || 'continue_here');
+      const offloadActionHtml = scRec === 'offload_local'
+        ? `<div class="today-pm-savings-actions"><button type="button" class="btn today-btn-secondary" onclick="copyLocalQaCommand()">Copy local QA cmd</button></div>`
+        : '';
       const savingsBoxHtml = sc.headline
         ? `<div class="today-pm-savings-box rec-${escapeHtml(scRec)}">` +
           `<div class="today-pm-savings-head">${escapeHtml(sc.headline)}</div>` +
           (sc.detail ? `<div>${escapeHtml(sc.detail)}</div>` : '') +
+          offloadActionHtml +
           `</div>`
         : '';
 
@@ -8628,14 +9192,8 @@
       if (benchCb) benchCb.checked = Boolean(todayCoachState.showBenchmarks);
       const showSubagentsCb = document.getElementById('today-show-subagents');
       if (showSubagentsCb) showSubagentsCb.checked = Boolean(todayCoachState.showSubagents);
-      const showCostCb = document.getElementById('today-show-cost');
-      if (showCostCb) showCostCb.checked = Boolean(todayCoachState.showCost);
-      const showSavedCb = document.getElementById('today-show-saved');
-      if (showSavedCb) showSavedCb.checked = Boolean(todayCoachState.showSaved);
-      const ledgerTableEl = document.querySelector('.today-ledger-table');
-      if (ledgerTableEl) {
-        ledgerTableEl.classList.toggle('hide-today-cost', !todayCoachState.showCost);
-        ledgerTableEl.classList.toggle('hide-today-saved', !todayCoachState.showSaved);
+      if (typeof applyTodayLedgerColumnPrefs === 'function') {
+        applyTodayLedgerColumnPrefs();
       }
       const liveAgyRunningSet = todayCoachState.hasRunningSync
         ? new Set((todayCoachState.runningThreadIds || []).map(String))
@@ -8727,14 +9285,17 @@
       }
       const runningPill = document.getElementById('today-running-pill');
       if (runningPill) {
+        const runningPillLabel = document.getElementById('today-running-pill-label');
         if (totalRunning > 0) {
           runningPill.classList.remove('hidden');
-          runningPill.textContent = `${totalRunning} running`;
+          if (runningPillLabel) runningPillLabel.textContent = `${totalRunning} running`;
+          else runningPill.textContent = `${totalRunning} running`;
           runningPill.classList.toggle('active', Boolean(todayCoachState.filterRunningOnly));
           runningPill.setAttribute('aria-pressed', todayCoachState.filterRunningOnly ? 'true' : 'false');
         } else {
           runningPill.classList.add('hidden');
-          runningPill.textContent = '0 running';
+          if (runningPillLabel) runningPillLabel.textContent = '0 running';
+          else runningPill.textContent = '0 running';
           runningPill.classList.remove('active');
           runningPill.setAttribute('aria-pressed', 'false');
         }
@@ -8902,6 +9463,11 @@
           const d = (t.detail && typeof t.detail === 'object') ? t.detail : {};
           const ctxPct = (d.context_pct !== undefined && d.context_pct !== null && !Number.isNaN(Number(d.context_pct))) ? Math.round(Number(d.context_pct)) : null;
           const turnCount = (typeof d.turn_count === 'number' && !Number.isNaN(d.turn_count) && d.turn_count > 0) ? Math.round(d.turn_count) : null;
+          const tokensTotal = (typeof d.tokens_total === 'number' && !Number.isNaN(d.tokens_total) && d.tokens_total > 0) ? Math.round(d.tokens_total) : null;
+          const tokUncached = (typeof d.uncached_input_tokens === 'number' && d.uncached_input_tokens > 0) ? Math.round(d.uncached_input_tokens) : 0;
+          const tokCacheRead = (typeof d.cache_read_tokens === 'number' && d.cache_read_tokens > 0) ? Math.round(d.cache_read_tokens) : 0;
+          const tokCacheWrite = (typeof d.cache_write_tokens === 'number' && d.cache_write_tokens > 0) ? Math.round(d.cache_write_tokens) : 0;
+          const tokOut = (typeof d.output_tokens === 'number' && d.output_tokens > 0) ? Math.round(d.output_tokens) : 0;
           const modelName = d.model ? String(d.model) : '';
           const costUsd = (d.spend_usd !== undefined && d.spend_usd !== null && !Number.isNaN(Number(d.spend_usd))) ? Number(d.spend_usd) : null;
           const q5 = (typeof d.quota_5h_pct === 'number' && !Number.isNaN(d.quota_5h_pct)) ? d.quota_5h_pct : null;
@@ -8943,7 +9509,7 @@
               ? (cliffInclusive ? d.tokens >= cliffTok : d.tokens > cliffTok)
               : (ctxPct !== null && (cliffInclusive ? ctxPct >= cliffPct : ctxPct > cliffPct))
           ));
-          ledgerRows.push({ hid, hname, t, lvl, d, ctxPct, turnCount, modelName, costUsd, q5, q7, quotaSortVal, savedUsd, tokensSaved, bbbIntercepts, costPerTurn, nextMsgUncached, nextMsgCached, nextMsgEffective, freshMsgUncached, freshMsgEffective, freshMult, freshBaselineTok, cacheState, updatedAt, isRunning, cliffPct, cliffTok, cliffInMult, cliffOutMult, cliffProvider, cliffRateNote, cliffInclusive, isOverCliff, rank: levelRank[lvl] || 0 });
+          ledgerRows.push({ hid, hname, t, lvl, d, ctxPct, turnCount, tokensTotal, tokUncached, tokCacheRead, tokCacheWrite, tokOut, modelName, costUsd, q5, q7, quotaSortVal, savedUsd, tokensSaved, bbbIntercepts, costPerTurn, nextMsgUncached, nextMsgCached, nextMsgEffective, freshMsgUncached, freshMsgEffective, freshMult, freshBaselineTok, cacheState, updatedAt, isRunning, cliffPct, cliffTok, cliffInMult, cliffOutMult, cliffProvider, cliffRateNote, cliffInclusive, isOverCliff, rank: levelRank[lvl] || 0 });
         }
       }
       const sortState = todayCoachState.ledgerSort || { col: 'default', dir: 'desc' };
@@ -8962,6 +9528,8 @@
             return sortMult * ((a.ctxPct ?? -1) - (b.ctxPct ?? -1));
           case 'turns':
             return sortMult * ((a.turnCount ?? -1) - (b.turnCount ?? -1));
+          case 'tokens':
+            return sortMult * ((a.tokensTotal ?? -1) - (b.tokensTotal ?? -1));
           case 'cost':
             return sortMult * ((a.costUsd ?? -1) - (b.costUsd ?? -1));
           case 'quota':
@@ -9231,24 +9799,36 @@
             const archivedTagHtml = isArch
               ? '<span class="today-archived-tag mono" title="Archived conversation">archived</span>'
               : '';
-            const threadTagHtml = isRunning
-              ? '<span class="today-running-tag mono">running</span>'
-              : (isFocused ? '<span class="today-active-tag mono" title="Focused thread in Antigravity">active</span>' : '');
+            const runningSlotHtml = isRunning
+              ? '<span class="today-running-tag" role="img" aria-label="Running" title="Currently running"><svg class="today-ekg-icon today-ekg-icon-sm" viewBox="0 0 20 12" fill="none" aria-hidden="true"><path d="M1 6h4l2-4 3 8 2-5 1.5 1H19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>'
+              : '';
+            const threadTagHtml = '';
+            const fmtTokCompact = (n) => {
+              if (n === null || n <= 0) return '—';
+              if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 1 : 2)}M`;
+              if (n >= 1_000) return `${(n / 1_000).toFixed(n >= 100_000 ? 0 : 1)}k`;
+              return String(n);
+            };
+            const tokensText = fmtTokCompact(r.tokensTotal);
+            const tokensTitle = r.tokensTotal
+              ? ` title="${escapeHtml(`Total: ${r.tokensTotal.toLocaleString()} tok\nIn: ${r.tokUncached.toLocaleString()} · Cache read: ${r.tokCacheRead.toLocaleString()} · Cache write: ${r.tokCacheWrite.toLocaleString()} · Out: ${r.tokOut.toLocaleString()}`)}"`
+              : '';
             return (
               `<tr class="${isSelected ? 'selected' : ''}${isFocused ? ' is-focused' : ''}${isRunning ? ' is-running' : ''}${isDimmed ? ' dimmed' : ''}" data-hid="${escapeHtml(r.hid)}" data-tid="${escapeHtml(tid)}" onclick="if (!hasActiveTextSelection()) selectTodayFilter(this.dataset.hid, this.dataset.tid)"${fullReason}>` +
-              `<td class="cell-thread ${primaryCls}"><span class="today-thread-cell-inner"><span class="today-thread-cell-name">${escapeHtml(r.t.name || tid)}</span>${benchTagHtml}${sideqTagHtml}${subagentTagHtml}${archivedTagHtml}${threadTagHtml}</span></td>` +
-              `<td class="align-right cell-muted">${escapeHtml(turnsText)}</td>` +
-              `<td class="${ctxCls}">${ctxHtml}</td>` +
-              `<td class="align-right today-cost-col ${costCls}"${costTitle}>${escapeHtml(costText)}${costColdBadge}</td>` +
-              `<td class="align-right today-cost-col mono cell-muted" style="font-size:10.5px;line-height:1.35;"${quotaTitle}>${quotaCellHtml}</td>` +
-              `<td class="align-right today-cost-col ${perTurnCls}" style="white-space:nowrap" title="${escapeHtml(perTurnTitle)}">${escapeHtml(perTurnText)}</td>` +
-              `<td class="align-right today-saved-col ${savedCls}"${savedTitle}>${escapeHtml(savedText)}${savedQSubLine}</td>` +
-              `<td class="cell-muted">${escapeHtml(modelText)}</td>` +
-              `<td class="${primaryCls}">${escapeHtml(r.hname)}</td>` +
-              `<td class="align-right cell-muted">${escapeHtml(ageText)}</td>` +
-              `<td class="align-right">${actionCellHtml}</td>` +
-              `<td class="${sigCls}">${escapeHtml(sigText)}</td>` +
-              `<td class="${st.cls}">${stateHtml}</td>` +
+              `<td class="cell-thread today-col-thread ${primaryCls}"><span class="today-thread-cell-inner">${runningSlotHtml}<span class="today-thread-cell-name">${escapeHtml(r.t.name || tid)}</span>${benchTagHtml}${sideqTagHtml}${subagentTagHtml}${archivedTagHtml}${threadTagHtml}</span></td>` +
+              `<td class="align-right today-col-turns cell-muted">${escapeHtml(turnsText)}</td>` +
+              `<td class="align-right today-col-tokens mono cell-muted"${tokensTitle}>${escapeHtml(tokensText)}</td>` +
+              `<td class="today-col-context ${ctxCls}">${ctxHtml}</td>` +
+              `<td class="align-right today-cost-col today-col-cost ${costCls}"${costTitle}>${escapeHtml(costText)}${costColdBadge}</td>` +
+              `<td class="align-right today-cost-col today-col-quota mono cell-muted" style="font-size:10.5px;line-height:1.35;"${quotaTitle}>${quotaCellHtml}</td>` +
+              `<td class="align-right today-cost-col today-col-next_msg ${perTurnCls}" style="white-space:nowrap" title="${escapeHtml(perTurnTitle)}">${escapeHtml(perTurnText)}</td>` +
+              `<td class="align-right today-saved-col today-col-saved ${savedCls}"${savedTitle}>${escapeHtml(savedText)}${savedQSubLine}</td>` +
+              `<td class="today-col-model cell-muted">${escapeHtml(modelText)}</td>` +
+              `<td class="today-col-harness ${primaryCls}">${escapeHtml(r.hname)}</td>` +
+              `<td class="align-right today-col-age cell-muted">${escapeHtml(ageText)}</td>` +
+              `<td class="align-right today-col-action">${actionCellHtml}</td>` +
+              `<td class="today-col-signals ${sigCls}">${escapeHtml(sigText)}</td>` +
+              `<td class="today-col-state ${st.cls}">${stateHtml}</td>` +
               `</tr>`
             );
           }).join('');
@@ -9958,6 +10538,7 @@
             const offloads = Number(f.local_offloads || 0);
             const bbb = Number(f.bbb_intercepts || 0);
             const detailBits = [
+              f.savings_source === 'shield_file_join' ? 'Matched from shield events on committed files' : '',
               `Cost: $${Number(f.cost_usd || 0).toFixed(2)}`,
               `Saved: $${savedUsd.toFixed(2)}`,
               savedTok ? `${savedTok} tokens` : '',
@@ -10485,6 +11066,9 @@
       if (!['today', '7d', '30d', 'all'].includes(win)) return;
       const changed = win !== activeSpendWindow;
       activeSpendWindow = win;
+      if (changed && typeof day0LiftChartWindowPinned !== 'undefined') {
+        day0LiftChartWindowPinned = false;
+      }
       universalSwrRetries = 0;
       document.querySelectorAll('[data-window]').forEach((btn) => {
         btn.classList.toggle('active', btn.getAttribute('data-window') === win);
@@ -11628,6 +12212,439 @@
       }
     }
 
+    /* ================= DAY-0 4-FACTOR EFFICIENCY LIFT LINE CHART ================= */
+    const DAY0_FACTOR_SPECS = [
+      {
+        id: 'cost_step',
+        label: 'Cost / Step',
+        color: '#16A34A',
+        deltaKey: 'cost_per_step_delta_pct',
+        valKey: 'cost_per_step',
+        baseFor: (d0, ob) => Number(((d0 && d0.avg_cost_per_step) || {}).before ?? (ob && ob.avg_cost_per_step_usd) ?? 0),
+        fmtVal: (v) => {
+          const n = Number(v || 0);
+          return n >= 0.1 ? `$${n.toFixed(2)}` : `$${n.toFixed(3)}`;
+        },
+      },
+      {
+        id: 'tok_step',
+        label: 'Input Tok / Step',
+        color: '#0284C7',
+        deltaKey: 'tok_per_step_delta_pct',
+        valKey: 'tok_per_step',
+        baseFor: (d0, ob) => Number(((d0 && d0.input_tokens_per_step) || {}).before ?? (ob && ob.avg_input_tokens_per_step) ?? 0),
+        fmtVal: (v) => fmtCompact(Number(v || 0)),
+      },
+      {
+        id: 'marathon',
+        label: 'Marathon Rate',
+        color: '#D97706',
+        deltaKey: 'marathon_rate_delta_pct',
+        valKey: 'marathon_rate_pct',
+        baseFor: (d0, ob) => Number(((d0 && d0.marathon_rate_pct) || {}).before ?? (ob && ob.marathon_rate_pct) ?? 0),
+        fmtVal: (v) => `${Number(v || 0).toFixed(1)}%`,
+      },
+      {
+        id: 'thread_usd',
+        label: 'Avg Thread API-Equiv',
+        color: '#7C3AED',
+        deltaKey: 'thread_usd_delta_pct',
+        valKey: 'thread_usd',
+        baseFor: (d0, ob) => Number(((d0 && d0.avg_api_equiv_per_thread) || {}).before ?? (ob && ob.avg_api_equiv_per_thread) ?? 0),
+        fmtVal: (v) => fmtUsd(Number(v || 0)),
+      },
+    ];
+
+    let day0LiftChartWindow = '30d';
+    let day0LiftChartWindowPinned = false;
+    let day0LiftSmoothMode = 'rolling';
+    let day0LiftAxisMode = 'delta';
+    const day0LiftVisibleFactors = new Set(DAY0_FACTOR_SPECS.map((f) => f.id));
+    const day0LiftFetchInFlight = {};
+    let day0LiftSwrTimer = null;
+    let lastDay0FactorsLiftPayload = null;
+    let lastDay0FactorsOrigin = null;
+    let day0ChartGeometry = null;
+    let day0StageEventsBound = false;
+
+    function _syncDay0ChartControlButtons() {
+      ['7d', '30d', 'all'].forEach((w) => {
+        const btn = document.getElementById(`day0-lift-win-${w}`);
+        if (btn) btn.classList.toggle('active', day0LiftChartWindow === w);
+      });
+      const rBtn = document.getElementById('day0-lift-smooth-rolling');
+      const dBtn = document.getElementById('day0-lift-smooth-daily');
+      if (rBtn) rBtn.classList.toggle('active', day0LiftSmoothMode === 'rolling');
+      if (dBtn) dBtn.classList.toggle('active', day0LiftSmoothMode === 'daily');
+      const lBtn = document.getElementById('day0-lift-axis-lift');
+      const delBtn = document.getElementById('day0-lift-axis-delta');
+      if (lBtn) lBtn.classList.toggle('active', day0LiftAxisMode === 'lift');
+      if (delBtn) delBtn.classList.toggle('active', day0LiftAxisMode === 'delta');
+      document.querySelectorAll('[data-day0-factor]').forEach((el) => {
+        const fid = el.getAttribute('data-day0-factor');
+        const on = day0LiftVisibleFactors.has(fid);
+        el.classList.toggle('active', on);
+        el.classList.toggle('muted', !on);
+        el.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+
+    function toggleDay0LiftFactor(factorId) {
+      if (!DAY0_FACTOR_SPECS.some((f) => f.id === factorId)) return;
+      if (day0LiftVisibleFactors.has(factorId)) {
+        if (day0LiftVisibleFactors.size <= 1) return;
+        day0LiftVisibleFactors.delete(factorId);
+      } else {
+        day0LiftVisibleFactors.add(factorId);
+      }
+      _syncDay0ChartControlButtons();
+      renderDay0FactorsLiftChart(lastDay0FactorsLiftPayload, lastDay0FactorsOrigin);
+    }
+
+    function setDay0LiftSmoothMode(mode) {
+      day0LiftSmoothMode = mode === 'daily' ? 'daily' : 'rolling';
+      _syncDay0ChartControlButtons();
+      renderDay0FactorsLiftChart(lastDay0FactorsLiftPayload, lastDay0FactorsOrigin);
+    }
+
+    function setDay0LiftAxisMode(mode) {
+      day0LiftAxisMode = mode === 'delta' ? 'delta' : 'lift';
+      _syncDay0ChartControlButtons();
+      renderDay0FactorsLiftChart(lastDay0FactorsLiftPayload, lastDay0FactorsOrigin);
+    }
+
+    function setDay0LiftChartWindow(win) {
+      if (!['7d', '30d', 'all'].includes(win)) return;
+      day0LiftChartWindow = win;
+      day0LiftChartWindowPinned = true;
+      _syncDay0ChartControlButtons();
+      const cached = universalBundleByWindow[win];
+      if (cached && cached.day0_lift && Array.isArray(cached.day0_lift.daily_series)) {
+        renderDay0FactorsLiftChart(cached.day0_lift, cached.origin_baseline);
+      } else {
+        ensureDay0LiftHistoryBundle(win);
+      }
+    }
+
+    async function ensureDay0LiftHistoryBundle(win, isSwrRetry = false) {
+      if (!['7d', '30d', 'all'].includes(win)) return;
+      if (day0LiftFetchInFlight[win]) return;
+      day0LiftFetchInFlight[win] = true;
+      try {
+        const data = await fetchJson(`/api/finops/universal?window=${encodeURIComponent(win)}`, {}, 30000);
+        if (data && typeof data === 'object') {
+          const prevThreads = (universalBundleByWindow[win]?.spend || {}).threads;
+          if (Array.isArray(prevThreads) && prevThreads.length && data.spend && !(data.spend.threads || []).length) {
+            data.spend.threads = prevThreads;
+          }
+          universalBundleByWindow[win] = data;
+          if (win === day0LiftChartWindow) {
+            renderDay0FactorsLiftChart(data.day0_lift || {}, data.origin_baseline || {});
+          }
+          if (data.refreshing && !isSwrRetry) {
+            if (day0LiftSwrTimer) clearTimeout(day0LiftSwrTimer);
+            day0LiftSwrTimer = setTimeout(() => {
+              day0LiftSwrTimer = null;
+              ensureDay0LiftHistoryBundle(win, true);
+            }, 3500);
+          }
+        }
+      } catch (_) {
+        // Non-fatal; keep existing chart state
+      } finally {
+        day0LiftFetchInFlight[win] = false;
+      }
+    }
+
+    function syncDay0LiftChartForBundle(bundle, fromGlobalWindowSwitch = false) {
+      if (fromGlobalWindowSwitch) {
+        day0LiftChartWindowPinned = false;
+      }
+      if (!day0LiftChartWindowPinned) {
+        day0LiftChartWindow = ['7d', '30d', 'all'].includes(activeSpendWindow) ? activeSpendWindow : '30d';
+      }
+      _syncDay0ChartControlButtons();
+
+      const targetBundle = universalBundleByWindow[day0LiftChartWindow]
+        || (bundle && bundle.window === day0LiftChartWindow ? bundle : null);
+      const targetSeries = ((targetBundle && targetBundle.day0_lift) || {}).daily_series;
+      if (targetBundle && Array.isArray(targetSeries) && targetSeries.length > 0) {
+        renderDay0FactorsLiftChart(targetBundle.day0_lift, targetBundle.origin_baseline);
+        return;
+      }
+
+      if (bundle && bundle.day0_lift) {
+        renderDay0FactorsLiftChart(bundle.day0_lift, bundle.origin_baseline);
+      }
+      if (!targetBundle || !Array.isArray(targetSeries)) {
+        ensureDay0LiftHistoryBundle(day0LiftChartWindow);
+      }
+    }
+
+    function _day0PointSource(row) {
+      if (day0LiftSmoothMode === 'rolling' && row && row.rolling_7d && typeof row.rolling_7d === 'object') {
+        return row.rolling_7d;
+      }
+      return row || {};
+    }
+
+    function _day0SignedPctText(val) {
+      const n = Number(val || 0);
+      const sign = n > 0 ? '+' : '';
+      return `${sign}${n.toFixed(1)}%`;
+    }
+
+    function _bindDay0StageHoverOnce() {
+      if (day0StageEventsBound) return;
+      const stage = document.getElementById('day0-lift-chart-stage');
+      if (!stage) return;
+      day0StageEventsBound = true;
+
+      const hideHover = () => {
+        const tip = document.getElementById('day0-factors-tooltip');
+        const guide = document.getElementById('day0-hover-guide');
+        const rings = document.getElementById('day0-hover-rings');
+        if (tip) tip.classList.add('hidden');
+        if (guide) guide.setAttribute('opacity', '0');
+        if (rings) rings.innerHTML = '';
+      };
+
+      stage.addEventListener('mouseleave', hideHover);
+      stage.addEventListener('mousemove', (ev) => {
+        if (!day0ChartGeometry || !day0ChartGeometry.points.length) {
+          hideHover();
+          return;
+        }
+        const svg = document.getElementById('day0-factors-lift-svg');
+        const tip = document.getElementById('day0-factors-tooltip');
+        const guide = document.getElementById('day0-hover-guide');
+        const rings = document.getElementById('day0-hover-rings');
+        if (!svg || !tip) return;
+        const rect = svg.getBoundingClientRect();
+        if (!rect.width) return;
+        const svgX = ((ev.clientX - rect.left) / rect.width) * day0ChartGeometry.W;
+        let best = day0ChartGeometry.points[0];
+        let bestDist = Math.abs(svgX - best.x);
+        for (let i = 1; i < day0ChartGeometry.points.length; i += 1) {
+          const cand = day0ChartGeometry.points[i];
+          const d = Math.abs(svgX - cand.x);
+          if (d < bestDist) {
+            best = cand;
+            bestDist = d;
+          }
+        }
+
+        if (guide) {
+          guide.setAttribute('x1', best.x.toFixed(1));
+          guide.setAttribute('x2', best.x.toFixed(1));
+          guide.setAttribute('opacity', '1');
+        }
+        if (rings) {
+          rings.innerHTML = best.factors
+            .filter((f) => day0LiftVisibleFactors.has(f.id))
+            .map((f) => `<circle cx="${best.x.toFixed(1)}" cy="${f.y.toFixed(1)}" r="4.2" fill="${f.color}" stroke="#FFFFFF" stroke-width="1.6" />`)
+            .join('');
+        }
+
+        const modeNote = day0LiftSmoothMode === 'rolling' ? '7d avg' : 'daily';
+        const modeUnit = day0LiftAxisMode === 'lift' ? 'lift' : 'vs Day-0';
+        const rowsHtml = best.factors
+          .filter((f) => day0LiftVisibleFactors.has(f.id))
+          .map((f) => `
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:3px;">
+              <span style="display:inline-flex; align-items:center; gap:5px; color:#E5E7EB;">
+                <span style="width:7px; height:7px; border-radius:999px; background:${f.color}; display:inline-block;"></span>
+                <span>${escapeHtml(f.label)}</span>
+              </span>
+              <span class="mono" style="font-weight:600; color:${f.isGood ? '#4ADE80' : '#FBBF24'};">
+                ${escapeHtml(_day0SignedPctText(f.rawPlotVal))} <span style="color:#9CA3AF; font-weight:400;">(${escapeHtml(f.baseTxt)}→${escapeHtml(f.curTxt)})</span>
+              </span>
+            </div>
+          `).join('');
+
+        tip.innerHTML = `
+          <div class="mono" style="font-weight:700; font-size:11px; color:#FFFFFF; border-bottom:1px solid rgba(255,255,255,0.12); padding-bottom:4px; margin-bottom:2px;">
+            ${escapeHtml(best.bucket)} · ${escapeHtml(modeNote)} (${best.threads} threads) · ${escapeHtml(modeUnit)}
+          </div>
+          ${rowsHtml}
+        `;
+        tip.classList.remove('hidden');
+
+        const stageRect = stage.getBoundingClientRect();
+        const relX = ev.clientX - stageRect.left;
+        const tipW = tip.offsetWidth || 260;
+        const leftPx = relX > stageRect.width * 0.56
+          ? Math.max(8, relX - tipW - 14)
+          : Math.min(Math.max(8, stageRect.width - tipW - 8), relX + 14);
+        tip.style.left = `${Math.round(leftPx)}px`;
+      });
+    }
+
+    function renderDay0FactorsLiftChart(day0Lift, originBaseline) {
+      const svg = document.getElementById('day0-factors-lift-svg');
+      if (!svg) return;
+      _bindDay0StageHoverOnce();
+      lastDay0FactorsLiftPayload = day0Lift || {};
+      lastDay0FactorsOrigin = originBaseline || {};
+      _syncDay0ChartControlButtons();
+
+      const d0 = lastDay0FactorsLiftPayload;
+      const ob = lastDay0FactorsOrigin;
+      const rawSeries = Array.isArray(d0.daily_series) ? d0.daily_series : [];
+      const parseDayMs = (bucket) => {
+        const s = String(bucket || '').slice(0, 10);
+        return /^\d{4}-\d{2}-\d{2}$/.test(s) ? Date.parse(`${s}T00:00:00Z`) : NaN;
+      };
+
+      const rows = rawSeries
+        .filter((r) => r && Number(r.threads || 0) > 0)
+        .map((r, idx) => {
+          const ms = parseDayMs(r.bucket);
+          return { ...r, _dayMs: Number.isFinite(ms) ? ms : idx * 86400000 };
+        })
+        .sort((a, b) => a._dayMs - b._dayMs);
+
+      const isLiftMode = day0LiftAxisMode === 'lift';
+      if (rows.length > 0) {
+        const latestSrc = _day0PointSource(rows[rows.length - 1]);
+        DAY0_FACTOR_SPECS.forEach((f) => {
+          const delta = Number(latestSrc[f.deltaKey] || 0);
+          const disp = isLiftMode ? -delta : delta;
+          setText(`day0-legend-val-${f.id}`, `${disp > 0 ? '+' : ''}${Math.round(disp)}%`);
+        });
+      } else {
+        DAY0_FACTOR_SPECS.forEach((f) => setText(`day0-legend-val-${f.id}`, '--'));
+      }
+
+      if (!rows.length) {
+        day0ChartGeometry = null;
+        svg.innerHTML = `<text x="380" y="112" text-anchor="middle" fill="#6B7280" font-size="12" font-family="JetBrains Mono, monospace">Loading multi-day Day-0 efficiency lift trajectory...</text>`;
+        return;
+      }
+
+      const W = 760, H = 220, padL = 52, padR = 18, padT = 16, padB = 26;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+
+      const visibleSpecs = DAY0_FACTOR_SPECS.filter((f) => day0LiftVisibleFactors.has(f.id));
+      let minVal = 0;
+      let maxVal = 0;
+      rows.forEach((r) => {
+        const src = _day0PointSource(r);
+        visibleSpecs.forEach((f) => {
+          const delta = Number(src[f.deltaKey] || 0);
+          const v = Math.max(-100, Math.min(100, isLiftMode ? -delta : delta));
+          if (v < minVal) minVal = v;
+          if (v > maxVal) maxVal = v;
+        });
+      });
+
+      let yMin;
+      let yMax;
+      if (isLiftMode) {
+        yMax = Math.max(50, Math.min(100, Math.ceil(Math.max(25, maxVal) / 25) * 25));
+        yMin = minVal < -2 ? Math.max(-100, Math.floor(minVal / 25) * 25) : 0;
+      } else {
+        yMin = Math.min(-50, Math.max(-100, Math.floor(Math.min(-25, minVal) / 25) * 25));
+        yMax = maxVal > 2 ? Math.min(100, Math.ceil(maxVal / 25) * 25) : 0;
+      }
+      const ySpan = Math.max(25, yMax - yMin);
+
+      const minDayMs = rows[0]._dayMs;
+      const maxDayMs = rows[rows.length - 1]._dayMs;
+      const spanMs = Math.max(86400000, maxDayMs - minDayMs);
+      const xForMs = (ms) => (
+        maxDayMs <= minDayMs ? padL + plotW / 2 : padL + ((ms - minDayMs) / spanMs) * plotW
+      );
+      const yForVal = (v) => {
+        const clamped = Math.max(yMin, Math.min(yMax, Number(v || 0)));
+        return padT + plotH - ((clamped - yMin) / ySpan) * plotH;
+      };
+
+      const points = rows.map((r) => {
+        const src = _day0PointSource(r);
+        const x = xForMs(r._dayMs);
+        const factors = DAY0_FACTOR_SPECS.map((f) => {
+          const rawDelta = Number(src[f.deltaKey] || 0);
+          const rawPlotVal = isLiftMode ? -rawDelta : rawDelta;
+          const baseNum = f.baseFor(d0, ob);
+          const curNum = Number(src[f.valKey] || 0);
+          return {
+            id: f.id,
+            label: f.label,
+            color: f.color,
+            rawDelta,
+            rawPlotVal,
+            y: yForVal(rawPlotVal),
+            isGood: rawDelta <= 0,
+            baseTxt: f.fmtVal(baseNum),
+            curTxt: f.fmtVal(curNum),
+          };
+        });
+        return {
+          bucket: String(r.bucket || '').slice(0, 10),
+          dayMs: r._dayMs,
+          threads: Number(src.threads || r.threads || 0),
+          x,
+          factors,
+        };
+      });
+      day0ChartGeometry = { W, H, points };
+
+      const tickVals = [];
+      for (let t = yMin; t <= yMax; t += 25) tickVals.push(t);
+      const gridLines = tickVals.map((tv) => {
+        const y = yForVal(tv).toFixed(1);
+        const isZero = tv === 0;
+        const stroke = isZero ? '#9CA3AF' : '#E5E7EB';
+        const dash = isZero ? '4,3' : '2,3';
+        const sw = isZero ? '1.3' : '1';
+        const lbl = tv > 0 ? `+${tv}%` : `${tv}%`;
+        const zeroTag = isZero
+          ? `<text x="${W - padR - 4}" y="${(Number(y) - 4).toFixed(1)}" text-anchor="end" fill="#6B7280" font-size="9" font-weight="600" font-family="JetBrains Mono, monospace">Day-0 Baseline (0%)</text>`
+          : '';
+        return `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="${stroke}" stroke-width="${sw}" stroke-dasharray="${dash}" />`
+          + `<text x="${padL - 7}" y="${(Number(y) + 3).toFixed(1)}" text-anchor="end" fill="${isZero ? '#374151' : '#6B7280'}" font-size="9.5" font-weight="${isZero ? '600' : '400'}" font-family="JetBrains Mono, monospace">${lbl}</text>`
+          + zeroTag;
+      }).join('');
+
+      const fmtDay = (ms) => {
+        try { return new Date(ms).toISOString().slice(5, 10); } catch (_) { return ''; }
+      };
+      let xTicksHtml = '';
+      if (maxDayMs <= minDayMs) {
+        xTicksHtml = `<text x="${(padL + plotW / 2).toFixed(1)}" y="${H - 7}" text-anchor="middle" fill="#6B7280" font-size="9.5" font-family="JetBrains Mono, monospace">${escapeHtml(fmtDay(minDayMs))}</text>`;
+      } else {
+        const fracs = rows.length >= 10 ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.5, 1];
+        xTicksHtml = fracs.map((f, idx) => {
+          const ms = minDayMs + f * (maxDayMs - minDayMs);
+          const x = xForMs(ms).toFixed(1);
+          const anchor = idx === 0 ? 'start' : (idx === fracs.length - 1 ? 'end' : 'middle');
+          return `<text x="${x}" y="${H - 7}" text-anchor="${anchor}" fill="#6B7280" font-size="9.5" font-family="JetBrains Mono, monospace">${escapeHtml(fmtDay(ms))}</text>`;
+        }).join('');
+      }
+
+      const pathsHtml = visibleSpecs.map((spec) => {
+        const d = points.map((pt, idx) => {
+          const fObj = pt.factors.find((x) => x.id === spec.id);
+          return `${idx === 0 ? 'M' : 'L'}${pt.x.toFixed(1)},${fObj.y.toFixed(1)}`;
+        }).join(' ');
+        const dots = points.map((pt) => {
+          const fObj = pt.factors.find((x) => x.id === spec.id);
+          const tip = `${escapeHtml(pt.bucket)} · ${escapeHtml(spec.label)}: ${_day0SignedPctText(fObj.rawPlotVal)} (${escapeHtml(fObj.baseTxt)} → ${escapeHtml(fObj.curTxt)}, ${pt.threads} threads)`;
+          return `<circle cx="${pt.x.toFixed(1)}" cy="${fObj.y.toFixed(1)}" r="${points.length <= 14 ? '2.8' : '2.1'}" fill="${spec.color}"><title>${tip}</title></circle>`;
+        }).join('');
+        return `<path d="${d}" fill="none" stroke="${spec.color}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" />${dots}`;
+      }).join('');
+
+      svg.innerHTML = `
+        ${gridLines}
+        <line id="day0-hover-guide" x1="${padL}" y1="${padT}" x2="${padL}" y2="${(padT + plotH).toFixed(1)}" stroke="#9CA3AF" stroke-width="1" stroke-dasharray="2,2" opacity="0" />
+        ${pathsHtml}
+        <g id="day0-hover-rings"></g>
+        ${xTicksHtml}
+      `;
+    }
     /* ================= SUBSCRIPTIONS & PROVIDER CONNECTORS MODAL ================= */
     const SUBSCRIPTION_APP_CATALOG = [
       {
@@ -13092,6 +14109,9 @@
 
       renderHeroSpendAndSavings(spend, checkins, cond);
       renderDay0LiftUI(day0);
+      if (typeof syncDay0LiftChartForBundle === 'function') {
+        syncDay0LiftChartForBundle(bundle);
+      }
       renderMissedProUI(missed);
       renderConditioningUI(cond);
       renderSpendFanChart((spend.timeseries || {}).daily || [], bundle.origin_baseline);

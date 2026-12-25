@@ -207,6 +207,7 @@ def _tail_parse_jsonl(
     tool_bytes_by_name: dict[str, int] = {}
     turns = planner_turns = compaction_count = 0
     last_user_ts: float | None = None
+    last_ev_ts: float | None = None
     latencies: list[float] = []
     seen_msg_ids: set[str] = set()
     seen_usage_by_msg: dict[str, tuple[str, int, int, int, int]] = {}
@@ -222,7 +223,7 @@ def _tail_parse_jsonl(
         nonlocal first_turn_tokens, last_turn_input_tokens, last_turn_cache_read_tokens
         nonlocal cold_cache_misses, cold_cache_tokens
         nonlocal cache_ttl_misses, cache_prefix_misses, last_cache_drop_cause, prev_cache_ts, prev_cache_cr
-        nonlocal turns, planner_turns, compaction_count, last_user_ts
+        nonlocal turns, planner_turns, compaction_count, last_user_ts, last_ev_ts
         nonlocal anon_msg_idx, prev_tot_tuple
         nonlocal codex_metered_in, codex_metered_cr, codex_metered_out, codex_metered_usd, codex_has_metered
         for line in raw_lines:
@@ -238,6 +239,8 @@ def _tail_parse_jsonl(
             session_id = str(obj.get("sessionId") or obj.get("session_id") or session_id)
             cwd = cwd or str(obj.get("cwd") or "")
             ev_ts = _parse_ts(obj.get("timestamp") or obj.get("ts"))
+            if ev_ts is not None and (last_ev_ts is None or ev_ts > last_ev_ts):
+                last_ev_ts = ev_ts
             in_window = active_since_ts is None or ev_ts is None or ev_ts >= active_since_ts
             etype, subtype = str(obj.get("type") or "").lower(), str(obj.get("subtype") or "").lower()
             if etype == "checkpoint" or subtype == "compact_boundary":
@@ -536,7 +539,7 @@ def _tail_parse_jsonl(
         "live_context_tokens": ctx_tokens, "ctx_window": ctx_window, "ctx_pct": ctx_pct,
         "ctx_pct_source": ctx_pct_source, "csi": csi,
         "turns": max(turns, planner_turns), "planner_turns": planner_turns, "compaction_count": compaction_count,
-        "turn_latencies_s": latencies, "last_activity_ts": float(st.st_mtime),
+        "turn_latencies_s": latencies, "last_activity_ts": float(last_ev_ts if last_ev_ts is not None else st.st_mtime),
         "metered_exact": metered_exact,
     }
     if metered_exact:
@@ -1456,6 +1459,8 @@ def collect_active_harness_threads(
         with contextlib.suppress(OSError):
             file_since = eff_active_cutoff if mt >= eff_active_cutoff else None
             p = _tail_parse_jsonl(fp, h_id, active_since_ts=file_since)
+            if float(p.get("last_activity_ts") or 0.0) < cutoff:
+                continue
             p["id"] = p.pop("session_id")
             p["name"] = p.pop("title")
             p.update({"harness_id": h_id, "harness_name": h_names[h_id], "flushed": False, "transcript_path": str(fp)})

@@ -118,6 +118,7 @@ def parse_claude_project_transcript(arm_dir: Path) -> dict[str, int]:
         "web_search_calls": 0,
         "web_fetch_calls": 0,
         "tool_search_calls": 0,
+        "local_scout_calls": 0,
         "bbb_hook_interceptions": 0,
         "bbb_bounded_fast_path": 0,
         "bbb_autonomic_cues": 0,
@@ -194,6 +195,10 @@ def parse_claude_project_transcript(arm_dir: Path) -> dict[str, int]:
                         stats["read_unbounded"] += 1
                 elif tname == "Bash":
                     stats["bash_calls"] += 1
+                    if "body scout" in str(tinp.get("command") or ""):
+                        stats["local_scout_calls"] += 1
+                elif "local_scout" in tname.lower():
+                    stats["local_scout_calls"] += 1
                 elif tname in ("Edit", "MultiEdit"):
                     stats["edit_calls"] += 1
                 elif tname == "Write":
@@ -364,6 +369,43 @@ def build_claude_prompt(item: dict[str, Any], arm_dir: Path) -> str:
     )
 
 
+_MIN_DESKTOP_CLAUDE_SEMVER = (2, 1, 355)
+_SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)")
+
+
+def _resolve_claude_bin() -> str:
+    """Resolve Claude Code CLI: `WBC_CLAUDE_BIN` -> desktop `>=2.1.355` -> `shutil.which("claude")`."""
+    env_bin = os.environ.get("WBC_CLAUDE_BIN", "").strip()
+    if env_bin:
+        return env_bin
+
+    cc_root = Path.home() / "Library" / "Application Support" / "Claude" / "claude-code"
+    candidates: list[tuple[tuple[int, int, int], str]] = []
+    if cc_root.is_dir():
+        for pattern in (
+            "*/*/claude.app/Contents/MacOS/claude",
+            "*/claude.app/Contents/MacOS/claude",
+        ):
+            for cand in cc_root.glob(pattern):
+                if not cand.is_file() or not os.access(cand, os.X_OK):
+                    continue
+                try:
+                    ver_dir = cand.relative_to(cc_root).parts[0]
+                except ValueError:
+                    continue
+                m = _SEMVER_RE.match(ver_dir)
+                if not m:
+                    continue
+                ver = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+                if ver >= _MIN_DESKTOP_CLAUDE_SEMVER:
+                    candidates.append((ver, str(cand)))
+    if candidates:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates[0][1]
+
+    return shutil.which("claude") or str(Path.home() / ".nvm/versions/node/v22.22.0/bin/claude")
+
+
 def run_single_claude_trial(
     item: dict[str, Any],
     rec: dict[str, Any],
@@ -372,6 +414,7 @@ def run_single_claude_trial(
     sandbox_base: Path = CLAUDE_SANDBOX_BASE,
     timeout_s: int = 900,
     trial_id: int = 1,
+    effort: str = "",
 ) -> dict[str, Any]:
     sid = item["short_id"]
     iid = item["instance_id"]
@@ -382,7 +425,7 @@ def run_single_claude_trial(
     arm_label = f"Claude {model_alias.capitalize()} + Whole Body Compute" if is_wbc else f"Vanilla Claude {model_alias.capitalize()}"
     arm_dir = sandbox_base / arm_sub / f"{sid}_t{trial_id}"
 
-    claude_bin = shutil.which("claude") or str(Path.home() / ".nvm/versions/node/v22.22.0/bin/claude")
+    claude_bin = _resolve_claude_bin()
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     env["WBC_INTERNAL_DEV"] = "1"
@@ -392,22 +435,25 @@ def run_single_claude_trial(
     env["PATH"] = f"{venv_bin}:{env.get('PATH', '')}"
 
     prompt = build_claude_prompt(item, arm_dir)
+    cmd = [
+        claude_bin,
+        "--setting-sources",
+        "local",
+        "--model",
+        "sonnet" if "sonnet" in model_alias.lower() else model_alias,
+        "-p",
+        prompt,
+        "--output-format",
+        "json",
+        "--dangerously-skip-permissions",
+    ]
+    if effort:
+        cmd.extend(["--effort", effort])
     t0 = time.perf_counter()
     timed_out = False
     try:
         proc = subprocess.run(
-            [
-                claude_bin,
-                "--setting-sources",
-                "local",
-                "--model",
-                "sonnet" if "sonnet" in model_alias.lower() else model_alias,
-                "-p",
-                prompt,
-                "--output-format",
-                "json",
-                "--dangerously-skip-permissions",
-            ],
+            cmd,
             cwd=arm_dir,
             capture_output=True,
             text=True,
@@ -488,6 +534,7 @@ def run_single_claude_trial(
         "arm": arm_key,
         "arm_label": arm_label,
         "model": model_alias,
+        "effort": effort or None,
         "resolved": bool(f2p_passed),
         "timed_out": timed_out,
         "turns": num_turns,
@@ -506,6 +553,7 @@ def run_single_claude_trial(
         "edit_calls": tool_telemetry["edit_calls"] + tool_telemetry["write_calls"],
         "web_search_calls": tool_telemetry["web_search_calls"],
         "web_fetch_calls": tool_telemetry["web_fetch_calls"],
+        "local_scout_calls": tool_telemetry["local_scout_calls"],
         "total_tool_calls": tool_telemetry["total_tools"],
         "patch_lines": len(patch_diff.splitlines()),
         "eval_tail": re.sub(r"/" + r"Users/[^/\"'\s]+", "<HOME>", eval_log[-400:]),
@@ -536,6 +584,7 @@ def enrich_run_with_tool_telemetry(
         enriched["edit_calls"] = tt["edit_calls"] + tt["write_calls"]
         enriched["web_search_calls"] = tt["web_search_calls"]
         enriched["web_fetch_calls"] = tt["web_fetch_calls"]
+        enriched["local_scout_calls"] = tt["local_scout_calls"]
         enriched["total_tool_calls"] = tt["total_tools"]
         if int(enriched.get("turns", 0)) == 0 and tt.get("jsonl_turns", 0) > 0:
             in_t = tt["jsonl_input_tokens"]
@@ -1292,6 +1341,7 @@ def main() -> int:
     parser.add_argument("--all-100", action="store_true", help="Run across all 100 SWE-bench_Verified instances (Shards 1-2: Waves 1-7)")
     parser.add_argument("--all-150", action="store_true", help="Run across all 150 SWE-bench_Verified instances (Shards 1-3: Waves 1-10)")
     parser.add_argument("--wbc-only", action="store_true", help="Only run the + Whole Body Compute arm (preserve banked Vanilla runs)")
+    parser.add_argument("--effort", choices=["low", "medium", "high"], default="", help="Optional Claude CLI reasoning effort (low|medium|high)")
     parser.add_argument("--timeout", type=int, default=900, help="Per-trial timeout in seconds")
     args = parser.parse_args()
 
@@ -1411,6 +1461,7 @@ def main() -> int:
                     sandbox_base,
                     args.timeout,
                     t_id,
+                    args.effort,
                 ): (item["instance_id"], is_wbc, t_id)
                 for (item, rec, is_wbc, t_id) in jobs
             }

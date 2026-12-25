@@ -649,6 +649,145 @@ def _read_feature_commits_today(
     return out
 
 
+_GENERIC_JOIN_BASENAMES = frozenset(
+    {
+        "__init__.py",
+        "__main__.py",
+        "index.html",
+        "readme.md",
+        "skill.md",
+        "agents.md",
+        "changelog.md",
+        "pyproject.toml",
+        "conftest.py",
+        "utils.py",
+        "helpers.py",
+        "constants.py",
+        "config.py",
+        "types.py",
+        "models.py",
+        "main.py",
+        "app.py",
+    }
+)
+
+
+def _estimate_shield_tokens_usd(tokens: int, model_name: str = "") -> float:
+    tok = max(0, int(tokens or 0))
+    if tok == 0:
+        return 0.0
+    try:
+        from whole_body_compute._maintainer.features import _estimate_token_cost_usd
+
+        return float(_estimate_token_cost_usd(tok, model_name))
+    except Exception:  # noqa: BLE001
+        return round((tok / 1_000_000.0) * 3.0, 6)
+
+
+def _enrich_unlinked_features_from_shield(
+    conn: sqlite3.Connection,
+    items: list[dict[str, Any]],
+    *,
+    day_start: float,
+    cutoff_iso: str,
+    cols: set[str],
+) -> None:
+    """Join unlinked commit-only feature rows to real `shield_savings_ledger` targets.
+
+    Matches committed file basenames from `feature_events.meta_json.files` against
+    same-day `shield_savings_ledger.target` rows with `tokens_saved > 0`, splitting
+    shared hits evenly across matching features so nothing is double-counted.
+    """
+    if "meta_json" not in cols or not items:
+        return
+    unlinked_by_key = {
+        str(it["feature"]): it
+        for it in items
+        if int(it.get("commits") or 0) > 0
+        and int(it.get("tokens_saved") or 0) == 0
+        and float(it.get("cost_saved_usd") or 0.0) == 0.0
+    }
+    if not unlinked_by_key:
+        return
+    try:
+        has_shield = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='shield_savings_ledger'"
+        ).fetchone()
+        if not has_shield:
+            return
+        commit_rows = conn.execute(
+            """
+            SELECT feature_key, meta_json
+            FROM feature_events
+            WHERE source_kind = 'commit' AND created_at >= ?
+            """,
+            (cutoff_iso,),
+        ).fetchall()
+    except sqlite3.Error:
+        return
+
+    feat_basenames: dict[str, set[str]] = {}
+    for cr in commit_rows:
+        fkey = str(cr["feature_key"] or "").strip() or "general"
+        if fkey not in unlinked_by_key:
+            continue
+        try:
+            meta = json.loads(cr["meta_json"] or "{}")
+        except (TypeError, json.JSONDecodeError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        bns = feat_basenames.setdefault(fkey, set())
+        for fp in meta.get("files") or []:
+            bn = Path(str(fp)).name.lower()
+            if len(bn) >= 5 and bn not in _GENERIC_JOIN_BASENAMES:
+                bns.add(bn)
+    if not feat_basenames:
+        return
+
+    try:
+        shield_rows = conn.execute(
+            """
+            SELECT target, tokens_saved, model_name
+            FROM shield_savings_ledger
+            WHERE timestamp >= ? AND tokens_saved > 0 AND target IS NOT NULL
+            """,
+            (day_start,),
+        ).fetchall()
+    except sqlite3.Error:
+        return
+
+    add_tok: dict[str, int] = {}
+    add_usd: dict[str, float] = {}
+    add_events: dict[str, int] = {}
+    for sh in shield_rows:
+        tgt = str(sh["target"] or "").lower()
+        if not tgt:
+            continue
+        hits = [fk for fk, bns in feat_basenames.items() if any(bn in tgt for bn in bns)]
+        if not hits:
+            continue
+        tok = int(sh["tokens_saved"] or 0)
+        usd = _estimate_shield_tokens_usd(tok, str(sh["model_name"] or ""))
+        share_tok = tok // len(hits)
+        share_usd = usd / len(hits)
+        for fk in hits:
+            add_tok[fk] = add_tok.get(fk, 0) + share_tok
+            add_usd[fk] = add_usd.get(fk, 0.0) + share_usd
+            add_events[fk] = add_events.get(fk, 0) + 1
+
+    for fk, item in unlinked_by_key.items():
+        tok = add_tok.get(fk, 0)
+        ev_cnt = add_events.get(fk, 0)
+        if tok <= 0 or ev_cnt <= 0:
+            continue
+        item["tokens_saved"] = tok
+        item["cost_saved_usd"] = round(add_usd.get(fk, 0.0), 4)
+        item["bbb_intercepts"] = int(item.get("bbb_intercepts") or 0) + ev_cnt
+        item["events"] = int(item.get("events") or 0) + ev_cnt
+        item["savings_source"] = "shield_file_join"
+
+
 def get_earlier_today_features(
     *,
     data_dir: str | Path | None = None,
@@ -700,21 +839,38 @@ def get_earlier_today_features(
                 """,
                 (cutoff_iso, max(1, int(limit))),
             ).fetchall()
+            items = [
+                {
+                    "feature": str(row["feature_key"] or "").strip() or "general",
+                    "commits": int(row["commits"] or 0),
+                    "events": int(row["events"] or 0),
+                    "tokens_saved": int(row["tokens_saved"] or 0),
+                    "cost_usd": round(float(row["cost_usd"] or 0.0), 4),
+                    "cost_saved_usd": round(float(row["cost_saved_usd"] or 0.0), 4),
+                    "local_offloads": int(row["local_offloads"] or 0),
+                    "bbb_intercepts": int(row["bbb_intercepts"] or 0),
+                }
+                for row in rows
+            ]
+            _enrich_unlinked_features_from_shield(
+                conn,
+                items,
+                day_start=day_start,
+                cutoff_iso=cutoff_iso,
+                cols=cols,
+            )
     except (sqlite3.Error, OSError):
         return []
-    return [
-        {
-            "feature": str(row["feature_key"] or "").strip() or "general",
-            "commits": int(row["commits"] or 0),
-            "events": int(row["events"] or 0),
-            "tokens_saved": int(row["tokens_saved"] or 0),
-            "cost_usd": round(float(row["cost_usd"] or 0.0), 4),
-            "cost_saved_usd": round(float(row["cost_saved_usd"] or 0.0), 4),
-            "local_offloads": int(row["local_offloads"] or 0),
-            "bbb_intercepts": int(row["bbb_intercepts"] or 0),
-        }
-        for row in rows
-    ]
+    items.sort(
+        key=lambda r: (
+            0 if int(r["commits"]) > 0 else 1,
+            -float(r["cost_saved_usd"]),
+            -int(r["tokens_saved"]),
+            -int(r["commits"]),
+            str(r["feature"]),
+        )
+    )
+    return items
 
 
 def get_earlier_today_entries(

@@ -27,6 +27,7 @@ from typing import Any
 
 from whole_body_compute.core.env import wbc_str_env
 from whole_body_compute.core.sqlite_db import connect_sqlite
+from whole_body_compute.domain.day0_timeseries import build_day0_daily_series
 from whole_body_compute.license import LicenseManager
 from whole_body_compute.local.reflex_gate import (
     REGISTERED_REFLEX_GATES,
@@ -624,6 +625,7 @@ def compute_day0_efficiency_lift(
             "input_tokens_per_step": {"before": b_tok_step, "after": b_tok_step, "delta_pct": 0.0},
             "headline_lift_pct": 0.0,
             "highlights": [],
+            "daily_series": [],
         }
 
     tot_steps = sum(max(0, int(r.get("steps", 0) or 0)) for r in cohort)
@@ -704,6 +706,17 @@ def compute_day0_efficiency_lift(
         "input_tokens_per_step": {"before": b_tok_step, "after": a_tok_step, "delta_pct": tok_step_delta_pct},
         "headline_lift_pct": headline_lift_pct,
         "highlights": highlights,
+        "daily_series": build_day0_daily_series(
+            cohort,
+            b_cost_step=b_cost_step,
+            b_tok_step=b_tok_step,
+            b_mar=b_mar,
+            b_usd=b_usd,
+            thread_ts_fn=_thread_timestamp,
+            is_red_tight_fn=_is_red_tight_thread,
+            thread_usd_fn=_thread_api_equiv_usd,
+            utc_day_fn=_utc_day,
+        ),
     }
 
 

@@ -345,7 +345,7 @@ def classify_sub_intent(row: dict[str, Any], category: str | None = None) -> str
     out_tok = max(0, int(row.get("output_tokens") or 0))
     bloat_trig = str(row.get("bloat_trigger") or "").lower()
     high_early_in = bool(monster_file) or ("bloat_read" in bloat_trig or "unbounded_read" in bloat_trig or "monster_read" in bloat_trig) or (in_tok >= 80_000 and (out_tok == 0 or (in_tok / max(1, out_tok)) >= 15.0))
-    if high_early_in and len(files_l) <= 2 and (len(files_l) == 0 or bool(monster_file) or "read" in bloat_trig or bool(_SUB_RECON_KW_RE.search(hay))):
+    if high_early_in and len(files_l) <= 2 and (bool(monster_file) or "read" in bloat_trig or bool(_SUB_RECON_KW_RE.search(hay))):
         return "cold_start_recon"
 
     if len(files_l) >= 3 and (is_bug_rework or retries >= 1 or (0 < out_tok <= 1500)):

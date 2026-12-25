@@ -2809,7 +2809,21 @@ def _audit_historical_spend_uncached(
                             if extra_r.get("bbb_optimized_output_tokens") is not None
                             else (extra_r.get("output_tokens") or 0)
                         )
-                        extra_r.pop("_mtime", None)
+                        ext_mtime = extra_r.pop("_mtime", None)
+                        if (
+                            ext_mtime
+                            and not extra_r.get("timestamp")
+                            and not str(extra_r.get("last_modified_str") or "").strip()
+                        ):
+                            try:
+                                ext_mt = float(ext_mtime)
+                            except (TypeError, ValueError):
+                                ext_mt = 0.0
+                            if ext_mt > 0.0:
+                                extra_r["timestamp"] = ext_mt
+                                extra_r["last_modified_str"] = datetime.datetime.fromtimestamp(
+                                    ext_mt
+                                ).strftime("%Y-%m-%d %H:%M")
                         extra_r.pop("_wbc_hook_fired", None)
                         extra_r.pop("_fresh_input_usd", None)
                         extra_r.pop("_cache_read_usd", None)
@@ -2855,7 +2869,21 @@ def _audit_historical_spend_uncached(
                 total_bicameral_offload_tokens += int(cr.get("bicameral_local_offload_tokens", 0))
                 total_bbb_optimized_tokens += int(cr["bbb_optimized_tokens"])
                 total_bbb_optimized_output_tokens += int(cr.get("bbb_optimized_output_tokens", 0))
-                cr.pop("_mtime", None)
+                c_mtime = cr.pop("_mtime", None)
+                if (
+                    c_mtime
+                    and not cr.get("timestamp")
+                    and not str(cr.get("last_modified_str") or "").strip()
+                ):
+                    try:
+                        c_mt = float(c_mtime)
+                    except (TypeError, ValueError):
+                        c_mt = 0.0
+                    if c_mt > 0.0:
+                        cr["timestamp"] = c_mt
+                        cr["last_modified_str"] = datetime.datetime.fromtimestamp(
+                            c_mt
+                        ).strftime("%Y-%m-%d %H:%M")
                 cr.pop("_wbc_hook_fired", None)
                 cr.pop("_fresh_input_usd", None)
                 cr.pop("_cache_read_usd", None)

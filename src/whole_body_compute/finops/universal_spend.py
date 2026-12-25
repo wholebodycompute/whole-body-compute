@@ -1766,28 +1766,28 @@ def _build_timeseries(
             },
         )
 
-    def _parse_thread_timestamp(th: dict[str, Any], fallback_ts: float) -> float:
+    def _parse_thread_timestamp(th: dict[str, Any], fallback_ts: float) -> tuple[float, bool]:
         """Resolve a thread dict's UTC epoch without shifting naive local `last_modified_str` by TZ offset."""
         raw_ts = th.get("timestamp")
         if raw_ts is not None and raw_ts != "":
             parsed = _parse_timestamp_any(raw_ts)
             if parsed is not None:
-                return parsed
+                return parsed, True
         lms = str(th.get("last_modified_str") or "").strip()
         if lms:
             for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
                 try:
                     # `finops_audit` formats `last_modified_str` via local `datetime.fromtimestamp(mtime)`
-                    return datetime.datetime.strptime(lms, fmt).timestamp()
+                    return datetime.datetime.strptime(lms, fmt).timestamp(), True
                 except ValueError:
                     continue
             parsed_lms = _parse_timestamp_any(lms)
             if parsed_lms is not None:
-                return parsed_lms
-        return fallback_ts
+                return parsed_lms, True
+        return fallback_ts, False
 
     for th in threads:
-        ts = _parse_thread_timestamp(th, now_ts)
+        ts, has_ts = _parse_thread_timestamp(th, now_ts)
         d_k = _utc_day(ts)
         h_k = _utc_hour(ts)
         agent = str(th.get("harness") or "antigravity").lower()
@@ -1802,7 +1802,7 @@ def _build_timeseries(
         steps = max(0, int(th.get("steps") or 0))
 
         for b in (_ensure_bucket(daily_map, d_k),) + (
-            (_ensure_bucket(hourly_map, h_k),) if ts >= cutoff_48h else ()
+            (_ensure_bucket(hourly_map, h_k),) if (has_ts and ts >= cutoff_48h) else ()
         ):
             b["api_equiv_usd"] += eq_u
             b["actual_billed_usd"] += act_u

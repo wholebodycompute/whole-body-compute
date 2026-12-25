@@ -8,13 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from whole_body_compute.core.env import wbc_is_testing
-from whole_body_compute.finops.leak_radar import detect_active_leaks
 
 _SNAPSHOT_AUX_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="wbc-today-aux")
 
 
 def _safe_detect_active_leaks(data_dir: str | Path | None, now_ts: float) -> list[dict[str, Any]]:
     try:
+        from whole_body_compute.finops.leak_radar import detect_active_leaks
+
         return detect_active_leaks(data_dir=data_dir, now_ts=now_ts)
     except Exception:  # noqa: BLE001
         return []
