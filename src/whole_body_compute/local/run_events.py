@@ -600,7 +600,7 @@ def _sort_key_for_run(row: dict[str, Any]) -> tuple[float, int]:
 
 def list_merged_local_runs(
     *,
-    limit: int = 40,
+    limit: int | None = 40,
     status: str | None = None,
     task_type: str | None = None,
     mode: str | None = None,
@@ -611,7 +611,7 @@ def list_merged_local_runs(
     """
     Return merged, sanitized local agent runs and FinOps/promotion summary.
     """
-    clamped_limit = max(1, min(100, int(limit or 40)))
+    clamped_limit = None if limit is None else max(1, min(100, int(limit or 40)))
     by_id, _ = _merge_runs_and_shadow(
         runs_log_path=runs_log_path,
         shadow_log_path=shadow_log_path,
@@ -637,7 +637,7 @@ def list_merged_local_runs(
             continue
         filtered.append(row)
 
-    selected = filtered[:clamped_limit]
+    selected = filtered if clamped_limit is None else filtered[:clamped_limit]
 
     sanitized_runs: list[dict[str, Any]] = []
     for row in selected:

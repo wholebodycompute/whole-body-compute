@@ -767,7 +767,7 @@ case "$WBC_AIRLOCK_MODE" in
                     fi
                     if [ "$DUP_SLICE_HIT" = "0" ]; then
                       AUDIT_LOG="${WBC_IMMUNE_AUDIT_PATH:-${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_DIR:-$HOME/.whole_body_compute}/immune_audit.jsonl}}"
-                      printf '{"timestamp":%s.0,"phase":"pre","fast_path":true,"conversation_id":"%s","step_idx":0,"tool":"%s","target":"%s","decision":"allow","stage":0,"assert_delta":0,"latency_ms":1.8,"reason":"Blood-Brain Barrier sh bounded-read fast-path allow"}\n' "$TS" "${CID_VAL:-global}" "$TOOL_NAME" "$TARGET" >> "$AUDIT_LOG" 2>/dev/null || true
+                      printf '{"timestamp":%s.0,"phase":"pre","fast_path":true,"bounded_slice_read":true,"conversation_id":"%s","step_idx":0,"tool":"%s","target":"%s","decision":"allow","stage":0,"assert_delta":0,"latency_ms":1.8,"reason":"Blood-Brain Barrier sh bounded-read fast-path allow"}\n' "$TS" "${CID_VAL:-global}" "$TOOL_NAME" "$TARGET" >> "$AUDIT_LOG" 2>/dev/null || true
                       write_dedup_cache "$ALLOW_JSON"
                       printf '%s\n' "$ALLOW_JSON"
                       exit 0

@@ -2,4 +2,4 @@
 Whole Body Compute — The 5-Organ Sovereign Agent Runtime for Apple Silicon.
 """
 
-__version__ = "0.1.27"  # [direct-edit]
+__version__ = "0.1.28"  # [direct-edit]

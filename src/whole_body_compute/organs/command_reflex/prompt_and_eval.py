@@ -5,7 +5,6 @@ Layer 1 (`PreInvocation` / `UserPromptSubmit`) prompt extraction and command ref
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import shlex
 import shutil
@@ -48,110 +47,12 @@ from whole_body_compute.organs.command_reflex.prompt_patterns import (
     _STANDALONE_ZONE_COMMIT_RE,
     _USER_NAMED_BODY_RE,
     _USER_REQUEST_RE,
+    _WANT_PUSH_RE,
+    _reflex_result,
+    extract_clean_user_prompt,
 )
 
-
-def extract_clean_user_prompt(
-    payload: dict[str, Any] | None,
-    transcript_path_str: str = "",
-) -> tuple[str, bool]:
-    """
-    Extract `(clean_user_text, is_fresh_user_turn)`.
-    Ensures `PreInvocation` only fires on the initial `USER_INPUT` step of a turn,
-    never re-firing on subsequent tool-result model invocations within the same turn.
-    """
-    payload = payload if isinstance(payload, dict) else {}
-    raw_input = str(
-        payload.get("lastUserInput")
-        or payload.get("userPrompt")
-        or payload.get("prompt")
-        or payload.get("user_prompt")
-        or payload.get("composer_prompt")
-        or ""
-    ).strip()
-    inv_num = payload.get("invocationNum")
-    inv_int: int | None = None
-    if inv_num is not None:
-        with contextlib.suppress(ValueError, TypeError):
-            inv_int = int(inv_num)
-
-    # In Antigravity protojson, invocationNum is 0-indexed (omitted or 0 on the initial user turn,
-    # and >= 1 on subsequent mid-turn tool-result model invocations).
-    if inv_int is not None and inv_int >= 1:
-        return ("", False)
-    if raw_input and (inv_int == 0 or (("lastUserInput" in payload or "userPrompt" in payload) and inv_int is None)):
-        m = _USER_REQUEST_RE.search(raw_input)
-        clean = m.group(1).strip() if m else raw_input
-        return (clean, bool(clean))
-
-    tp_str = (
-        transcript_path_str
-        or str(payload.get("transcriptPath") or payload.get("transcript_path") or "").strip()
-    )
-
-    if tp_str:
-        tp = Path(tp_str)
-        if tp.is_file():
-            try:
-                size = tp.stat().st_size
-                with tp.open("rb") as fh:
-                    if size > 12288:
-                        fh.seek(size - 12288)
-                    tail_text = fh.read().decode("utf-8", errors="replace")
-                last_obj = None
-                for raw_ln in reversed(tail_text.splitlines()):
-                    raw_ln = raw_ln.strip()
-                    if not raw_ln:
-                        continue
-                    try:
-                        cand = json.loads(raw_ln)
-                    except json.JSONDecodeError:
-                        continue
-                    if isinstance(cand, dict):
-                        if cand.get("type") == "SYSTEM_MESSAGE":
-                            continue
-                        last_obj = cand
-                        break
-                if not last_obj or last_obj.get("type") != "USER_INPUT":
-                    return ("", False)
-                raw_content = str(last_obj.get("content") or "")
-                m = _USER_REQUEST_RE.search(raw_content)
-                text = m.group(1).strip() if m else raw_content.strip()
-                return (text, bool(text))
-            except OSError:
-                return ("", False)
-
-    # Fallback when no transcript file exists yet (e.g. Claude Code UserPromptSubmit or unit tests)
-    if not raw_input:
-        return ("", False)
-    if inv_int is not None and inv_int >= 1:
-        return ("", False)
-    m = _USER_REQUEST_RE.search(raw_input)
-    clean = m.group(1).strip() if m else raw_input
-    return (clean, bool(clean))
-
-
-def _reflex_result(
-    *,
-    matched: bool = False,
-    action_mode: str = "",
-    target: str = "",
-    system_message: str = "",
-    user_markdown: str = "",
-    termination_behavior: str = "",
-    latency_ms: float = 0.0,
-    tokens_saved: int = 0,
-) -> dict[str, Any]:
-    return {
-        "matched": matched,
-        "action_mode": action_mode,
-        "target": target,
-        "system_message": system_message,
-        "user_markdown": user_markdown,
-        "termination_behavior": termination_behavior,
-        "latency_ms": latency_ms,
-        "tokens_saved": tokens_saved,
-    }
+_ = _USER_REQUEST_RE
 
 
 def evaluate_preinvocation_command_reflex(
@@ -218,6 +119,7 @@ def evaluate_preinvocation_command_reflex(
         and not _COMMIT_PROSE_EXCLUSION_RE.search(stripped)
         and bool(_STANDALONE_COMMIT_RE.match(stripped))
     )
+    want_push = bool(_WANT_PUSH_RE.search(stripped))
     zone_commit_name: str | None = None
     if not is_question and not is_standalone_commit and not is_standalone_wip and not _COMMIT_PROSE_EXCLUSION_RE.search(stripped):
         zm = _STANDALONE_ZONE_COMMIT_RE.match(stripped)
@@ -319,6 +221,7 @@ def evaluate_preinvocation_command_reflex(
                             f"**WBC Spinal Commit Reflex** (`{elapsed_ms:.0f}ms` • `0` cloud tokens): "
                             "Working tree has no modified tracked files to commit."
                         )
+                        short_sha = "HEAD"
                     else:
                         short_sha = str(res.get("commit_sha") or "")[:7]
                         branch = str(res.get("branch") or "HEAD").replace("refs/heads/", "")
@@ -364,7 +267,9 @@ def evaluate_preinvocation_command_reflex(
                             proxy_loc_usd = max(0.0, float(comps.get("proxy_local_offload_usd") or 0.0))
                             rec_tok = direct_tok + flush_tok
                             rec_usd = round(
-                                max(api_usd + flush_usd + proxy_loc_usd, float(sr.get("direct_realistic_usd") or 0.0)),
+                                float(sr.get("direct_realistic_usd") or 0.0)
+                                if "direct_realistic_usd" in sr
+                                else (api_usd + flush_usd + proxy_loc_usd),
                                 4,
                             )
                             today_tok = max(today_tok, rec_tok)
@@ -413,10 +318,11 @@ def evaluate_preinvocation_command_reflex(
                             )
                         else:
                             today_saved_line = f"So far today WBC saved `~{_fmt_tok_val(today_tok)}` tokens"
+                        push_lbl = "body commit --push" if want_push else "body commit"
                         md = (
                             f"### {opener} **~${today_usd:.2f}** today, and **~${thread_usd:.2f}** in this thread with WBC.\n"
                             f"`{short_sha}` on `{branch}` · {msg} ({len(files)} {file_lbl}: {file_preview})  \n"
-                            f"WBC body commit ran local in `{elapsed_ms:.0f}ms` using `0` cloud tokens which is `~4` turns avoided  \n"
+                            f"WBC {push_lbl} ran local in `{elapsed_ms:.0f}ms` using `0` cloud tokens which is `~4` turns avoided  \n"
                             f"{today_saved_line}"
                         )
                         feat_rows: list[dict[str, object]] = []
@@ -478,9 +384,39 @@ def evaluate_preinvocation_command_reflex(
                                     feat_lines.append(f"| `{fk}` | ~{ftok_str} | {tail} |")
                             md += "\n" + "\n".join(feat_lines)
                     receipt_comp = max(60, len(md) // 4)
+                    push_target = "body commit --push" if want_push else "body commit"
+                    if want_push:
+                        from whole_body_compute.cli.commands.local_git_spend import (
+                            _git_push_current,
+                        )
+
+                        pushed_ok, push_detail = _git_push_current(cwd=resolved_repo)
+                        if not pushed_ok:
+                            fail_msg = (
+                                f"[WBC Commit Reflex (`{elapsed_ms:.0f}ms`)]: Commit `{short_sha}` succeeded, "
+                                f"but `git push` failed:\n{push_detail}\n"
+                                "Resolve the push error and run `git push`."
+                            )
+                            _record_reflex_telemetry(
+                                action_mode="spinal_failthrough",
+                                target="body commit --push (push_failed)",
+                                raw_tokens_est=avoided_tok,
+                                compressed_tokens_est=max(60, len(fail_msg) // 4),
+                                latency_ms=elapsed_ms,
+                                payload=payload,
+                            )
+                            return _reflex_result(
+                                matched=True,
+                                action_mode="spinal_failthrough",
+                                target=push_target,
+                                system_message=fail_msg,
+                                latency_ms=elapsed_ms,
+                                tokens_saved=max(0, avoided_tok - max(60, len(fail_msg) // 4)),
+                            )
+                        md += f"\n\nPushed: `{push_detail.strip()}`"
                     _record_reflex_telemetry(
                         action_mode="spinal_short_circuit",
-                        target="body commit",
+                        target=push_target,
                         raw_tokens_est=avoided_tok,
                         compressed_tokens_est=receipt_comp,
                         latency_ms=elapsed_ms,
@@ -489,7 +425,7 @@ def evaluate_preinvocation_command_reflex(
                     return _reflex_result(
                         matched=True,
                         action_mode="spinal_short_circuit",
-                        target="body commit",
+                        target=push_target,
                         system_message=(
                             f"Already executed by WBC Spinal Commit Reflex:\n{md}\n"
                             "Echo this concise receipt only; do NOT call any tools or re-run commit."
@@ -617,10 +553,12 @@ def evaluate_preinvocation_command_reflex(
                 auto_bridge=True,
                 spawn_conversation=True,
             )
-            with contextlib.suppress(Exception):
+            try:
                 from whole_body_compute.features import record_flush_for_active_feature
 
                 record_flush_for_active_feature(res, allow_local_llm=False)
+            except Exception:  # noqa: BLE001, S110
+                pass
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             new_cid = str(res.get("new_conversation_id") or (res.get("bridge") or {}).get("new_conversation_id") or "").strip()
             shed_tok = int(res.get("shed_tokens_at_flush") or 0)
@@ -695,11 +633,12 @@ def evaluate_preinvocation_command_reflex(
         )
         conv_id = str((payload or {}).get("conversationId") or (payload or {}).get("conversation_id") or "").strip()
         conv_flag = f" --conv-id {shlex.quote(conv_id)}" if conv_id and conv_id not in ("local", "global") else ""
+        commit_flag = " --push" if want_push else ""
         if want_flush and want_commit:
-            target_cmd = "body commit + body flush"
+            target_cmd = f"body commit{commit_flag} + body flush"
             directive = (
                 "[WBC Commit + Flush Reflex]: Do NOT run `git status`, `git diff`, `git add`, or `--help` first. "
-                "Execute (1) `uv run body commit --json` (or `uv run body commit --json <paths...> -m \"...\"`), then "
+                f"Execute (1) `uv run body commit{commit_flag} --json` (or `uv run body commit{commit_flag} --json <paths...> -m \"...\"`), then "
                 f"(2) `uv run body flush --auto{conv_flag} --goal \"<active goal>\" "
                 "--milestone \"<completed milestone>\" --next-step \"<immediate next action>\" --json` directly via `run_command`. "
                 "Include the emitted `conversation://` handoff link in your 1-line reply."
@@ -712,10 +651,10 @@ def evaluate_preinvocation_command_reflex(
                 "instead of writing a manual chat summary. Include the emitted `conversation://` handoff link in your 1-line reply."
             )
         else:
-            target_cmd = "body commit"
+            target_cmd = f"body commit{commit_flag}"
             directive = (
                 "[WBC Git Fast-Path Reflex]: Do NOT run `git status`, `git diff`, or `git add` first. "
-                "Execute `uv run body commit --json` (or `uv run body commit --json <paths...> -m \"...\"` / `--wip`) directly in 1 turn - "
+                f"Execute `uv run body commit{commit_flag} --json` (or `uv run body commit{commit_flag} --json <paths...> -m \"...\"` / `--wip`) directly in 1 turn - "
                 "`body commit` already handles staging, diffing, isolated shadow index (`GIT_INDEX_FILE`), and collision/secret/AST/ruff gates."
             )
     elif not is_question and (ckpt_match or _NUANCED_CHECKPOINT_RE.search(stripped)):

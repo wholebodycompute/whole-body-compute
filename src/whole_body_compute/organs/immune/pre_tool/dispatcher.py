@@ -186,7 +186,7 @@ def _resolve_subagent_transcript_path(conv_id: str, payload: dict[str, Any] | No
 
 
 def _apply_subagent_turn_circuit_breaker(ctx: PreToolContext) -> None:
-    """Hard planner-turn cap for subagents (25 for wbc-scout/wbc-bench, 40 for wbc-builder) forcing synthesis."""
+    """Planner-turn cap for subagents (25 for wbc-scout/wbc-bench, 80 for wbc-builder) forcing synthesis or warning."""
     if (
         not ctx.hook_is_subagent
         or wbc_bool_env("WBC_DISABLE_STEP_BREAKER")
@@ -217,7 +217,7 @@ def _apply_subagent_turn_circuit_breaker(ctx: PreToolContext) -> None:
     elif is_scout_role:
         turn_cap = wbc_int_env("WBC_SUBAGENT_TURN_CAP_SCOUT", 25)
     else:
-        turn_cap = wbc_int_env("WBC_SUBAGENT_TURN_CAP_BUILDER", 40)
+        turn_cap = wbc_int_env("WBC_SUBAGENT_TURN_CAP_BUILDER", 80)
 
     intero = getattr(ctx.sensory_vector, "interoception", None)
     planner_turns = int(getattr(intero, "planner_turns", 0) or 0)
@@ -232,6 +232,16 @@ def _apply_subagent_turn_circuit_breaker(ctx: PreToolContext) -> None:
             effective_turn = max(int(ctx.step_idx or 0), int(ctx.c_state.get("total_tool_turns", 0) or 0) + 1)
 
     if effective_turn >= turn_cap:
+        mode = str(wbc_env("WBC_SUBAGENT_TURN_CAP_MODE") or "deny").strip().lower()
+        if mode in ("warn", "soft"):
+            soft_cap_warning = (
+                f"⚠️ Subagent Turn Notice: `{subagent_type}` reached turn {effective_turn} >= {turn_cap}. "
+                "Finish the current slice and run `body flush` or return your receipt at the next phase boundary."
+            )
+            ctx.ephemeral_message = (
+                f"{ctx.ephemeral_message}\n{soft_cap_warning}" if ctx.ephemeral_message else soft_cap_warning
+            )
+            return
         ctx.decision = "deny"
         ctx.stage_triggered = 1
         ctx.context_gate_triggered = True

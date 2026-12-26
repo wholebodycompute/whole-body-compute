@@ -127,8 +127,17 @@ def _allocate_productive_buckets(
         hint_sum = p_fresh + p_cr + p_out
         if hint_sum > prod_tok and hint_sum > 0:
             scale = prod_tok / hint_sum
-            p_fresh, p_cr = int(p_fresh * scale), int(p_cr * scale)
-            p_out = prod_tok - p_fresh - p_cr
+            p_fresh = min(fresh_pool, int(p_fresh * scale))
+            p_cr = min(cr, int(p_cr * scale))
+            p_out = min(out, int(p_out * scale))
+            rem = prod_tok - (p_fresh + p_cr + p_out)
+            add_fresh = min(fresh_pool - p_fresh, rem)
+            p_fresh += add_fresh
+            rem -= add_fresh
+            add_out = min(out - p_out, rem)
+            p_out += add_out
+            rem -= add_out
+            p_cr = min(cr, p_cr + rem)
         elif hint_sum < prod_tok:
             rem = prod_tok - hint_sum
             add_fresh = min(fresh_pool - p_fresh, rem)
@@ -187,17 +196,12 @@ def compute_rollout_attempt_metrics(
         max(0, int(cache_read_tokens)),
         max(0, int(output_tokens)),
     )
-    total_tokens = u_in + cw + cr + out
-    prod_tok, p_u_in, p_cw, p_cr, p_out = _allocate_productive_buckets(
-        u_in, cw, cr, out, productive_tokens, productive_input_tokens, productive_cache_carry_tokens, productive_output_tokens
-    )
-    bloat_tokens = max(0, total_tokens - prod_tok)
-    snowball_tokens = min(bloat_tokens, max(0, cr - p_cr))
-    tool_and_read_bloat_tokens = bloat_tokens - snowball_tokens
 
     if per_turn_usage:
         raw_api_usd = 0.0
         raw_uncached_usd = 0.0
+        u_cost = cw_cost = cr_cost = out_cost = 0.0
+        u_tok_t = cw_tok_t = cr_tok_t = out_tok_t = 0
         for turn in per_turn_usage:
             t_u = max(0, int(turn.get("uncached_input_tokens") or 0))
             t_cw = max(0, int(turn.get("cache_write_tokens") or 0))
@@ -205,17 +209,44 @@ def compute_rollout_attempt_metrics(
             t_out = max(0, int(turn.get("output_tokens") or 0))
             t_prompt = t_u + t_cw + t_cr
             ti, tcw, tcr, to = lookup_proxy_model_pricing(model, prompt_tokens=t_prompt)
-            raw_api_usd += (t_u * ti + t_cw * tcw + t_cr * tcr + t_out * to) / 1_000_000.0
+            tu_usd = (t_u * ti) / 1_000_000.0
+            tcw_usd = (t_cw * tcw) / 1_000_000.0
+            tcr_usd = (t_cr * tcr) / 1_000_000.0
+            to_usd = (t_out * to) / 1_000_000.0
+            raw_api_usd += tu_usd + tcw_usd + tcr_usd + to_usd
             raw_uncached_usd += (t_prompt * ti + t_out * to) / 1_000_000.0
+            u_cost += tu_usd
+            cw_cost += tcw_usd
+            cr_cost += tcr_usd
+            out_cost += to_usd
+            u_tok_t += t_u
+            cw_tok_t += t_cw
+            cr_tok_t += t_cr
+            out_tok_t += t_out
+        if u_tok_t + cw_tok_t + cr_tok_t + out_tok_t > 0:
+            u_in, cw, cr, out = u_tok_t, cw_tok_t, cr_tok_t, out_tok_t
+        total_tokens = u_in + cw + cr + out
+        prod_tok, p_u_in, p_cw, p_cr, p_out = _allocate_productive_buckets(
+            u_in, cw, cr, out, productive_tokens, productive_input_tokens, productive_cache_carry_tokens, productive_output_tokens
+        )
         api_equiv_usd = round(raw_api_usd, 6)
         uncached_list_usd = round(raw_uncached_usd, 6)
-        eff_in_p, eff_cw_p, eff_cr_p, eff_out_p = lookup_proxy_model_pricing(
-            model, prompt_tokens=(u_in + cw + cr) // max(1, len(per_turn_usage))
-        )
-        prod_api_raw = (p_u_in * eff_in_p + p_cw * eff_cw_p + p_cr * eff_cr_p + p_out * eff_out_p) / 1_000_000.0
+        if p_u_in == u_tok_t and p_cw == cw_tok_t and p_cr == cr_tok_t and p_out == out_tok_t:
+            prod_api_raw = raw_api_usd
+        else:
+            prod_api_raw = (
+                (p_u_in * (u_cost / u_tok_t) if u_tok_t > 0 else 0.0)
+                + (p_cw * (cw_cost / cw_tok_t) if cw_tok_t > 0 else 0.0)
+                + (p_cr * (cr_cost / cr_tok_t) if cr_tok_t > 0 else 0.0)
+                + (p_out * (out_cost / out_tok_t) if out_tok_t > 0 else 0.0)
+            )
         productive_api_equiv_usd = round(min(api_equiv_usd, prod_api_raw), 6)
         bloat_api_equiv_usd = round(max(0.0, api_equiv_usd - productive_api_equiv_usd), 6)
     else:
+        total_tokens = u_in + cw + cr + out
+        prod_tok, p_u_in, p_cw, p_cr, p_out = _allocate_productive_buckets(
+            u_in, cw, cr, out, productive_tokens, productive_input_tokens, productive_cache_carry_tokens, productive_output_tokens
+        )
         eff_prompt_tokens = (u_in + cw + cr) // max(1, int(turns))
         in_p, cw_p, cr_p, out_p = lookup_proxy_model_pricing(model, prompt_tokens=eff_prompt_tokens)
         api_equiv_usd = round((u_in * in_p + cw * cw_p + cr * cr_p + out * out_p) / 1_000_000.0, 6)
@@ -223,6 +254,10 @@ def compute_rollout_attempt_metrics(
         prod_api_raw = (p_u_in * in_p + p_cw * cw_p + p_cr * cr_p + p_out * out_p) / 1_000_000.0
         productive_api_equiv_usd = round(min(api_equiv_usd, prod_api_raw), 6)
         bloat_api_equiv_usd = round(max(0.0, api_equiv_usd - productive_api_equiv_usd), 6)
+
+    bloat_tokens = max(0, total_tokens - prod_tok)
+    snowball_tokens = min(bloat_tokens, max(0, cr - p_cr))
+    tool_and_read_bloat_tokens = bloat_tokens - snowball_tokens
 
     bloat_share_pct = round((bloat_tokens / total_tokens) * 100.0, 2) if total_tokens > 0 else 0.0
     snowball_pct = round((snowball_tokens / total_tokens) * 100.0, 2) if total_tokens > 0 else 0.0

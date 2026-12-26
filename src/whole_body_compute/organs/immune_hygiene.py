@@ -275,7 +275,7 @@ def _auto_heal_em_dash_python_comments_only(text: str) -> tuple[str, int]:
     return ("".join(lines), total_cnt) if changed else (text, 0)
 
 
-_FENCE_MARKER_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_FENCE_MARKER_RE = lazy_compile(r"^[ \t]*(`{3,}|~{3,})")
 
 
 def _split_markdown_fences(text: str) -> list[tuple[bool, str]]:

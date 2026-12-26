@@ -23,6 +23,7 @@ from ..state import (
     _inspect_and_heal_sql_query,
     _is_mlx_implementer_online,
     _scrub_audit_text,
+    detect_host_harness,
 )
 from ..telemetry_db import _fast_upsert_session_context_telemetry
 from .context import PreToolContext, stash_preinv_context
@@ -36,6 +37,9 @@ from .exec_shell_helpers import (
     _split_shell_segments_with_seps,
     _split_trailing_redirection,
     _used_local_scout_recently,
+    is_isolated_docker_exec_command,
+    is_raw_log_dump_exempt,
+    should_exempt_docker_vascular_hit,
 )
 
 __all__ = [
@@ -51,6 +55,9 @@ __all__ = [
     "handle_db_browser_gate",
     "handle_search_dir_gate",
     "handle_shell_gate",
+    "is_isolated_docker_exec_command",
+    "is_raw_log_dump_exempt",
+    "should_exempt_docker_vascular_hit",
 ]
 
 def handle_shell_gate(ctx: PreToolContext) -> None:
@@ -117,10 +124,11 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
             _record_shell_antigen = False
     except Exception:
         pass
+    _is_isolated_docker = is_isolated_docker_exec_command(cmd_line)
     v_res = VascularTrafficMonitor.inspect_shell_command(
-        cmd_line, record_antigen_on_block=_record_shell_antigen
+        cmd_line, record_antigen_on_block=_record_shell_antigen and not _is_isolated_docker
     )  # [direct-edit]
-    if not v_res.get("allowed", True):
+    if not v_res.get("allowed", True) and not should_exempt_docker_vascular_hit(cmd_line, v_res):
         v_type = v_res.get("violation_type")
         is_inline_secret = v_type == "inline_secret_exposure"
         strict_deny = (
@@ -133,7 +141,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
         ctx.decision = "deny" if strict_deny else "ask"
         ctx.stage_triggered = 3
         ctx.reason = f"🛡️ Blood-Brain Barrier {v_res.get('reason')}"
-    elif ctx.decision == "allow" and not no_rewrite:
+    elif ctx.decision == "allow" and not no_rewrite and not _is_isolated_docker:
         # Pre-flight egress secret scrub for direct file-dump commands (`cat`/`head`/`tail` <file>)
         # so harnesses whose PostToolUse hook cannot rewrite stdout still receive `[REDACTED]` output.
         _cat_m = re.match(
@@ -374,67 +382,9 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
                             and wbc_bool_env("WBC_AUTO_HEAL_SHELL", default=True)
                             and not strict_shell_block
                         )
-                        _raw_log_small_exempt = False
-                        if _is_raw_log_dump and not any(
-                            ch in cmd_line for ch in ("&&", "||", ";", "|", "*", "?", "`", "$(")
-                        ):
-                            import shlex as _shlex
-
-                            _raw_candidates: list[str] = []
-                            try:
-                                _toks = _shlex.split(cmd_line)
-                            except ValueError:
-                                _toks = []
-                            for _tok in _toks[1:]:
-                                if _tok.startswith("-"):
-                                    continue
-                                if _tok.lower().endswith((".jsonl", ".log")):
-                                    _raw_candidates.append(_tok)
-                                elif os.path.sep in _tok or "." in _tok:
-                                    # Non-log operand (e.g. mixed file arg) disqualifies small-log exemption
-                                    _raw_candidates = []
-                                    break
-                            if not _raw_candidates:
-                                _raw_target = str(bloat_res.get("target") or "").strip()
-                                if _raw_target.lower().endswith((".jsonl", ".log")) and not any(
-                                    _tok.startswith("-") is False and _tok != _raw_target and _tok != _toks[0]
-                                    for _tok in (_toks[1:] if _toks else [])
-                                ):
-                                    _raw_candidates = [_raw_target]
-                            if _raw_candidates:
-                                _raw_base = str(
-                                    payload.get("cwd")
-                                    or payload.get("workspace")
-                                    or (args.get("Cwd") if isinstance(args, dict) else "")
-                                    or os.getcwd()
-                                )
-                                _all_small = True
-                                for _cand in _raw_candidates:
-                                    _raw_path = os.path.expanduser(_cand)
-                                    if not os.path.isabs(_raw_path):
-                                        _raw_path = os.path.join(_raw_base, _raw_path)
-                                    if not (
-                                        _raw_path.lower().endswith((".jsonl", ".log")) and os.path.isfile(_raw_path)
-                                    ):
-                                        _all_small = False
-                                        break
-                                    try:
-                                        if os.path.getsize(_raw_path) > 4096:
-                                            _all_small = False
-                                            break
-                                        with open(_raw_path, "rb") as _rf:
-                                            _raw_data = _rf.read(4097)
-                                        if len(_raw_data) > 4096 or (
-                                            _raw_data.count(b"\n")
-                                            + (0 if (not _raw_data or _raw_data.endswith(b"\n")) else 1)
-                                            > 50
-                                        ):
-                                            _all_small = False
-                                            break
-                                    except OSError:
-                                        _all_small = False
-                                        break
-                                _raw_log_small_exempt = _all_small
+                        _raw_log_small_exempt = _is_raw_log_dump and is_raw_log_dump_exempt(
+                            cmd_line, bloat_res, payload, args
+                        )
                         if _raw_log_small_exempt:
                             ctx.decision = "allow"
                             ctx.direct_tokens_saved = 0
@@ -482,7 +432,13 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
                                 or "🛡️ Blood-Brain Barrier Context-Tax Gate: Shell bloat blocked"
                             )
                     elif not ctx.shell_auto_healed:
-                        compacted_cmd = compact_shell_command_for_pretool(cmd_line)
+                        _harness_name = (
+                            getattr(getattr(ctx.sensory_vector, "proprioception", None), "harness_name", "")
+                            or detect_host_harness(payload, tool_name=tool_name)
+                        )
+                        compacted_cmd = compact_shell_command_for_pretool(
+                            cmd_line, harness=_harness_name, payload=payload
+                        )
                         if compacted_cmd and compacted_cmd != cmd_line:
                             ctx.decision = "allow"
                             ctx.shell_auto_healed = True

@@ -175,6 +175,12 @@ def _safe_int(val: Any) -> int:
         return 0
 
 
+def _is_bounded_slice_event(ev: dict[str, Any]) -> bool:
+    if ev.get("bounded_slice_read") or ev.get("read_auto_sliced"):
+        return True
+    return "sh bounded-read fast-path" in str(ev.get("reason") or "")
+
+
 def _detect_from_immune_audit(events: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
     since_24h = now - _DAY_SECONDS
     midnight_ts = datetime.datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -194,18 +200,29 @@ def _detect_from_immune_audit(events: list[dict[str, Any]], now: float) -> list[
         target, cid = str(ev.get("target") or "").strip(), str(ev.get("conversation_id") or "").strip()
 
         if ts >= since_24h and phase == "pre" and target and ("read" in tool.lower() or "view" in tool.lower()):
-            if ev.get("bounded_slice_read") or ev.get("read_auto_sliced"):
-                pass
-            else:
-                lines = _count_file_lines(target, line_cache)
-                if lines is None:
-                    lines = _safe_int(ev.get("target_lines") or ev.get("file_lines")) or None
-                if lines is not None and lines > 750:
-                    ent = monolith_stats.setdefault(target, {"count": 0, "convs": set(), "lines": lines})
-                    ent["count"] += 1
-                    ent["lines"] = max(ent["lines"], lines)
+            lines = _count_file_lines(target, line_cache)
+            if lines is None:
+                lines = _safe_int(ev.get("target_lines") or ev.get("file_lines")) or None
+            if lines is not None and lines > 750:
+                ent = monolith_stats.setdefault(
+                    target,
+                    {
+                        "unbounded_count": 0,
+                        "unbounded_convs": set(),
+                        "slice_count": 0,
+                        "slice_convs": set(),
+                        "lines": lines,
+                    },
+                )
+                ent["lines"] = max(ent["lines"], lines)
+                if _is_bounded_slice_event(ev):
+                    ent["slice_count"] += 1
                     if cid:
-                        ent["convs"].add(cid)
+                        ent["slice_convs"].add(cid)
+                else:
+                    ent["unbounded_count"] += 1
+                    if cid:
+                        ent["unbounded_convs"].add(cid)
 
         if ts >= midnight_ts and tool:
             t_ent = tool_stats.setdefault(tool, {"post": 0, "pre": 0, "trimmed": 0})
@@ -226,21 +243,30 @@ def _detect_from_immune_audit(events: list[dict[str, Any]], now: float) -> list[
     leaks: list[dict[str, Any]] = []
     monolith_by_id: dict[str, dict[str, Any]] = {}
     for target, st in monolith_stats.items():
-        count, convs, lines = st["count"], len(st["convs"]), st["lines"]
-        if (count >= 15 and convs >= 3) or (lines > 750 and count >= 6 and convs >= 2):
-            basename = Path(target).name or target
-            est = int(count * max(lines - 160, 400) * 8)
+        u_count = st["unbounded_count"]
+        u_convs = len(st["unbounded_convs"])
+        s_count = st["slice_count"]
+        total_count = u_count + s_count
+        total_convs = len(st["unbounded_convs"] | st["slice_convs"])
+        lines = st["lines"]
+        basename = Path(target).name or target
+        display_path = target
+        for marker in ("/src/", "/site/", "/scripts/", "/tests/"):
+            if marker in target:
+                display_path = target.split(marker, 1)[1]
+                display_path = f"{marker.strip('/')}/{display_path}"
+                break
+
+        cand: dict[str, Any] | None = None
+        lid = ""
+        est = 0
+        if (u_count >= 15 and u_convs >= 3) or (lines > 750 and u_count >= 6 and u_convs >= 2):
+            est = int(u_count * max(lines - 160, 400) * 8)
             lid = f"hot_monolith_read:{basename}"
-            display_path = target
-            for marker in ("/src/", "/site/", "/scripts/", "/tests/"):
-                if marker in target:
-                    display_path = target.split(marker, 1)[1]
-                    display_path = f"{marker.strip('/')}/{display_path}"
-                    break
             fix_cmd = f'body scout "{display_path}" -q "summarize target section"'
             if basename == "body_telemetry.html":
                 fix_prompt = (
-                    f"Fix the active token leak on `{display_path}` ({lines}L, read {count}x across {convs} threads "
+                    f"Fix the active token leak on `{display_path}` ({lines}L, read {u_count}x across {u_convs} threads "
                     f"in 24h, {_fmt_tok_day(est)}). This file is already modularized under `site/telemetry_src/`. "
                     "Add or tighten a `pre_tool` read-guard redirect (and/or AGENTS rule) so agents read "
                     "`site/telemetry_src/*` instead of the bundled `site/body_telemetry.html`, then run tests "
@@ -248,20 +274,56 @@ def _detect_from_immune_audit(events: list[dict[str, Any]], now: float) -> list[
                 )
             else:
                 fix_prompt = (
-                    f"Fix the active token leak on `{display_path}` ({lines}L, read {count}x across {convs} threads "
+                    f"Fix the active token leak on `{display_path}` ({lines}L, read {u_count}x across {u_convs} threads "
                     f"in 24h, {_fmt_tok_day(est)}). Use `local_scout` (`{fix_cmd}`) to map its responsibilities, "
                     "then either split it into cohesive modules under <=750L or add a `pre_tool` / AGENTS hot-map "
                     "redirect so future threads stop full-reading it. Verify with targeted pytest and ruff."
                 )
             cand = _leak_card(
                 lid, "monolith_read", f"Hot monolith read ({basename})",
-                f"{basename} ({lines}L) read {count}x across {convs} threads in 24h",
+                f"{basename} ({lines}L) read {u_count}x across {u_convs} threads in 24h",
                 fix_cmd,
-                "high" if (count >= 30 or est >= 200_000) else "warn", est, float(count),
+                "high" if (u_count >= 30 or est >= 200_000) else "warn", est, float(u_count),
                 fix_prompt=fix_prompt,
             )
-            if lid not in monolith_by_id or est > monolith_by_id[lid]["estimated_tokens_per_day"]:
-                monolith_by_id[lid] = cand
+        elif lines > 750 and total_count >= 12 and total_convs >= 4:
+            extra_slices = max(total_count - total_convs, 1)
+            est = int(u_count * max(lines - 160, 400) * 8 + extra_slices * 2400 + s_count * 600)
+            lid = f"hot_monolith_churn:{basename}"
+            fix_cmd = f'body scout "{display_path}" -q "map module boundaries"'
+            why = (
+                f"{basename} ({lines}L) hit {total_count} reads ({s_count} sliced, {u_count} full) across {total_convs} threads in 24h"
+                if u_count > 0
+                else f"{basename} ({lines}L) sliced {s_count}x across {total_convs} threads in 24h"
+            )
+            if basename == "body_telemetry.html":
+                fix_prompt = (
+                    f"Eliminate multi-slice churn on `{display_path}` ({lines}L, {total_count} reads across {total_convs} threads "
+                    f"in 24h, {_fmt_tok_day(est)}). This file is already modularized under `site/telemetry_src/`. "
+                    "Add or tighten a `pre_tool` read-guard redirect (and/or AGENTS rule) so agents read "
+                    "`site/telemetry_src/*` instead of the bundled `site/body_telemetry.html`, then run tests "
+                    "and confirm the smoke check passes."
+                )
+            else:
+                fix_prompt = (
+                    f"Eliminate multi-slice churn on `{display_path}` ({lines}L, {total_count} reads across {total_convs} threads "
+                    f"in 24h, {_fmt_tok_day(est)}). Use `local_scout` (`{fix_cmd}`) to map its responsibilities, "
+                    "split it into cohesive modules under <=750L behind a backward-compatible facade, and verify with targeted pytest and ruff."
+                )
+            cand = _leak_card(
+                lid,
+                "monolith_churn",
+                f"Hot monolith slice-churn ({basename})",
+                why,
+                fix_cmd,
+                "high" if (total_count >= 30 or est >= 100_000) else "warn",
+                est,
+                float(total_count),
+                fix_prompt=fix_prompt,
+            )
+
+        if cand is not None and (lid not in monolith_by_id or est > monolith_by_id[lid]["estimated_tokens_per_day"]):
+            monolith_by_id[lid] = cand
     leaks.extend(monolith_by_id.values())
 
     for tool, st in tool_stats.items():

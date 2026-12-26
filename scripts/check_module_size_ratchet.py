@@ -14,6 +14,7 @@ SPLIT_DIRS: tuple[str, ...] = (
     "src/whole_body_compute/organs/slicers",
     "src/whole_body_compute/organs/command_reflex",
     "src/whole_body_compute/local/dot_memory_pro",
+    "src/whole_body_compute/organs/cognitive_capsules_pro",
     "src/whole_body_compute/local/reflex_gate",
     "src/whole_body_compute/local/scout",
     "src/whole_body_compute/integrations/foveal_vision",

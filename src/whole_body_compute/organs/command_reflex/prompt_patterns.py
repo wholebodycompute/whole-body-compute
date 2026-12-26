@@ -1,8 +1,12 @@
-"""Compiled regex patterns for Layer 1 command reflex prompt evaluation."""
+"""Compiled regex patterns and prompt extraction helpers for Layer 1 command reflex evaluation."""
 
 from __future__ import annotations
 
+import contextlib
+import json
 import re
+from pathlib import Path
+from typing import Any
 
 from whole_body_compute._lazy_regex import lazy_compile
 
@@ -60,10 +64,20 @@ _STANDALONE_EXPLICIT_FLUSH_RE = lazy_compile(
 )
 
 # Strict full-utterance standalone imperatives eligible for 0-token Spinal Short-Circuit in `hybrid` mode
+_APPROVAL_PREFIX_SRC = (
+    r"(?:(?:y+es|y+ep|y+eah|ok(?:ay)?|sure|p+erfect|great|awesome|nice|cool|sweet|lgtm|thanks?|ty)"
+    r"(?:\s+thanks?|\s+ty)?[,!\s]+)"
+)
 _STANDALONE_COMMIT_RE = lazy_compile(
-    r"^(?:(?:yes|yep|yeah|ok|okay|sure)[,!\s]+)?(?:please\s+|let'?s\s+|go\s+ahead\s+and\s+)?"
+    rf"^{_APPROVAL_PREFIX_SRC}?(?:please\s+|let'?s\s+|go\s+ahead\s+and\s+)?"
     r"(?:(?:uv\s+run\s+)?(?:body|wbc)\s+commit|git\s+commit|(?:make|create)\s+a\s+(?:git\s+)?commit|commit)"
-    r"(?:\s+(?:this|these|all|it|everything|now|(?:(?:our|the|my|these|all)\s+)?(?:changes|files|edits|work)))?[.!]*$",
+    r"(?:\s+(?:this|these|all|it|everything|now|(?:(?:our|the|my|these|all)\s+)?(?:changes|files|edits|work)))?"
+    r"(?:\s+(?:and\s+then\s+|and\s+)?(?:--)?push(?:\s+(?:it|this|these|everything|now))?)?[.!]*$",
+    re.IGNORECASE,
+)
+
+_WANT_PUSH_RE = lazy_compile(
+    r"(?:\b(?:and\s+(?:then\s+)?push|commit\s+(?:and\s+)?push|push\s+(?:it|this|these|everything|now|to\s+(?:origin|main|remote)))\b|(?:^|\s)--push\b)",
     re.IGNORECASE,
 )
 
@@ -89,7 +103,7 @@ _NUANCED_COMMIT_RE = lazy_compile(
     r"(?:^\s*(?:please\s+|go\s+ahead\s+and\s+|can\s+you\s+)?(?:(?:uv\s+run\s+)?(?:body|wbc)\s+commit|git\s+commit|(?:make|create)\s+a\s+(?:git\s+)?commit|commit)\b|"
     r"\b(?:body\s+commit|wbc\s+commit|(?:make|create)\s+a\s+(?:git\s+)?commit|"
     r"commit\s+(?:these|the|our|my|staged|modified|all)\s+(?:changes|files|fixes|edits|work)|"
-    r"stage\s+and\s+commit|commit\s+and\s+push)\b)",
+    r"stage\s+and\s+commit|commit\s+(?:and\s+)?push)\b)",
     re.IGNORECASE,
 )
 
@@ -153,3 +167,106 @@ _USER_NAMED_BODY_RE = lazy_compile(
     r"\b(?:body|wbc)\s+(?:commit|checkpoint|flush|eyes|hands|memory|doctor|savings|scorecard|context|csi|leaderboard)\b",
     re.IGNORECASE,
 )
+
+
+def extract_clean_user_prompt(
+    payload: dict[str, Any] | None,
+    transcript_path_str: str = "",
+) -> tuple[str, bool]:
+    """
+    Extract `(clean_user_text, is_fresh_user_turn)`.
+    Ensures `PreInvocation` only fires on the initial `USER_INPUT` step of a turn,
+    never re-firing on subsequent tool-result model invocations within the same turn.
+    """
+    payload = payload if isinstance(payload, dict) else {}
+    raw_input = str(
+        payload.get("lastUserInput")
+        or payload.get("userPrompt")
+        or payload.get("prompt")
+        or payload.get("user_prompt")
+        or payload.get("composer_prompt")
+        or ""
+    ).strip()
+    inv_num = payload.get("invocationNum")
+    inv_int: int | None = None
+    if inv_num is not None:
+        with contextlib.suppress(ValueError, TypeError):
+            inv_int = int(inv_num)
+
+    # In Antigravity protojson, invocationNum is 0-indexed (omitted or 0 on the initial user turn,
+    # and >= 1 on subsequent mid-turn tool-result model invocations).
+    if inv_int is not None and inv_int >= 1:
+        return ("", False)
+    if raw_input and (inv_int == 0 or (("lastUserInput" in payload or "userPrompt" in payload) and inv_int is None)):
+        m = _USER_REQUEST_RE.search(raw_input)
+        clean = m.group(1).strip() if m else raw_input
+        return (clean, bool(clean))
+
+    tp_str = (
+        transcript_path_str
+        or str(payload.get("transcriptPath") or payload.get("transcript_path") or "").strip()
+    )
+
+    if tp_str:
+        tp = Path(tp_str)
+        if tp.is_file():
+            try:
+                size = tp.stat().st_size
+                with tp.open("rb") as fh:
+                    if size > 12288:
+                        fh.seek(size - 12288)
+                    tail_text = fh.read().decode("utf-8", errors="replace")
+                last_obj = None
+                for raw_ln in reversed(tail_text.splitlines()):
+                    raw_ln = raw_ln.strip()
+                    if not raw_ln:
+                        continue
+                    try:
+                        cand = json.loads(raw_ln)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(cand, dict):
+                        if cand.get("type") == "SYSTEM_MESSAGE":
+                            continue
+                        last_obj = cand
+                        break
+                if not last_obj or last_obj.get("type") != "USER_INPUT":
+                    return ("", False)
+                raw_content = str(last_obj.get("content") or "")
+                m = _USER_REQUEST_RE.search(raw_content)
+                text = m.group(1).strip() if m else raw_content.strip()
+                return (text, bool(text))
+            except OSError:
+                return ("", False)
+
+    # Fallback when no transcript file exists yet (e.g. Claude Code UserPromptSubmit or unit tests)
+    if not raw_input:
+        return ("", False)
+    if inv_int is not None and inv_int >= 1:
+        return ("", False)
+    m = _USER_REQUEST_RE.search(raw_input)
+    clean = m.group(1).strip() if m else raw_input
+    return (clean, bool(clean))
+
+
+def _reflex_result(
+    *,
+    matched: bool = False,
+    action_mode: str = "",
+    target: str = "",
+    system_message: str = "",
+    user_markdown: str = "",
+    termination_behavior: str = "",
+    latency_ms: float = 0.0,
+    tokens_saved: int = 0,
+) -> dict[str, Any]:
+    return {
+        "matched": matched,
+        "action_mode": action_mode,
+        "target": target,
+        "system_message": system_message,
+        "user_markdown": user_markdown,
+        "termination_behavior": termination_behavior,
+        "latency_ms": latency_ms,
+        "tokens_saved": tokens_saved,
+    }

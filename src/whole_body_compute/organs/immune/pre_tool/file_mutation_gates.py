@@ -310,6 +310,43 @@ def evaluate_file_mutation_gates(
 
     if (
         ctx.decision == "allow"
+        and ctx.tool_name in (
+            "write_file",
+            "edit_file",
+            "Write",
+            "Edit",
+            "MultiEdit",
+            "write_to_file",
+            "replace_file_content",
+            "multi_replace_file_content",
+        )
+        and fpath.name in ("ACTIVE_PIPELINES.md", "ROADMAP.md")
+        and ("/.agents/" in raw_path.replace("\\", "/") or raw_path.replace("\\", "/").startswith(".agents/"))
+    ):
+        _gen_marker = "<!-- WBC-GENERATED-STATE -->"
+        _is_gen_view = (
+            _gen_marker in parent_code[:512]
+            or _gen_marker in cand_code[:512]
+        )
+        if not _is_gen_view and fpath.is_file():
+            try:
+                _is_gen_view = _gen_marker in fpath.read_text(encoding="utf-8", errors="ignore")[:512]
+            except OSError:
+                _is_gen_view = False
+        if _is_gen_view:
+            _gen_nudge = (
+                f"[WBC Context-Tax Nudge] `{fpath.name}` is a read-only view generated from `.agents/state.db`. "
+                "Mutate via `body plan set <id> ...`, `body plan done <id>`, or `body plan register <plan.md>` "
+                "(view drift auto-reconciles on next `body flush`)."
+            )
+            ctx.ephemeral_message = (
+                f"{ctx.ephemeral_message}\n{_gen_nudge}"
+                if ctx.ephemeral_message
+                else _gen_nudge
+            )
+
+    if (
+        ctx.decision == "allow"
         and not ctx.fast_skip_edit
         and ctx.tool_name in ("write_file", "edit_file", "Write", "Edit", "MultiEdit")
         and is_plan_artifact_path(raw_path, ctx.args)

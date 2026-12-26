@@ -77,8 +77,6 @@ class _ShieldLedgerSummaryMixin:
         where_clause = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         params: tuple[Any, ...] = tuple(params_list)
         safe_top = max(1, min(100, int(top_limit or 15)))
-
-
         clean_project_filter = str(project_filter or "").strip() or None
         chron_rows, recent_rows, proxy_cache_row, lineage_rows = _fetch_and_filter_summary_rows(
             self,
@@ -167,7 +165,7 @@ class _ShieldLedgerSummaryMixin:
             "native_body_commit", "spinal_short_circuit", "spinal_failthrough",
             "pretool_git_rewrite", "pretool_json_rewrite", "preinv_directive",
             "wait_ms_before_async_heal", "shell_heal", "hard_deny",
-            "reflex_graduated_escalate", "pal_replay",
+            "reflex_graduated_escalate", "pal_replay", "context_assisted",
         }
 
         for cr in chron_rows:
@@ -398,21 +396,11 @@ class _ShieldLedgerSummaryMixin:
             total_output_usd += row_output_usd
             total_time_saved_sec += ev_time_sec
 
-            b_st = bot_agg.setdefault(
-                b_name,
-                {
-                    "events": 0,
-                    "raw_tokens": 0,
-                    "compressed_tokens": 0,
-                    "tokens_saved": 0,
-                    "output_tokens_saved": 0,
-                    "secrets_blocked": 0,
-                    "lats": [],
-                    "time_sec": 0.0,
-                    "direct_usd": 0.0,
-                    "output_usd": 0.0,
-                },
-            )
+            b_st = bot_agg.setdefault(b_name, {
+                "events": 0, "raw_tokens": 0, "compressed_tokens": 0, "tokens_saved": 0,
+                "output_tokens_saved": 0, "secrets_blocked": 0, "lats": [],
+                "time_sec": 0.0, "direct_usd": 0.0, "output_usd": 0.0,
+            })
             b_st["events"] += 1
             b_st["raw_tokens"] += eff_raw
             b_st["compressed_tokens"] += comp_db
@@ -424,21 +412,11 @@ class _ShieldLedgerSummaryMixin:
             b_st["direct_usd"] += row_direct_usd
             b_st["output_usd"] += row_output_usd
 
-            e_st = event_agg.setdefault(
-                ev_t,
-                {
-                    "events": 0,
-                    "raw_tokens": 0,
-                    "compressed_tokens": 0,
-                    "tokens_saved": 0,
-                    "output_tokens_saved": 0,
-                    "secrets_blocked": 0,
-                    "lats": [],
-                    "time_sec": 0.0,
-                    "direct_usd": 0.0,
-                    "output_usd": 0.0,
-                },
-            )
+            e_st = event_agg.setdefault(ev_t, {
+                "events": 0, "raw_tokens": 0, "compressed_tokens": 0, "tokens_saved": 0,
+                "output_tokens_saved": 0, "secrets_blocked": 0, "lats": [],
+                "time_sec": 0.0, "direct_usd": 0.0, "output_usd": 0.0,
+            })
             e_st["events"] += 1
             e_st["raw_tokens"] += eff_raw
             e_st["compressed_tokens"] += comp_db
@@ -451,36 +429,19 @@ class _ShieldLedgerSummaryMixin:
             e_st["output_usd"] += row_output_usd
 
             am_key = (ev_t, act_mode)
-            am_st = action_mode_agg.setdefault(
-                am_key,
-                {
-                    "events": 0,
-                    "tokens_saved": 0,
-                    "time_sec": 0.0,
-                    "direct_usd": 0.0,
-                    "output_usd": 0.0,
-                },
-            )
+            am_st = action_mode_agg.setdefault(am_key, {
+                "events": 0, "tokens_saved": 0, "time_sec": 0.0, "direct_usd": 0.0, "output_usd": 0.0,
+            })
             am_st["events"] += 1
             am_st["tokens_saved"] += eff_saved
             am_st["time_sec"] += ev_time_sec
             am_st["direct_usd"] += row_direct_usd
             am_st["output_usd"] += row_output_usd
 
-            t_st = target_agg.setdefault(
-                tgt_name,
-                {
-                    "gates": [],
-                    "events": 0,
-                    "raw_tokens": 0,
-                    "compressed_tokens": 0,
-                    "tokens_saved": 0,
-                    "secrets_blocked": 0,
-                    "lats": [],
-                    "time_sec": 0.0,
-                    "direct_usd": 0.0,
-                },
-            )
+            t_st = target_agg.setdefault(tgt_name, {
+                "gates": [], "events": 0, "raw_tokens": 0, "compressed_tokens": 0,
+                "tokens_saved": 0, "secrets_blocked": 0, "lats": [], "time_sec": 0.0, "direct_usd": 0.0,
+            })
             if ev_t and ev_t not in t_st["gates"]:
                 t_st["gates"].append(ev_t)
             t_st["events"] += 1
@@ -571,8 +532,6 @@ class _ShieldLedgerSummaryMixin:
         import whole_body_compute.finops.shield as _shield_pkg
 
         scout_warm = _shield_pkg.is_scout_warm()
-
-
         comp = _compound_session_groups(
             session_groups=session_groups,
             proxy_cache_row=proxy_cache_row,
@@ -619,7 +578,6 @@ class _ShieldLedgerSummaryMixin:
             quota_multiplier_est = round(min(25.0, max(1.0, unshielded_budget / shielded_budget)), 1)
         else:
             quota_multiplier_est = 1.0
-
 
         lbs = _build_summary_leaderboards(
             bot_agg=bot_agg,
@@ -692,62 +650,68 @@ class _ShieldLedgerSummaryMixin:
             subagent_snowball_tokens=0,
         )
 
+        hm_ev, rm_ev, sw_ev = (
+            by_event_type.get("hot_map_direct_hit", {}),
+            by_event_type.get("rule_map_direct_hit", {}),
+            by_event_type.get("symbol_where_served", {}),
+        )
+        hot_map_hits = int(hm_ev.get("events", 0))
+        rule_map_hits = int(rm_ev.get("events", 0))
+        symbol_where_hits = int(sw_ev.get("events", 0))
+        passive_tokens_saved = int(hm_ev.get("tokens_saved", 0)) + int(rm_ev.get("tokens_saved", 0))
+        symbol_where_tokens_saved = int(sw_ev.get("tokens_saved", 0))
+        gross_tokens_saved = passive_tokens_saved + symbol_where_tokens_saved
+        _hm_types = {"hot_map_direct_hit", "rule_map_direct_hit", "symbol_where_served"}
+        hm_ts = [e[0] for evs in session_groups.values() for e in evs if e[5] in _hm_types and e[0] > 0]
+        epoch_ts = min(hm_ts) if hm_ts else None
+        ide_sessions = ide_turns = 0
+        if epoch_ts is not None:
+            for (b_k, _, _), evs in session_groups.items():
+                if b_k in _ide_bot_names and evs and evs[-1][0] >= epoch_ts:
+                    ide_sessions += 1
+                    last_t = -1e9
+                    for e in evs:
+                        if e[0] >= epoch_ts and (e[0] - last_t) >= 20.0:
+                            ide_turns, last_t = ide_turns + 1, e[0]
+        recorded_tax = int(hm_ev.get("compressed_tokens", 0)) + int(rm_ev.get("compressed_tokens", 0))
+        est_prompt_tax_tokens = (
+            max(recorded_tax, 420 * ide_sessions + 42 * max(0, ide_turns - ide_sessions))
+            if (ide_sessions > 0 or recorded_tax > 0) else 0
+        )
+        net_tokens_saved = gross_tokens_saved - est_prompt_tax_tokens
+        roi_multiple = round(gross_tokens_saved / max(1, est_prompt_tax_tokens), 2) if (gross_tokens_saved > 0 and est_prompt_tax_tokens > 0) else 0.0
+        hot_map_roi = {
+            "hot_map_hits": hot_map_hits, "rule_map_hits": rule_map_hits, "symbol_where_hits": symbol_where_hits,
+            "passive_tokens_saved": passive_tokens_saved, "symbol_where_tokens_saved": symbol_where_tokens_saved,
+            "gross_tokens_saved": gross_tokens_saved, "est_prompt_tax_tokens": est_prompt_tax_tokens,
+            "net_tokens_saved": net_tokens_saved, "roi_multiple": roi_multiple,
+        }
+
         return {
-            "db_path": str(self.db_path),
-            "window": window_label,
-            "since_timestamp": since_ts,
-            "bot_filter": norm_bot,
-            "project_filter": clean_project_filter,
-            "active_model": detected_model,
+            "db_path": str(self.db_path), "window": window_label, "since_timestamp": since_ts,
+            "bot_filter": norm_bot, "project_filter": clean_project_filter, "active_model": detected_model,
             "total_events": max(0, total_events - ast_slice_misses),
-            "ast_slice_events": ast_slice_events,
-            "ast_slice_misses": ast_slice_misses,
-            "ast_miss_rate_pct": ast_miss_rate_pct,
-            "ast_precision_pct": ast_precision_pct,
+            "ast_slice_events": ast_slice_events, "ast_slice_misses": ast_slice_misses,
+            "ast_miss_rate_pct": ast_miss_rate_pct, "ast_precision_pct": ast_precision_pct,
             "actual_turns_observed": actual_turns_observed,
-            "raw_tokens_blocked": raw_tokens_blocked,
-            "compressed_tokens_sent": compressed_tokens_sent,
+            "raw_tokens_blocked": raw_tokens_blocked, "compressed_tokens_sent": compressed_tokens_sent,
             "direct_tokens_saved": direct_tokens_saved,
-            "measured_tokens_saved": measured_tokens_saved,
-            "estimated_tokens_saved": estimated_tokens_saved,
-            "measured_share_pct": (
-                round((measured_tokens_saved / direct_tokens_saved) * 100.0, 1)
-                if direct_tokens_saved > 0
-                else 0.0
-            ),
-            "output_tokens_saved_est": total_output_tokens_saved,
-            "compression_pct": compression_pct,
-            "cumulative_tokens_saved": cumulative_tokens_saved,
-            "quadratic_10turn_tokens_saved": cumulative_tokens_saved,
-            "price_per_m_usd": effective_price_per_m,
-            "price_override_active": price_per_m is not None,
+            "measured_tokens_saved": measured_tokens_saved, "estimated_tokens_saved": estimated_tokens_saved,
+            "measured_share_pct": round((measured_tokens_saved / direct_tokens_saved) * 100.0, 1) if direct_tokens_saved > 0 else 0.0,
+            "output_tokens_saved_est": total_output_tokens_saved, "compression_pct": compression_pct,
+            "cumulative_tokens_saved": cumulative_tokens_saved, "quadratic_10turn_tokens_saved": cumulative_tokens_saved,
+            "price_per_m_usd": effective_price_per_m, "price_override_active": price_per_m is not None,
             "distinct_model_rates": len(observed_rates),
-            "api_dollars_saved_direct": api_dollars_saved_direct,
-            "api_dollars_saved_output": api_dollars_saved_output,
+            "api_dollars_saved_direct": api_dollars_saved_direct, "api_dollars_saved_output": api_dollars_saved_output,
             "api_dollars_saved_est": api_dollars_saved_est,
-            "time_saved_sec": rounded_total_time_sec,
-            "time_saved_minutes": round(rounded_total_time_sec / 60.0, 2),
+            "time_saved_sec": rounded_total_time_sec, "time_saved_minutes": round(rounded_total_time_sec / 60.0, 2),
             "time_saved_display": _format_duration_compact(rounded_total_time_sec),
-            "quota_multiplier_est": quota_multiplier_est,
-            "secrets_blocked": secrets_blocked,
-            "security_airlock": security_airlock,
-            "avg_latency_ms": avg_latency_ms,
-            "hook_reflex_latency_ms": hook_reflex_latency_ms,
-            "local_scout_latency_ms": local_scout_latency_ms,
-            "local_scout_lifetime_avg_ms": local_scout_lifetime_avg_ms,
-            "local_scout_events": local_scout_events,
-            "is_scout_warm": scout_warm,
-            "organs": organs_breakdown,
-            "bots_protected": list(by_bot.keys()),
-            "by_bot": by_bot,
-            "by_event_type": by_event_type,
-            "by_action_mode": by_action_mode,
-            "leaderboard": {
-                "organs": organs_leaderboard,
-                "targets": targets_leaderboard,
-                "bots": bots_leaderboard,
-                "sessions": sessions_leaderboard,
-            },
-            "recent_events": recent_events,
-            "savings_range": savings_range,
+            "quota_multiplier_est": quota_multiplier_est, "secrets_blocked": secrets_blocked,
+            "security_airlock": security_airlock, "avg_latency_ms": avg_latency_ms,
+            "hook_reflex_latency_ms": hook_reflex_latency_ms, "local_scout_latency_ms": local_scout_latency_ms,
+            "local_scout_lifetime_avg_ms": local_scout_lifetime_avg_ms, "local_scout_events": local_scout_events,
+            "is_scout_warm": scout_warm, "organs": organs_breakdown, "bots_protected": list(by_bot.keys()),
+            "by_bot": by_bot, "by_event_type": by_event_type, "by_action_mode": by_action_mode,
+            "leaderboard": {"organs": organs_leaderboard, "targets": targets_leaderboard, "bots": bots_leaderboard, "sessions": sessions_leaderboard},
+            "recent_events": recent_events, "savings_range": savings_range, "hot_map_roi": hot_map_roi,
         }

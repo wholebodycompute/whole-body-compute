@@ -191,7 +191,9 @@ def _build_commit_savings_summary(res: dict[str, Any], feat_attr: dict[str, Any]
             proxy_loc_usd = max(0.0, float(comps.get("proxy_local_offload_usd") or 0.0))
             rec_tok = direct_tok + flush_tok
             rec_usd = round(
-                max(api_usd + flush_usd + proxy_loc_usd, float(sr.get("direct_realistic_usd") or 0.0)),
+                float(sr.get("direct_realistic_usd") or 0.0)
+                if "direct_realistic_usd" in sr
+                else (api_usd + flush_usd + proxy_loc_usd),
                 4,
             )
             today_tokens = max(today_tokens, rec_tok)
@@ -293,9 +295,166 @@ def _print_commit_savings_summary(summary: dict[str, Any]) -> None:
             print(f"    - {name}  ~{_fmt_tok(int(row['tokens_saved']))} tokens · {tail}")
 
 
+def _ahead_of_upstream(cwd: str | os.PathLike[str] | None = None, *, threshold: int = 5) -> tuple[int, str] | None:
+    """Return (ahead_count, upstream_name) if HEAD is >= threshold commits ahead of upstream."""
+    import subprocess
+
+    try:
+        up = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if up.returncode != 0:
+            return None
+        upstream = (up.stdout or "").strip()
+        if not upstream:
+            return None
+        cnt = subprocess.run(
+            ["git", "rev-list", "--count", f"{upstream}..HEAD"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if cnt.returncode != 0:
+            return None
+        ahead = int((cnt.stdout or "0").strip())
+        if ahead >= threshold:
+            return ahead, upstream
+    except Exception:
+        return None
+    return None
+
+
+def _git_push_current(cwd: str | os.PathLike[str] | None = None) -> tuple[bool, str]:
+    """Push current HEAD to its configured upstream remote."""
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["git", "push"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if proc.returncode == 0:
+            msg = [ln.strip() for ln in (proc.stderr or proc.stdout or "").splitlines() if ln.strip()]
+            return True, (msg[-1] if msg else "pushed")
+        err = (proc.stderr or proc.stdout or "git push failed").strip()
+        return False, err
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _infer_work_item_ids_for_files(
+    repo_root: Any,
+    changed_files: list[str],
+    *,
+    limit: int = 3,
+) -> tuple[list[str], set[str]]:
+    """Infer matching `.agents/state.db` work item IDs whose paths or `spec_path` cover `changed_files`."""
+    from pathlib import Path
+
+    from whole_body_compute.onboarding.work_state_momentum import match_items_for_paths
+    from whole_body_compute.onboarding.work_state_store import list_items, state_db_path
+
+    root = Path(repo_root).expanduser().resolve()
+    if not state_db_path(root).is_file():
+        return [], set()
+
+    items = list_items(root)
+    known_ids = {str(it.get("id") or "").strip() for it in items if it.get("id")}
+    if not changed_files:
+        return [], known_ids
+
+    matches = match_items_for_paths(
+        root, changed_files, include_statuses=("active", "queued"), items=items
+    )
+    chosen: list[str] = []
+    seen_non_active_specs: set[str] = set()
+    for it in matches:
+        iid = str(it.get("id") or "").strip()
+        if not iid or iid in chosen:
+            continue
+        status = str(it.get("status") or "").strip().lower()
+        norm_sp = (
+            str(it.get("spec_path") or "")
+            .strip()
+            .replace("\\", "/")
+            .removeprefix("./")
+            .rstrip("/")
+        )
+        if status != "active" and norm_sp:
+            if norm_sp in seen_non_active_specs:
+                continue
+            seen_non_active_specs.add(norm_sp)
+        chosen.append(iid)
+        if len(chosen) >= max(1, limit):
+            break
+    return chosen, known_ids
+
+
+def _stamp_work_item_ids_on_message(
+    message: str,
+    item_ids: list[str],
+    *,
+    known_ids: set[str] | None = None,
+) -> str:
+    """Append `[item-id]` tags to the commit subject line unless already attributed."""
+    if not message or not item_ids:
+        return message
+
+    from whole_body_compute.onboarding.work_state_store import _GIT_TAG_RE
+
+    existing_tags = {
+        (m.group(1) or m.group(2) or "").strip()
+        for m in _GIT_TAG_RE.finditer(message)
+    }
+    existing_tags.discard("")
+    if known_ids and (existing_tags & known_ids):
+        return message
+
+    tags_to_add = [f"[{iid}]" for iid in item_ids if iid and iid not in existing_tags]
+    if not tags_to_add:
+        return message
+
+    head, sep, rest = message.partition("\n")
+    stamped_head = f"{head.rstrip()} {' '.join(tags_to_add)}"
+    return f"{stamped_head}{sep}{rest}" if sep else stamped_head
+
+
 def cmd_commit(args: argparse.Namespace) -> int:
     """Sub-20ms AST-guided smart git commit with pre-flight secret/lint SecGate."""
-    from whole_body_compute.local.git_fastpath import run_fast_commit
+    import contextlib
+
+    from whole_body_compute.local.git_fastpath import resolve_repo_root, run_fast_commit
+
+    repo_root = resolve_repo_root()
+    msg_transform = None
+    if not getattr(args, "wip", False):
+        with contextlib.suppress(Exception):
+            from whole_body_compute.onboarding.work_state_store import state_db_path
+
+            if state_db_path(repo_root).is_file():
+                def _stamp_commit_msg(msg: str, scoped_files: list[str]) -> str:
+                    try:
+                        matched_ids, known_ids = _infer_work_item_ids_for_files(
+                            repo_root, scoped_files
+                        )
+                        return _stamp_work_item_ids_on_message(
+                            msg, matched_ids, known_ids=known_ids
+                        )
+                    except Exception:
+                        return msg
+
+                msg_transform = _stamp_commit_msg
 
     res = run_fast_commit(
         paths=args.paths or None,
@@ -306,9 +465,13 @@ def cmd_commit(args: argparse.Namespace) -> int:
         wip=args.wip,
         session_id=args.session_id,
         zone=getattr(args, "zone", None),
+        message_transform=msg_transform,
     )
     feat_attr = None
     savings_summary = None
+    pushed: bool | None = None
+    push_detail = ""
+    ahead_info: tuple[int, str] | None = None
     if res.get("status") == "ok":
         try:
             from whole_body_compute.features import record_commit_for_active_feature
@@ -329,6 +492,54 @@ def cmd_commit(args: argparse.Namespace) -> int:
             pass
         savings_summary = _build_commit_savings_summary(res, feat_attr)
         res["savings_summary"] = savings_summary
+        repo_root = resolve_repo_root()
+        try:
+            from whole_body_compute.onboarding.work_state_momentum import (
+                record_commit_momentum,
+            )
+            from whole_body_compute.onboarding.work_state_store import (
+                reconcile_from_git_and_clock,
+                render_generated_views,
+                state_db_path,
+            )
+
+            if state_db_path(repo_root).exists():
+                mom_res: dict[str, Any] | None = None
+                if not getattr(args, "wip", False):
+                    commit_sha = str(res.get("commit_sha") or "")
+                    subject = (str(res.get("message") or "").splitlines() or [""])[0]
+                    committed_paths = res.get("staged_files") or res.get("files") or args.paths or []
+                    mom_res = record_commit_momentum(
+                        repo_root,
+                        commit_sha=commit_sha,
+                        subject=subject,
+                        committed_paths=committed_paths,
+                    )
+                ws_res = reconcile_from_git_and_clock(repo_root)
+                if mom_res is not None:
+                    ws_res["git_stamped_ids"] = list(
+                        dict.fromkeys(
+                            [
+                                *(ws_res.get("git_stamped_ids") or []),
+                                *(mom_res.get("matched_ids") or []),
+                            ]
+                        )
+                    )
+                    ws_res["auto_receipt_id"] = mom_res.get("auto_receipt_id")
+                render_generated_views(repo_root)
+                if ws_res:
+                    res["work_state_reconciled"] = ws_res
+        except Exception:
+            pass
+        if getattr(args, "push", False):
+            pushed, push_detail = _git_push_current(cwd=repo_root)
+            res["pushed"] = pushed
+            res["push_detail"] = push_detail
+        else:
+            ahead_info = _ahead_of_upstream(cwd=repo_root)
+            if ahead_info is not None:
+                res["ahead_of_upstream"] = ahead_info[0]
+                res["upstream"] = ahead_info[1]
     if getattr(args, "json", False):
         print(json.dumps(res, indent=2))
     else:
@@ -339,6 +550,15 @@ def cmd_commit(args: argparse.Namespace) -> int:
             print(f"  🏷️  Feature: {feat_attr['feature_key']} ({feat_attr['resolution']})")
         if savings_summary:
             _print_commit_savings_summary(savings_summary)
+        if pushed is True:
+            print(f"  ⬆️  Pushed: {push_detail}")
+        elif pushed is False:
+            print(f"  ⚠️  Push failed: {push_detail}")
+        elif ahead_info is not None:
+            ahead, upstream = ahead_info
+            print(f"  ⬆️  Ahead {ahead} commits of {upstream} — consider `git push` (or `body commit --push`)")
+    if pushed is False:
+        return 1
     return 0 if res.get("status") in ("ok", "clean") else 1
 
 

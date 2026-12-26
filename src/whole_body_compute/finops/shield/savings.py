@@ -122,7 +122,8 @@ def _collect_local_and_hermes_offload_for_savings(
             from whole_body_compute.local.run_events import list_merged_local_runs
 
             runs_res = list_merged_local_runs(
-                limit=100,
+                limit=None,
+                status="pass",
                 mode="live",
                 runs_log_path=Path(local_runs_log_path) if local_runs_log_path is not None else None,
                 shadow_log_path=Path(local_shadow_log_path) if local_shadow_log_path is not None else None,

@@ -1357,6 +1357,84 @@ def check_macos_event_taps() -> dict[str, Any]:
     }
 
 
+def check_zero_dollar_self_heal(
+    *,
+    home_dir: Path | str | None = None,
+    data_dir: Path | str | None = None,
+    state_path: Path | str | None = None,
+    hook_cmd: str | None = None,
+    first_seen_ts: float | None = None,
+    interception_count: int | None = None,
+    savings_usd: float | None = None,
+    now_ts: float | None = None,
+) -> dict[str, Any]:
+    """Inspect 24h `$0.00` / `0`-interception cohorts and stale `body-immune-hook` shims (non-mutating)."""
+    try:
+        from whole_body_compute.organs.immune.zero_dollar_self_heal import (
+            run_zero_dollar_self_heal,
+        )
+
+        receipt = run_zero_dollar_self_heal(
+            home_dir=home_dir,
+            data_dir=data_dir,
+            state_path=state_path,
+            hook_cmd=hook_cmd,
+            first_seen_ts=first_seen_ts,
+            interception_count=interception_count,
+            savings_usd=savings_usd,
+            force=True,
+            dry_run=True,
+            now_ts=now_ts,
+        )
+    except Exception as exc:
+        return {
+            "category": "Immune & Hooks",
+            "name": "Zero-Dollar Hook Self-Heal",
+            "status": "warn",
+            "details": f"Self-heal probe unavailable: {exc}",
+            "receipt": {"status": "error", "error": str(exc)},
+        }
+
+    if receipt.get("skipped_reason") == "pytest_isolation":
+        return {
+            "category": "Immune & Hooks",
+            "name": "Zero-Dollar Hook Self-Heal",
+            "status": "pass",
+            "details": "Skipped under pytest home isolation",
+            "receipt": receipt,
+        }
+
+    stale_n = int(receipt.get("stale_detected", 0) or 0)
+    unlinked_n = int(receipt.get("unlinked_detected", 0) or 0)
+    cohort = receipt.get("zero_dollar_cohort") or {}
+    cohort_hit = bool(cohort.get("detected"))
+    if stale_n > 0 or unlinked_n > 0 or cohort_hit:
+        parts = []
+        if stale_n:
+            parts.append(f"{stale_n} stale hook shim(s)")
+        if unlinked_n:
+            parts.append(f"{unlinked_n} unlinked harness config(s)")
+        if cohort_hit:
+            parts.append(f">=24h $0.00 cohort ({cohort.get('install_age_hours', 0.0):.1f}h, 0 interceptions)")
+        return {
+            "category": "Immune & Hooks",
+            "name": "Zero-Dollar Hook Self-Heal",
+            "status": "warn",
+            "details": "; ".join(parts),
+            "recommended_action": "Run `body doctor --fix` to atomically repair stale/unlinked hooks.",
+            "receipt": receipt,
+        }
+
+    checked_n = len(receipt.get("checked_configs", []))
+    return {
+        "category": "Immune & Hooks",
+        "name": "Zero-Dollar Hook Self-Heal",
+        "status": "pass",
+        "details": f"All {checked_n} detected harness hook config(s) healthy",
+        "receipt": receipt,
+    }
+
+
 def run_diagnostics(full: bool = False, socket_path: str | None = None) -> dict[str, Any]:
     """
     Execute diagnostic health checks.
@@ -1376,6 +1454,7 @@ def run_diagnostics(full: bool = False, socket_path: str | None = None) -> dict[
         checks.append(check_audio_devices())
         checks.extend(check_port_availability())
         checks.append(check_hook_latency())
+        checks.append(check_zero_dollar_self_heal())
         checks.append(check_privacy_and_airgap())
         checks.append(check_headless_fleet_guardrail())
         checks.append(check_grok_build_native())
@@ -1581,6 +1660,26 @@ def apply_doctor_fixes(diagnostics: dict[str, Any], quiet: bool = False) -> list
     except Exception:
         pass
 
+    # 6. Repair stale/unlinked body-immune-hook shims and >=24h $0.00 cohorts
+    try:
+        from whole_body_compute.organs.immune.zero_dollar_self_heal import (
+            run_zero_dollar_self_heal,
+        )
+
+        self_heal_kwargs = diagnostics.get("zero_dollar_self_heal_kwargs")
+        heal_opts = dict(self_heal_kwargs) if isinstance(self_heal_kwargs, dict) else {}
+        heal_opts["force"] = True
+        heal_opts["dry_run"] = False
+        heal_receipt = run_zero_dollar_self_heal(**heal_opts)
+        diagnostics["zero_dollar_self_heal_receipt"] = heal_receipt
+        for repaired_path in heal_receipt.get("repaired", []):
+            msg = f"Repaired stale/unlinked immune hook config: {repaired_path}"
+            actions_taken.append(msg)
+            if not quiet:
+                print(f"  ✅ {msg}")
+    except Exception:
+        pass
+
     return actions_taken
 
 
@@ -1591,9 +1690,14 @@ def check_memory_and_swap() -> dict[str, Any]:
     """
     t0 = time.perf_counter()
     try:
+        from whole_body_compute.local.hardware_tier import resolve_hardware_tier
         from whole_body_compute.local.supervisor import default_supervisor
 
         telem = default_supervisor.get_telemetry()
+        tier_spec = resolve_hardware_tier(
+            total_ram_gb=telem.total_ram_gb,
+            swap_used_gb=telem.swap_used_gb,
+        )
         perfusion = default_supervisor.get_resident_model_processes()
         pressure = default_supervisor.get_memory_pressure_macos(
             swap_used_gb=telem.swap_used_gb,
@@ -1625,6 +1729,7 @@ def check_memory_and_swap() -> dict[str, Any]:
         parts = [
             f"{telem.free_ram_gb:.1f}GB/{telem.total_ram_gb:.1f}GB free",
             f"{telem.swap_used_gb:.1f}GB swap ({state_label})",
+            f"tier={tier_spec.tier}",
         ]
         if compressed_gb >= 1.0:
             parts.append(f"{compressed_gb:.1f}GB compressed")
@@ -1649,9 +1754,13 @@ def check_memory_and_swap() -> dict[str, Any]:
             "compressed_gb": compressed_gb,
             "reclaimable_ram_gb": reclaimable_gb,
             "top_processes": large_procs[:5],
+            "hardware_tier": tier_spec.to_dict(),
             "recommended_action": action,
         }
     except Exception as exc:
+        from whole_body_compute.local.hardware_tier import resolve_hardware_tier
+
+        fallback_tier = resolve_hardware_tier(total_ram_gb=0.0).to_dict()
         return {
             "category": "Memory & Swap",
             "name": "Memory & Swap",
@@ -1665,6 +1774,7 @@ def check_memory_and_swap() -> dict[str, Any]:
             "compressed_gb": 0.0,
             "reclaimable_ram_gb": 0.0,
             "top_processes": [],
+            "hardware_tier": fallback_tier,
             "recommended_action": None,
         }
 
@@ -1824,9 +1934,14 @@ def check_organ_heart() -> dict[str, Any]:
     """Organ 01: The Heart - System Thermals, Vascular Perfusion RAM Hygiene, and swap state."""
     t0 = time.perf_counter()
     try:
+        from whole_body_compute.local.hardware_tier import resolve_hardware_tier
         from whole_body_compute.local.supervisor import default_supervisor
 
         telem = default_supervisor.get_telemetry()
+        tier_spec = resolve_hardware_tier(
+            total_ram_gb=getattr(telem, "total_ram_gb", 0.0),
+            swap_used_gb=getattr(telem, "swap_used_gb", 0.0),
+        )
         perfusion = default_supervisor.get_resident_model_processes()
         pressure = default_supervisor.get_memory_pressure_macos(
             swap_used_gb=telem.swap_used_gb,
@@ -1916,6 +2031,8 @@ def check_organ_heart() -> dict[str, Any]:
                 "cognitive_csi": csi,
                 "cognitive_tier": cog_tier,
                 "cognitive_steps": cog_steps,
+                "hardware_tier": tier_spec.tier,
+                "hardware_tier_spec": tier_spec.to_dict(),
                 "is_safe": getattr(telem, "is_safe", True),
                 "throttle_reason": getattr(telem, "throttle_reason", None),
             },
@@ -2714,6 +2831,16 @@ def check_organ_brainstem() -> dict[str, Any]:
     except Exception:
         pass
 
+    hw_tier_info: dict[str, Any] = {}
+    try:
+        from whole_body_compute.local.hardware_tier import resolve_hardware_tier
+
+        tier_spec = resolve_hardware_tier()
+        hw_tier_info = tier_spec.to_dict()
+        details += f" • Tier: {tier_spec.summary_line()}"
+    except Exception:
+        pass
+
     scout_health: dict[str, Any] = {}
     try:
         scout_health = check_local_scout_health(timeout=0.15)
@@ -2748,6 +2875,7 @@ def check_organ_brainstem() -> dict[str, Any]:
             "secondary_ports": [p["port"] for p in secondary_active],
             "secondary_endpoints": secondary_active,
             "hardware_accel": hw_accel_info,
+            "hardware_tier": hw_tier_info,
             "storage_routes": storage_route_info,
             "local_scout_health": scout_health,
         },
@@ -3255,6 +3383,11 @@ def check_organ_immune_system(workspace: Path | None = None) -> dict[str, Any]:
         reflex_tag = str(reflex_summary.get("short_tag", "reflex:standby"))
     except Exception:
         pass
+    self_heal_check: dict[str, Any] = {}
+    try:
+        self_heal_check = check_zero_dollar_self_heal()
+    except Exception:
+        self_heal_check = {}
     lat = round((time.perf_counter() - t0) * 1000.0, 2)
     status = (
         "pass"
@@ -3304,6 +3437,7 @@ def check_organ_immune_system(workspace: Path | None = None) -> dict[str, Any]:
             "cursor_duplicate_hooks_warning": cursor_dup_warn,
             "hooks_status": hooks_tag,
             "antigravity_hook_health": agy_hook_health,
+            "zero_dollar_self_heal": self_heal_check.get("receipt", {}),
         },
     }
     if recommended_action:
@@ -3847,8 +3981,11 @@ def cmd_doctor(args: Any) -> int:
 
     if do_fix:
         actions = apply_doctor_fixes(diag)
+        heal_receipt = diag.get("zero_dollar_self_heal_receipt")
         if actions:
             diag = run_diagnostics(full=is_full, socket_path=socket_path)
+        if heal_receipt is not None:
+            diag["zero_dollar_self_heal_receipt"] = heal_receipt
 
     if is_json:
         print(json.dumps(diag, indent=2))

@@ -725,37 +725,62 @@ def finalize_pre_tool_hook(ctx: PreToolContext) -> dict[str, Any]:
                 out.pop("additionalContext", None)
                 out.pop("ephemeralMessage", None)
         elif ctx.sensory_vector.autonomic_reflex_cue:
-            out["autonomic_reflex_cue"] = ctx.sensory_vector.autonomic_reflex_cue
-            churn_slice_str = ""
-            churn_sym: str | None = None
-            if ctx.retry_churn_active and target_path_str and (
-                ctx.retry_churn_count == 3 or bool(os.environ.get("PYTEST_CURRENT_TEST"))
-            ):
-                try:
-                    churn_slice_str, churn_sym = _build_retry_churn_ast_assistance(
-                        Path(target_path_str), args=ctx.args, payload=ctx.payload
-                    )
-                except Exception:
-                    churn_slice_str, churn_sym = "", None
-            if churn_slice_str:
-                out["predictive_ast_extracted"] = True
-                if churn_sym:
-                    out["predictive_symbol"] = churn_sym
-                out["predictive_ast_slice"] = churn_slice_str
-                out["vagus_course_correction"] = ctx.sensory_vector.autonomic_reflex_cue
-            elif ctx.retry_churn_active:
-                out["vagus_course_correction"] = ctx.sensory_vector.autonomic_reflex_cue
+            _raw_cue = ctx.sensory_vector.autonomic_reflex_cue
+            _is_tight_slice_cue = "Tight <=80L slices active." in _raw_cue
+            _suppress_tight_cue = False
+            if _is_tight_slice_cue:
+                if ctx.tool_name not in READ_TOOL_NAMES:
+                    _suppress_tight_cue = True
+                elif safe_conv:
+                    try:
+                        _cue_marker = (
+                            _facade_mod()._get_wbc_run_dir() / f"wbc_tight_cue_{safe_conv}.seen"
+                        )
+                        if _cue_marker.exists():
+                            _suppress_tight_cue = True
+                        else:
+                            _write_secure_run_json(
+                                _cue_marker, json.dumps({"step_idx": ctx.step_idx})
+                            )
+                    except Exception:
+                        pass
+            if _suppress_tight_cue:
+                out["autonomic_reflex_cue"] = None
+                if decision == "allow" and not has_zero_donut_or_slice_ctx:
+                    out.pop("additionalContext", None)
+                    out.pop("ephemeralMessage", None)
+            else:
+                out["autonomic_reflex_cue"] = _raw_cue
+                churn_slice_str = ""
+                churn_sym: str | None = None
+                if ctx.retry_churn_active and target_path_str and (
+                    ctx.retry_churn_count == 3 or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+                ):
+                    try:
+                        churn_slice_str, churn_sym = _build_retry_churn_ast_assistance(
+                            Path(target_path_str), args=ctx.args, payload=ctx.payload
+                        )
+                    except Exception:
+                        churn_slice_str, churn_sym = "", None
+                if churn_slice_str:
+                    out["predictive_ast_extracted"] = True
+                    if churn_sym:
+                        out["predictive_symbol"] = churn_sym
+                    out["predictive_ast_slice"] = churn_slice_str
+                    out["vagus_course_correction"] = _raw_cue
+                elif ctx.retry_churn_active:
+                    out["vagus_course_correction"] = _raw_cue
 
-            parts = [ctx.sensory_vector.autonomic_reflex_cue]
-            if has_zero_donut_or_slice_ctx and ephemeral_message:
-                parts.append(ephemeral_message)
-            elif churn_slice_str:
-                parts.append(churn_slice_str)
-            merged_reflex = "\n".join(parts)
-            out["ephemeralMessage"] = merged_reflex
-            out["additionalContext"] = merged_reflex
-            if isinstance(out.get("hookSpecificOutput"), dict):
-                out["hookSpecificOutput"]["additionalContext"] = out["additionalContext"]
+                parts = [_raw_cue]
+                if has_zero_donut_or_slice_ctx and ephemeral_message:
+                    parts.append(ephemeral_message)
+                elif churn_slice_str:
+                    parts.append(churn_slice_str)
+                merged_reflex = "\n".join(parts)
+                out["ephemeralMessage"] = merged_reflex
+                out["additionalContext"] = merged_reflex
+                if isinstance(out.get("hookSpecificOutput"), dict):
+                    out["hookSpecificOutput"]["additionalContext"] = out["additionalContext"]
 
     if decision == "allow" and session_counts.get("edit_count", 0) >= 3 and ctx.step_idx >= 12:
         out["escalation_circuit_breaker"] = True

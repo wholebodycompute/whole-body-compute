@@ -25,6 +25,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from whole_body_compute.core.env import wbc_env, wbc_str_env
+from whole_body_compute.local.hardware_tier import (
+    evaluate_tier_model_guard,
+    resolve_hardware_tier,
+)
 
 try:
     import psutil
@@ -1334,6 +1338,14 @@ class ThermalSupervisor:
 
         return base_max_load
 
+    def get_hardware_tier(self, telem: HardwareTelemetry | None = None) -> dict[str, Any]:
+        """Resolve the hardware RAM/swap tier specification for current telemetry."""
+        cur = telem if telem is not None else self.get_telemetry()
+        return resolve_hardware_tier(
+            total_ram_gb=getattr(cur, "total_ram_gb", None),
+            swap_used_gb=getattr(cur, "swap_used_gb", None),
+        ).to_dict()
+
     def can_load_model(
         self,
         model_name: str,
@@ -1388,6 +1400,42 @@ class ThermalSupervisor:
                     required_ram_gb=required_ram,
                 )
             return (False, reason, alert)
+
+        # Check 1b: 8 GB Zero-Swap Hardware Tier Guardrail
+        tier_spec = resolve_hardware_tier(
+            total_ram_gb=getattr(telem, "total_ram_gb", None),
+            swap_used_gb=getattr(telem, "swap_used_gb", None),
+        )
+        tier_ok, tier_reason, tier_cause = evaluate_tier_model_guard(
+            model_name,
+            tier_spec=tier_spec,
+            min_free_ram_gb=required_ram,
+        )
+        if not tier_ok:
+            alert = {
+                "model": model_name,
+                "cause": tier_cause or "hardware_tier_refusal",
+                "hardware_tier": tier_spec.tier,
+                "required_ram_gb": required_ram,
+                "available_ram_gb": telem.free_ram_gb,
+                "swap_used_gb": telem.swap_used_gb,
+                "fallback_model": "tier0-ast-fts5" if tier_cause == "tier_8gb_swap_cap" else fallback,
+                "options": [
+                    {"id": "tier0", "label": "Use Tier-0 AST/FTS5 (0 GB resident RAM)"},
+                    {"id": "cloud", "label": "Route to Cloud Frontier (Antigravity/Gemini)"},
+                    {"id": "force", "label": "Set WBC_FORCE_LOCAL_MODEL=1 to override"},
+                ],
+            }
+            if record_event:
+                self.record_gate_event(
+                    requested_model=model_name,
+                    resolved_model=None,
+                    status="BLOCKED",
+                    reason=tier_reason,
+                    free_ram_gb=telem.free_ram_gb,
+                    required_ram_gb=required_ram,
+                )
+            return (False, tier_reason, alert)
 
         # Check 2: Physical Unified Memory Headroom
         if telem.free_ram_gb < required_ram:
@@ -1822,6 +1870,7 @@ class ThermalSupervisor:
             }
 
         matrix["reclaimable_gb"] = round(reclaim_val, 2)
+        matrix["hardware_tier"] = self.get_hardware_tier(telem=telem)
         matrix["last_gate_event"] = self.get_last_gate_event()
         return matrix
 

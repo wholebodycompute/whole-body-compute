@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 import stat
@@ -34,8 +35,14 @@ from ..state import (
     _is_sensitive_credential_path,
 )
 from ..streak_state import _fast_resolve_path_and_lstat, _record_daily_immune_metric
-from ..tactile_churn import build_read_diff_receipt, compute_read_window_sha256
 from .context import PreToolContext, ReadGateState, stash_preinv_context
+from .read_dedup import (
+    _READ_OPTION_KEYS,
+    _evaluate_sha256_read_dedup,
+    _has_force_read_flag,
+    build_read_options_signature,
+    build_read_window_key,
+)
 from .read_deny_recon import apply_strict_slice_denial, evaluate_read_recon_gate
 from .read_slice import _is_agent_terminal_log, handle_large_file_read
 
@@ -46,6 +53,16 @@ _CODE_AND_TEXT_SUFFIXES = (
     ".json", ".yaml", ".yml", ".toml", ".csv", ".sql", ".html", ".css", ".xml", ".sh",
 )
 _SPECIAL_FILENAMES = ("README.md", "SKILL.md", "CLAUDE.md", "AGENTS.md")
+
+__all__ = [
+    "_READ_OPTION_KEYS",
+    "_evaluate_sha256_read_dedup",
+    "_has_force_read_flag",
+    "_is_agent_terminal_log",
+    "build_read_options_signature",
+    "build_read_window_key",
+    "handle_read_gate",
+]
 
 
 def _parse_read_bounds(ctx: PreToolContext, is_read_trunc_offender: bool) -> tuple[Any, Any, bool, int, int]:
@@ -224,183 +241,6 @@ def _check_exempt_meta(ctx: PreToolContext, fpath: Path, norm_raw_path: str) -> 
     return False
 
 
-def _has_force_read_flag(ctx: PreToolContext) -> bool:
-    for container in (ctx.args, ctx.payload):
-        if not isinstance(container, dict):
-            continue
-        for k in ("hint", "query", "reason", "prompt", "user_prompt", "lastUserInput"):
-            val = container.get(k)
-            if isinstance(val, str) and "[force-read]" in val.lower():
-                return True
-    return False
-
-
-def _evaluate_sha256_read_dedup(
-    ctx: PreToolContext,
-    rs: ReadGateState,
-    raw_bytes: bytes | None,
-    raw_text: str | None,
-) -> bool:
-    """Check SHA-256 read-window cache; return True on unchanged dedup hit, or attach diff receipt on change."""
-    if (
-        not ctx.conv_id
-        or ctx.conv_id == "global"
-        or rs.is_raw_log
-        or rs.fpath.suffix.lower() in (".log", ".out", ".err")
-        or wbc_bool_env("WBC_READ_DEDUP_DISABLED")
-    ):
-        return False
-    fpath = rs.fpath
-    canon_path = ctx.resolved_read_path or str(fpath.resolve() if fpath.exists() else fpath)
-    if _is_agent_terminal_log(canon_path) or _is_agent_terminal_log(rs.raw_path):
-        return False
-    eff_start = int(rs.start_line or 1) if rs.has_bounds else 1
-    eff_end = int(rs.end_line or rs.total_lines) if rs.has_bounds else max(1, int(rs.total_lines or 1))
-    file_sha256, window_sha256 = compute_read_window_sha256(
-        fpath,
-        raw_bytes=raw_bytes,
-        start_line=eff_start,
-        end_line=eff_end,
-    )
-    if not file_sha256:
-        return False
-
-    win_key = f"{canon_path}:{eff_start}:{eff_end}"
-    rw_cache = ctx.c_state.get("read_window_cache")
-    if not isinstance(rw_cache, dict):
-        rw_cache = {}
-
-    prev_entry = rw_cache.get(win_key)
-    if not isinstance(prev_entry, dict):
-        for entry in rw_cache.values():
-            if (
-                isinstance(entry, dict)
-                and entry.get("canon_path") == canon_path
-                and entry.get("sha256") == file_sha256
-                and int(entry.get("start_line", 0)) <= eff_start <= eff_end <= int(entry.get("end_line", 0))
-            ):
-                prev_entry = entry
-                break
-
-    latest_for_file: dict[str, Any] | None = None
-    for entry in rw_cache.values():
-        if (
-            isinstance(entry, dict)
-            and entry.get("canon_path") == canon_path
-            and (
-                latest_for_file is None
-                or int(entry.get("step_idx", 0)) >= int(latest_for_file.get("step_idx", 0))
-            )
-        ):
-            latest_for_file = entry
-
-    ctx.read_window_update = {
-        "key": win_key,
-        "entry": {
-            "step_idx": int(ctx.step_idx),
-            "sha256": file_sha256,
-            "window_sha256": window_sha256,
-            "start_line": eff_start,
-            "end_line": eff_end,
-            "total_lines": int(rs.total_lines or 1),
-            "canon_path": canon_path,
-        },
-    }
-
-    force_read = _has_force_read_flag(ctx)
-    _is_auto_slice_redispatch = bool(
-        isinstance(prev_entry, dict)
-        and prev_entry.get("auto_sliced_pass_through")
-        and (time.time() - float(prev_entry.get("ts") or 0.0)) < 10.0
-        and (
-            rs.has_bounds
-            or (
-                int(ctx.step_idx) != 0
-                and int(ctx.step_idx) == int(prev_entry.get("step_idx", -1))
-            )
-        )
-    )
-    if (
-        not force_read
-        and not _is_auto_slice_redispatch
-        and isinstance(prev_entry, dict)
-        and (
-            prev_entry.get("sha256") == file_sha256
-            or prev_entry.get("window_sha256") == window_sha256
-        )
-    ):
-        prev_step = int(prev_entry.get("step_idx", 0))
-        span_count = max(1, eff_end - eff_start + 1)
-        est_tokens = min(
-            rs.full_tokens_est or 200,
-            max(20, int((max(1, rs.fsize) // 4) * (span_count / max(1, int(rs.total_lines or 1))))),
-        )
-        receipt = (
-            f"♻️ [WBC Read-Cache Hit (Re-Read Nudge): `{fpath.name}` L{eff_start}-{eff_end} "
-            f"(sha256:{file_sha256[:12]}) unchanged since Step {prev_step}]\n"
-            f"Reuse prior context from Step {prev_step} (pass `[force-read]` in prompt/hint if re-ingestion is required)."
-        )
-        ctx.read_dedup_hit = True
-        ctx.direct_tokens_saved = est_tokens
-        ctx.quadratic_tokens_saved = est_tokens * max(1, 25 - ctx.step_idx)
-        ctx.ephemeral_message = receipt
-        ctx.reason = receipt
-        if not wbc_bool_env("WBC_READ_DEDUP_ALLOW_ONLY"):
-            ctx.decision = "deny"
-            ctx.stage_triggered = 1
-            ctx.context_gate_triggered = True
-        return True
-
-    try:
-        _snap_dir = (
-            (wbc_path_env("WBC_DIR", expanduser=False) or (Path.home() / ".whole_body_compute"))
-            / "run"
-            / "read_snapshots"
-        )
-        _curr_snap = _snap_dir / f"{file_sha256[:24]}.txt"
-        _need_diff = (
-            not force_read
-            and isinstance(latest_for_file, dict)
-            and latest_for_file.get("sha256") != file_sha256
-            and rs.fsize <= 262_144
-        )
-        _need_write = rs.fsize <= 262_144 and not _curr_snap.is_file()
-        if _need_diff or _need_write:
-            curr_text = raw_text
-            if curr_text is None:
-                curr_text = (
-                    raw_bytes.decode("utf-8", errors="replace")
-                    if raw_bytes is not None
-                    else fpath.read_text(encoding="utf-8", errors="replace")
-                )
-            if _need_diff and curr_text is not None:
-                _prev_sha = str(latest_for_file.get("sha256") or "")
-                _prev_snap = _snap_dir / f"{_prev_sha[:24]}.txt" if _prev_sha else None
-                if _prev_snap is not None and _prev_snap.is_file() and _prev_snap.stat().st_size <= 262_144:
-                    prev_text = _prev_snap.read_text(encoding="utf-8", errors="replace")
-                    diff_receipt = build_read_diff_receipt(
-                        prev_text,
-                        curr_text,
-                        file_name=fpath.name,
-                        prev_step=int(latest_for_file.get("step_idx", 0)),
-                        curr_step=int(ctx.step_idx),
-                    )
-                    if diff_receipt is not None:
-                        d_saved = max(0, diff_receipt["prev_tokens_est"] - diff_receipt["diff_tokens_est"])
-                        diff_receipt["direct_tokens_saved"] = d_saved
-                        diff_receipt["quadratic_tokens_saved"] = d_saved * max(1, 25 - ctx.step_idx)
-                        ctx.read_diff_receipt = diff_receipt
-            if _need_write and curr_text is not None:
-                try:
-                    _curr_snap.write_text(curr_text, encoding="utf-8")
-                except FileNotFoundError:
-                    _snap_dir.mkdir(parents=True, exist_ok=True)
-                    _curr_snap.write_text(curr_text, encoding="utf-8")
-    except Exception:
-        pass
-    return False
-
-
 def _record_log_poll_nudge(ctx: PreToolContext, rs: ReadGateState) -> None:
     if not ((rs.is_raw_log or rs.fpath.suffix.lower() in (".log", ".out")) and ctx.conv_id and ctx.conv_id != "global"):
         return
@@ -482,8 +322,10 @@ def _handle_bounded_slice_fast_path(
     if ctx.conv_id and ctx.conv_id != "global":
         try:
             _st = fpath.stat()
+            _opts_sig = build_read_options_signature(ctx.args)
+            _opts_suffix = f":opt={hashlib.sha256(_opts_sig.encode('utf-8')).hexdigest()[:12]}" if _opts_sig else ""
             _slice_key = (
-                f"{int(_st.st_mtime)}:{int(_st.st_size)}:{int(rs.start_line or 1)}:{int(rs.end_line or 0)}:{rs.raw_path}"
+                f"{int(_st.st_mtime)}:{int(_st.st_size)}:{int(rs.start_line or 1)}:{int(rs.end_line or 0)}:{rs.raw_path}{_opts_suffix}"
             )
             _run_dir = (wbc_path_env("WBC_DIR", expanduser=False) or (Path.home() / ".whole_body_compute")) / "run"
             _run_dir.mkdir(parents=True, exist_ok=True)

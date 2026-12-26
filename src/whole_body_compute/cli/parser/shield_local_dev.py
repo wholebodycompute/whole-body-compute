@@ -225,6 +225,11 @@ def register_shield_and_local_dev(subparsers: argparse._SubParsersAction[argpars
         action="store_true",
         help="Skip automatic feature attribution for this commit",
     )
+    p_commit.add_argument(
+        "--push",
+        action="store_true",
+        help="Push HEAD to its upstream remote after a successful commit",
+    )
     p_commit.add_argument("--json", action="store_true", help="Emit JSON output")
 
     # body checkpoint [label] [--commit] [--list] [--restore REF] [--json]

@@ -194,7 +194,14 @@ def run_ide_post_tool_hook(
         or payload.get("cascade_id")
         or "local"
     )
-    raw_edit_path = args.get("Path") or args.get("file_path") or args.get("notebook_path") or args.get("path")
+    raw_edit_path = (
+        args.get("Path")
+        or args.get("file_path")
+        or args.get("notebook_path")
+        or args.get("path")
+        or args.get("TargetFile")
+        or args.get("target_file")
+    )
     dedup_target_str = _scrub_audit_text(
         str(
             raw_edit_path

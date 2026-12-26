@@ -219,6 +219,7 @@ def dispatch_hippocampus(cmd: str, args: argparse.Namespace) -> int | None:
                 from whole_body_compute.local.hot_map import (
                     render_hot_map_block,
                     sync_hot_map_cards,
+                    sync_hot_map_to_agents_md,
                 )
             except ImportError:
                 msg = (
@@ -241,6 +242,12 @@ def dispatch_hippocampus(cmd: str, args: argparse.Namespace) -> int | None:
                 return 0
 
             sync_res = sync_hot_map_cards(force=True)
+            should_write_agents = bool(getattr(args, "write_agents", False)) or (
+                not bool(getattr(args, "no_write_agents", False))
+                and "PYTEST_CURRENT_TEST" not in os.environ
+            )
+            if should_write_agents:
+                sync_res["agents_md"] = sync_hot_map_to_agents_md(repo_root=sync_res.get("repo_root"))
             if is_json:
                 print(json.dumps(sync_res, indent=2))
             else:

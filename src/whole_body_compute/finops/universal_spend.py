@@ -2889,6 +2889,7 @@ def _collect_universal_spend_report(
         "cuttable_gauges": category_rollups["cuttable_gauges"],
         "pace_vs_budget": category_rollups["pace_vs_budget"],
         "subscription_roi": category_rollups["subscription_roi"],
+        "delivery_efficiency": category_rollups["delivery_efficiency"],
         "projects_pnl": category_rollups["projects_pnl"],
         "actionable_fixes": category_rollups["actionable_fixes"],
         "categories_taxonomy": category_rollups["taxonomy"],
@@ -2987,6 +2988,17 @@ def format_universal_spend_receipt(report: dict[str, Any]) -> str:
         active_subs = [s for s in subs if s.get("active", True)]
         lines.append(
             f"│ Active Subscriptions:     {len(active_subs)} plans (${float(dm.get('subscription_monthly_usd', 0.0)):.2f}/mo)"
+        )
+    deliv_eff = report.get("delivery_efficiency") or {}
+    shipped_commits = int(deliv_eff.get("shipped_commits") or 0)
+    if shipped_commits > 0:
+        cpc = deliv_eff.get("cost_per_commit_usd")
+        c100 = deliv_eff.get("commits_per_100_usd")
+        cpc_str = f"${float(cpc):,.2f}" if cpc is not None else "--"
+        c100_str = f"{float(c100):.1f}" if c100 is not None else "--"
+        c_word = "commit" if shipped_commits == 1 else "commits"
+        lines.append(
+            f"│ Delivery Efficiency:      {shipped_commits} {c_word} ({cpc_str}/commit · {c100_str}/$100)"
         )
     likely_sub_usd = float(dm.get("subscription_likely_covered_usd", 0.0) or 0.0)
     if likely_sub_usd > 0.0:

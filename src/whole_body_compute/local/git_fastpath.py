@@ -1152,6 +1152,7 @@ def run_fast_commit(
     no_llm: bool = False,
     zone: str | None = None,
     repo_root: Path | None = None,
+    message_transform: Callable[[str, list[str]], str] | None = None,
     _mid_flight_hook: Callable[[], None] | None = None,
     _record_shield_ledger: bool = True,
 ) -> dict[str, Any]:
@@ -1305,6 +1306,8 @@ def run_fast_commit(
                             root,
                             no_llm=no_llm,
                         )
+                if not wip and message_transform is not None and cached_commit_msg:
+                    cached_commit_msg = message_transform(cached_commit_msg, list(scoped_rel_paths))
 
             # 5. Pre/Post Torn-Write CAS
             if _mid_flight_hook is not None:

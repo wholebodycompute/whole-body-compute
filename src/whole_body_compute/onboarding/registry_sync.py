@@ -263,13 +263,34 @@ def _shard_archive_if_oversized(
     return written
 
 
+def _uses_sqlite_work_state(ad: Path) -> bool:
+    from whole_body_compute.onboarding.work_state_store import (
+        is_generated_view,
+        state_db_path,
+    )
+
+    return (
+        state_db_path(ad.parent).is_file()
+        or is_generated_view(ad / "ACTIVE_PIPELINES.md")
+        or is_generated_view(ad / "ROADMAP.md")
+    )
+
+
 def audit_registry_hygiene(repo_dir: Path | str | None = None, *, now: datetime | None = None) -> dict[str, Any]:
     """Read-only stale-roadmap & registry hygiene audit (<5ms, 0 LLM calls)."""
     root = Path(repo_dir).expanduser() if repo_dir is not None else Path.cwd()
     ad = root / ".agents"
     ap_p, rm_p, lr_p = ad / "ACTIVE_PIPELINES.md", ad / "ROADMAP.md", ad / "LAUNCH_ROADMAP.md"
-    if not ad.is_dir() or not any(p.is_file() for p in (ap_p, rm_p, lr_p)):
+    if not ad.is_dir() or (not _uses_sqlite_work_state(ad) and not any(p.is_file() for p in (ap_p, rm_p, lr_p))):
         return {"checked": False, "flagged": False, "issues": [], "active_pipelines_lines": 0, "oversized_active_pipelines": False, "unarchived_completed": [], "unstamped_roadmap_ids": [], "unstamped_launch_ids": [], "stale_next_up_items": []}
+    if _uses_sqlite_work_state(ad):
+        from whole_body_compute.onboarding.work_state_store import audit_state_health
+
+        health = audit_state_health(root, now=now)
+        ap_lines = len(ap_p.read_text(encoding="utf-8", errors="ignore").splitlines()) if ap_p.is_file() else 0
+        rm_t = rm_p.read_text(encoding="utf-8", errors="ignore") if rm_p.is_file() else ""
+        issues = list(health["issues"]) + _audit_roadmap_and_docs(ad, rm_t)
+        return {"checked": True, "flagged": bool(issues), "active_pipelines_lines": ap_lines, "oversized_active_pipelines": ap_lines > 180, "unarchived_completed": [], "unstamped_roadmap_ids": [], "unstamped_launch_ids": [], "stale_next_up_items": [], "issues": issues, "work_state_health": health}
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=48)
     ap_t, rm_t, lr_t = (p.read_text(encoding="utf-8", errors="ignore") if p.is_file() else "" for p in (ap_p, rm_p, lr_p))
     ap_lines, (_, secs) = len(ap_t.splitlines()), parse_pipeline_sections(ap_t)
@@ -314,6 +335,25 @@ def reconcile_workspace_registries(
     t0, root = time.perf_counter(), Path(repo_dir).expanduser() if repo_dir is not None else Path.cwd()
     ad = root / ".agents"
     ap_p, rm_p, lr_p, ar_p = ad / "ACTIVE_PIPELINES.md", ad / "ROADMAP.md", ad / "LAUNCH_ROADMAP.md", ad / "PIPELINES_ARCHIVE.md"
+    if _uses_sqlite_work_state(ad):
+        from whole_body_compute.onboarding.work_state_store import (
+            audit_state_health,
+            ensure_bootstrapped,
+            reconcile_from_git_and_clock,
+            render_generated_views,
+        )
+
+        ap_before = len(ap_p.read_text(encoding="utf-8", errors="ignore").splitlines()) if ap_p.is_file() else 0
+        if dry_run:
+            health = audit_state_health(root, now=now)
+            has_expired = any(e["code"] == "expired" for e in health["errors"])
+            return {"ok": True, "changed": has_expired, "dry_run": True, "skipped": False, "stamped_roadmap_ids": [], "moved_roadmap_ids": [], "stamped_launch_ids": [], "archived_headings": [], "active_lines_before": ap_before, "active_lines_after": ap_before, "files_written": [], "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2)}
+        ensure_bootstrapped(root, now=now)
+        rec = reconcile_from_git_and_clock(root, now=now)
+        written = render_generated_views(root, now=now)
+        written.extend(_shard_archive_if_oversized(ad, ar_p, dry_run=False))
+        ap_after = len(ap_p.read_text(encoding="utf-8", errors="ignore").splitlines()) if ap_p.is_file() else 0
+        return {"ok": True, "changed": bool(rec["changed"] or written), "dry_run": False, "skipped": False, "stamped_roadmap_ids": [], "moved_roadmap_ids": [], "stamped_launch_ids": rec["git_stamped_ids"], "archived_headings": [], "expired_ids": rec["expired_ids"], "active_lines_before": ap_before, "active_lines_after": ap_after, "files_written": written, "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2)}
     if not ap_p.is_file():
         return {"ok": True, "changed": False, "dry_run": dry_run, "skipped": True, "files_written": [], "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2)}
     now_dt = now or datetime.now(timezone.utc)

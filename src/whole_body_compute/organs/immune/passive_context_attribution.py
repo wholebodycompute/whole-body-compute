@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import shlex
 import time
 from pathlib import Path
 from typing import Any
@@ -12,11 +14,19 @@ from typing import Any
 _TAIL_BYTES = 32 * 1024
 _MAX_AGENTS_BYTES = 256 * 1024
 _MAX_CACHE = 64
-_HOT_MAP_CACHE: dict[tuple[str, int], tuple[frozenset[str], frozenset[str]]] = {}
+_HOT_MAP_CACHE: dict[tuple[str, int], tuple[frozenset[str], frozenset[str], int]] = {}
 _RULE_MAP_CACHE: dict[tuple[str, int], frozenset[str]] = {}
 _HOT_PATH_RE = re.compile(
     r"(?<![:/A-Za-z0-9_.-])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]{1,8})(?=[:#`\"'\s,)\]]|$)"
 )
+_GROUPED_DIR_LINE_RE = re.compile(r"`([A-Za-z0-9_./-]+/)`[^:\n]*:\s*(.+)")
+_GROUPED_FILE_RE = re.compile(
+    r"^([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9]{1,8})$"
+)
+_HOT_MAP_HEADING_RE = re.compile(
+    r"(?m)^##\s+(?:WBC Generated Hot-Map|Generated Repo Hot-Map)\b.*$"
+)
+_SCOUT_CMD_RE = re.compile(r"\b(?:body|wbc)\s+scout\b")
 _SKILL_MD_RE = re.compile(r"(?:^|/)skills/([^/]+)/SKILL\.md$", re.IGNORECASE)
 _SHELL_SEARCH_RE = re.compile(
     r"^\s*(?:cd\s+[^&;\n]+(?:&&|;)\s*)*(?:rg|grep|find|ag|fd)\b"
@@ -80,11 +90,13 @@ _PATH_KEYS = (
 )
 
 
-def _load_hot_map(repo_root: Path) -> tuple[frozenset[str], frozenset[str]]:
+def _load_hot_map_with_tax(
+    repo_root: Path,
+) -> tuple[frozenset[str], frozenset[str], int]:
     agents_md = repo_root / "AGENTS.md"
     try:
         if agents_md.is_symlink() or not agents_md.is_file():
-            return frozenset(), frozenset()
+            return frozenset(), frozenset(), 300
         key = (str(agents_md), int(agents_md.stat().st_mtime_ns))
         if key in _HOT_MAP_CACHE:
             return _HOT_MAP_CACHE[key]
@@ -92,7 +104,7 @@ def _load_hot_map(repo_root: Path) -> tuple[frozenset[str], frozenset[str]]:
             :_MAX_AGENTS_BYTES
         ]
     except OSError:
-        return frozenset(), frozenset()
+        return frozenset(), frozenset(), 300
     rel_paths, basenames = set(), set()
     for m in _HOT_PATH_RE.finditer(text):
         if "://" in text[max(0, m.start() - 6) : m.start()]:
@@ -102,11 +114,55 @@ def _load_hot_map(repo_root: Path) -> tuple[frozenset[str], frozenset[str]]:
         base = cand.rsplit("/", 1)[-1].lower()
         if base not in _GENERIC_BASENAMES:
             basenames.add(base)
-    res = (frozenset(rel_paths), frozenset(basenames))
+    for gm in _GROUPED_DIR_LINE_RE.finditer(text):
+        dir_prefix = gm.group(1).lstrip("./").replace("\\", "/")
+        if dir_prefix and not dir_prefix.endswith("/"):
+            dir_prefix += "/"
+        for raw_part in gm.group(2).split(","):
+            tok = raw_part.strip().strip("`\"'")
+            if not tok or tok.startswith("+"):
+                continue
+            tok_first = tok.split()[0].strip("`\"',;)")
+            if not _GROUPED_FILE_RE.match(tok_first):
+                continue
+            tok_clean = tok_first.lstrip("./").replace("\\", "/")
+            cand = (
+                tok_clean
+                if tok_clean.startswith(dir_prefix)
+                else f"{dir_prefix}{tok_clean}"
+            )
+            rel_paths.add(cand)
+            base = cand.rsplit("/", 1)[-1].lower()
+            if base not in _GENERIC_BASENAMES:
+                basenames.add(base)
+    prompt_tax_tokens = 300
+    hm_match = _HOT_MAP_HEADING_RE.search(text)
+    if hm_match is not None:
+        sec_start = hm_match.start()
+        body_after = text[hm_match.end() :]
+        end_candidates = []
+        shield_end = body_after.find("<!-- /WBC-BBB-SHIELD -->")
+        if shield_end != -1:
+            end_candidates.append(shield_end)
+        next_h2 = re.search(r"\n##\s+", body_after)
+        if next_h2 is not None:
+            end_candidates.append(next_h2.start())
+        sec_end = (
+            hm_match.end() + min(end_candidates) if end_candidates else len(text)
+        )
+        section_bytes = len(text[sec_start:sec_end].encode("utf-8"))
+        full_tok = max(1, section_bytes // 4)
+        prompt_tax_tokens = max(80, min(350, round(full_tok * 0.25)))
+    res = (frozenset(rel_paths), frozenset(basenames), prompt_tax_tokens)
     if len(_HOT_MAP_CACHE) >= _MAX_CACHE:
         _HOT_MAP_CACHE.clear()
     _HOT_MAP_CACHE[key] = res
     return res
+
+
+def _load_hot_map(repo_root: Path) -> tuple[frozenset[str], frozenset[str]]:
+    rel_paths, basenames, _ = _load_hot_map_with_tax(repo_root)
+    return rel_paths, basenames
 
 
 def _load_rule_names(repo_root: Path) -> frozenset[str]:
@@ -257,6 +313,150 @@ def _read_turn_events_from_transcript(
     return events
 
 
+def _is_compact_state_card(card_path: Path) -> bool:
+    try:
+        if card_path.is_symlink() or not card_path.is_file():
+            return False
+        head = card_path.read_text(encoding="utf-8", errors="ignore")[:2048]
+        return "<!-- WBC-GENERATED-STATE -->" in head or "```yaml pipeline-state" in head
+    except OSError:
+        return False
+
+
+def _estimate_agents_corpus_bytes(root: Path) -> int:
+    agents_dir = root / ".agents"
+    if not agents_dir.is_dir():
+        return 0
+    total = 0
+    with contextlib.suppress(OSError):
+        for md_path in agents_dir.glob("*.md"):
+            if md_path.is_file() and not md_path.is_symlink():
+                total += md_path.stat().st_size
+    db_file = agents_dir / "state.db"
+    if db_file.is_file():
+        with contextlib.suppress(Exception):
+            from whole_body_compute.onboarding.work_state_store import list_items
+
+            for it in list_items(root):
+                total += len(json.dumps(it, separators=(",", ":")).encode("utf-8"))
+    return total
+
+
+def _strip_slice_spec(spec: str) -> str:
+    s = spec.strip().strip("\"'`")
+    if not s:
+        return ""
+    if "#" in s:
+        s = s.split("#", 1)[0]
+    colon_idx = s.find(":", 2)
+    if colon_idx != -1:
+        s = s[:colon_idx]
+    return s.strip()
+
+
+def _has_file_ext(path_str: str) -> bool:
+    if not path_str or path_str.endswith(("/", "\\")):
+        return False
+    base = path_str.replace("\\", "/").rsplit("/", 1)[-1]
+    return bool(re.search(r"[^/\\]\.[A-Za-z0-9]{1,8}$", base))
+
+
+def _extract_scout_targets(
+    tool_name: str, args: dict[str, Any]
+) -> tuple[list[str], bool]:
+    is_direct = tool_name == "local_scout" or tool_name.endswith("_local_scout")
+    is_lazy = (
+        tool_name == "call_mcp_tool"
+        and str(args.get("ToolName") or args.get("tool_name") or "").strip()
+        == "local_scout"
+    )
+    if is_direct or is_lazy:
+        inner = (
+            _coerce_args(args.get("Arguments") or args.get("arguments"))
+            if is_lazy
+            else args
+        )
+        targets: list[str] = []
+        slices_val = inner.get("slices")
+        if isinstance(slices_val, list):
+            for item in slices_val:
+                if isinstance(item, str) and item.strip():
+                    cleaned = _strip_slice_spec(item)
+                    if cleaned and cleaned not in targets:
+                        targets.append(cleaned)
+        target_val = inner.get("target")
+        if isinstance(target_val, str) and target_val.strip():
+            cleaned_t = _strip_slice_spec(target_val)
+            if cleaned_t:
+                if _has_file_ext(cleaned_t):
+                    if cleaned_t not in targets:
+                        targets.append(cleaned_t)
+                elif not targets:
+                    return [], True
+        return targets, False
+    if tool_name in _SHELL_TOOLS:
+        cmd = str(
+            args.get("CommandLine") or args.get("command") or args.get("cmd") or ""
+        )
+        if _SCOUT_CMD_RE.search(cmd) and "--slice" in cmd:
+            try:
+                lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|")
+                lex.whitespace_split = True
+                toks = list(lex)
+            except ValueError:
+                toks = cmd.split()
+            targets = []
+            in_slice = False
+            for tok in toks:
+                if tok == "--slice":
+                    in_slice = True
+                    continue
+                if tok.startswith("--slice="):
+                    cleaned = _strip_slice_spec(tok.split("=", 1)[1])
+                    if cleaned and _has_file_ext(cleaned) and cleaned not in targets:
+                        targets.append(cleaned)
+                    in_slice = False
+                    continue
+                if in_slice:
+                    if tok.startswith("-") or tok in (";", "&&", "||", "|", "&"):
+                        in_slice = False
+                    else:
+                        cleaned = _strip_slice_spec(tok)
+                        if (
+                            cleaned
+                            and _has_file_ext(cleaned)
+                            and cleaned not in targets
+                        ):
+                            targets.append(cleaned)
+            return targets, False
+    return [], False
+
+
+def _resolve_ws_rel(
+    raw_target: str, repo_prefix: str, real_prefix: str
+) -> tuple[str, bool]:
+    norm = os.path.normpath(raw_target).replace("\\", "/")
+    if norm.startswith(repo_prefix):
+        return norm[len(repo_prefix) :].lstrip("/"), True
+    if norm.startswith(real_prefix):
+        return norm[len(real_prefix) :].lstrip("/"), True
+    if not os.path.isabs(raw_target):
+        rel = norm.lstrip("./")
+        return rel, bool(rel and not rel.startswith(".."))
+    return norm, False
+
+
+def _is_hot_map_match(
+    rel: str, hot_paths: frozenset[str], hot_basenames: frozenset[str]
+) -> bool:
+    base_low = rel.rsplit("/", 1)[-1].lower()
+    return (
+        rel in hot_paths
+        or any("/" in hp and rel.endswith("/" + hp) for hp in hot_paths)
+        or base_low in hot_basenames
+    )
+
+
 def attribute_passive_context_hits(
     *,
     repo_root: Path | None,
@@ -266,7 +466,7 @@ def attribute_passive_context_hits(
     session_id: str | None = None,
     db_path: Path | str | None = None,
 ) -> list[dict[str, Any]]:
-    """Attribute conservative `hot_map_direct_hit` and `rule_map_direct_hit` savings at Stop."""
+    """Attribute conservative `hot_map_direct_hit`, `rule_map_direct_hit`, and `structured_next_served` savings at Stop."""
     if repo_root is None:
         return []
     try:
@@ -288,22 +488,58 @@ def attribute_passive_context_hits(
         )
         if not events:
             return []
-        hot_paths, hot_basenames = _load_hot_map(root)
+        hot_paths, hot_basenames, prompt_tax_tokens = _load_hot_map_with_tax(root)
         rule_names = _load_rule_names(root)
-        saw_search, matched_rule_targets, matched_hot, read_rules = False, False, [], []
+        saw_search, matched_rule_targets = False, False
+        matched_hot: list[str] = []
+        matched_hot_scout: list[str] = []
+        read_rules: list[str] = []
+        compact_cards_read: list[str] = []
+        compact_card_bytes = 0
+        read_full_agents_plan = False
+        searched_agents = False
+        has_state_db = (root / ".agents" / "state.db").is_file()
         for tool_name, args in events:
-            if tool_name in _SEARCH_TOOLS or (
-                tool_name in _SHELL_TOOLS
-                and _SHELL_SEARCH_RE.match(
-                    str(
-                        args.get("CommandLine")
-                        or args.get("command")
-                        or args.get("cmd")
-                        or ""
-                    )
-                )
-            ):
+            scout_targets, is_broad_scout = _extract_scout_targets(tool_name, args)
+            if is_broad_scout:
                 saw_search = True
+                continue
+            if scout_targets:
+                if not saw_search:
+                    for raw_s in scout_targets:
+                        rel_s, in_ws_s = _resolve_ws_rel(
+                            raw_s, repo_prefix, real_prefix
+                        )
+                        if (
+                            not in_ws_s
+                            or not rel_s
+                            or rel_s == "AGENTS.md"
+                            or ".agents/rules/" in rel_s.lower()
+                        ):
+                            continue
+                        if (
+                            _is_hot_map_match(rel_s, hot_paths, hot_basenames)
+                            and rel_s not in matched_hot
+                            and rel_s not in matched_hot_scout
+                        ):
+                            matched_hot_scout.append(rel_s)
+                continue
+            if tool_name in _SEARCH_TOOLS:
+                saw_search = True
+                if ".agents" in json.dumps(args).lower():
+                    searched_agents = True
+                continue
+            if tool_name in _SHELL_TOOLS:
+                cmd = str(
+                    args.get("CommandLine")
+                    or args.get("command")
+                    or args.get("cmd")
+                    or ""
+                )
+                if _SHELL_SEARCH_RE.match(cmd):
+                    saw_search = True
+                    if ".agents" in cmd.lower():
+                        searched_agents = True
                 continue
             if tool_name not in _DIRECT_FILE_TOOLS:
                 continue
@@ -317,18 +553,24 @@ def attribute_passive_context_hits(
             )
             if not raw_target:
                 continue
-            norm = os.path.normpath(raw_target).replace("\\", "/")
-            if norm.startswith(repo_prefix):
-                rel, in_ws = norm[len(repo_prefix) :].lstrip("/"), True
-            elif norm.startswith(real_prefix):
-                rel, in_ws = norm[len(real_prefix) :].lstrip("/"), True
-            elif not os.path.isabs(raw_target):
-                rel = norm.lstrip("./")
-                in_ws = bool(rel and not rel.startswith(".."))
-            else:
-                rel, in_ws = norm, False
+            rel, in_ws = _resolve_ws_rel(raw_target, repo_prefix, real_prefix)
             if tool_name in _READ_TOOLS:
                 low, sm = rel.lower(), _SKILL_MD_RE.search(rel)
+                if in_ws and (".agents/" in low or low.startswith(".agents/")) and low.endswith("_plan.md"):
+                    has_slice_bounds = any(
+                        args.get(k) is not None
+                        for k in ("StartLine", "EndLine", "start_line", "end_line", "offset", "limit")
+                    )
+                    if not has_slice_bounds or (
+                        args.get("StartLine") == 1 and args.get("EndLine") is None
+                    ):
+                        read_full_agents_plan = True
+                if in_ws and low in (".agents/active_pipelines.md", ".agents/roadmap.md"):
+                    card_p = root / rel
+                    if (has_state_db or _is_compact_state_card(card_p)) and rel not in compact_cards_read:
+                        compact_cards_read.append(rel)
+                        with contextlib.suppress(OSError):
+                            compact_card_bytes += card_p.stat().st_size if card_p.is_file() else 0
                 rule_lbl = (
                     rel.rsplit("/", 1)[-1]
                     if ".agents/rules/" in low
@@ -350,21 +592,19 @@ def attribute_passive_context_hits(
                 continue
             if read_rules:
                 matched_rule_targets = True
-            base_low = rel.rsplit("/", 1)[-1].lower()
-            if (
-                rel in hot_paths
-                or any(rel.endswith("/" + hp) for hp in hot_paths)
-                or base_low in hot_basenames
-            ) and rel not in matched_hot:
+            if _is_hot_map_match(rel, hot_paths, hot_basenames) and rel not in matched_hot:
                 matched_hot.append(rel)
         specs: list[tuple[str, list[str], int, int]] = []
-        if matched_hot:
+        new_scout_hot = [p for p in matched_hot_scout if p not in matched_hot]
+        all_matched_hot = [*matched_hot, *new_scout_hot]
+        if all_matched_hot:
+            raw_est = min(4800, 1200 * len(matched_hot) + 900 * len(new_scout_hot))
             specs.append(
                 (
                     "hot_map_direct_hit",
-                    matched_hot,
-                    min(4800, 1200 * len(matched_hot)),
-                    300,
+                    all_matched_hot,
+                    raw_est,
+                    prompt_tax_tokens,
                 )
             )
         if matched_rule_targets and read_rules:
@@ -376,6 +616,19 @@ def attribute_passive_context_hits(
                     250,
                 )
             )
+        if compact_cards_read and not read_full_agents_plan and not searched_agents:
+            corpus_bytes = _estimate_agents_corpus_bytes(root)
+            comp_est = max(60, compact_card_bytes // 4)
+            raw_est = min(5000, max(comp_est, corpus_bytes // 4))
+            if raw_est > comp_est:
+                specs.append(
+                    (
+                        "structured_next_served",
+                        compact_cards_read,
+                        raw_est,
+                        comp_est,
+                    )
+                )
         if not specs:
             return []
         from whole_body_compute.finops.shield.events import record_shield_event

@@ -73,16 +73,20 @@ def _is_wbc_source_repo(workspace: Path | None) -> bool:
     return False
 
 
-def _load_bbb_rule_body(workspace: Path | None = None) -> str:
+def _load_bbb_rule_body(workspace: Path | None = None, max_chars: int = 2200) -> str:
     """Return the BBB Context Shield rule content for harnesses that rely on markdown hints."""
     base_rule = FALLBACK_AGENT_EFFICIENCY_RULE.strip()
-    if workspace is not None and _is_wbc_source_repo(workspace):
+    if workspace is not None:
         try:
-            from whole_body_compute.local.hot_map import render_hot_map_block
+            from whole_body_compute.local.hot_map import (
+                has_meaningful_repo_sources,
+                render_hot_map_block,
+            )
 
-            hot_map = render_hot_map_block(repo_root=workspace, max_chars=1800)
-            if hot_map and hot_map.strip():
-                return f"{base_rule}\n\n{hot_map.strip()}"
+            if has_meaningful_repo_sources(workspace):
+                hot_map = render_hot_map_block(repo_root=workspace, max_chars=max_chars)
+                if hot_map and hot_map.strip():
+                    return f"{base_rule}\n\n{hot_map.strip()}"
         except Exception:
             pass
     return base_rule
@@ -115,11 +119,14 @@ def _upsert_marked_rule_file(
             return "verified"
         start_idx = existing.find(BBB_SHIELD_MARKER)
         end_idx = existing.find(BBB_SHIELD_END_MARKER)
-        if end_idx != -1:
-            end_idx += len(BBB_SHIELD_END_MARKER)
-            updated = (existing[:start_idx].rstrip() + "\n\n" + marked_block).lstrip()
-        else:
-            updated = (existing[:start_idx].rstrip() + "\n\n" + marked_block).lstrip()
+        prefix = existing[:start_idx].rstrip()
+        suffix = (
+            existing[end_idx + len(BBB_SHIELD_END_MARKER) :].lstrip("\n")
+            if end_idx != -1
+            else ""
+        )
+        parts = [p for p in (prefix, marked_block.rstrip(), suffix.rstrip()) if p]
+        updated = "\n\n".join(parts) + "\n"
         if not dry_run:
             target_path.write_text(updated, encoding="utf-8")
         return "updated"
@@ -3478,6 +3485,18 @@ def run_body_begin(
     brainstem = check_organ_brainstem()
     immune = check_organ_immune_system()
     reflex_demo = run_instant_reflex_demo()
+    try:
+        from whole_body_compute.local.hardware_tier import resolve_hardware_tier
+
+        heart_vs = heart.get("vital_signs") if isinstance(heart.get("vital_signs"), dict) else {}
+        raw_ram = heart_vs.get("total_ram_gb")
+        raw_swap = heart_vs.get("swap_used_gb")
+        hardware_tier = resolve_hardware_tier(
+            total_ram_gb=float(raw_ram) if raw_ram else None,
+            swap_used_gb=float(raw_swap) if raw_swap is not None else None,
+        ).to_dict()
+    except Exception:
+        hardware_tier = None
 
     finops: dict[str, Any] | None = None
     if not skip_audit:
@@ -3844,6 +3863,7 @@ def run_body_begin(
         "day0_comparison": day0_comparison,
         "before_after_scorecard": scorecard,
         "telemetry_policy": telemetry_policy,
+        "hardware_tier": hardware_tier,
         "daemon_status": daemon_status,
         "organs": {
             "heart": {
@@ -4214,6 +4234,15 @@ def format_body_begin_banner(result: dict[str, Any]) -> str:
             *_format_vital("The Heart:", organs.get("heart", {}).get("status", "pass"), organs.get("heart", {}).get("summary", "")),
             *_format_vital("The Brainstem:", organs.get("brainstem", {}).get("status", "pass"), organs.get("brainstem", {}).get("summary", "")),
             *_format_vital("Immune BBB:", organs.get("immune", {}).get("status", "pass"), organs.get("immune", {}).get("summary", "")),
+            *(
+                _format_vital(
+                    "Hardware Tier:",
+                    "pass",
+                    hw_tier.get("summary") or f"{hw_tier.get('tier', '')} ({hw_tier.get('model_param_band', '')})",
+                )
+                if isinstance((hw_tier := result.get("hardware_tier")), dict)
+                else []
+            ),
         ]
     )
 

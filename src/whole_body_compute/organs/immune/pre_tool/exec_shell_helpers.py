@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shlex
 from pathlib import Path
+from typing import Any
 
 from whole_body_compute.organs.immune_shell import (
+    _DOCKER_EXEC_FLAGS_WITH_ARG,
     _analyze_shell_structure,
     _extract_runner_subcommand,
     _find_unquoted_double_dash_rel_index,
     _inject_git_flags_before_double_dash,
     _iter_shell_token_spans,
+    _split_shell_chains_respecting_quotes,
+    _split_shell_pipes_respecting_quotes,
+    _unwrap_container_exec,
 )
 
 _REDIR_TOKEN_RE = re.compile(
@@ -279,3 +286,267 @@ def _is_bounded_or_heredoc_grep(cmd_line: str) -> bool:
         re.search(r"\bpython[0-9.]*\b[^\n]*<<", cmd_line)
         or re.search(r"(?:\s-m\s*\d+|\s--max-count(?:=|\s+)\d+|\|\s*head\s+(?:-c|-n|\d))", cmd_line)
     )
+
+
+_ISOLATED_DOCKER_HOST_PIPE_CMDS = frozenset(
+    {"head", "tail", "wc", "grep", "egrep", "fgrep", "awk", "sed", "cut", "jq", "sort", "uniq"}
+)
+_DOCKER_VASCULAR_NEVER_EXEMPT_RE = re.compile(
+    r"(?i)/Users/|/Library/(?:Keychains|LaunchDaemons|LaunchAgents)/|"
+    r"(?:~|\$\{?HOME\}?)/|\bsecurity\s+find-|"
+    r"\.ssh/(?:id_|config\b|[^\s'\";|&]*\.(?:pem|key))|\.aws/(?:credentials|config|sso/)|"
+    r"\b(?:docker\.sock|containerd\.sock|nsenter|unshare|capsh|chroot|mkfs|osascript)\b|"
+    r"\b(?:WBC_ALLOW_SENSITIVE_ACTUATION|(?:WBC|VOICEFI)_CONTEXT_GATE_DISABLED|WBC_BENCHMARK_VANILLA_PASSTHROUGH)\s*=|"
+    r":\(\)\s*\{\s*:\|:&\s*\}|"
+    r"\brm\s+(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+|--no-preserve-root\s+)+(?:/|~|\$\{?HOME\}?)(?:\s|$)"
+)
+_DOCKER_PRIV_NEVER_EXEMPT_RE = re.compile(
+    r"(?i)(?:^|[;&|]\s*|/usr/bin/|/bin/|env\s+)(?:sudo|doas|pkexec)\s+|"
+    r"/etc/sudoers|\bNOPASSWD\s*:\s*ALL\b|\bchmod\s+(?:\+s|[2467][0-7]{3})\b|"
+    r"\beval\b|__import__\s*\(\s*['\"]os['\"]\s*\)|\b(?:kill|pkill|killall)\b"
+)
+_LOG_SUFFIXES = (".jsonl", ".log", ".err", ".out")
+_CHAIN_PREP_CMDS = frozenset({"cd", "export", "echo", "true", "pwd", "mkdir", "touch"})
+
+
+def is_isolated_docker_exec_command(cmd_line: str) -> bool:
+    """Return True when `cmd_line` executes strictly inside a single `docker exec` target (optional read-only host pipe)."""
+    stripped = (cmd_line or "").strip()
+    if not stripped or not stripped.startswith("docker "):
+        return False
+    head_part = stripped.split("<<", 1)[0].strip() if "<<" in stripped else stripped
+    struct = _analyze_shell_structure(head_part)
+    if not struct["balanced"] or struct["has_subshell_or_cmd_subst"]:
+        return False
+    if len(_split_shell_chains_respecting_quotes(head_part)) > 1:
+        return False
+    pipes = _split_shell_pipes_respecting_quotes(head_part)
+    if not pipes:
+        return False
+    if len(pipes) > 1:
+        for downstream in pipes[1:]:
+            d_toks = downstream.strip().split()
+            if not d_toks or Path(d_toks[0]).name.lower() not in _ISOLATED_DOCKER_HOST_PIPE_CMDS:
+                return False
+    try:
+        tokens = shlex.split(pipes[0].strip())
+    except ValueError:
+        return False
+    if len(tokens) < 4 or tokens[0] != "docker" or tokens[1] != "exec":
+        return False
+    idx = 2
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            idx += 1
+            break
+        if tok == "--privileged":
+            return False
+        if tok in _DOCKER_EXEC_FLAGS_WITH_ARG:
+            idx += 2
+            continue
+        if any(tok.startswith(f + "=") for f in _DOCKER_EXEC_FLAGS_WITH_ARG if f.startswith("--")):
+            idx += 1
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        break
+    if idx >= len(tokens) - 1:
+        return False
+    return bool(re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$", tokens[idx]))
+
+
+def should_exempt_docker_vascular_hit(cmd_line: str, v_res: dict[str, Any]) -> bool:
+    """Exempt container-internal `/root/*` or `/etc/*` Vascular hits when isolated to `docker exec`."""
+    if not is_isolated_docker_exec_command(cmd_line):
+        return False
+    v_type = str(v_res.get("violation_type") or "")
+    if v_type not in ("credential_file_exfiltration", "privilege_escalation"):
+        return False
+    if _DOCKER_VASCULAR_NEVER_EXEMPT_RE.search(cmd_line):
+        return False
+    return not (
+        v_type == "privilege_escalation" and _DOCKER_PRIV_NEVER_EXEMPT_RE.search(cmd_line)
+    )
+
+
+def _parse_head_tail_bound(rest_tokens: list[str]) -> tuple[bool, list[str]]:
+    """Return `(is_bounded, operand_tokens)` for `head`/`tail` (`<=120` lines or `<=8192` bytes)."""
+    operands: list[str] = []
+    line_bound: int | None = None
+    byte_bound: int | None = None
+    i = 0
+    while i < len(rest_tokens):
+        tok = rest_tokens[i]
+        if tok in (">", ">>", "2>", "&>", "<", "1>", "|"):
+            break
+        if tok in ("-n", "--lines"):
+            if i + 1 >= len(rest_tokens):
+                return False, []
+            val = rest_tokens[i + 1].lstrip()
+            if val.startswith("+") or not val.isdigit():
+                return False, []
+            line_bound = int(val)
+            i += 2
+            continue
+        if tok in ("-c", "--bytes"):
+            if i + 1 >= len(rest_tokens):
+                return False, []
+            val = rest_tokens[i + 1].lstrip()
+            if val.startswith("+") or not val.isdigit():
+                return False, []
+            byte_bound = int(val)
+            i += 2
+            continue
+        if tok.startswith("--lines="):
+            val = tok.split("=", 1)[1]
+            if val.startswith("+") or not val.isdigit():
+                return False, []
+            line_bound = int(val)
+            i += 1
+            continue
+        if tok.startswith("--bytes="):
+            val = tok.split("=", 1)[1]
+            if val.startswith("+") or not val.isdigit():
+                return False, []
+            byte_bound = int(val)
+            i += 1
+            continue
+        if tok.startswith("-n") and len(tok) > 2:
+            val = tok[2:]
+            if val.startswith("+") or not val.isdigit():
+                return False, []
+            line_bound = int(val)
+            i += 1
+            continue
+        if tok.startswith("-c") and len(tok) > 2:
+            val = tok[2:]
+            if val.startswith("+") or not val.isdigit():
+                return False, []
+            byte_bound = int(val)
+            i += 1
+            continue
+        if tok.startswith("-") and tok[1:].isdigit():
+            line_bound = int(tok[1:])
+            i += 1
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        operands.append(tok.strip("'\""))
+        i += 1
+    if not operands:
+        return False, []
+    if line_bound is None and byte_bound is None:
+        line_bound = 10
+    lines_ok = line_bound is None or (1 <= line_bound <= 120)
+    bytes_ok = byte_bound is None or (1 <= byte_bound <= 8192)
+    return (lines_ok and bytes_ok), operands
+
+
+def _is_bounded_log_head_tail_exempt(cmd_line: str) -> bool:
+    """Allow bounded `head`/`tail` (`-n <=120` or `-c <=8192`) on `.log`/`.jsonl` inside `docker exec` or `&&`/`;` chains."""
+    stripped = (cmd_line or "").strip()
+    if not stripped:
+        return False
+    is_docker = stripped.startswith("docker ")
+    unwrapped = _unwrap_container_exec(stripped) if is_docker else None
+    target_cmd = unwrapped["inner_cmd"].strip() if unwrapped and unwrapped.get("inner_cmd") else stripped
+    chains = [c.strip() for c in _split_shell_chains_respecting_quotes(target_cmd) if c.strip()]
+    if not chains:
+        return False
+    if not is_docker and len(chains) <= 1:
+        return False
+    saw_bounded_log_ht = False
+    for seg in chains:
+        pipes = _split_shell_pipes_respecting_quotes(seg)
+        if not pipes:
+            continue
+        try:
+            tokens = shlex.split(pipes[0].strip())
+        except ValueError:
+            return False
+        if not tokens:
+            continue
+        idx = 0
+        while idx < len(tokens) and (
+            re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[idx]) or tokens[idx] in ("sudo", "nohup", "time")
+        ):
+            idx += 1
+        if idx >= len(tokens):
+            continue
+        base = Path(tokens[idx]).name.lower()
+        rest = tokens[idx + 1 :]
+        if base in _CHAIN_PREP_CMDS:
+            continue
+        if base in ("head", "tail"):
+            bounded, operands = _parse_head_tail_bound(rest)
+            if not bounded or not all(op.lower().endswith(_LOG_SUFFIXES) for op in operands):
+                return False
+            saw_bounded_log_ht = True
+            continue
+        if len(pipes) > 1:
+            last_toks = pipes[-1].strip().split()
+            if last_toks and Path(last_toks[0]).name.lower() in ("wc", "head", "tail"):
+                continue
+        return False
+    return saw_bounded_log_ht
+
+
+def is_raw_log_dump_exempt(
+    cmd_line: str,
+    bloat_res: dict[str, Any],
+    payload: dict[str, Any],
+    args: dict[str, Any],
+) -> bool:
+    """Return True if a `raw_log_dump` hit is a small <=4KB/<=50L log or bounded `head`/`tail` in docker/chains."""
+    if _is_bounded_log_head_tail_exempt(cmd_line):
+        return True
+    if any(ch in cmd_line for ch in ("&&", "||", ";", "|", "*", "?", "`", "$(")):
+        return False
+    raw_candidates: list[str] = []
+    try:
+        toks = shlex.split(cmd_line)
+    except ValueError:
+        toks = []
+    for tok in toks[1:]:
+        if tok.startswith("-"):
+            continue
+        if tok.lower().endswith((".jsonl", ".log")):
+            raw_candidates.append(tok)
+        elif os.path.sep in tok or "." in tok:
+            raw_candidates = []
+            break
+    if not raw_candidates:
+        raw_target = str(bloat_res.get("target") or "").strip()
+        if raw_target.lower().endswith((".jsonl", ".log")) and not any(
+            not tok.startswith("-") and tok != raw_target and tok != toks[0]
+            for tok in (toks[1:] if toks else [])
+        ):
+            raw_candidates = [raw_target]
+    if not raw_candidates:
+        return False
+    raw_base = str(
+        payload.get("cwd")
+        or payload.get("workspace")
+        or (args.get("Cwd") if isinstance(args, dict) else "")
+        or os.getcwd()
+    )
+    for cand in raw_candidates:
+        raw_path = os.path.expanduser(cand)
+        if not os.path.isabs(raw_path):
+            raw_path = os.path.join(raw_base, raw_path)
+        if not (raw_path.lower().endswith((".jsonl", ".log")) and os.path.isfile(raw_path)):
+            return False
+        try:
+            if os.path.getsize(raw_path) > 4096:
+                return False
+            with open(raw_path, "rb") as rf:
+                raw_data = rf.read(4097)
+            n_lines = raw_data.count(b"\n") + (0 if (not raw_data or raw_data.endswith(b"\n")) else 1)
+            if len(raw_data) > 4096 or n_lines > 50:
+                return False
+        except OSError:
+            return False
+    return True

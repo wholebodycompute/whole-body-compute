@@ -1206,14 +1206,34 @@ class SovereignDuetBriefingEngine:
                 if parsed_state is not None:
                     if "PYTEST_CURRENT_TEST" not in os.environ or os.environ.get("WBC_SHIELD_DB_PATH"):
                         try:
+                            from whole_body_compute.onboarding.work_state_store import (
+                                list_items,
+                                state_db_path,
+                            )
                             from whole_body_compute.shield import record_shield_event
 
                             m_blk = _PIPELINE_STATE_FENCE_RE.search(content)
                             raw_bytes = len(content.encode("utf-8"))
                             served_bytes = len(m_blk.group(0).encode("utf-8")) if m_blk else raw_bytes
-                            raw_tok = max(1, raw_bytes // 4)
+                            ws_root = (
+                                pipelines_path.parent.parent
+                                if pipelines_path.parent.name == ".agents"
+                                else self.workspace_root
+                            )
+                            corpus_bytes = raw_bytes
+                            if state_db_path(ws_root).is_file():
+                                db_items = list_items(ws_root)
+                                corpus_bytes += sum(
+                                    len(json.dumps(it, separators=(",", ":")).encode("utf-8"))
+                                    for it in db_items
+                                )
+                                for extra_name in ("ROADMAP.md", "LAUNCH_ROADMAP.md"):
+                                    ep = ws_root / ".agents" / extra_name
+                                    if ep.is_file():
+                                        corpus_bytes += ep.stat().st_size
                             comp_tok = max(1, served_bytes // 4)
-                            saved_tok = max(0, raw_tok - comp_tok)
+                            raw_tok = min(5000, max(comp_tok, corpus_bytes // 4))
+                            saved_tok = min(5000, max(0, raw_tok - comp_tok))
                             if saved_tok > 0:
                                 record_shield_event(
                                     event_type="structured_next_served",

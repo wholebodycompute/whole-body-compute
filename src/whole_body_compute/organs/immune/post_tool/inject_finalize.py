@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -11,15 +12,16 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from whole_body_compute.core.env import wbc_path_env
 from whole_body_compute.organs.immune_slicers import _append_immune_audit_event
 
 from ..airlock import _stash_preinv_context
 from ..churn_retry import _build_retry_churn_ast_assistance
 from ..pre_invocation import _detect_and_record_deterministic_gate
+from ..pre_tool.read_dedup import record_post_read_window_cache
 from ..state import (
     _POST_STREAK_RMW_LOCK,
     READ_TOOL_NAMES,
+    WRITE_EDIT_TOOL_NAMES,
     _facade_mod,
     detect_host_harness,
 )
@@ -29,7 +31,6 @@ from ..streak_state import (
     _record_daily_immune_metric,
     _save_streak_state_dict,
 )
-from ..tactile_churn import compute_read_window_sha256
 from ..telemetry_db import _is_subagent_conversation
 from ..transcript_csi import (
     CSI_WARN_BUCKET_KB,
@@ -48,23 +49,51 @@ if TYPE_CHECKING:
     from .post_tool import PostToolContext
 
 
+_ORIG_STASH_PREINV = _stash_preinv_context
 _SBFL_TEST_CMD_RE = re.compile(r"\b(?:pytest|py\.test|python3?|bash|sh|bats|unittest)\b", re.IGNORECASE)
 _SBFL_SKIP_DIRS = frozenset(
     {
-        ".git",
-        ".venv",
-        "venv",
-        "node_modules",
-        "__pycache__",
-        "dist",
-        "build",
-        ".tox",
-        ".pytest_cache",
-        ".mypy_cache",
-        ".ruff_cache",
-        "site-packages",
+        ".git", ".venv", "venv", "node_modules", "__pycache__", "dist", "build",
+        ".tox", ".pytest_cache", ".mypy_cache", ".ruff_cache", "site-packages",
     }
 )
+
+
+def _maybe_stash_antigravity_post_cue(
+    payload: dict[str, Any], conv_id: str, step_idx: int, audit_log_path: Path | str | None, cues: list[str]
+) -> None:
+    """Bridge high-signal Antigravity PostToolUse cues into PreInvocation queue with 60s/3-step cooldown."""
+    clean_cues = [c.strip() for c in cues if isinstance(c, str) and c.strip()]
+    if not clean_cues or detect_host_harness(payload) != "antigravity" or not conv_id or conv_id in ("local", "global"):
+        return
+    now_ts, cur_step, to_stash = time.time(), int(step_idx or 0), []
+    streak_file = _get_bbb_streak_file(audit_log_path)
+    with _POST_STREAK_RMW_LOCK:
+        state = _load_streak_state_dict(streak_file)
+        c_state: dict[str, Any] = dict(state.get(conv_id)) if isinstance(state.get(conv_id), dict) else {}
+        cooldowns: dict[str, Any] = dict(c_state.get("preinv_cue_cooldowns") or {}) if isinstance(c_state.get("preinv_cue_cooldowns"), dict) else {}
+        dirty = False
+        for cue in clean_cues:
+            cue_hash = hashlib.sha256(cue.encode("utf-8")).hexdigest()[:16]
+            prev = cooldowns.get(cue_hash)
+            if isinstance(prev, dict) and (now_ts - float(prev.get("ts", 0.0))) < 60.0 and 0 <= (cur_step - int(prev.get("step", 0))) < 3:
+                continue
+            cooldowns[cue_hash] = {"ts": now_ts, "step": cur_step}
+            to_stash.append(cue)
+            dirty = True
+        if dirty:
+            if len(cooldowns) > 16:
+                top = sorted(cooldowns, key=lambda k: float((cooldowns.get(k) or {}).get("ts", 0.0)), reverse=True)[:16]
+                cooldowns = {k: cooldowns[k] for k in top}
+            c_state["preinv_cue_cooldowns"] = cooldowns
+            state[conv_id] = c_state
+            _save_streak_state_dict(streak_file, state)
+    stash_fn = _stash_preinv_context
+    if stash_fn is _ORIG_STASH_PREINV:
+        stash_fn = getattr(_facade_mod(), "_stash_preinv_context", None) or _stash_preinv_context
+    for cue in to_stash:
+        with contextlib.suppress(Exception):
+            stash_fn(conv_id, cue)
 
 
 def _file_exceeds_lines(fpath: Path, threshold: int = 800) -> bool:
@@ -203,6 +232,103 @@ def _maybe_emit_adaptive_sbfl_nudge(
         )
 
 
+_AUTO_REGISTER_WRITE_TOOLS = frozenset(WRITE_EDIT_TOOL_NAMES) | {
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+}
+
+
+def _resolve_plan_repo_root(plan_path: Path, payload: dict[str, Any]) -> Path | None:
+    """Resolve repository root containing a newly saved `*_PLAN.md` file."""
+    resolved = plan_path.resolve()
+    for parent in resolved.parents:
+        if (parent / ".agents" / "state.db").is_file() or (parent / ".agents").is_dir() or (parent / ".git").exists():
+            return parent
+    for key in ("cwd", "workspacePath", "workspace_path"):
+        raw_ws = str(payload.get(key) or "").strip()
+        if raw_ws:
+            ws = Path(raw_ws).expanduser().resolve()
+            if ws.is_dir() and resolved.is_relative_to(ws):
+                return ws
+    ws_list = payload.get("workspacePaths")
+    if isinstance(ws_list, list):
+        for raw_ws in ws_list:
+            if str(raw_ws or "").strip():
+                ws = Path(str(raw_ws)).expanduser().resolve()
+                if ws.is_dir() and resolved.is_relative_to(ws):
+                    return ws
+    return None
+
+
+def _maybe_auto_register_t3_plan(
+    *,
+    tool_name: str,
+    raw_edit_path: Any,
+    pre_info: dict[str, Any],
+    payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Auto-register newly saved `**Tier:** T3` `*_PLAN.md` artifacts into `.agents/state.db`."""
+    if os.environ.get("WBC_AUTO_REGISTER_T3_PLAN", "1") == "0":
+        return None
+    if not raw_edit_path or tool_name not in _AUTO_REGISTER_WRITE_TOOLS:
+        return None
+    if pre_info.get("decision") == "deny":
+        return None
+
+    try:
+        plan_p = Path(str(raw_edit_path)).expanduser()
+        norm_str = str(plan_p).replace("\\", "/")
+        if "/brain/" in norm_str or "/.gemini/" in norm_str:
+            return None
+        if not plan_p.name.endswith("_PLAN.md") or not plan_p.is_file():
+            return None
+
+        from ..pre_tool.plan_validator import _EXPLICIT_TIER_RE
+
+        content = plan_p.read_text(encoding="utf-8", errors="ignore")
+        tier_m = _EXPLICIT_TIER_RE.search(content[:8000])
+        if not tier_m or tier_m.group(1).upper() != "T3":
+            return None
+
+        pre_sha = str(pre_info.get("pre_sha256") or "")
+        pre_code = str(pre_info.get("pre_code") or "")
+        if pre_sha:
+            if not pre_code:
+                return None
+            pre_tier_m = _EXPLICIT_TIER_RE.search(pre_code[:8000])
+            if pre_tier_m and pre_tier_m.group(1).upper() == "T3":
+                return None
+
+        repo_root = _resolve_plan_repo_root(plan_p, payload)
+        if repo_root is None:
+            return None
+
+        from whole_body_compute.cli.commands.plan_cmd import register_plan_to_state
+        from whole_body_compute.onboarding.work_state_store import (
+            list_items,
+            state_db_path,
+        )
+
+        resolved_plan = plan_p.resolve()
+        try:
+            rel_spec = resolved_plan.relative_to(repo_root.resolve()).as_posix()
+        except ValueError:
+            rel_spec = str(resolved_plan)
+
+        if state_db_path(repo_root).is_file():
+            existing_specs = {
+                str(it.get("spec_path") or "").strip()
+                for it in list_items(repo_root)
+            }
+            if rel_spec in existing_specs:
+                return None
+
+        return register_plan_to_state(resolved_plan, repo_root=repo_root)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
     """Finalize audit emission, response formatting, crash-frame fusion, and post-tool guardrails."""
     t0, payload, audit_log_path = ctx.t0, ctx.payload, ctx.audit_log_path
@@ -293,6 +419,12 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
             merged_post_cue = active_reflex_cue
         out_dict["ephemeralMessage"] = merged_post_cue
         out_dict["injectSteps"].append({"ephemeralMessage": merged_post_cue})
+    else:
+        merged_post_cue = ""
+
+    _maybe_stash_antigravity_post_cue(
+        payload, conv_id, int(step_idx or 0), audit_log_path, [merged_post_cue, _fix_loop_nudge_msg or ""]
+    )
 
     if mcp_resp_quarantined:
         out_dict["toolResponse"] = effective_resp
@@ -604,6 +736,23 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
                         ),
                     )
 
+    plan_reg = _maybe_auto_register_t3_plan(
+        tool_name=tool_name,
+        raw_edit_path=raw_edit_path,
+        pre_info=pre_info,
+        payload=payload,
+    )
+    if plan_reg:
+        out_dict["planRegistered"] = plan_reg
+        out_dict["plan_registered"] = plan_reg
+        reg_cue = (
+            f"[📋 WBC Plan Auto-Registered: `{plan_reg['id']}` "
+            f"({len(plan_reg.get('phases') or [])} phase(s)) -> `.agents/state.db`]"
+        )
+        prev_eph = out_dict.get("ephemeralMessage")
+        out_dict["ephemeralMessage"] = f"{prev_eph}\n{reg_cue}" if prev_eph else reg_cue
+        out_dict["injectSteps"].append({"ephemeralMessage": reg_cue})
+
     if is_shell_post_tool and raw_resp_text:
         m_handoff_cid = (
             re.search(r'"new_conversation_id"\s*:\s*"([0-9a-fA-F\-]{36})"', raw_resp_text)
@@ -760,64 +909,13 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
 
         if tool_name in READ_TOOL_NAMES and target_path_str:
             with contextlib.suppress(OSError, ValueError):
-                _rw_fpath = Path(target_path_str)
-                if _rw_fpath.is_file() and not _rw_fpath.is_symlink():
-                    _rw_raw_bytes = _rw_fpath.read_bytes()
-                    _rw_total_lines = max(1, _rw_raw_bytes.decode("utf-8", errors="replace").count("\n") + 1)
-                    _rw_start = int(args.get("StartLine") or args.get("start_line") or args.get("offset") or 1)
-                    if args.get("EndLine") or args.get("end_line"):
-                        _rw_end = int(args.get("EndLine") or args.get("end_line"))
-                    elif args.get("limit"):
-                        _rw_end = _rw_start + int(args["limit"]) - 1
-                    else:
-                        _rw_end = _rw_total_lines
-                    _rw_end = max(_rw_start, min(_rw_end, _rw_total_lines))
-                    _rw_canon = str(_rw_fpath.resolve())
-                    _rw_fsha, _rw_wsha = compute_read_window_sha256(
-                        _rw_fpath,
-                        raw_bytes=_rw_raw_bytes,
-                        start_line=_rw_start,
-                        end_line=_rw_end,
-                    )
-                    if _rw_fsha:
-                        _rw_cache = _post_c_state.get("read_window_cache")
-                        if not isinstance(_rw_cache, dict):
-                            _rw_cache = {}
-                        _rw_key = f"{_rw_canon}:{_rw_start}:{_rw_end}"
-                        _rw_prev = _rw_cache.get(_rw_key)
-                        if not (
-                            isinstance(_rw_prev, dict)
-                            and _rw_prev.get("sha256") == _rw_fsha
-                            and _rw_prev.get("window_sha256") == _rw_wsha
-                        ):
-                            _rw_cache.pop(_rw_key, None)
-                            _rw_cache[_rw_key] = {
-                                "step_idx": int(step_idx or 0),
-                                "sha256": _rw_fsha,
-                                "window_sha256": _rw_wsha,
-                                "start_line": _rw_start,
-                                "end_line": _rw_end,
-                                "total_lines": _rw_total_lines,
-                                "canon_path": _rw_canon,
-                            }
-                            if len(_rw_cache) > 64:
-                                for _old_k in list(_rw_cache.keys())[: len(_rw_cache) - 64]:
-                                    _rw_cache.pop(_old_k, None)
-                            _post_c_state["read_window_cache"] = _rw_cache
-                            _post_state_dirty = True
-                        if len(_rw_raw_bytes) <= 262_144:
-                            _rw_snap_dir = (
-                                (wbc_path_env("WBC_DIR", expanduser=False) or (Path.home() / ".whole_body_compute"))
-                                / "run"
-                                / "read_snapshots"
-                            )
-                            _rw_snap_file = _rw_snap_dir / f"{_rw_fsha[:24]}.txt"
-                            if not _rw_snap_file.is_file():
-                                try:
-                                    _rw_snap_file.write_text(_rw_raw_bytes.decode("utf-8", errors="replace"), encoding="utf-8")
-                                except FileNotFoundError:
-                                    _rw_snap_dir.mkdir(parents=True, exist_ok=True)
-                                    _rw_snap_file.write_text(_rw_raw_bytes.decode("utf-8", errors="replace"), encoding="utf-8")
+                if record_post_read_window_cache(
+                    target_path_str=target_path_str,
+                    args=args,
+                    step_idx=int(step_idx or 0),
+                    post_c_state=_post_c_state,
+                ):
+                    _post_state_dirty = True
 
         _explicit_post_streak = payload.get("streak") or payload.get("exploratory_streak")
         if _explicit_post_streak is not None:

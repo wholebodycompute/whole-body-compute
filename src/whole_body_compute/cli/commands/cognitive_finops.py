@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 
 from whole_body_compute.cli.commands.local_git_spend import (
@@ -255,10 +254,12 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
                 conv_id=metrics.conv_id,
                 auto_bridge=True,
             )
-            with contextlib.suppress(Exception):
+            try:
                 from whole_body_compute.features import record_flush_for_active_feature
 
                 record_flush_for_active_feature(flush_res, allow_local_llm=False)
+            except Exception:
+                pass
             if not is_json:
                 print(
                     f"✨ [Zero-Click Handoff] State Capsule `{flush_res['capsule_id']}` saved to dot_memory.db."

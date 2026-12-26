@@ -396,6 +396,14 @@ def cli_hook_main(argv: list[str] | None = None) -> int:
             maybe_spawn_background_auto_update()
         except Exception:  # noqa: BLE001, S110
             pass
+        try:
+            from whole_body_compute.organs.immune.zero_dollar_self_heal import (
+                maybe_spawn_zero_dollar_self_heal,
+            )
+
+            maybe_spawn_zero_dollar_self_heal()
+        except Exception:  # noqa: BLE001, S110
+            pass
         _rg_mod = sys.modules.get("whole_body_compute.local.reflex_gate")
         if _rg_mod is not None:
             _rg_default = getattr(_rg_mod, "_DEFAULT_REFLEX_GATE", None)

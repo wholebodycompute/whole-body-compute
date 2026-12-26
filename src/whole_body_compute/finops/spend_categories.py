@@ -20,6 +20,10 @@ from typing import Any
 
 from whole_body_compute.core.env import wbc_is_testing, wbc_path_env
 from whole_body_compute.finops.headless_alerts import is_flagship_model
+from whole_body_compute.finops.subscription_roi_cards import (
+    _build_subscription_roi,
+    build_delivery_efficiency_summary,
+)
 
 DEFAULT_MONTHLY_BUDGET_USD = 400.0
 BUILTIN_CATEGORIES: tuple[dict[str, Any], ...] = (
@@ -533,58 +537,6 @@ def _build_by_category(
     return out
 
 
-def _build_subscription_roi(
-    *, threads: list[dict[str, Any]], proxy_rows: list[dict[str, Any]], net_api_buckets: list[dict[str, Any]],
-    desktop_data: dict[str, Any], local_offload: dict[str, Any], subscriptions: list[dict[str, Any]],
-    by_agent: dict[str, dict[str, Any]], window_days: int, sessions_30d_by_plan: dict[str, int] | None = None,
-) -> list[dict[str, Any]]:
-    cards, scale = [], min(1.0, max(1.0, float(window_days)) / 30.0)
-    for sub in (s for s in subscriptions if s.get("active", True)):
-        pid, sub_h, monthly = _plan_pool(sub), {str(h).strip().lower() for h in (sub.get("harnesses") or []) if str(h).strip()}, round(_f(sub.get("monthly_usd")), 2)
-        extracted, sessions = 0.0, 0
-        for th in threads:
-            hk = str(th.get("harness") or "antigravity").lower()
-            if (hk in sub_h or (pid and pid != "other" and _resolve_thread_pool(th, by_agent) == pid)) and not (hk.replace("-", "_").replace(" ", "_") in _PILOT_HARNESSES and pid == "google"):
-                sessions += 1
-                extracted += _f(th.get("exact_api_spend_usd") or th.get("estimated_spend_usd"))
-        if ("claude_desktop" in sub_h or pid == "anthropic") and int(desktop_data.get("events", 0) or 0) > 0:
-            sessions += max(1, int(desktop_data.get("threads", 0) or 0))
-            extracted += _f(desktop_data.get("api_equiv_usd"))
-        roi = round(extracted / (monthly * scale), 2) if monthly * scale > 0.0 else 0.0
-        naive_zombie = sessions <= 3 or roi < 0.2
-        if window_days <= 3:
-            plan_key = str(sub.get("id") or pid)
-            s30 = None if sessions_30d_by_plan is None else sessions_30d_by_plan.get(plan_key, sessions_30d_by_plan.get(pid))
-            if s30 is not None and int(s30) <= 3:
-                verdict = "zombie"
-            elif naive_zombie:
-                verdict = "underused" if roi < 1.0 else "healthy"
-            else:
-                verdict = "underused" if roi < 1.0 else ("high_roi" if roi >= 3.0 else "healthy")
-        else:
-            verdict = "zombie" if naive_zombie else ("underused" if roi < 1.0 else ("high_roi" if roi >= 3.0 else "healthy"))
-        cards.append({"id": str(sub.get("id") or pid), "name": str(sub.get("name") or sub.get("id") or "Subscription"), "kind": "subscription", "provider": str(sub.get("provider") or pid), "monthly_cost_usd": monthly, "api_equiv_extracted_usd": round(extracted, 2), "roi_mult": roi, "sessions_30d": sessions, "effective_cost_per_session_usd": round(monthly / sessions, 2) if sessions > 0 else monthly, "verdict": verdict})
-
-    metered: dict[str, dict[str, Any]] = {
-        ag_k: {"id": f"metered_{ag_k}", "name": f"{ag.get('label') or ag_k} (Metered)", "kind": "metered", "provider": str(ag.get("quota_pool") or ag_k), "monthly_cost_usd": _f(ag.get("actual_billed_usd")), "api_equiv_extracted_usd": _f(ag.get("api_equiv_usd")), "sessions_30d": int(ag.get("threads", 0) or 0)}
-        for ag_k, ag in by_agent.items()
-        if ag_k not in ("local_metal", "body_proxy", "provider_api") and not ag.get("covered_by_sub") and _f(ag.get("actual_billed_usd")) > 0.0
-    }
-    if proxy_rows:
-        metered["body_proxy"] = {"id": "metered_body_proxy", "name": "body proxy Gateway (Metered)", "kind": "metered", "provider": "proxy", "monthly_cost_usd": sum(_f(r.get("actual_usd")) for r in proxy_rows), "api_equiv_extracted_usd": sum(_f(r.get("baseline_usd")) for r in proxy_rows), "sessions_30d": len(proxy_rows)}
-    for nb in net_api_buckets:
-        prov, usd = str(nb.get("provider") or "api").lower(), _f(nb.get("net_usd"))
-        ent = metered.setdefault(f"api_{prov}", {"id": f"metered_api_{prov}", "name": f"{prov.title()} Direct API", "kind": "metered", "provider": prov, "monthly_cost_usd": 0.0, "api_equiv_extracted_usd": 0.0, "sessions_30d": 0})
-        ent["monthly_cost_usd"], ent["api_equiv_extracted_usd"], ent["sessions_30d"] = ent["monthly_cost_usd"] + usd, ent["api_equiv_extracted_usd"] + usd, ent["sessions_30d"] + 1
-    for mc in metered.values():
-        cost, eq, sess = round(mc["monthly_cost_usd"], 2), round(mc["api_equiv_extracted_usd"], 2), int(mc["sessions_30d"])
-        cards.append({**mc, "monthly_cost_usd": cost, "api_equiv_extracted_usd": eq, "roi_mult": round(eq / cost, 2) if cost > 0.0 else 1.0, "effective_cost_per_session_usd": round(cost / sess, 2) if sess > 0 else cost, "verdict": "metered_spillover"})
-
-    loc_eq, loc_ev = round(_f(local_offload.get("api_equiv_usd")), 2), int(local_offload.get("events", 0) or 0)
-    cards.append({"id": "local_metal", "name": "Local Metal (MLX / Ollama / :8080)", "kind": "local_metal", "provider": "apple_silicon", "monthly_cost_usd": 0.0, "api_equiv_extracted_usd": loc_eq, "roi_mult": round(loc_eq, 2) if loc_eq > 0 else 0.0, "sessions_30d": loc_ev, "effective_cost_per_session_usd": 0.0, "verdict": "high_roi" if (loc_ev > 0 or loc_eq > 0.0) else "healthy"})
-    return cards
-
-
 def _build_cuttable_gauges_and_fixes(
     *, threads: list[dict[str, Any]], proxy_rows: list[dict[str, Any]], subscription_roi: list[dict[str, Any]], failed_retry_sessions: int,
 ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
@@ -722,17 +674,20 @@ def build_spend_categories_and_rollups(
     local_offload: dict[str, Any], desktop_data: dict[str, Any], subscriptions: list[dict[str, Any]],
     by_agent: dict[str, dict[str, Any]], failed_retry_sessions: int = 0, window_days: int = 30,
     categories_path: Path | str | None = None, now_ts: float | None = None,
+    dot_memory_db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Enrich ledger rows in-place and compute all 5 Mint FinOps rollups in one pass."""
+    """Enrich ledger rows in-place and compute all Mint FinOps rollups in one pass."""
     cfg = load_categories_config(categories_path)
     taxonomy = get_categories_taxonomy(cfg)
     cat_meta, eff_now = {t["id"]: t for t in taxonomy}, time.time() if now_ts is None else float(now_ts)
     unalloc_sub, pool_eq, pool_bud = _enrich_and_allocate(threads=threads, proxy_rows=proxy_rows, net_api_buckets=net_api_buckets, desktop_data=desktop_data, subscriptions=subscriptions, by_agent=by_agent, window_days=window_days, cfg=cfg, cat_meta=cat_meta)
     by_category = _build_by_category(threads=threads, proxy_rows=proxy_rows, net_api_buckets=net_api_buckets, desktop_data=desktop_data, local_offload=local_offload, by_agent=by_agent, unalloc_sub=unalloc_sub, pool_budget=pool_bud, pool_eq=pool_eq, cfg=cfg, cat_meta=cat_meta)
     sub_roi = _build_subscription_roi(threads=threads, proxy_rows=proxy_rows, net_api_buckets=net_api_buckets, desktop_data=desktop_data, local_offload=local_offload, subscriptions=subscriptions, by_agent=by_agent, window_days=window_days)
+    delivery_eff = build_delivery_efficiency_summary(subscriptions=subscriptions, threads=threads, window_days=window_days, now_ts=eff_now, dot_memory_db_path=dot_memory_db_path, by_agent=by_agent, proxy_rows=proxy_rows, net_api_buckets=net_api_buckets)
     gauges, fixes = _build_cuttable_gauges_and_fixes(threads=threads, proxy_rows=proxy_rows, subscription_roi=sub_roi, failed_retry_sessions=failed_retry_sessions)
     return {
-        "by_category": by_category, "cuttable_gauges": gauges, "subscription_roi": sub_roi, "actionable_fixes": fixes, "taxonomy": taxonomy,
+        "by_category": by_category, "cuttable_gauges": gauges, "subscription_roi": sub_roi, "delivery_efficiency": delivery_eff,
+        "actionable_fixes": fixes, "taxonomy": taxonomy,
         "pace_vs_budget": _build_pace_vs_budget(threads=threads, proxy_rows=proxy_rows, net_api_buckets=net_api_buckets, desktop_data=desktop_data, by_agent=by_agent, subscriptions=subscriptions, monthly_budget_usd=float(cfg.get("monthly_budget_usd", DEFAULT_MONTHLY_BUDGET_USD)), now_ts=eff_now),
         "projects_pnl": _build_projects_pnl(threads=threads, proxy_rows=proxy_rows, net_api_buckets=net_api_buckets),
     }
@@ -740,7 +695,7 @@ def build_spend_categories_and_rollups(
 
 __all__ = [
     "BUILTIN_CATEGORIES", "DEFAULT_CATEGORY_BUDGETS_USD", "DEFAULT_MONTHLY_BUDGET_USD",
-    "SUB_INTENTS", "build_spend_categories_and_rollups", "classify_ledger_row",
+    "SUB_INTENTS", "build_delivery_efficiency_summary", "build_spend_categories_and_rollups", "classify_ledger_row",
     "classify_sub_intent", "default_categories_config", "get_categories_taxonomy",
     "load_categories_config", "remove_override", "remove_rule",
     "resolve_categories_path", "save_categories_config", "set_budgets", "set_override",

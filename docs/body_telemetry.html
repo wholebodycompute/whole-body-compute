@@ -2402,132 +2402,6 @@
       min-width: 0;
     }
 
-    #panel-tab-today .today-sidebar-section-label {
-      padding: 0 4px;
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--text-muted);
-      letter-spacing: 0.02em;
-    }
-
-    #panel-tab-today .today-harness-tree {
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-    }
-
-    #panel-tab-today .today-harness-group {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-    }
-
-    #panel-tab-today .today-harness-toggle {
-      appearance: none;
-      border: none;
-      background: transparent;
-      width: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 4px 4px;
-      font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 600;
-      color: var(--text);
-      cursor: pointer;
-    }
-
-    #panel-tab-today .today-harness-toggle:hover {
-      color: var(--text);
-    }
-
-    #panel-tab-today .today-harness-toggle-left {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      min-width: 0;
-    }
-
-    #panel-tab-today .today-harness-chev {
-      font-size: 10px;
-      color: var(--text-muted);
-      width: 10px;
-      display: inline-block;
-      text-align: center;
-    }
-
-    #panel-tab-today .today-harness-count {
-      font-size: 11px;
-      color: var(--text-muted);
-      font-variant-numeric: tabular-nums;
-      font-weight: 500;
-    }
-
-    #panel-tab-today .today-thread-list {
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
-      padding-left: 14px;
-      margin-top: 2px;
-    }
-
-    #panel-tab-today .today-thread-list.hidden {
-      display: none;
-    }
-
-    #panel-tab-today .today-thread-btn {
-      appearance: none;
-      border: 1px solid transparent;
-      background: transparent;
-      width: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      padding: 5px 6px;
-      border-radius: 4px;
-      font-family: inherit;
-      font-size: 12px;
-      color: var(--text-secondary);
-      cursor: pointer;
-      text-align: left;
-      transition: background 120ms ease-out, border-color 120ms ease-out, color 120ms ease-out;
-    }
-
-    #panel-tab-today .today-thread-btn:hover {
-      background: var(--surface-subtle);
-      color: var(--text);
-    }
-
-    #panel-tab-today .today-thread-btn.active {
-      background: var(--surface-subtle);
-      border-color: var(--border);
-      color: var(--text);
-      font-weight: 600;
-    }
-
-    #panel-tab-today .today-thread-btn.is-running {
-      background: rgba(16, 185, 129, 0.08);
-    }
-
-    #panel-tab-today .today-thread-btn.is-running.is-focused {
-      background: rgba(16, 185, 129, 0.10);
-    }
-
-    #panel-tab-today .today-thread-btn.level-card {
-      color: var(--text);
-      font-weight: 500;
-    }
-
-    #panel-tab-today .today-thread-left {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      min-width: 0;
-    }
-
     #panel-tab-today .today-dot {
       width: 6px;
       height: 6px;
@@ -2554,52 +2428,6 @@
 
     #panel-tab-today .today-dot.is-running {
       box-shadow: 0 0 0 2.5px rgba(16, 185, 129, 0.28);
-    }
-
-    #panel-tab-today .today-thread-name {
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    #panel-tab-today .today-thread-note {
-      font-size: 10.5px;
-      font-variant-numeric: tabular-nums;
-      color: var(--text-muted);
-      flex-shrink: 0;
-    }
-
-    #panel-tab-today .today-thread-note.urgent {
-      color: var(--cta-red);
-      font-weight: 600;
-    }
-
-    #panel-tab-today .today-thread-more-row {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      flex-wrap: wrap;
-      padding: 4px 6px 2px;
-    }
-
-    #panel-tab-today .today-thread-more-btn {
-      appearance: none;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      color: var(--text-muted);
-      border-radius: 4px;
-      padding: 2px 7px;
-      font-family: inherit;
-      font-size: 10.5px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      cursor: pointer;
-      transition: border-color 120ms ease-out, color 120ms ease-out;
-    }
-
-    #panel-tab-today .today-thread-more-btn:hover {
-      border-color: var(--border-strong);
-      color: var(--text);
     }
 
     /* Main Pane */
@@ -4111,7 +3939,29 @@
       color: var(--text);
     }
 
-    /* Spend by Work Category Card (Today tab, present calendar day since local midnight) */
+    /* Unified Savings & Spend Module + Spend by Work Category (Today tab) */
+    #panel-tab-today .today-econ-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    #panel-tab-today .today-econ-section + .today-econ-section {
+      border-top: 1px solid var(--border);
+    }
+
+    #panel-tab-today .today-econ-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px 8px;
+      padding: 9px 14px;
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--border);
+    }
+
     #panel-tab-today .today-cat-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -4164,8 +4014,14 @@
 
     #panel-tab-today .today-cat-usd {
       color: var(--text);
-      font-weight: 500;
+      font-weight: 600;
       font-size: 11.5px;
+    }
+
+    #panel-tab-today .today-cat-sub {
+      color: var(--text-muted);
+      font-size: 10.5px;
+      font-weight: 400;
     }
 
     #panel-tab-today .today-cat-pct {
@@ -4208,6 +4064,17 @@
       color: var(--green);
       background: color-mix(in srgb, var(--green) 11%, transparent);
       border: 1px solid color-mix(in srgb, var(--green) 24%, transparent);
+      border-radius: 999px;
+      padding: 1px 7px;
+      white-space: nowrap;
+    }
+
+    #panel-tab-today .today-spend-total-pill {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--blue);
+      background: color-mix(in srgb, var(--blue) 10%, transparent);
+      border: 1px solid color-mix(in srgb, var(--blue) 22%, transparent);
       border-radius: 999px;
       padding: 1px 7px;
       white-space: nowrap;
@@ -5390,6 +5257,83 @@
       cursor: col-resize !important;
       user-select: none !important;
     }
+
+    /* Subagent parent-child grouping, harness dot, and compact model display */
+    #panel-tab-today .today-subagent-group-pill {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+      color: var(--text-secondary);
+      font-size: 10px;
+      font-weight: 600;
+      line-height: 1.35;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+    }
+
+    #panel-tab-today .today-subagent-group-pill:hover {
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+
+    #panel-tab-today .today-subagent-group-pill.has-running {
+      border-color: rgba(16, 185, 129, 0.4);
+      background: rgba(16, 185, 129, 0.1);
+      color: var(--green, #10b981);
+    }
+
+    #panel-tab-today .today-subagent-group-pill.is-open {
+      border-color: rgba(59, 130, 246, 0.35);
+      background: rgba(59, 130, 246, 0.1);
+      color: var(--text);
+    }
+
+    #panel-tab-today .today-subagent-group-pill.has-running.is-open {
+      border-color: rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.14);
+      color: var(--green, #10b981);
+    }
+
+    #panel-tab-today .today-subagent-chev {
+      font-size: 9px;
+      line-height: 1;
+      opacity: 0.85;
+    }
+
+    #panel-tab-today .today-ledger-table tbody tr.is-child-subagent td {
+      background: color-mix(in srgb, var(--surface) 97%, var(--text) 3%);
+    }
+
+    #panel-tab-today .today-ledger-table tbody tr.is-child-subagent td.cell-thread {
+      padding-left: 26px;
+      background: color-mix(in srgb, var(--surface) 97%, var(--text) 3%);
+    }
+
+    #panel-tab-today .today-ledger-table tbody tr.is-child-subagent:hover td.cell-thread,
+    #panel-tab-today .today-ledger-table tbody tr.is-child-subagent.selected td.cell-thread {
+      background: var(--surface-subtle);
+    }
+
+    #panel-tab-today .today-child-branch {
+      color: var(--text-muted);
+      font-size: 11px;
+      line-height: 1;
+      opacity: 0.75;
+      flex-shrink: 0;
+    }
+
+    #panel-tab-today .today-col-model {
+      max-width: 132px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
   </style>
 </head>
 <body>
@@ -5514,7 +5458,7 @@
                           <span>Cost</span>
                         </label>
                         <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Quota column">
-                          <input id="today-col-toggle-quota" data-col-key="quota" type="checkbox" checked onchange="toggleTodayLedgerColumn('quota', this.checked)">
+                          <input id="today-col-toggle-quota" data-col-key="quota" type="checkbox" onchange="toggleTodayLedgerColumn('quota', this.checked)">
                           <span>Quota</span>
                         </label>
                         <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Next Msg Cost column">
@@ -5530,7 +5474,7 @@
                           <span>Model</span>
                         </label>
                         <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Harness column">
-                          <input id="today-col-toggle-harness" data-col-key="harness" type="checkbox" checked onchange="toggleTodayLedgerColumn('harness', this.checked)">
+                          <input id="today-col-toggle-harness" data-col-key="harness" type="checkbox" onchange="toggleTodayLedgerColumn('harness', this.checked)">
                           <span>Harness</span>
                         </label>
                         <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Last Active column">
@@ -5542,11 +5486,11 @@
                           <span>Action</span>
                         </label>
                         <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Signals column">
-                          <input id="today-col-toggle-signals" data-col-key="signals" type="checkbox" checked onchange="toggleTodayLedgerColumn('signals', this.checked)">
+                          <input id="today-col-toggle-signals" data-col-key="signals" type="checkbox" onchange="toggleTodayLedgerColumn('signals', this.checked)">
                           <span>Signals</span>
                         </label>
                         <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide State column">
-                          <input id="today-col-toggle-state" data-col-key="state" type="checkbox" checked onchange="toggleTodayLedgerColumn('state', this.checked)">
+                          <input id="today-col-toggle-state" data-col-key="state" type="checkbox" onchange="toggleTodayLedgerColumn('state', this.checked)">
                           <span>State</span>
                         </label>
                       </div>
@@ -5653,12 +5597,12 @@
               <section id="today-active-leaks-section" class="today-col hidden" aria-label="Active token leaks">
                 <div class="today-col-head">
                   <h2 class="today-col-title">Active Leaks</h2>
-                  <span id="today-active-leaks-count" class="today-leaks-pill mono">0 active · 0 tokens</span>
+                  <span id="today-active-leaks-count" class="today-leaks-pill mono">0 active</span>
                 </div>
                 <div id="today-active-leaks-list" class="today-leaks-card"></div>
               </section>
 
-              <section class="today-col" aria-label="Actionable reset cards">
+              <section id="today-recommended-section" class="today-col hidden" aria-label="Actionable reset cards">
                 <div class="today-col-head">
                   <h2 class="today-col-title">Recommended Actions</h2>
                   <span id="today-resets-cap" class="today-col-meta mono">0 active (cap 2)</span>
@@ -5694,7 +5638,7 @@
             </div>
 
             <aside class="today-col" aria-label="Features shipped today and spend by category">
-              <div class="today-features-group today-col">
+              <div id="today-features-group" class="today-features-group today-col hidden">
                 <div class="today-col-head">
                   <h2 class="today-col-title">Features shipped today</h2>
                 </div>
@@ -5702,26 +5646,31 @@
                   <div id="today-earlier-features" class="today-feature-table-wrap hidden" aria-label="Features shipped today"></div>
                 </div>
               </div>
-              <div class="today-col-head">
-                <h2 class="today-col-title">Top savings tools</h2>
-                <span class="today-savings-head-right">
-                  <span id="today-savings-total-pill" class="today-savings-total-pill mono hidden"></span>
-                  <button type="button" class="today-btn-link mono" onclick="openSavingsToolsDetails()">Details →</button>
-                </span>
-              </div>
-              <div class="today-cat-card">
-                <div id="today-savings-tools-list" class="today-cat-list">
-                  <div class="today-muted-note">Loading today's savings breakdown…</div>
+              <div class="today-econ-card">
+                <div class="today-econ-section">
+                  <div class="today-econ-head">
+                    <h2 class="today-col-title">Top savings tools</h2>
+                    <span class="today-savings-head-right">
+                      <span id="today-savings-total-pill" class="today-savings-total-pill mono hidden"></span>
+                      <button type="button" class="today-btn-link mono" onclick="openSavingsToolsDetails()">Details →</button>
+                    </span>
+                  </div>
+                  <div id="today-savings-tools-list" class="today-cat-list">
+                    <div class="today-muted-note">Loading today's savings breakdown…</div>
+                  </div>
+                  <div id="today-savings-tools-footer" class="today-savings-footer hidden"></div>
                 </div>
-                <div id="today-savings-tools-footer" class="today-savings-footer hidden"></div>
-              </div>
-              <div class="today-col-head" style="margin-top: 6px;">
-                <h2 class="today-col-title">Spend by category</h2>
-                <button type="button" class="today-btn-link mono" onclick="switchTab('spend')">Details →</button>
-              </div>
-              <div class="today-cat-card">
-                <div id="today-cat-list" class="today-cat-list">
-                  <div class="today-muted-note">Loading today's spend breakdown…</div>
+                <div class="today-econ-section">
+                  <div class="today-econ-head">
+                    <h2 class="today-col-title">Spend by category</h2>
+                    <span class="today-savings-head-right">
+                      <span id="today-spend-total-pill" class="today-spend-total-pill mono hidden"></span>
+                      <button type="button" class="today-btn-link mono" onclick="switchTab('spend')">Details →</button>
+                    </span>
+                  </div>
+                  <div id="today-cat-list" class="today-cat-list">
+                    <div class="today-muted-note">Loading today's spend breakdown…</div>
+                  </div>
                 </div>
               </div>
             </aside>
@@ -6931,7 +6880,7 @@
       focusSource: null,
       earlierFeaturesLimit: 5,
       earlierLimit: 10,
-      openHarnesses: {},
+      expandedSubagentParents: {},
       renderedCards: [],
       selectedPrompt: '',
       selectedSplitFile: '',
@@ -6939,7 +6888,6 @@
       selectedSplitHarnessId: '',
       ledgerLimit: 10,
       ledgerSort: { col: 'default', dir: 'desc' },
-      harnessThreadLimits: {},
       showArchived: false,
       showBenchmarks: (() => {
         try { return window.localStorage.getItem('wbc_today_show_benchmarks') === '1'; } catch (_) { return false; }
@@ -6955,21 +6903,21 @@
       })(),
       hiddenCols: (() => {
         try {
-          const raw = window.localStorage.getItem('wbc_today_hidden_cols');
+          const raw = window.localStorage.getItem('wbc_today_hidden_cols_v2');
           if (raw) {
             const parsed = JSON.parse(raw);
             if (Array.isArray(parsed)) return parsed.map(String);
           }
-          const seeded = ['tokens'];
+          const seeded = ['tokens', 'quota', 'harness', 'signals', 'state'];
           if (window.localStorage.getItem('wbc_today_show_cost') === '0') {
-            seeded.push('cost', 'quota', 'next_msg');
+            seeded.push('cost', 'next_msg');
           }
           if (window.localStorage.getItem('wbc_today_show_saved') === '0') {
             seeded.push('saved');
           }
           return seeded;
         } catch (_) {
-          return ['tokens'];
+          return ['tokens', 'quota', 'harness', 'signals', 'state'];
         }
       })(),
       threadColWidth: (() => {
@@ -7810,7 +7758,7 @@
     }
 
     const _TODAY_LEDGER_COLS = ['turns', 'tokens', 'context', 'cost', 'quota', 'next_msg', 'saved', 'model', 'harness', 'age', 'action', 'signals', 'state'];
-    const _TODAY_DEFAULT_HIDDEN_COLS = ['tokens'];
+    const _TODAY_DEFAULT_HIDDEN_COLS = ['tokens', 'quota', 'harness', 'signals', 'state'];
     const _TODAY_THREAD_COL_DEFAULT_W = 260;
     const _TODAY_THREAD_COL_MIN_W = 140;
     const _TODAY_THREAD_COL_MAX_W = 640;
@@ -7830,7 +7778,7 @@
       todayCoachState.showCost = !(hiddenSet.has('cost') && hiddenSet.has('quota') && hiddenSet.has('next_msg'));
       todayCoachState.showSaved = !hiddenSet.has('saved');
       try {
-        window.localStorage.setItem('wbc_today_hidden_cols', JSON.stringify(todayCoachState.hiddenCols));
+        window.localStorage.setItem('wbc_today_hidden_cols_v2', JSON.stringify(todayCoachState.hiddenCols));
         window.localStorage.setItem('wbc_today_show_cost', todayCoachState.showCost ? '1' : '0');
         window.localStorage.setItem('wbc_today_show_saved', todayCoachState.showSaved ? '1' : '0');
       } catch (_) {}
@@ -8022,33 +7970,17 @@
       fetchCoachData();
     }
 
-    function toggleTodayHarness(harnessId) {
-      const cur = todayCoachState.openHarnesses[harnessId];
-      todayCoachState.openHarnesses[harnessId] = cur === undefined ? false : !cur;
+    function toggleTodaySubagentGroup(ev, parentTid) {
+      if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+      const pid = String(parentTid || '').trim();
+      if (!pid) return;
+      if (!todayCoachState.expandedSubagentParents || typeof todayCoachState.expandedSubagentParents !== 'object') {
+        todayCoachState.expandedSubagentParents = {};
+      }
+      const next = !Boolean(todayCoachState.expandedSubagentParents[pid]);
+      todayCoachState.expandedSubagentParents[pid] = next;
       if (typeof trackTodayAction === 'function') {
-        trackTodayAction('toggle_harness', 'tree', {
-          harness: String(harnessId || ''),
-          value: todayCoachState.openHarnesses[harnessId],
-        });
-      }
-      if (todayCoachState.data) {
-        renderTodayUI(todayCoachState.data);
-      }
-    }
-
-    function setTodayHarnessThreadLimit(harnessId, mode) {
-      const hid = String(harnessId || '');
-      if (!hid) return;
-      const cur = todayCoachState.harnessThreadLimits[hid] || 7;
-      if (mode === 'all') {
-        todayCoachState.harnessThreadLimits[hid] = Infinity;
-      } else if (mode === 'more') {
-        todayCoachState.harnessThreadLimits[hid] = (Number.isFinite(cur) ? cur : 7) + 7;
-      } else {
-        todayCoachState.harnessThreadLimits[hid] = 7;
-      }
-      if (typeof trackTodayAction === 'function') {
-        trackTodayAction('harness_thread_limit', 'tree', { harness: hid, value: String(mode || 'reset') });
+        trackTodayAction('toggle_subagent_group', 'ledger', { value: next });
       }
       if (todayCoachState.data) {
         renderTodayUI(todayCoachState.data);
@@ -8112,10 +8044,20 @@
     const _TODAY_HIGH_CTX_PCT = 65;
     const _TODAY_HIGH_COST_USD = 1.5;
 
-    function _isTodayThreadHot(ctxPct, costUsd, _lvl, isHw) {
-      if (isHw) return false;
-      if (ctxPct !== null && ctxPct >= _TODAY_HIGH_CTX_PCT) return true;
-      if (costUsd !== null && costUsd >= _TODAY_HIGH_COST_USD) return true;
+    function _isTodayThreadHot(ctxPct, costUsd, _lvl, isHw, detail) {
+      if (isHw || Boolean(detail && detail.is_subagent)) return false;
+      if ((ctxPct !== null && ctxPct >= _TODAY_HIGH_CTX_PCT) || Boolean(detail && detail.is_over_cliff)) return true;
+      if (costUsd !== null && costUsd >= _TODAY_HIGH_COST_USD) {
+        if (detail && typeof detail === 'object') {
+          return (
+            ctxPct === null
+            || ctxPct >= 35
+            || detail.cache_state === 'cold'
+            || (typeof detail.turn_count === 'number' && detail.turn_count >= 10)
+          );
+        }
+        return true;
+      }
       return false;
     }
 
@@ -8592,6 +8534,55 @@
       }
     }
 
+    function _formatTodayModelShort(modelStr) {
+      const raw = String(modelStr || '').trim();
+      if (!raw) return '—';
+      const cleaned = raw.replace(/^models\//i, '').trim();
+      const lower = cleaned.toLowerCase();
+
+      const tierMatch = lower.match(/(?:^|[-_/])(carbon|hydrogen|helium|neon)(?:[-_]+tiered)?[-_]+(xhigh|high|medium|med|low)(?:$|[-_])/i);
+      if (tierMatch) {
+        const family = tierMatch[1].charAt(0).toUpperCase() + tierMatch[1].slice(1).toLowerCase();
+        const rawLevel = tierMatch[2].toLowerCase();
+        const level = (rawLevel === 'medium' || rawLevel === 'med')
+          ? 'Med'
+          : (rawLevel === 'xhigh' ? 'XHigh' : (rawLevel.charAt(0).toUpperCase() + rawLevel.slice(1)));
+        return `${family} ${level}`;
+      }
+      const tierOnlyMatch = lower.match(/^gemini-(?:\d+(?:\.\d+)?-)?(carbon|hydrogen|helium|neon)$/i);
+      if (tierOnlyMatch) {
+        return tierOnlyMatch[1].charAt(0).toUpperCase() + tierOnlyMatch[1].slice(1).toLowerCase();
+      }
+
+      if (/^gemini-[\d.]+-flash-lite(?:-|$)/i.test(lower) || lower === 'gemini-flash-lite') {
+        return 'Flash Lite';
+      }
+      if (/^gemini-[\d.]+-flash(?:-|$)/i.test(lower) || lower === 'gemini-flash') {
+        return 'Gemini Flash';
+      }
+      if (/^gemini-[\d.]+-pro(?:-|$)/i.test(lower) || lower === 'gemini-pro') {
+        return 'Gemini Pro';
+      }
+
+      const claudeMatch = lower.match(/^claude-(opus|sonnet|haiku)(?:[-_]+([\d.]+(?:[-_]\d{1,2})?))?(?:[-_]\d{8})?/i);
+      if (claudeMatch) {
+        const family = claudeMatch[1].charAt(0).toUpperCase() + claudeMatch[1].slice(1).toLowerCase();
+        const verRaw = claudeMatch[2] ? claudeMatch[2].replace(/[-_]/g, '.') : '';
+        return verRaw ? `${family} ${verRaw}` : family;
+      }
+
+      if (lower === 'grok-4.7-high-fast') return 'Grok 4.7 Fast';
+      const grokMatch = lower.match(/^grok-([\d.]+)(?:-(?:high|medium|low))?-(fast)(?:$|[-_])/i);
+      if (grokMatch) {
+        return `Grok ${grokMatch[1]} Fast`;
+      }
+      if (lower.startsWith('grok-')) {
+        return cleaned.replace(/^grok-/i, 'Grok ');
+      }
+
+      return cleaned;
+    }
+
     function _formatTodayCost(costUsd, _estimated) {
       if (costUsd === null || costUsd === undefined || Number.isNaN(Number(costUsd)) || Number(costUsd) <= 0) {
         return ' - ';
@@ -8685,7 +8676,7 @@
       const freshStartTitle = nextEff !== null
         ? `Next msg ${_formatTodayMarginalShort(nextEff)}${cacheTag} here vs ${_formatTodayFreshShort(freshEff)} fresh${freshMult !== null && freshMult >= 2 ? ` (${Math.round(freshMult)}x)` : ''} -> Start fresh`
         : 'Start a fresh thread to reset context bloat';
-      if ((r.ctxPct !== null && r.ctxPct >= _TODAY_HIGH_CTX_PCT) || /start a fresh (chat|thread)|start new/i.test(prompt)) {
+      if ((r.ctxPct !== null && r.ctxPct >= _TODAY_HIGH_CTX_PCT) || (/start a fresh (chat|thread)|start new/i.test(prompt) && (isHot || r.lvl !== 'ok'))) {
         return { text: 'Start fresh', cls: (r.lvl === 'card' || (r.ctxPct !== null && r.ctxPct >= 75)) ? 'cell-urgent is-action' : 'cell-warn is-action', title: freshStartTitle };
       }
       if (isHot) {
@@ -9350,90 +9341,6 @@
         pillsEl.innerHTML = `<div class="today-harness-alloc-row">${allPillHtml}${barHtml}</div>${idleHtml}`;
       }
 
-      const treeEl = document.getElementById('today-harness-tree');
-      if (treeEl) {
-        if (!harnesses.length) {
-          treeEl.innerHTML = '<div class="today-muted-note">No active harnesses yet today.</div>';
-        } else {
-          treeEl.innerHTML = harnesses.map((h) => {
-            const hid = String(h.id || '');
-            const isOpen = todayCoachState.openHarnesses[hid] !== undefined
-              ? Boolean(todayCoachState.openHarnesses[hid])
-              : Boolean(h.open);
-            const threads = Array.isArray(h.threads) ? h.threads : [];
-            const orderedThreads = threads.length > 1
-              ? [...threads.filter((t) => Boolean(t && t.is_running)), ...threads.filter((t) => !(t && t.is_running))]
-              : threads;
-            const tLimit = todayCoachState.harnessThreadLimits[hid] || 7;
-            const visibleThreads = Number.isFinite(tLimit) ? orderedThreads.slice(0, tLimit) : orderedThreads;
-            const tRemaining = orderedThreads.length - visibleThreads.length;
-            let moreRowHtml = '';
-            if (threads.length > 7) {
-              const tBtns = [];
-              if (tRemaining > 7) {
-                tBtns.push(`<button type="button" class="today-thread-more-btn" data-hid="${escapeHtml(hid)}" onclick="setTodayHarnessThreadLimit(this.dataset.hid, 'more')">Show 7 more</button>`);
-              }
-              if (tRemaining > 0) {
-                tBtns.push(`<button type="button" class="today-thread-more-btn" data-hid="${escapeHtml(hid)}" onclick="setTodayHarnessThreadLimit(this.dataset.hid, 'all')">Show all (${threads.length})</button>`);
-              }
-              if (visibleThreads.length > 7) {
-                tBtns.push(`<button type="button" class="today-thread-more-btn" data-hid="${escapeHtml(hid)}" onclick="setTodayHarnessThreadLimit(this.dataset.hid, 'reset')">Show top 7</button>`);
-              }
-              moreRowHtml = `<div class="today-thread-more-row">${tBtns.join('')}</div>`;
-            }
-            const rowsHtml = visibleThreads.length
-              ? visibleThreads.map((t) => {
-                  const tid = String(t.id || '');
-                  const rawLvl = String(t.level || 'ok');
-                  const lvl = ['ok', 'dot', 'chip', 'card'].includes(rawLvl) ? rawLvl : 'ok';
-                  const dotCls = (hid === 'local_metal' || t.note === 'warm') ? 'warm' : lvl;
-                  const isActive = todayCoachState.filterThread === tid;
-                  const d = (t.detail && typeof t.detail === 'object') ? t.detail : {};
-                  const isHw = hid === 'local_metal';
-                  const ctxPct = (!isHw && d.context_pct !== undefined && d.context_pct !== null && !Number.isNaN(Number(d.context_pct))) ? Math.round(Number(d.context_pct)) : null;
-                  const costUsd = (!isHw && d.spend_usd !== undefined && d.spend_usd !== null && !Number.isNaN(Number(d.spend_usd)) && Number(d.spend_usd) > 0) ? Number(d.spend_usd) : null;
-                  const isHot = _isTodayThreadHot(ctxPct, costUsd, lvl, isHw);
-                  const rawNote = String(t.note || 'ok');
-                  const isPctNote = /^\d+%$/.test(rawNote);
-                  const pctNoteVal = isPctNote ? parseInt(rawNote, 10) : null;
-                  const showCtx = ctxPct !== null && ctxPct >= _TODAY_HIGH_CTX_PCT;
-                  let note = rawNote;
-                  const isRunning = Boolean(t.is_running);
-                  if (!isHw && (rawNote === 'ok' || isPctNote)) {
-                    const noteParts = [];
-                    if (isRunning) noteParts.push('running');
-                    if (showCtx) noteParts.push(`${ctxPct}%`);
-                    else if (isPctNote && pctNoteVal !== null && pctNoteVal >= _TODAY_HIGH_CTX_PCT) noteParts.push(rawNote);
-                    if (costUsd !== null) noteParts.push(_formatTodayCost(costUsd, Boolean(d.spend_estimated)));
-                    note = noteParts.length ? noteParts.join(' · ') : 'ok';
-                  }
-                  const noteCls = (lvl === 'card' || isHot) ? ' urgent' : '';
-                  const focusedThreadId = (data && data.active_thread_id) ? String(data.active_thread_id) : '';
-                  const isFocused = Boolean(focusedThreadId && tid === focusedThreadId);
-                  const runningTitle = isRunning
-                    ? ' title="Currently running in Antigravity"'
-                    : (isFocused ? ' title="Focused thread in Antigravity"' : '');
-                  return (
-                    `<button type="button" class="today-thread-btn${isActive ? ' active' : ''}${isFocused ? ' is-focused' : ''}${isRunning ? ' is-running' : ''}${lvl === 'card' ? ' level-card' : ''}" data-hid="${escapeHtml(hid)}" data-tid="${escapeHtml(tid)}"${runningTitle} onclick="selectTodayFilter(this.dataset.hid, this.dataset.tid)">` +
-                    `<span class="today-thread-left"><span class="today-dot ${dotCls}${isRunning ? ' is-running' : ''}" aria-hidden="true"></span><span class="today-thread-name">${escapeHtml(t.name || tid)}</span></span>` +
-                    `<span class="today-thread-note mono${noteCls}">${escapeHtml(note)}</span>` +
-                    `</button>`
-                  );
-                }).join('') + moreRowHtml
-              : '<div class="today-muted-note" style="padding:4px 6px;">Idle</div>';
-            return (
-              `<div class="today-harness-group">` +
-              `<button type="button" class="today-harness-toggle" data-hid="${escapeHtml(hid)}" aria-expanded="${isOpen ? 'true' : 'false'}" onclick="toggleTodayHarness(this.dataset.hid)">` +
-              `<span class="today-harness-toggle-left"><span class="today-harness-chev" aria-hidden="true">${isOpen ? '▾' : '▸'}</span><span>${escapeHtml(h.name || hid)}</span></span>` +
-              `<span class="today-harness-count mono">${threads.length}</span>` +
-              `</button>` +
-              `<div class="today-thread-list${isOpen ? '' : ' hidden'}">${rowsHtml}</div>` +
-              `</div>`
-            );
-          }).join('');
-        }
-      }
-
       const filteredCards = rawCards.filter((c) => {
         const tidFilter = todayCoachState.filterThread;
         const hidFilter = todayCoachState.filterHarness;
@@ -9563,7 +9470,13 @@
       const burnCueEl = document.getElementById('today-burn-cue');
       if (burnCueEl) {
         const activeNonHw = ledgerRows.filter((r) => r.hid !== 'local_metal');
-        const hotRows = activeNonHw.filter((r) => r.isOverCliff || _isTodayThreadHot(r.ctxPct, r.costUsd, r.lvl, false));
+        const hotRows = activeNonHw.filter((r) => _isTodayThreadHot(
+          r.ctxPct,
+          r.costUsd,
+          r.lvl,
+          false,
+          { ...r.d, is_subagent: Boolean(r.t.is_subagent || r.d.is_subagent), is_over_cliff: r.isOverCliff }
+        ));
         if (!activeNonHw.length) {
           burnCueEl.classList.add('hidden');
           burnCueEl.classList.remove('is-hot');
@@ -9608,11 +9521,51 @@
           burnCueEl.innerHTML = '';
         }
       }
+      const rootLedgerRows = [];
+      const childrenByParentId = new Map();
+      if (todayCoachState.showSubagents) {
+        const nonChildById = new Map();
+        for (const r of ledgerRows) {
+          const tid = String(r.t.id || '');
+          const isChild = Boolean(r.t.is_subagent || r.d.is_subagent || r.t.is_side_question || r.d.is_side_question);
+          if (tid && !isChild && !nonChildById.has(tid)) {
+            nonChildById.set(tid, r);
+          }
+        }
+        for (const r of ledgerRows) {
+          const tid = String(r.t.id || '');
+          const isChild = Boolean(r.t.is_subagent || r.d.is_subagent || r.t.is_side_question || r.d.is_side_question);
+          const parentTid = String(r.t.parent_conversation_id || r.d.parent_conversation_id || '').trim();
+          if (isChild && parentTid && parentTid !== tid && nonChildById.has(parentTid)) {
+            if (!childrenByParentId.has(parentTid)) childrenByParentId.set(parentTid, []);
+            childrenByParentId.get(parentTid).push(r);
+          } else {
+            rootLedgerRows.push(r);
+          }
+        }
+      } else {
+        rootLedgerRows.push(...ledgerRows);
+      }
       const limit = todayCoachState.ledgerLimit || 10;
-      const visibleLedgerRows = Number.isFinite(limit) ? ledgerRows.slice(0, limit) : ledgerRows;
+      const visibleRootRows = Number.isFinite(limit) ? rootLedgerRows.slice(0, limit) : rootLedgerRows;
+      const expandedParentsMap = (todayCoachState.expandedSubagentParents && typeof todayCoachState.expandedSubagentParents === 'object')
+        ? todayCoachState.expandedSubagentParents
+        : {};
+      const visibleLedgerRows = [];
+      for (const r of visibleRootRows) {
+        const tid = String(r.t.id || '');
+        const groupedChildren = (tid && childrenByParentId.get(tid)) || [];
+        visibleLedgerRows.push({ ...r, _groupedChildren: groupedChildren, _isGroupedChild: false, _parentName: '' });
+        if (groupedChildren.length > 0 && (Boolean(expandedParentsMap[tid]) || groupedChildren.some((c) => String(c.t.id || '') === todayCoachState.filterThread))) {
+          const parentName = String(r.t.name || '');
+          for (const child of groupedChildren) {
+            visibleLedgerRows.push({ ...child, _groupedChildren: [], _isGroupedChild: true, _parentName: parentName });
+          }
+        }
+      }
       if (tbodyEl) {
         if (!visibleLedgerRows.length) {
-          tbodyEl.innerHTML = '<tr><td colspan="13" class="cell-muted">No active threads yet today.</td></tr>';
+          tbodyEl.innerHTML = '<tr><td colspan="14" class="cell-muted">No active threads yet today.</td></tr>';
         } else {
           tbodyEl.innerHTML = visibleLedgerRows.map((r) => {
             const tid = String(r.t.id || '');
@@ -9623,7 +9576,13 @@
             const isDimmed = !isRunning && ((todayCoachState.filterThread && !isSelected)
               || (!todayCoachState.filterThread && todayCoachState.filterHarness && r.hid !== todayCoachState.filterHarness));
             const isHw = r.hid === 'local_metal';
-            const isHot = _isTodayThreadHot(r.ctxPct, r.costUsd, r.lvl, isHw);
+            const isHot = _isTodayThreadHot(
+              r.ctxPct,
+              r.costUsd,
+              r.lvl,
+              isHw,
+              { ...r.d, is_subagent: Boolean(r.t.is_subagent || r.d.is_subagent), is_over_cliff: r.isOverCliff }
+            );
             const st = _todayStateLabel(r.lvl, String(r.t.note || 'ok'), isHw, isRunning);
             const stateHtml = st.chip
               ? `<span class="today-state-chip">${escapeHtml(st.text)}</span>`
@@ -9746,11 +9705,13 @@
             if (threadsPerWin !== null) costTitleParts.push(`~${Math.round(threadsPerWin)} threads/${q5 !== null ? '5h' : 'wk'}`);
             if (r.d.quota_plan_label) costTitleParts.push(`${r.d.quota_plan_label} (${r.d.quota_calibrated ? 'Calibrated' : 'Prior (est.)'})`);
             const costTitle = costTitleParts.length ? ` title="${escapeHtml(costTitleParts.join(' · '))}"` : '';
-            const savedQ5 = (typeof r.d.saved_quota_5h_pct === 'number' && r.d.saved_quota_5h_pct > 0) ? r.d.saved_quota_5h_pct : null;
-            const savedQ7 = (typeof r.d.saved_quota_weekly_pct === 'number' && r.d.saved_quota_weekly_pct > 0) ? r.d.saved_quota_weekly_pct : null;
-            const savedQText = savedQ5 !== null
-              ? `${savedQ5.toFixed(1)}% 5h${qEstSuffix}`
-              : (savedQ7 !== null ? `${savedQ7.toFixed(1)}% wk${qEstSuffix}` : '');
+            const savedQ5 = (typeof r.d.saved_quota_5h_pct === 'number' && r.d.saved_quota_5h_pct >= 0.1) ? r.d.saved_quota_5h_pct : null;
+            const savedQ7 = (typeof r.d.saved_quota_weekly_pct === 'number' && r.d.saved_quota_weekly_pct >= 0.1) ? r.d.saved_quota_weekly_pct : null;
+            const savedQText = ((savedQ5 !== null && savedQ5 >= 0.1) || (savedQ7 !== null && savedQ7 >= 0.1))
+              ? (savedQ5 !== null
+                ? `${savedQ5.toFixed(1)}% 5h${qEstSuffix}`
+                : `${savedQ7.toFixed(1)}% wk${qEstSuffix}`)
+              : '';
             const savedQSubLine = savedQText
               ? `<br><span class="mono" style="font-size:10px;color:var(--good, #10b981);white-space:nowrap;">${escapeHtml(savedQText)}</span>`
               : '';
@@ -9776,7 +9737,10 @@
               }
               return ` title="${escapeHtml(lines.join('\n'))}"`;
             })();
-            const modelText = r.modelName || '—';
+            const modelText = r.modelName
+              ? (typeof _formatTodayModelShort === 'function' ? _formatTodayModelShort(r.modelName) : r.modelName)
+              : '—';
+            const modelTitleAttr = r.modelName ? ` title="${escapeHtml(r.modelName)}"` : '';
             const ageText = r.d.age_label ? String(r.d.age_label) : '—';
             const primaryCls = (r.lvl === 'card' || r.lvl === 'chip' || isHot) ? 'cell-primary' : '';
             const fullReason = r.d.reason ? ` title="${escapeHtml(r.d.reason)}"` : '';
@@ -9801,8 +9765,42 @@
               : '';
             const runningSlotHtml = isRunning
               ? '<span class="today-running-tag" role="img" aria-label="Running" title="Currently running"><svg class="today-ekg-icon today-ekg-icon-sm" viewBox="0 0 20 12" fill="none" aria-hidden="true"><path d="M1 6h4l2-4 3 8 2-5 1.5 1H19" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>'
-              : '';
+              : '<span class="today-running-tag is-empty" aria-hidden="true"></span>';
             const threadTagHtml = '';
+            const groupedChildren = Array.isArray(r._groupedChildren) ? r._groupedChildren : [];
+            const isGroupOpen = Boolean(expandedParentsMap[tid]) || groupedChildren.some((c) => String(c.t.id || '') === todayCoachState.filterThread);
+            const hasRunningChild = groupedChildren.some((c) => Boolean(c.isRunning));
+            const runningChildCount = groupedChildren.filter((c) => Boolean(c.isRunning)).length;
+            const totalChildCost = groupedChildren.reduce((sum, c) => sum + (c.costUsd !== null && c.costUsd > 0 ? c.costUsd : 0), 0);
+            const groupTipParts = [`${groupedChildren.length} subagent${groupedChildren.length === 1 ? '' : 's'}`];
+            if (runningChildCount > 0) groupTipParts.push(`${runningChildCount} running`);
+            if (totalChildCost > 0) groupTipParts.push(`${_formatTodayCost(totalChildCost, false)} total`);
+            groupTipParts.push(isGroupOpen ? 'click to collapse' : 'click to expand');
+            const groupTooltip = groupTipParts.join(' · ');
+            const subagentGroupBtnHtml = groupedChildren.length > 0
+              ? `<button type="button" class="today-subagent-group-pill mono${hasRunningChild ? ' has-running' : ''}${isGroupOpen ? ' is-open' : ''}" data-parent-tid="${escapeHtml(tid)}" title="${escapeHtml(groupTooltip)}" onclick="toggleTodaySubagentGroup(event, this.dataset.parentTid)"><span class="today-subagent-chev">${isGroupOpen ? '▾' : '▸'}</span><span>+${groupedChildren.length}</span></button>`
+              : '';
+            const childBranchHtml = r._isGroupedChild
+              ? '<span class="today-child-branch mono" aria-hidden="true">↳</span>'
+              : '';
+            const rawThreadName = String(r.t.name || tid);
+            let displayThreadName = rawThreadName;
+            if (r._isGroupedChild && r._parentName) {
+              const sepIdx = rawThreadName.lastIndexOf(' · ');
+              if (sepIdx > 0) {
+                const rolePart = rawThreadName.slice(0, sepIdx).trim();
+                const suffixPart = rawThreadName.slice(sepIdx + 3).trim();
+                const suffixClean = suffixPart.replace(/(?:\.\.\.|…)+$/, '').trim();
+                if (rolePart && suffixClean && (
+                  suffixPart === r._parentName
+                  || (suffixClean.length >= 6 && r._parentName.startsWith(suffixClean))
+                  || (r._parentName.length >= 6 && suffixClean.startsWith(r._parentName))
+                )) {
+                  displayThreadName = rolePart;
+                }
+              }
+            }
+            const threadNameTitle = displayThreadName !== rawThreadName ? ` title="${escapeHtml(rawThreadName)}"` : '';
             const fmtTokCompact = (n) => {
               if (n === null || n <= 0) return '—';
               if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 1 : 2)}M`;
@@ -9814,8 +9812,8 @@
               ? ` title="${escapeHtml(`Total: ${r.tokensTotal.toLocaleString()} tok\nIn: ${r.tokUncached.toLocaleString()} · Cache read: ${r.tokCacheRead.toLocaleString()} · Cache write: ${r.tokCacheWrite.toLocaleString()} · Out: ${r.tokOut.toLocaleString()}`)}"`
               : '';
             return (
-              `<tr class="${isSelected ? 'selected' : ''}${isFocused ? ' is-focused' : ''}${isRunning ? ' is-running' : ''}${isDimmed ? ' dimmed' : ''}" data-hid="${escapeHtml(r.hid)}" data-tid="${escapeHtml(tid)}" onclick="if (!hasActiveTextSelection()) selectTodayFilter(this.dataset.hid, this.dataset.tid)"${fullReason}>` +
-              `<td class="cell-thread today-col-thread ${primaryCls}"><span class="today-thread-cell-inner">${runningSlotHtml}<span class="today-thread-cell-name">${escapeHtml(r.t.name || tid)}</span>${benchTagHtml}${sideqTagHtml}${subagentTagHtml}${archivedTagHtml}${threadTagHtml}</span></td>` +
+              `<tr class="${isSelected ? 'selected' : ''}${isFocused ? ' is-focused' : ''}${isRunning ? ' is-running' : ''}${isDimmed ? ' dimmed' : ''}${r._isGroupedChild ? ' is-child-subagent' : ''}" data-hid="${escapeHtml(r.hid)}" data-tid="${escapeHtml(tid)}" onclick="if (!hasActiveTextSelection()) selectTodayFilter(this.dataset.hid, this.dataset.tid)"${fullReason}>` +
+              `<td class="cell-thread today-col-thread ${primaryCls}"><span class="today-thread-cell-inner">${childBranchHtml}${runningSlotHtml}<span class="today-thread-cell-name"${threadNameTitle}>${escapeHtml(displayThreadName)}</span>${subagentGroupBtnHtml}${benchTagHtml}${sideqTagHtml}${subagentTagHtml}${archivedTagHtml}${threadTagHtml}</span></td>` +
               `<td class="align-right today-col-turns cell-muted">${escapeHtml(turnsText)}</td>` +
               `<td class="align-right today-col-tokens mono cell-muted"${tokensTitle}>${escapeHtml(tokensText)}</td>` +
               `<td class="today-col-context ${ctxCls}">${ctxHtml}</td>` +
@@ -9823,7 +9821,7 @@
               `<td class="align-right today-cost-col today-col-quota mono cell-muted" style="font-size:10.5px;line-height:1.35;"${quotaTitle}>${quotaCellHtml}</td>` +
               `<td class="align-right today-cost-col today-col-next_msg ${perTurnCls}" style="white-space:nowrap" title="${escapeHtml(perTurnTitle)}">${escapeHtml(perTurnText)}</td>` +
               `<td class="align-right today-saved-col today-col-saved ${savedCls}"${savedTitle}>${escapeHtml(savedText)}${savedQSubLine}</td>` +
-              `<td class="today-col-model cell-muted">${escapeHtml(modelText)}</td>` +
+              `<td class="today-col-model cell-muted"${modelTitleAttr}>${escapeHtml(modelText)}</td>` +
               `<td class="today-col-harness ${primaryCls}">${escapeHtml(r.hname)}</td>` +
               `<td class="align-right today-col-age cell-muted">${escapeHtml(ageText)}</td>` +
               `<td class="align-right today-col-action">${actionCellHtml}</td>` +
@@ -9835,24 +9833,24 @@
         }
       }
       if (ledgerFooterEl) {
-        if (ledgerRows.length <= 10) {
+        if (rootLedgerRows.length <= 10) {
           ledgerFooterEl.classList.add('hidden');
           ledgerFooterEl.innerHTML = '';
         } else {
-          const remaining = ledgerRows.length - visibleLedgerRows.length;
+          const remaining = rootLedgerRows.length - visibleRootRows.length;
           const btns = [];
           if (remaining > 10) {
             btns.push(`<button type="button" class="today-ledger-foot-btn" onclick="setTodayLedgerLimit('more')">Show 10 more</button>`);
           }
           if (remaining > 0) {
-            btns.push(`<button type="button" class="today-ledger-foot-btn" onclick="setTodayLedgerLimit('all')">Show all (${ledgerRows.length})</button>`);
+            btns.push(`<button type="button" class="today-ledger-foot-btn" onclick="setTodayLedgerLimit('all')">Show all (${rootLedgerRows.length})</button>`);
           }
-          if (visibleLedgerRows.length > 10) {
+          if (visibleRootRows.length > 10) {
             btns.push(`<button type="button" class="today-ledger-foot-btn" onclick="setTodayLedgerLimit('reset')">Show top 10</button>`);
           }
           ledgerFooterEl.classList.remove('hidden');
           ledgerFooterEl.innerHTML =
-            `<span class="mono">Showing ${visibleLedgerRows.length} of ${ledgerRows.length} threads</span>` +
+            `<span class="mono">Showing ${visibleRootRows.length} of ${rootLedgerRows.length} threads</span>` +
             `<div class="today-ledger-footer-actions">${btns.join('')}</div>`;
         }
       }
@@ -9873,11 +9871,20 @@
         }
       }
 
+      const activeLeakCount = Array.isArray(data && data.active_leaks)
+        ? data.active_leaks.filter((x) => x && typeof x === 'object').length
+        : 0;
+      const totalAttn = filteredCards.length + activeLeakCount;
       const attnPill = document.getElementById('today-attention-pill');
       if (attnPill) {
-        const count = filteredCards.length;
-        attnPill.textContent = count === 0 ? 'All clear' : `${count} pending`;
-        attnPill.classList.toggle('has-items', count > 0);
+        attnPill.textContent = totalAttn === 0
+          ? 'All clear'
+          : (filteredCards.length > 0 && activeLeakCount > 0
+            ? `${totalAttn} items`
+            : (activeLeakCount > 0
+              ? `${activeLeakCount} leak${activeLeakCount === 1 ? '' : 's'}`
+              : `${filteredCards.length} pending`));
+        attnPill.classList.toggle('has-items', totalAttn > 0);
       }
       setText('today-resets-cap', `${filteredCards.length} active (cap 2)`);
 
@@ -9955,8 +9962,38 @@
               : (d.cache_drop_cause === 'prefix_invalidated' ? 'cache cold · prefix shift' : 'cache cold'))
             : '';
 
+          const isSubagentThread = Boolean(selectedThreadObj.is_subagent || d.is_subagent);
+          const dCliffPct = (typeof d.long_context_threshold_pct === 'number' && d.long_context_threshold_pct > 0 && d.long_context_threshold_pct < 100)
+            ? Math.round(d.long_context_threshold_pct)
+            : null;
+          const dCliffTok = (typeof d.long_context_threshold_tokens === 'number' && d.long_context_threshold_tokens > 0)
+            ? d.long_context_threshold_tokens
+            : 200000;
+          const dCliffInMult = (typeof d.long_context_input_multiplier === 'number' && d.long_context_input_multiplier > 1)
+            ? d.long_context_input_multiplier
+            : 2;
+          const dCliffOutMult = (typeof d.long_context_output_multiplier === 'number' && d.long_context_output_multiplier > 1)
+            ? d.long_context_output_multiplier
+            : 1.5;
+          const dCliffProvider = (typeof d.long_context_provider === 'string' && d.long_context_provider)
+            ? d.long_context_provider
+            : '';
+          const dCliffInclusive = dCliffProvider.toLowerCase() === 'xai';
+          const dCliffOp = dCliffInclusive ? '≥' : '>';
+          const dOverCliff = Boolean(dCliffPct !== null && (
+            (typeof d.tokens === 'number' && d.tokens > 0)
+              ? (dCliffInclusive ? d.tokens >= dCliffTok : d.tokens > dCliffTok)
+              : (hasCtx && (dCliffInclusive ? ctxPct >= dCliffPct : ctxPct > dCliffPct))
+          ));
+
           const detailSpendUsd = (typeof d.spend_usd === 'number' && d.spend_usd > 0) ? d.spend_usd : null;
-          const isDetailHot = _isTodayThreadHot(hasCtx ? ctxPct : null, detailSpendUsd, lvl, hid === 'local_metal');
+          const isDetailHot = _isTodayThreadHot(
+            hasCtx ? ctxPct : null,
+            detailSpendUsd,
+            lvl,
+            hid === 'local_metal',
+            { ...d, is_subagent: isSubagentThread, is_over_cliff: dOverCliff },
+          );
           const isDetailColdHeavy = d.cache_state === 'cold' && ((typeof d.tokens === 'number' && d.tokens >= 50000) || (hasCtx && ctxPct >= 25));
 
           const dNextUncached = (typeof d.next_msg_uncached_usd === 'number' && d.next_msg_uncached_usd > 0) ? d.next_msg_uncached_usd : null;
@@ -9966,7 +10003,6 @@
             ? d.fresh_msg_effective_usd
             : ((typeof d.fresh_msg_uncached_usd === 'number' && d.fresh_msg_uncached_usd > 0) ? d.fresh_msg_uncached_usd : null);
           const dMult = (typeof d.fresh_multiplier === 'number' && d.fresh_multiplier >= 2) ? Math.round(d.fresh_multiplier) : null;
-          const isSubagentThread = Boolean(selectedThreadObj.is_subagent || d.is_subagent);
           let marginalHtml = '';
           if (!isSubagentThread && dNextEff !== null && dNextEff > 0) {
             const isWarm = d.cache_state === 'warm';
@@ -9987,10 +10023,18 @@
               `</div>`;
           }
 
+          const rawSuggestedPrompt = d.suggested_prompt ? String(d.suggested_prompt) : '';
+          const suppressStaleFreshPrompt = Boolean(
+            rawSuggestedPrompt
+            && !isDetailHot
+            && !isDetailColdHeavy
+            && lvl === 'ok'
+            && /start a fresh (chat|thread)|start new/i.test(rawSuggestedPrompt)
+          );
           const promptText = isSubagentThread
             ? ''
-            : (d.suggested_prompt
-              ? String(d.suggested_prompt)
+            : ((rawSuggestedPrompt && !suppressStaleFreshPrompt)
+              ? rawSuggestedPrompt
               : ((isDetailHot || isDetailColdHeavy) ? _buildTodayFreshStartPrompt(selectedThreadObj, d) : ''));
           todayCoachState.selectedPrompt = promptText;
           const overkillCta = (d.overkill_cta && typeof d.overkill_cta === 'object') ? d.overkill_cta : null;
@@ -10019,28 +10063,6 @@
             ? `<button type="button" class="today-btn-link" onclick="ignoreTodayThreadSplitHint()">Ignore split</button>`
             : '';
 
-          const dCliffPct = (typeof d.long_context_threshold_pct === 'number' && d.long_context_threshold_pct > 0 && d.long_context_threshold_pct < 100)
-            ? Math.round(d.long_context_threshold_pct)
-            : null;
-          const dCliffTok = (typeof d.long_context_threshold_tokens === 'number' && d.long_context_threshold_tokens > 0)
-            ? d.long_context_threshold_tokens
-            : 200000;
-          const dCliffInMult = (typeof d.long_context_input_multiplier === 'number' && d.long_context_input_multiplier > 1)
-            ? d.long_context_input_multiplier
-            : 2;
-          const dCliffOutMult = (typeof d.long_context_output_multiplier === 'number' && d.long_context_output_multiplier > 1)
-            ? d.long_context_output_multiplier
-            : 1.5;
-          const dCliffProvider = (typeof d.long_context_provider === 'string' && d.long_context_provider)
-            ? d.long_context_provider
-            : '';
-          const dCliffInclusive = dCliffProvider.toLowerCase() === 'xai';
-          const dCliffOp = dCliffInclusive ? '≥' : '>';
-          const dOverCliff = Boolean(dCliffPct !== null && (
-            (typeof d.tokens === 'number' && d.tokens > 0)
-              ? (dCliffInclusive ? d.tokens >= dCliffTok : d.tokens > dCliffTok)
-              : (hasCtx && (dCliffInclusive ? ctxPct >= dCliffPct : ctxPct > dCliffPct))
-          ));
           const dCtxWin = (typeof d.context_window === 'number' && d.context_window > 0) ? d.context_window : null;
           const dCtxTickHtml = dCliffPct !== null
             ? `<span class="today-ctx-cliff-tick${dOverCliff ? ' is-crossed' : ''}" style="left:${dCliffPct}%" title="${escapeHtml(`${fmtCompact(dCliffTok)} long-context pricing tier (${dCliffPct}%)`)}"></span>`
@@ -10227,6 +10249,9 @@
           detailEl.innerHTML = '';
         }
       }
+
+      const recSecEl = document.getElementById('today-recommended-section');
+      if (recSecEl) recSecEl.classList.toggle('hidden', filteredCards.length === 0);
 
       const cardsEl = document.getElementById('today-cards-list');
       if (cardsEl) {
@@ -10517,6 +10542,8 @@
         }
       };
 
+      const featGroupEl = document.getElementById('today-features-group');
+      if (featGroupEl) featGroupEl.classList.toggle('hidden', !earlierFeatures.length);
       if (featStripEl) {
         if (!earlierFeatures.length) {
           featStripEl.innerHTML = '';
@@ -10631,17 +10658,20 @@
       }
 
       if (filterBarEl) {
-        if (!earlier.length && !activeFeature && activeKind === 'all') {
+        if (coachCount === 0 && watchingCount === 0 && activeKind === 'all' && !activeFeature) {
           filterBarEl.innerHTML = '';
           filterBarEl.classList.add('hidden');
         } else {
           filterBarEl.classList.remove('hidden');
-          const pills = [
+          const pillItems = [
             { k: 'all', label: 'All' },
             { k: 'commit', label: 'Shipped' },
             { k: 'coach', label: 'Coach' },
-            { k: 'watching', label: `Watching (${watchingCount})` },
-          ].map((p) => (
+          ];
+          if (watchingCount > 0 || activeKind === 'watching') {
+            pillItems.push({ k: 'watching', label: `Watching (${watchingCount})` });
+          }
+          const pills = pillItems.map((p) => (
             `<button type="button" class="today-earlier-pill ${activeKind === p.k ? 'is-active' : ''}" data-kind-filter="${p.k}">${escapeHtml(p.label)}</button>`
           )).join('');
           const featChip = activeFeature
@@ -10957,35 +10987,66 @@
 
     function renderTodayWorkCategories(bundle) {
       const el = document.getElementById('today-cat-list');
+      const totalPillEl = document.getElementById('today-spend-total-pill');
       if (!el) return;
       const cats = Array.isArray(bundle && bundle.spend && bundle.spend.by_category)
         ? bundle.spend.by_category
         : [];
       if (!cats.length) {
+        if (totalPillEl) {
+          totalPillEl.textContent = '';
+          totalPillEl.classList.add('hidden');
+        }
         el.innerHTML = bundle
           ? '<div class="today-muted-note">No categorized spend yet today.</div>'
           : '<div class="today-muted-note">Loading today\'s spend breakdown…</div>';
         return;
       }
-      const totalApiEquiv = cats.reduce((sum, c) => sum + Math.max(0, Number(c.api_equiv_usd || 0)), 0);
+      const totalBilled = cats.reduce((s, c) => s + Math.max(0, Number(c.pro_rated_billed_usd || 0)), 0);
+      const totalApiEquiv = cats.reduce((s, c) => s + Math.max(0, Number(c.api_equiv_usd || 0)), 0);
+      const useBilled = totalBilled > 0;
+      if (totalPillEl) {
+        if (totalBilled > 0 || totalApiEquiv > 0) {
+          totalPillEl.textContent = totalBilled > 0
+            ? `${fmtUsd(totalBilled)} billed · ${fmtUsd(totalApiEquiv)} API-eq`
+            : `${fmtUsd(totalApiEquiv)} API-eq`;
+          totalPillEl.title = totalBilled > 0
+            ? 'Pro-rated subscription + metered billed spend vs API-equivalent usage today'
+            : 'API-equivalent usage since local midnight';
+          totalPillEl.classList.remove('hidden');
+        } else {
+          totalPillEl.textContent = '';
+          totalPillEl.classList.add('hidden');
+        }
+      }
       const sorted = cats.slice().sort((a, b) => {
-        const diff = Math.max(0, Number(b.api_equiv_usd || 0)) - Math.max(0, Number(a.api_equiv_usd || 0));
+        const primaryA = useBilled ? Math.max(0, Number(a.pro_rated_billed_usd || 0)) : Math.max(0, Number(a.api_equiv_usd || 0));
+        const primaryB = useBilled ? Math.max(0, Number(b.pro_rated_billed_usd || 0)) : Math.max(0, Number(b.api_equiv_usd || 0));
+        const diff = primaryB - primaryA;
         if (Math.abs(diff) > 1e-9) return diff;
+        const apiDiff = Math.max(0, Number(b.api_equiv_usd || 0)) - Math.max(0, Number(a.api_equiv_usd || 0));
+        if (Math.abs(apiDiff) > 1e-9) return apiDiff;
         return Number(b.tokens || 0) - Number(a.tokens || 0);
       });
+      const denom = useBilled ? totalBilled : totalApiEquiv;
       el.innerHTML = sorted.map((c) => {
         const label = escapeHtml(c.label || c.category || 'Other');
-        const amt = Math.max(0, Number(c.api_equiv_usd || 0));
-        const share = totalApiEquiv > 0 ? Math.max(0, Math.min(100, (amt / totalApiEquiv) * 100)) : 0;
-        const over = Boolean(c.over_budget && amt > 0);
+        const billedAmt = Math.max(0, Number(c.pro_rated_billed_usd || 0));
+        const apiAmt = Math.max(0, Number(c.api_equiv_usd || 0));
+        const primaryAmt = useBilled ? billedAmt : apiAmt;
+        const share = denom > 0 ? Math.max(0, Math.min(100, (primaryAmt / denom) * 100)) : 0;
+        const over = Boolean(c.over_budget && primaryAmt > 0);
+        const numsHtml = useBilled
+          ? `<span class="today-cat-usd" title="Pro-rated subscription + metered billed spend today (vs ${escapeHtml(fmtUsd(apiAmt))} API-equivalent usage)">${fmtUsd(billedAmt)}</span>` +
+            `<span class="today-cat-sub mono" title="API-equivalent usage value if billed per-token">${fmtUsd(apiAmt)} API-eq</span>` +
+            `<span class="today-cat-pct">${Math.round(share)}%</span>`
+          : `<span class="today-cat-usd" title="API-equivalent usage since local midnight (excludes fixed daily subscription allocation)">${fmtUsd(apiAmt)} API-eq</span>` +
+            `<span class="today-cat-pct">${Math.round(share)}%</span>`;
         return (
           `<div class="today-cat-row" data-cat-name="${label}">` +
           `<div class="today-cat-top">` +
           `<span class="today-cat-name">${label}</span>` +
-          `<span class="today-cat-nums mono">` +
-          `<span class="today-cat-usd" title="API-equivalent usage since local midnight (excludes fixed daily subscription allocation)">${fmtUsd(amt)}</span>` +
-          `<span class="today-cat-pct">${Math.round(share)}%</span>` +
-          `</span>` +
+          `<span class="today-cat-nums mono">${numsHtml}</span>` +
           `</div>` +
           `<div class="today-cat-track"><div class="today-cat-fill ${over ? 'is-over' : ''}" style="width:${share.toFixed(1)}%"></div></div>` +
           `</div>`
@@ -13917,10 +13978,25 @@
       const fixedCost = fixedSubs.reduce((s, c) => s + Number(c.monthly_cost_usd || 0), 0);
       const fixedEq = fixedSubs.reduce((s, c) => s + Number(c.api_equiv_extracted_usd || 0), 0);
       const overallRoi = fixedCost > 0 ? (fixedEq / fixedCost).toFixed(1) : '0.0';
-      setText('mint-subs-roi-summary', `Subs $${fixedCost.toFixed(0)}/mo → $${fixedEq.toFixed(0)} equiv (${overallRoi}x ROI)`);
+      const delivEff = (spend && spend.delivery_efficiency) ? spend.delivery_efficiency : null;
+      const shippedCommits = Number((delivEff && delivEff.shipped_commits) || 0);
+      let summaryTxt = `Subs $${fixedCost.toFixed(0)}/mo → $${fixedEq.toFixed(0)} equiv (${overallRoi}x ROI)`;
+      if (shippedCommits > 0) {
+        const cpcVal = delivEff.cost_per_commit_usd;
+        const c100Val = delivEff.commits_per_100_usd;
+        const cpcStr = (cpcVal !== null && cpcVal !== undefined && Number.isFinite(Number(cpcVal)))
+          ? `$${Number(cpcVal).toFixed(2)}`
+          : '--';
+        const c100Str = (c100Val !== null && c100Val !== undefined && Number.isFinite(Number(c100Val)))
+          ? Number(c100Val).toFixed(1)
+          : '--';
+        const commitWord = shippedCommits === 1 ? 'commit' : 'commits';
+        summaryTxt += ` · ${shippedCommits} ${commitWord} (${cpcStr}/commit · ${c100Str}/$100)`;
+      }
+      setText('mint-subs-roi-summary', summaryTxt);
 
       if (!cards.length) {
-        grid.innerHTML = `<div class="empty-state mono">No subscriptions or connectors detected yet — click "Manage Plans &amp; Keys" above.</div>`;
+        grid.innerHTML = `<div class="empty-state mono">No subscriptions or connectors detected yet - click "Manage Plans &amp; Keys" above.</div>`;
         return;
       }
 
@@ -13937,6 +14013,22 @@
         const roiTxt = c.kind === 'local_metal'
           ? '∞ Free'
           : `${Number(c.roi_mult || 0).toFixed(1)}x ROI`;
+        const prodRaw = c.productive_api_equiv_usd;
+        const prodUsd = (prodRaw !== null && prodRaw !== undefined && Number.isFinite(Number(prodRaw)))
+          ? Number(prodRaw)
+          : 0;
+        const bloatRaw = c.bloat_share_pct;
+        const bloatPct = (bloatRaw !== null && bloatRaw !== undefined && Number.isFinite(Number(bloatRaw)))
+          ? Number(bloatRaw)
+          : 0;
+        const savedRaw = c.wbc_saved_usd;
+        const wbcSavedUsd = (savedRaw !== null && savedRaw !== undefined && Number.isFinite(Number(savedRaw)))
+          ? Number(savedRaw)
+          : 0;
+        const runwayRaw = c.runway_mult;
+        const runwayMult = (wbcSavedUsd > 0 && runwayRaw !== null && runwayRaw !== undefined && Number.isFinite(Number(runwayRaw)) && Number(runwayRaw) > 0)
+          ? Number(runwayRaw)
+          : 1.0;
         return `
           <div class="mint-entity-card">
             <div>
@@ -13951,6 +14043,8 @@
               <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">API-Equiv Extracted</span><span class="good" style="font-weight:700;">$${Number(c.api_equiv_extracted_usd || 0).toFixed(2)}</span></div>
               <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Leverage / Sessions</span><span>${roiTxt} · ${Number(c.sessions_30d || 0)} sessions</span></div>
               <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Cost / Session</span><span>$${Number(c.effective_cost_per_session_usd || 0).toFixed(2)}</span></div>
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">Productive / Bloat</span><span>$${prodUsd.toFixed(2)} (${bloatPct.toFixed(1)}% bloat)</span></div>
+              <div style="display:flex; justify-content:space-between;"><span style="color:var(--text-muted);">WBC Runway</span><span class="${wbcSavedUsd > 0 ? 'good' : ''}">+$${wbcSavedUsd.toFixed(2)} saved (${runwayMult.toFixed(2)}×)</span></div>
             </div>
             <button type="button" class="btn btn-xs" onclick="openFinopsModal()">Edit in Plans &amp; Keys</button>
           </div>
@@ -14748,18 +14842,40 @@
       if (!sectionEl || !listEl) return;
 
       const raw = (snap && Array.isArray(snap.active_leaks)) ? snap.active_leaks : [];
-      const leaks = raw.filter((item) => item && typeof item === 'object').slice(0, 3);
+      const allLeaks = raw.filter((item) => item && typeof item === 'object');
+      const leaks = allLeaks.slice(0, 3);
       _todayActiveLeaks = leaks;
+
+      const attnPill = document.getElementById('today-attention-pill');
+      if (attnPill) {
+        const cardCount = (typeof todayCoachState === 'object' && todayCoachState && Array.isArray(todayCoachState.renderedCards))
+          ? todayCoachState.renderedCards.length
+          : 0;
+        const leakCount = allLeaks.length;
+        const totalAttn = cardCount + leakCount;
+        attnPill.textContent = totalAttn === 0
+          ? 'All clear'
+          : (cardCount > 0 && leakCount > 0
+            ? `${totalAttn} items`
+            : (leakCount > 0
+              ? `${leakCount} leak${leakCount === 1 ? '' : 's'}`
+              : `${cardCount} pending`));
+        attnPill.classList.toggle('has-items', totalAttn > 0);
+      }
 
       if (!leaks.length) {
         sectionEl.classList.add('hidden');
-        if (countEl) countEl.textContent = '0 active · 0 tokens';
+        if (countEl) countEl.textContent = '0 active';
         listEl.innerHTML = '';
         return;
       }
 
       sectionEl.classList.remove('hidden');
-      if (countEl) countEl.textContent = `${leaks.length} active · 0 tokens`;
+      const sumTok = leaks.reduce((acc, l) => acc + Math.max(0, Number(l.estimated_tokens_per_day || 0)), 0);
+      const tokLabel = sumTok >= 1_000_000
+        ? `~${(sumTok / 1_000_000).toFixed(1)}M tok/day`
+        : (sumTok >= 1_000 ? `~${Math.round(sumTok / 1_000)}K tok/day` : `~${Math.round(sumTok)} tok/day`);
+      if (countEl) countEl.textContent = sumTok > 0 ? `${leaks.length} active · ${tokLabel}` : `${leaks.length} active`;
 
       listEl.innerHTML = leaks.map((leak, idx) => {
         const rawSev = String(leak.severity || 'info').toLowerCase();

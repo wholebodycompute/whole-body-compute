@@ -120,13 +120,13 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
     )
     p_skills.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
-    # Right-Sized Planning Standard (`body plan check` / `body plan register`)
+    # Right-Sized Planning Standard (`body plan check/register/next/set/done/audit`)
     # Supersede legacy `plan` alias on `license` without modifying license_train.py.
     if hasattr(subparsers, "_name_parser_map"):
         subparsers._name_parser_map.pop("plan", None)
     p_plan = subparsers.add_parser(
         "plan",
-        help="[Workflow] Validate T0-T3 plans (`check`) and register milestones (`register`)",
+        help="[Workflow] Manage SQLite work-state (`next/spark/park/set/advance/done/audit`) and T0-T3 plans (`check/register`)",
     )
     p_plan.add_argument("--json", action="store_true", help="Emit structured JSON output")
     plan_sub = p_plan.add_subparsers(dest="plan_action", metavar="<action>")
@@ -140,7 +140,7 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
 
     p_plan_reg = plan_sub.add_parser(
         "register",
-        help="Upsert a plan's milestones into .agents/ACTIVE_PIPELINES.md and sync yaml pipeline-state",
+        help="Validate P0-P3 IDs, upsert plan + phases into .agents/state.db, and render views",
     )
     p_plan_reg.add_argument("plan_path", help="Path to plan markdown file")
     p_plan_reg.add_argument(
@@ -154,9 +154,126 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
         dest="roadmap_ids",
         action="append",
         default=None,
-        help="Link plan to ROADMAP.md slug ID(s) (repeatable or comma-separated)",
+        help="Link plan to ROADMAP.md / state.db slug ID(s) (repeatable or comma-separated)",
     )
+    p_plan_reg.add_argument(
+        "--priority",
+        choices=["P0", "P1", "P2", "P3"],
+        default=None,
+        help="Priority tier override (P0-P3)",
+    )
+    p_plan_reg.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
     p_plan_reg.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
+    p_plan_next = plan_sub.add_parser(
+        "next",
+        help="Return top unblocked, non-expired work items + resume_prompt from .agents/state.db",
+    )
+    p_plan_next.add_argument("--limit", type=int, default=5, help="Max ready items to return (default: 5)")
+    p_plan_next.add_argument(
+        "--mode",
+        choices=["momentum", "strategic"],
+        default="momentum",
+        help="Ordering mode: momentum (recency-first, default) or strategic (priority-first)",
+    )
+    p_plan_next.add_argument(
+        "--path",
+        dest="touched_paths",
+        action="append",
+        default=None,
+        help="Optional touched path(s) for momentum affinity",
+    )
+    p_plan_next.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
+    p_plan_next.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
+    p_plan_spark = plan_sub.add_parser(
+        "spark",
+        help="Promote an existing item or create a new active task in Now",
+    )
+    p_plan_spark.add_argument("title_or_id", help="Existing item ID or new task title")
+    p_plan_spark.add_argument(
+        "--path",
+        dest="paths",
+        action="append",
+        default=None,
+        help="Optional touched/related repo path (repeatable)",
+    )
+    p_plan_spark.add_argument(
+        "--priority",
+        choices=["P0", "P1", "P2", "P3"],
+        default="P1",
+        help="Priority for newly sparked item (default: P1)",
+    )
+    p_plan_spark.add_argument("--pin", action="store_true", help="Pin item against 72h auto-cooling")
+    p_plan_spark.add_argument("--resume-prompt", dest="resume_prompt", default="", help="Next-turn resume prompt")
+    p_plan_spark.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
+    p_plan_spark.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
+    p_plan_park = plan_sub.add_parser(
+        "park",
+        help="Park a work item into backlog while preserving its last_touched_at timestamp",
+    )
+    p_plan_park.add_argument("item_id", help="Work item ID in .agents/state.db")
+    p_plan_park.add_argument(
+        "--keep-pin",
+        action="store_true",
+        default=False,
+        help="Preserve pinned flag while moving item to backlog",
+    )
+    p_plan_park.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
+    p_plan_park.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
+    p_plan_set = plan_sub.add_parser(
+        "set",
+        help="Atomically update a work item in .agents/state.db and regenerate views",
+    )
+    p_plan_set.add_argument("item_id", help="Work item ID in .agents/state.db")
+    p_plan_set.add_argument(
+        "--status",
+        choices=["backlog", "queued", "active", "blocked", "frozen", "done"],
+        default=None,
+        help="New item status",
+    )
+    p_plan_set.add_argument(
+        "--priority",
+        choices=["P0", "P1", "P2", "P3"],
+        default=None,
+        help="New item priority (P0-P3)",
+    )
+    p_plan_set.add_argument("--due", dest="due_at", default=None, help="Due timestamp (ISO-8601 UTC)")
+    p_plan_set.add_argument("--spec", dest="spec_path", default=None, help="Spec markdown path")
+    p_plan_set.add_argument("--resume-prompt", dest="resume_prompt", default=None, help="Next-turn resume prompt")
+    pin_grp = p_plan_set.add_mutually_exclusive_group()
+    pin_grp.add_argument("--pin", dest="pinned", action="store_true", default=None, help="Pin item against 72h auto-cooling")
+    pin_grp.add_argument("--unpin", dest="pinned", action="store_false", default=argparse.SUPPRESS, help="Unpin item")
+    p_plan_set.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
+    p_plan_set.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
+    p_plan_done = plan_sub.add_parser(
+        "done",
+        help="Mark a work item or phase done in .agents/state.db and regenerate views",
+    )
+    p_plan_done.add_argument("item_id", help="Work item ID in .agents/state.db")
+    p_plan_done.add_argument("--phase", default=None, help="1-indexed phase number or phase title substring")
+    p_plan_done.add_argument("--ref", dest="receipt_ref", default="", help="Completion receipt ref (e.g. main@<sha>)")
+    p_plan_done.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
+    p_plan_done.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
+    p_plan_adv = plan_sub.add_parser(
+        "advance",
+        help="Advance a phase on a work item in .agents/state.db and regenerate views",
+    )
+    p_plan_adv.add_argument("item_id", help="Work item ID in .agents/state.db")
+    p_plan_adv.add_argument("--phase", default=None, help="1-indexed phase number or phase title substring")
+    p_plan_adv.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
+    p_plan_adv.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
+    p_plan_audit = plan_sub.add_parser(
+        "audit",
+        help="Audit .agents/state.db health (foreign keys, missing spec_path, expired/past-due dates)",
+    )
+    p_plan_audit.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
+    p_plan_audit.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
     # Individual organ subcommands (canonical 5-Organ surface visible; legacy 10-organ aliases suppressed in --help)
     visible_organ_help = {
@@ -397,6 +514,18 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
                 dest="refresh_hot_map",
                 action="store_true",
                 help="Regenerate code-derived Hot-Map cards and print the compact reference block",
+            )
+            p_org.add_argument(
+                "--write-agents",
+                dest="write_agents",
+                action="store_true",
+                help="Also update AGENTS.md inside its WBC-BBB-SHIELD block when refreshing Hot-Map",
+            )
+            p_org.add_argument(
+                "--no-write-agents",
+                dest="no_write_agents",
+                action="store_true",
+                help="Skip updating AGENTS.md when refreshing Hot-Map",
             )
             p_org.add_argument(
                 "--stats",

@@ -159,6 +159,7 @@ def route_post_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
             or bool(res_obj.get("marathonCheckpoint"))
             or bool(res_obj.get("ciPollingGuardrail"))
             or bool(res_obj.get("edaBatchHint"))
+            or bool(res_obj.get("planRegistered"))
         )
         if (
             (is_post_tactile_fault_cur or bool(os.environ.get("PYTEST_CURRENT_TEST")))
@@ -198,6 +199,7 @@ def route_post_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
             or bool(res_obj.get("marathonCheckpoint"))
             or bool(res_obj.get("ciPollingGuardrail"))
             or bool(res_obj.get("edaBatchHint"))
+            or bool(res_obj.get("planRegistered"))
         )
         if (
             (is_post_tactile_fault or bool(os.environ.get("PYTEST_CURRENT_TEST")))
@@ -228,7 +230,7 @@ def route_post_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
     filtered_post: dict[str, Any] = {"injectSteps": res_obj.get("injectSteps", [])}
     for keep_k in (
         "toolResponse", "scrubbed", "postOutputSliced", "formatDetected",
-        "airlockBlobId", "spillPath", "edaBatchHint",
+        "airlockBlobId", "spillPath", "edaBatchHint", "planRegistered",
     ):
         if keep_k in res_obj:
             filtered_post[keep_k] = res_obj[keep_k]

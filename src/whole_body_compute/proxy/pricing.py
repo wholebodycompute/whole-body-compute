@@ -148,7 +148,11 @@ def _resolve_provider_cliff_spec(model: str) -> tuple[str, int, float, float] | 
         return ("OpenAI", 272_000, 2.0, 1.5)
     if key.startswith("grok") or "grok" in key:
         return ("xAI", 200_000, 2.0, 2.0)
-    if key.startswith("gemini") and "flash" not in key:
+    if (
+        key.startswith("gemini")
+        and "flash" not in key
+        and not key.startswith(("gemini-4", "gemini-helium"))
+    ):
         return ("Google", 200_000, 2.0, 1.5)
     if any(tok in key for tok in ("claude", "opus", "sonnet", "haiku")):
         return (
