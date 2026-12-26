@@ -150,6 +150,11 @@ def _resolve_pro_gate_key_and_pitch(cmd: str) -> tuple[str, str]:
             "rem_sleep_lora",
             "Unlock 3:30 AM Nocturnal REM LoRA Distillation, Habit Promotion & Unlimited BBB:",
         )
+    if cmd in ("hud", "dashboard", "logs", "history", "telemetry_dashboard"):
+        return (
+            "telemetry_dashboard",
+            "Unlock Full HUD & `body logs` (free CLI: `body coach`, `body audit-spend`):",
+        )
     return (
         "glymphatic_flush",
         "Unlock Zero-Click Glymphatic Flush (`body flush --auto`), Hippocampus & Unlimited BBB:",

@@ -138,7 +138,7 @@ def register_people_and_maintainer(subparsers: argparse._SubParsersAction[argpar
         p_rel.add_argument(
             "--target",
             default="all",
-            help="Deploy target: site|app|app-uat|pypi|uat|all|full-uat or comma-separated list (default: all)",
+            help="Deploy target: site|app|app-uat|pro_wheel_r2|pro_wheel|pypi|python|uat|all|full-uat or CSV list (default: all)",
         )
         p_rel.add_argument("--yes", action="store_true", help="Execute live release mutations (default: dry-run)")
         p_rel.add_argument("--resume", action="store_true", help="Skip targets already marked ok on this release")

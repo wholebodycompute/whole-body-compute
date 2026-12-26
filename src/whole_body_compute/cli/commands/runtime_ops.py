@@ -410,6 +410,11 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
         return 0 if res.get("status") == "ok" else 1
 
     if cmd in ("logs", "history"):
+        from whole_body_compute.cli.commands.pro_and_immune import (
+            _require_pro_cli_feature,
+        )
+
+        _require_pro_cli_feature("telemetry_dashboard")
         from whole_body_compute.telemetry_server import (
             format_telemetry_history_table,
             get_live_apple_silicon_vitals,
@@ -427,21 +432,77 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
 
     if cmd in ("hud", "dashboard"):
         import subprocess
+        import threading
 
-        from whole_body_compute.telemetry_server import (
-            format_telemetry_history_table,
-            serve_telemetry,
+        from whole_body_compute.cli.commands.pro_and_immune import (
+            _is_community_pro_gated,
+            _require_pro_cli_feature,
         )
 
         if getattr(args, "logs", False):
+            _require_pro_cli_feature("telemetry_dashboard")
+            from whole_body_compute.telemetry_server import (
+                format_telemetry_history_table,
+            )
+
             print(format_telemetry_history_table(limit=getattr(args, "limit", 20)))
             return 0
 
         host = getattr(args, "host", "127.0.0.1")
         port = getattr(args, "port", 9383)
-        if getattr(args, "open", False):
+        should_open = bool(getattr(args, "open", False))
+
+        from whole_body_compute import telemetry_server as _ts_mod
+        from whole_body_compute.pro_loader import (
+            ProUpgradeRequiredError,
+            is_open_core_stubbed,
+        )
+
+        serve_fn = getattr(_ts_mod, "serve_telemetry", None)
+        is_stub_fn = (
+            serve_fn is None
+            or getattr(serve_fn, "__name__", "").startswith("ProFeatureStub")
+            or not bool(serve_fn)
+        )
+        use_community = _is_community_pro_gated("telemetry_dashboard") or (
+            is_open_core_stubbed() and is_stub_fn
+        )
+
+        if not use_community and not is_stub_fn:
+            opened_evt = threading.Event()
+            open_timer: threading.Timer | None = None
+            if should_open:
+                def _open_pro() -> None:
+                    if not opened_evt.is_set():
+                        opened_evt.set()
+                        subprocess.Popen(["open", f"http://{host}:{port}"])
+
+                open_timer = threading.Timer(0.25, _open_pro)
+                open_timer.daemon = True
+                open_timer.start()
+            try:
+                assert serve_fn is not None
+                serve_fn(host=host, port=port)
+                if should_open and open_timer is not None:
+                    open_timer.cancel()
+                    if not opened_evt.is_set():
+                        opened_evt.set()
+                        subprocess.Popen(["open", f"http://{host}:{port}"])
+                return 0
+            except ProUpgradeRequiredError:
+                opened_evt.set()
+                if open_timer is not None:
+                    open_timer.cancel()
+
+        from whole_body_compute.telemetry_community import serve_community_telemetry
+
+        print(
+            f"Community Preview (read-only Today) — http://{host}:{port} "
+            "(upgrade to Pro for full 10-Organ telemetry)"
+        )
+        if should_open:
             subprocess.Popen(["open", f"http://{host}:{port}"])
-        serve_telemetry(host=host, port=port)
+        serve_community_telemetry(host=host, port=port)
         return 0
 
     if cmd in ("coach", "progress"):

@@ -7062,11 +7062,111 @@
       return `$${Number(n).toFixed(2)}`;
     }
 
+    function isCommunityTier() {
+      return window.__WBC_TIER__ === 'community';
+    }
+
+    function closeCommunityUpgradeModal() {
+      const modal = document.getElementById('community-upgrade-modal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    function openCommunityUpgradeModal(opts = {}) {
+      let modal = document.getElementById('community-upgrade-modal');
+      if (!modal) {
+        modal = document.createElement('div');
+        modal.id = 'community-upgrade-modal';
+        modal.className = 'modal-backdrop hidden';
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
+        modal.setAttribute('aria-labelledby', 'community-upgrade-title');
+        modal.innerHTML = `
+          <div class="modal-card" style="max-width:460px;">
+            <div class="card-header" style="margin-bottom:0;">
+              <div>
+                <h2 id="community-upgrade-title" style="font-size:15px; font-weight:700;">Whole Body Compute Pro</h2>
+                <div id="community-upgrade-feature" class="mono" style="font-size:11px; color:var(--text-muted); margin-top:2px;"></div>
+              </div>
+              <button id="community-upgrade-close" type="button" class="btn">Close</button>
+            </div>
+            <p id="community-upgrade-message" style="font-size:12.5px; color:var(--text-secondary); line-height:1.5; margin:0;"></p>
+            <div style="display:flex; align-items:center; justify-content:flex-end; gap:8px; flex-wrap:wrap; border-top:1px solid var(--border); padding-top:12px;">
+              <button id="community-upgrade-dismiss" type="button" class="btn">Continue Preview</button>
+              <a id="community-upgrade-cta" class="btn btn-primary" href="https://wholebodycompute.com/checkout/pro" target="_blank" rel="noopener" style="text-decoration:none; display:inline-flex; align-items:center;">Upgrade to Pro ($29/mo)</a>
+            </div>
+          </div>
+        `;
+        modal.addEventListener('click', (ev) => {
+          if (ev.target === modal) closeCommunityUpgradeModal();
+        });
+        document.body.appendChild(modal);
+        const closeBtn = document.getElementById('community-upgrade-close');
+        const dismissBtn = document.getElementById('community-upgrade-dismiss');
+        if (closeBtn) closeBtn.addEventListener('click', closeCommunityUpgradeModal);
+        if (dismissBtn) dismissBtn.addEventListener('click', closeCommunityUpgradeModal);
+        if (!window.__wbcCommunityUpgradeEscBound) {
+          window.__wbcCommunityUpgradeEscBound = true;
+          document.addEventListener('keydown', (ev) => {
+            if (ev.key !== 'Escape') return;
+            const el = document.getElementById('community-upgrade-modal');
+            if (el && !el.classList.contains('hidden')) {
+              closeCommunityUpgradeModal();
+            }
+          });
+        }
+      }
+
+      const featureKey = opts && opts.feature ? String(opts.feature).trim() : '';
+      const featureEl = document.getElementById('community-upgrade-feature');
+      if (featureEl) {
+        featureEl.textContent = featureKey ? `Pro Feature · ${featureKey}` : 'Community Preview';
+      }
+      const msgEl = document.getElementById('community-upgrade-message');
+      if (msgEl) {
+        const defaultMsg = featureKey
+          ? `Unlock "${featureKey}" and full Progress, Spend & Savings, Readiness, and live one-click actions with Whole Body Compute Pro.`
+          : 'Unlock Progress, Spend & Savings, Readiness, and live one-click actions with Whole Body Compute Pro.';
+        msgEl.textContent = (opts && opts.message) ? String(opts.message) : defaultMsg;
+      }
+      const ctaEl = document.getElementById('community-upgrade-cta');
+      if (ctaEl) {
+        const rawUrl = opts && opts.upgrade_url ? String(opts.upgrade_url) : '';
+        ctaEl.href = rawUrl.startsWith('https://wholebodycompute.com/')
+          ? rawUrl
+          : 'https://wholebodycompute.com/checkout/pro';
+      }
+
+      modal.classList.remove('hidden');
+      const closeBtn = document.getElementById('community-upgrade-close');
+      if (closeBtn && typeof closeBtn.focus === 'function') {
+        closeBtn.focus();
+      }
+    }
+
+    window.isCommunityTier = isCommunityTier;
+    window.openCommunityUpgradeModal = openCommunityUpgradeModal;
+    window.closeCommunityUpgradeModal = closeCommunityUpgradeModal;
+
     async function fetchJson(url, options = {}, timeoutMs = 8000) {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
         const res = await fetch(url, { ...options, signal: ctrl.signal });
+        if (res.status === 402) {
+          let payload = null;
+          try {
+            payload = await res.json();
+          } catch (_) {
+            payload = null;
+          }
+          if (payload && payload.status === 'pro_required') {
+            openCommunityUpgradeModal(payload);
+            const err = new Error(payload.message || 'Whole Body Compute Pro required');
+            err.code = 'pro_required';
+            err.payload = payload;
+            throw err;
+          }
+        }
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return await res.json();
       } finally {
@@ -7090,6 +7190,7 @@
       }
       if (secondaryTabsBooted) return;
       secondaryTabsBooted = true;
+      if (isCommunityTier()) return;
       setSpendWindow(activeSpendWindow);
       fetchTopThreads();
       fetchBicameralComparison();
@@ -7290,6 +7391,17 @@
 
     function switchTab(tabName, opts = {}) {
       const normalized = ['today', 'coach', 'spend', 'readiness'].includes(tabName) ? tabName : 'today';
+      if (isCommunityTier() && normalized !== 'today') {
+        const tabLabel = _NAV_TAB_LABELS[normalized] || normalized;
+        openCommunityUpgradeModal({
+          feature: normalized,
+          message: `${tabLabel} requires Whole Body Compute Pro. Today stays active in Community Preview.`,
+        });
+        if (activeTab !== 'today') {
+          switchTab('today', opts);
+        }
+        return;
+      }
       const prevTab = activeTab;
       const source = (opts && opts.source) ? String(opts.source) : 'click';
       const fromHistory = Boolean(opts && opts.fromHistory);
@@ -8204,7 +8316,8 @@
             showToast('Opened thread in Antigravity - watching for model switch');
           }
         }
-      } catch (_) {
+      } catch (err) {
+        if (err && err.code === 'pro_required') return;
         await _copyTextToClipboard(promptText);
         showToast('Could not open thread - prompt copied');
       }
@@ -8240,7 +8353,8 @@
           return res;
         }
         showToast('Could not open thread in Antigravity');
-      } catch (_) {
+      } catch (err) {
+        if (err && err.code === 'pro_required') return null;
         showToast('Could not open thread in Antigravity');
       }
       return null;
@@ -8270,6 +8384,7 @@
         const errMsg = (res && res.error) ? `: ${res.error}` : '';
         showToast(`Could not archive in Antigravity${errMsg}`);
       } catch (err) {
+        if (err && err.code === 'pro_required') return null;
         const errMsg = (err && err.message) ? `: ${err.message}` : '';
         showToast(`Could not archive in Antigravity${errMsg}`);
       }
@@ -8425,7 +8540,8 @@
           const shortName = filePath.split('/').pop() || filePath;
           showToast(`Ignored split hint for ${shortName}`);
         }
-      } catch (_) {
+      } catch (err) {
+        if (err && err.code === 'pro_required') return;
         showToast('Could not ignore split hint');
       }
     }
@@ -8524,7 +8640,8 @@
           if (action === 'not_key_area') showToast('Marked not a key area');
           if (action === 'ignore_split') showToast('Ignored split hint');
         }
-      } catch (_) {
+      } catch (err) {
+        if (err && err.code === 'pro_required') return;
         if (action === 'start_chat' || action === 'open_thread') {
           await _copyTextToClipboard(String(card.copy_text || card.prompt || ''));
           showToast(action === 'open_thread' ? 'Could not open thread - prompt copied' : 'Antigravity unavailable - prompt copied');
@@ -15767,6 +15884,35 @@
     }
 
     /* ================= WEBSOCKET & POLLING ================= */
+    let wsCommunityHandled = false;
+
+    function injectCommunityPreviewPill() {
+      if (!isCommunityTier()) return;
+      if (document.getElementById('community-preview-pill')) return;
+      const brandEl = document.querySelector('header .brand');
+      if (!brandEl) return;
+      const pill = document.createElement('button');
+      pill.id = 'community-preview-pill';
+      pill.type = 'button';
+      pill.className = 'pill warn mono';
+      pill.textContent = 'Community Preview';
+      pill.title = 'Free Community Preview — click to upgrade to Whole Body Compute Pro';
+      pill.style.cursor = 'pointer';
+      pill.style.flexShrink = '0';
+      pill.addEventListener('click', () => {
+        openCommunityUpgradeModal({
+          feature: 'community_preview',
+          message: 'You are viewing the free Community Preview (Today tab). Upgrade to Whole Body Compute Pro for Progress, Spend & Savings, Readiness, and live one-click actions.',
+        });
+      });
+      const headerChip = document.getElementById('header-chip');
+      if (headerChip && headerChip.parentNode === brandEl) {
+        headerChip.insertAdjacentElement('afterend', pill);
+      } else {
+        brandEl.appendChild(pill);
+      }
+    }
+
     function setOffline(visible) {
       const el = document.getElementById('ws-offline-banner');
       if (el) el.classList.toggle('visible', Boolean(visible));
@@ -15843,6 +15989,10 @@
               } else {
                 applyTodayThreadSync(msg.data);
               }
+            } else if (msg.type === 'tier' && msg.tier === 'community') {
+              wsCommunityHandled = true;
+              setOffline(false);
+              cleanupWebSocket();
             }
           } catch (_) {}
         };
@@ -15850,17 +16000,29 @@
         ws.onclose = () => {
           if (socket !== ws) return;
           cleanupWebSocket();
+          if (isCommunityTier() || wsCommunityHandled) {
+            setOffline(false);
+            return;
+          }
           setOffline(true);
           scheduleWsReconnect();
         };
 
         ws.onerror = () => {
           if (socket !== ws) return;
+          if (isCommunityTier() || wsCommunityHandled) {
+            setOffline(false);
+            return;
+          }
           setOffline(true);
           fetchFallbackVitals();
         };
       } catch (_) {
         cleanupWebSocket();
+        if (isCommunityTier() || wsCommunityHandled) {
+          setOffline(false);
+          return;
+        }
         setOffline(true);
         fetchFallbackVitals();
         scheduleWsReconnect();
@@ -15910,17 +16072,20 @@
     window.addEventListener('hashchange', applyDeepLinkFromUrl);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
-        if (!socket || socket.readyState === WebSocket.CLOSED) initWebSocket(true);
+        if (!isCommunityTier() && (!socket || socket.readyState === WebSocket.CLOSED)) initWebSocket(true);
         fetchFallbackVitals({ periodic: true });
-        fetchTopThreads({ periodic: true });
-        fetchBicameralComparison({ periodic: true });
-        fetchHygieneAudit({ periodic: true });
-        fetchUniversalBundle({ periodic: true });
+        if (!isCommunityTier()) {
+          fetchTopThreads({ periodic: true });
+          fetchBicameralComparison({ periodic: true });
+          fetchHygieneAudit({ periodic: true });
+          fetchUniversalBundle({ periodic: true });
+        }
         fetchTodayCoachData({ periodic: true });
       }
     });
 
     /* ================= BOOT ================= */
+    injectCommunityPreviewPill();
     applyDeepLinkFromUrl();
     if (typeof trackHudEvent === 'function') {
       const hasDeepLink = Boolean(window.location.search || window.location.hash);
@@ -15938,20 +16103,24 @@
     fetchFallbackVitals();
     if (activeTab === 'today') {
       switchTab('today');
-      scheduleSecondaryTabsBoot(1800);
+      if (!isCommunityTier()) {
+        scheduleSecondaryTabsBoot(1800);
+      }
     } else {
       runSecondaryTabsBoot();
     }
 
     setInterval(() => fetchFallbackVitals({ periodic: true }), 10000);
     setInterval(() => fetchFallbackTodayThreadSync(), 3000);
-    setInterval(() => fetchTopThreads({ periodic: true }), 15000);
     setInterval(() => fetchTodayCoachData({ periodic: true }), 15000);
-    setInterval(() => fetchBicameralComparison({ periodic: true }), 30000);
-    setInterval(() => fetchCanonicalMetrics({ periodic: true }), 60000);
-    setInterval(() => fetchCoachData({ periodic: true }), 60000);
-    setInterval(() => fetchHygieneAudit({ periodic: true }), 60000);
-    setInterval(() => fetchUniversalBundle({ periodic: true }), 45000);
+    if (!isCommunityTier()) {
+      setInterval(() => fetchTopThreads({ periodic: true }), 15000);
+      setInterval(() => fetchBicameralComparison({ periodic: true }), 30000);
+      setInterval(() => fetchCanonicalMetrics({ periodic: true }), 60000);
+      setInterval(() => fetchCoachData({ periodic: true }), 60000);
+      setInterval(() => fetchHygieneAudit({ periodic: true }), 60000);
+      setInterval(() => fetchUniversalBundle({ periodic: true }), 45000);
+    }
   </script>
 </body>
 </html>

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "whole-body-compute"
-version = "0.1.28"
+version = "0.1.29"
 description = "Cut agent token burn with zero accuracy loss on SWE-bench Verified. Local <3ms AST shield, Apple Silicon vision & memory runtime for Claude Code, Cursor & Antigravity."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -111,6 +111,7 @@ exclude = [
 
 [tool.hatch.build.targets.wheel.force-include]
 "docs/body_telemetry.html" = "whole_body_compute/assets/body_telemetry.html"
+"docs/assets/logo-wbc-mark.svg" = "whole_body_compute/assets/logo-wbc-mark.svg"
 "docs/audit.py" = "whole_body_compute/bundled/standalone_audit.py"
 "bin/body-immune-hook" = "whole_body_compute/bundled/body_immune_hook.sh"
 "schemas/pal_workflow_v1.json" = "whole_body_compute/schemas/pal_workflow_v1.json"
@@ -128,6 +129,7 @@ include = [
     "/bin/body-immune-hook",
     "/bin/foveal-vision-mcp",
     "/docs/audit.py",
+    "/docs/assets/logo-wbc-mark.svg",
     "/docs/body_telemetry.html",
     "/docs/hub",
     "/docs/open_core.html",

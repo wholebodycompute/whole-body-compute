@@ -18,6 +18,7 @@ from typing import Any
 import psutil
 
 from whole_body_compute.core.env import wbc_is_testing
+from whole_body_compute.onboarding.pro_loader import ProUpgradeRequiredError
 from whole_body_compute.organs.active_conversations import (
     get_active_conversations_telemetry,
 )
@@ -1327,18 +1328,22 @@ def collect_active_harness_threads(
 
     archived_agy_ids, agy_meta = _load_antigravity_summaries_meta()
     exclude_ids = set(archived_agy_ids) if not include_archived else None
-    agy = get_active_conversations_telemetry(
-        brain_dir=brain_dir,
-        dot_store=dot_store,
-        fade_window_hours=eff_hours,
-        include_flushed=True,
-        include_archived=include_archived,
-        exclude_conv_ids=exclude_ids,
-        sort_by="recent",
-        now_ts=now,
-        max_conversations=60,
-        min_mtime=cutoff,
-    )
+    try:
+        agy = get_active_conversations_telemetry(
+            brain_dir=brain_dir,
+            dot_store=dot_store,
+            fade_window_hours=eff_hours,
+            include_flushed=True,
+            include_archived=include_archived,
+            exclude_conv_ids=exclude_ids,
+            sort_by="recent",
+            now_ts=now,
+            max_conversations=60,
+            min_mtime=cutoff,
+        )
+    except ProUpgradeRequiredError:
+        logger.debug("Skipping Antigravity telemetry in Community mode (ProUpgradeRequiredError)")
+        agy = {"conversations": []}
     agy_convs = list(agy.get("conversations") or [])
     # Merge live ConversationService metadata (archived state, parent links, titles) over SQLite cache.
     for conv in agy_convs:

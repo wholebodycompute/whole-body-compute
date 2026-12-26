@@ -20,7 +20,9 @@ BINARY_MEDIA_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico",
     ".mp4", ".mov", ".wav", ".mp3", ".ogg", ".flac",
     ".pdf", ".zip", ".tar", ".gz", ".safetensors", ".gguf",
-    ".bin", ".onnx", ".pyc", ".so", ".dylib",
+    ".bin", ".onnx", ".pyc", ".pyo", ".so", ".dylib",
+    ".xlsx", ".xls", ".xlsm", ".ods", ".docx", ".doc", ".pptx", ".ppt", ".odt", ".odp",
+    ".woff", ".woff2", ".ttf", ".otf",
 }
 
 _FAST_SECRET_RE = lazy_compile(

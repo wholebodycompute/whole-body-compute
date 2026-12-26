@@ -320,7 +320,46 @@ def get_active_conversations_telemetry(
             for cid, info in thread_meta.items()
             if info.get("title")
         }
-    sentry = CognitiveThermalSentry(brain_dir=Path(brain_dir) if brain_dir is not None else None)
+    from types import SimpleNamespace
+
+    resolved_brain_dir = (
+        Path(brain_dir)
+        if brain_dir is not None
+        else Path.home() / ".gemini" / "antigravity" / "brain"
+    )
+    try:
+        sentry: Any = CognitiveThermalSentry(brain_dir=Path(brain_dir) if brain_dir is not None else None)
+    except Exception as exc:
+        if exc.__class__.__name__ != "ProUpgradeRequiredError":
+            raise
+        logger.debug("Using read-only Community conversation fallback (ProUpgradeRequiredError)")
+
+        class _ReadOnlyCommunitySentry:
+            """Lightweight open-core fallback when Pro CognitiveThermalSentry is stubbed."""
+
+            def __init__(self, root: Path) -> None:
+                self.brain_dir = root
+
+            def inspect_conversation(self, cid: str) -> Any | None:
+                tp = self.brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl"
+                try:
+                    st = os.stat(tp)
+                except OSError:
+                    return None
+                size_kb = max(0.0, float(st.st_size) / 1024.0)
+                return SimpleNamespace(
+                    short_id=cid[:8],
+                    first_prompt="",
+                    csi=round(min(1.0, size_kb / 1200.0), 3),
+                    peak_csi=round(min(1.0, size_kb / 1200.0), 3),
+                    health_tier="RED" if size_kb >= 900.0 else ("YELLOW" if size_kb >= 500.0 else "GREEN"),
+                    steps=0,
+                    planner_turns=0,
+                    full_size_kb=round(size_kb, 1),
+                    compaction_count=0,
+                )
+
+        sentry = _ReadOnlyCommunitySentry(resolved_brain_dir)
     flush_timestamps = _load_latest_flush_timestamps(dot_store=dot_store)
 
     conversations: list[dict[str, Any]] = []
