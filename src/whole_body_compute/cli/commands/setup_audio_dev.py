@@ -46,7 +46,7 @@ def dispatch_setup_audio_dev(cmd: str, args: argparse.Namespace) -> int | None:
 
         print("\n" + format_tips_playbook(topic=topic, random_one=bool(getattr(args, "random", False))) + "\n")
         if open_res and open_res.get("opened"):
-            print(f"🌐 Opened {DOCS_URL} in your browser.\n")
+            print(f"Opened {DOCS_URL} in your browser.\n")
         return 0 if tips_list else 1
 
     if cmd in ("stats", "usage", "analytics"):
@@ -132,18 +132,18 @@ def dispatch_setup_audio_dev(cmd: str, args: argparse.Namespace) -> int | None:
             if is_json:
                 print(json.dumps(err_payload, indent=2))
             else:
-                print(f"❌ `body lower` failed: {err_payload['error']}")
+                print(f"[FAIL] `body lower` failed: {err_payload['error']}")
             return 1
 
         if is_json:
             print(json.dumps(res, indent=2))
         elif res.get("written"):
             print(
-                f"⚡ Lowered `{res['category']}` ({res['step_count']} deterministic steps) -> `{res['out_path']}`"
+                f"Lowered `{res['category']}` ({res['step_count']} deterministic steps) -> `{res['out_path']}`"
             )
         else:
             print(
-                f"🔍 [Dry-Run Lowering Preview: `{res['category']}` ({res['step_count']} steps) -> `{res['target_path']}`]"
+                f"[Dry-Run Lowering Preview: `{res['category']}` ({res['step_count']} steps) -> `{res['target_path']}`]"
             )
             if res.get("upgrade_nudge"):
                 print(f"  {res['upgrade_nudge']}")
@@ -219,7 +219,7 @@ def dispatch_setup_audio_dev(cmd: str, args: argparse.Namespace) -> int | None:
                 if as_json:
                     print(json.dumps({"ok": False, "error": "Empty term"}, indent=2))
                 else:
-                    print("❌ Cannot add an empty word to vocab.txt", file=sys.stderr)
+                    print("[FAIL] Cannot add an empty word to vocab.txt", file=sys.stderr)
                 return 1
             vocab_path, added, terms = add_personal_vocab_word(term)
             payload = {
@@ -232,9 +232,9 @@ def dispatch_setup_audio_dev(cmd: str, args: argparse.Namespace) -> int | None:
             if as_json:
                 print(json.dumps(payload, indent=2))
             elif added:
-                print(f"✅ Added '{term}' to {vocab_path} ({len(terms)} custom terms)")
+                print(f"[OK] Added '{term}' to {vocab_path} ({len(terms)} custom terms)")
             else:
-                print(f"ℹ️  '{term}' is already in {vocab_path} ({len(terms)} custom terms)")
+                print(f"[INFO]  '{term}' is already in {vocab_path} ({len(terms)} custom terms)")
             return 0
 
         if getattr(args, "install", False) or getattr(args, "uninstall", False):
@@ -253,9 +253,9 @@ def dispatch_setup_audio_dev(cmd: str, args: argparse.Namespace) -> int | None:
             if as_json:
                 print(json.dumps(res, indent=2))
             elif res.get("ok"):
-                print(f"✅ Installed {res['package']} ({res['model']}). Local Metal/Whisper turbo ready.")
+                print(f"Installed {res['package']} ({res['model']}). Local Metal/Whisper turbo ready.")
             else:
-                print(f"❌ Failed to install {res['package']}: {res.get('stderr', '').strip()}")
+                print(f"Failed to install {res['package']}: {res.get('stderr', '').strip()}")
             return 0 if res.get("ok") else 1
 
         if getattr(args, "status", False):
@@ -265,12 +265,12 @@ def dispatch_setup_audio_dev(cmd: str, args: argparse.Namespace) -> int | None:
             else:
                 fn = st.get("fn_key_check") or {}
                 print(
-                    f"🎙️  Organ 03 Ears  •  backend={st['backend']}  •  "
+                    f" Organ 03 Ears  •  backend={st['backend']}  •  "
                     f"hotkey={st['hotkey']} (hands-free: {st['hands_free_chord']})\n"
                     f"   AST Vocab: {st['symbols_indexed']} symbols hydrated in {st['hydration_ms']}ms ({st['workspace']})"
                 )
                 if fn.get("conflict") and fn.get("tip"):
-                    print(f"   ⚠️  Fn Key Note: macOS set to '{fn.get('label')}'. {fn['tip']}")
+                    print(f"   [WARN]  Fn Key Note: macOS set to '{fn.get('label')}'. {fn['tip']}")
             return 0
 
         audio_path = getattr(args, "audio_path", None)

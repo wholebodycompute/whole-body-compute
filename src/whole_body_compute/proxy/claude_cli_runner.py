@@ -16,16 +16,26 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 import ipaddress
 import json
 import os
 import re
+import secrets
+import stat
 import time
 import uuid
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from whole_body_compute.core.env import (
+    wbc_bool_env,
+    wbc_data_dir,
+    wbc_path_env,
+    wbc_str_env,
+)
 from whole_body_compute.proxy.pricing import (
     CLAUDE_CLI_MODEL_SLUGS,
     is_claude_cli_model_slug,
@@ -212,6 +222,105 @@ def verify_claude_cli_request_safety(
                 "claude-cli route forbids non-loopback Forwarded header origin.",
             )
 
+    return True, "ok"
+
+
+def _read_trusted_token_file(target: Path) -> str | None:
+    """Read `target` only if it is a regular, non-symlink file owned by the current UID."""
+    try:
+        st = os.lstat(target)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        raise PermissionError(f"Refusing untrusted claude-cli token path: {target}")
+    raw = target.read_text(encoding="utf-8").strip()
+    if raw:
+        with contextlib.suppress(OSError):
+            os.chmod(target, 0o600)
+        return raw
+    return None
+
+
+def get_or_create_claude_cli_proxy_token(token_path: Path | None = None) -> str:
+    """Return `WBC_CLAUDE_CLI_TOKEN` or a persistent `0600` hex token at `claude_cli_proxy.token`."""
+    env_tok = os.environ.get("WBC_CLAUDE_CLI_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+
+    target = token_path or wbc_path_env("WBC_CLAUDE_CLI_TOKEN_PATH") or (wbc_data_dir() / "claude_cli_proxy.token")
+    parent = target.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(parent, 0o700)
+
+    existing = _read_trusted_token_file(target)
+    if existing:
+        return existing
+
+    token = secrets.token_hex(32)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(target), flags, 0o600)
+    except FileExistsError:
+        existing = _read_trusted_token_file(target)
+        if existing:
+            return existing
+        tmp_path = target.with_name(f".{target.name}.tmp.{os.getpid()}.{secrets.token_hex(4)}")
+        fd = os.open(str(tmp_path), flags, 0o600)
+        try:
+            with contextlib.suppress(OSError):
+                os.fchmod(fd, 0o600)
+            os.write(fd, (token + "\n").encode("utf-8"))
+        finally:
+            os.close(fd)
+        os.replace(tmp_path, target)
+        with contextlib.suppress(OSError):
+            os.chmod(target, 0o600)
+        return token
+
+    try:
+        with contextlib.suppress(OSError):
+            os.fchmod(fd, 0o600)
+        os.write(fd, (token + "\n").encode("utf-8"))
+    finally:
+        os.close(fd)
+    with contextlib.suppress(OSError):
+        os.chmod(target, 0o600)
+    return token
+
+
+def verify_claude_cli_token_auth(
+    headers: Mapping[str, str],
+    *,
+    expected_token: str | None = None,
+    require_token: bool | None = None,
+) -> tuple[bool, str]:
+    """Enforce opt-in local `0600` bearer/`X-WBC-Claude-Token` auth on the `:9381` `claude-cli` route."""
+    if require_token is not None:
+        enforced = require_token
+    elif "WBC_CLAUDE_CLI_REQUIRE_TOKEN" in os.environ:
+        enforced = wbc_bool_env("WBC_CLAUDE_CLI_REQUIRE_TOKEN")
+    else:
+        enforced = bool(wbc_str_env("WBC_CLAUDE_CLI_TOKEN"))
+
+    if not enforced:
+        return True, "ok"
+
+    tok = (expected_token or get_or_create_claude_cli_proxy_token()).strip()
+    norm_headers = {str(k).lower(): str(v).strip() for k, v in headers.items()}
+    candidate = norm_headers.get("x-wbc-claude-token", "")
+    if not candidate:
+        candidate = norm_headers.get("x-api-key", "")
+    if not candidate:
+        auth_val = norm_headers.get("authorization", "")
+        if auth_val.lower().startswith("bearer "):
+            candidate = auth_val[7:].strip()
+
+    if not candidate or not tok or not hmac.compare_digest(candidate, tok):
+        return (
+            False,
+            "Unauthorized: valid local 0600 X-WBC-Claude-Token required for claude-cli route.",
+        )
     return True, "ok"
 
 

@@ -183,6 +183,7 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
         default=None,
         help="Optional touched path(s) for momentum affinity",
     )
+    p_plan_next.add_argument("--costs", action="store_true", help="Include attributed USD spend/savings from dot_memory.db")
     p_plan_next.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
     p_plan_next.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
@@ -206,6 +207,13 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
     )
     p_plan_spark.add_argument("--pin", action="store_true", help="Pin item against 72h auto-cooling")
     p_plan_spark.add_argument("--resume-prompt", dest="resume_prompt", default="", help="Next-turn resume prompt")
+    p_plan_spark.add_argument(
+        "--feature",
+        dest="features",
+        action="append",
+        default=None,
+        help="Feature stream key(s) to pin onto the item (repeatable)",
+    )
     p_plan_spark.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
     p_plan_spark.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
@@ -246,6 +254,13 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
     pin_grp = p_plan_set.add_mutually_exclusive_group()
     pin_grp.add_argument("--pin", dest="pinned", action="store_true", default=None, help="Pin item against 72h auto-cooling")
     pin_grp.add_argument("--unpin", dest="pinned", action="store_false", default=argparse.SUPPRESS, help="Unpin item")
+    p_plan_set.add_argument(
+        "--feature",
+        dest="features",
+        action="append",
+        default=None,
+        help="Feature stream key(s) to pin onto the item (repeatable)",
+    )
     p_plan_set.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
     p_plan_set.add_argument("--json", action="store_true", help="Emit structured JSON output")
 

@@ -32,6 +32,7 @@ from ..streak_state import (
     _get_bbb_streak_file,
     _get_daily_immune_state,
     _load_streak_state_dict,
+    get_cached_monthly_value_state,
 )
 from ..telemetry_db import _is_subagent_conversation, _resolve_subagent_type
 from .context import PreToolContext
@@ -80,9 +81,12 @@ def _init_license_gates(ctx: PreToolContext) -> None:
             emit_telemetry=False,
             active_tier=_active_tier,
         )
+        monthly_st = get_cached_monthly_value_state()
         ctx.bbb_gate = lic_mgr.check_feature_gate(
             "bbb_interception",
             daily_interceptions=ctx.daily_interceptions,
+            monthly_usd_saved=float(monthly_st.get("usd_saved", 0.0)),
+            nudge_80_already_shown=bool(monthly_st.get("nudge_80_shown", False)),
             emit_telemetry=False,
             active_tier=_active_tier,
         )
@@ -131,7 +135,7 @@ def _apply_runaway_thread_circuit_breaker(ctx: PreToolContext) -> None:
         ctx.quadratic_tokens_saved = ctx.direct_tokens_saved * remaining_turns
         limit_val = 150 if ctx.step_idx >= 150 else 90
         ctx.reason = (
-            f"🛡️ Blood-Brain Barrier Runaway Thread Circuit Breaker: Conversation stepIdx={ctx.step_idx} "
+            f"Blood-Brain Barrier Runaway Thread Circuit Breaker: Conversation stepIdx={ctx.step_idx} "
             f"exceeds the {limit_val}-step Prefrontal Cortex limit (O(N^2) context saturation). "
             "Delegate work via invoke_subagent(TypeName='wbc-builder', Model='flash') or ask the user to /compact or start a fresh thread."
         )
@@ -143,7 +147,7 @@ def _apply_runaway_thread_circuit_breaker(ctx: PreToolContext) -> None:
         and ctx.tool_name in ("run_command", "read_file", "view_file", "grep_search", "find_by_name", "edit_file", "write_file", "Bash")
     ):
         soft_step_warning = (
-            f"[⚠️ Blood-Brain Barrier Context Saturation Warning: Step {ctx.step_idx} >= 45 in main thread. "
+            f"[WARN Blood-Brain Barrier Context Saturation Warning: Step {ctx.step_idx} >= 45 in main thread. "
             "Quadratic context re-ingestion tax is compounding. Delegate remaining exploratory work to "
             "`invoke_subagent(Model=\"flash\")` or run `body flush --auto --goal \"...\" --milestone \"...\" --next-step \"...\"` to purge context.]"
         )
@@ -235,7 +239,7 @@ def _apply_subagent_turn_circuit_breaker(ctx: PreToolContext) -> None:
         mode = str(wbc_env("WBC_SUBAGENT_TURN_CAP_MODE") or "deny").strip().lower()
         if mode in ("warn", "soft"):
             soft_cap_warning = (
-                f"⚠️ Subagent Turn Notice: `{subagent_type}` reached turn {effective_turn} >= {turn_cap}. "
+                f"[WARN] Subagent Turn Notice: `{subagent_type}` reached turn {effective_turn} >= {turn_cap}. "
                 "Finish the current slice and run `body flush` or return your receipt at the next phase boundary."
             )
             ctx.ephemeral_message = (
@@ -246,10 +250,71 @@ def _apply_subagent_turn_circuit_breaker(ctx: PreToolContext) -> None:
         ctx.stage_triggered = 1
         ctx.context_gate_triggered = True
         ctx.reason = (
-            f"🛑 Blood-Brain Barrier Subagent Turn Circuit Breaker: `{subagent_type}` reached turn "
+            f"Blood-Brain Barrier Subagent Turn Circuit Breaker: `{subagent_type}` reached turn "
             f"{effective_turn} >= {turn_cap} hard cap. Further file reads and shell commands are blocked. "
             "Synthesize your findings and return your receipt immediately."
         )
+
+
+def _replay_fast_read_gate(ctx: PreToolContext) -> None:
+    """Zero-AST, zero-content-read replay gate for read_file/view_file/Read."""
+    args = ctx.args
+    start = args.get("StartLine") if args.get("StartLine") is not None else args.get("offset")
+    end = args.get("EndLine")
+    limit = args.get("limit")
+    if start is not None and end is not None:
+        try:
+            if int(end) - int(start) + 1 <= 250:
+                ctx.bounded_slice_read = True
+                return
+        except (TypeError, ValueError):
+            pass
+    elif limit is not None:
+        try:
+            if int(limit) <= 250:
+                ctx.bounded_slice_read = True
+                return
+        except (TypeError, ValueError):
+            pass
+
+    size_bytes = 0
+    raw_bytes = ctx.payload.get("payload_bytes")
+    if raw_bytes is not None:
+        try:
+            size_bytes = max(0, int(raw_bytes))
+        except (TypeError, ValueError):
+            size_bytes = 0
+    if size_bytes == 0:
+        path_str = str(
+            args.get("Path")
+            or args.get("AbsolutePath")
+            or args.get("file_path")
+            or args.get("target_file")
+            or args.get("notebook_path")
+            or args.get("path")
+            or ""
+        ).strip()
+        if path_str:
+            try:
+                size_bytes = os.stat(path_str).st_size
+            except OSError:
+                size_bytes = 0
+
+    file_lines = 0
+    raw_lines = ctx.payload.get("file_lines")
+    if raw_lines is not None:
+        try:
+            file_lines = max(0, int(raw_lines))
+        except (TypeError, ValueError):
+            file_lines = 0
+
+    if size_bytes >= 24_000 or file_lines >= 500:
+        ctx.decision = "rewrite"
+        ctx.read_auto_sliced = True
+        ctx.stage_triggered = 1
+        ctx.context_gate_triggered = True
+        ctx.direct_tokens_saved = max(500, (size_bytes - 6_000) // 4) if size_bytes > 6_000 else 1_200
+        ctx.reason = "replay_fast_path: unbounded large file read"
 
 
 def _observe_reflex_gate_turns(ctx: PreToolContext) -> None:
@@ -323,6 +388,7 @@ def run_ide_pre_tool_hook(
     # [direct-edit]
     """
     t0 = time.perf_counter()
+    replay_mode = bool(isinstance(payload, dict) and payload.get("replay_mode") is True)
     if isinstance(payload, dict) and detect_host_harness(payload) == "hermes" and "harness" not in payload:
         payload = {**payload, "harness": "hermes"}
     tool_call = payload.get("toolCall") or {}
@@ -413,20 +479,26 @@ def run_ide_pre_tool_hook(
         or ""
     )[:140]
 
-    streak_file = _get_bbb_streak_file(audit_log_path)
-    loaded_streak_state = _load_streak_state_dict(streak_file)
-    _cs_raw = loaded_streak_state.get(conv_id or "local", {})
-    c_state: dict[str, Any] = _cs_raw if isinstance(_cs_raw, dict) else {}
+    if replay_mode:
+        streak_file = Path(audit_log_path) if audit_log_path is not None else Path("/dev/null")
+        loaded_streak_state: dict[str, Any] = {}
+        c_state: dict[str, Any] = {}
+        daily_st: dict[str, Any] = {}
+    else:
+        streak_file = _get_bbb_streak_file(audit_log_path)
+        loaded_streak_state = _load_streak_state_dict(streak_file)
+        _cs_raw = loaded_streak_state.get(conv_id or "local", {})
+        c_state = _cs_raw if isinstance(_cs_raw, dict) else {}
+        daily_st = _get_daily_immune_state(
+            audit_log_path,
+            streak_file=streak_file,
+            loaded_state=loaded_streak_state,
+        )
     hook_model_str = str(
         payload.get("model")
         or payload.get("activeModel")
         or wbc_str_env("WBC_ACTIVE_MODEL")
     ).strip()
-    daily_st = _get_daily_immune_state(
-        audit_log_path,
-        streak_file=streak_file,
-        loaded_state=loaded_streak_state,
-    )
 
     ctx = PreToolContext(
         t0=t0,
@@ -466,10 +538,48 @@ def run_ide_pre_tool_hook(
         ),
     )
 
-    _init_license_gates(ctx)
+    if replay_mode:
+        ctx.silicon_gate = {"allowed": True, "pass_through_on_limit": False, "upgrade_nudge": "", "current_tier": "enterprise"}
+        ctx.anti_cheat_gate = {"allowed": True, "pass_through_on_limit": False, "upgrade_nudge": "", "current_tier": "enterprise"}
+        ctx.bbb_gate = {"allowed": True, "pass_through_on_limit": False, "upgrade_nudge": "", "current_tier": "enterprise"}
+    else:
+        _init_license_gates(ctx)
     _apply_runaway_thread_circuit_breaker(ctx)
     _apply_subagent_turn_circuit_breaker(ctx)
-    _observe_reflex_gate_turns(ctx)
+    if not replay_mode:
+        _observe_reflex_gate_turns(ctx)
+
+    if replay_mode:
+        if (tool_name in READ_TOOL_NAMES or ctx.is_goose_view_call) and ctx.decision == "allow":
+            _replay_fast_read_gate(ctx)
+        elif tool_name in WRITE_EDIT_TOOL_NAMES:
+            pass
+        elif tool_name in SHELL_TOOL_NAMES or tool_name == "terminal":
+            handle_shell_gate(ctx)
+        elif tool_name in SEARCH_DIR_TOOL_NAMES:
+            handle_search_dir_gate(ctx)
+        elif tool_name in SUBAGENT_TOOL_NAMES:
+            handle_subagent_call(ctx)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        auto_healed = bool(
+            ctx.em_dash_healed > 0
+            or ctx.shell_auto_healed
+            or ctx.read_auto_sliced
+            or ctx.truncation_cascade_clamped
+        )
+        return {
+            "decision": ctx.decision,
+            "reason": ctx.reason,
+            "auto_healed": auto_healed,
+            "read_auto_sliced": bool(ctx.read_auto_sliced),
+            "shell_auto_healed": bool(ctx.shell_auto_healed),
+            "direct_tokens_saved": int(ctx.direct_tokens_saved or 0),
+            "quadratic_tokens_saved": int(ctx.quadratic_tokens_saved or 0),
+            "tokens_saved": int(ctx.direct_tokens_saved or 0) + int(ctx.quadratic_tokens_saved or 0),
+            "stage_triggered": ctx.stage_triggered,
+            "elapsed_ms": round(elapsed_ms, 3),
+            "replay_mode": True,
+        }
 
     if (tool_name in READ_TOOL_NAMES or ctx.is_goose_view_call) and ctx.decision == "allow":
         handle_read_gate(ctx)

@@ -184,7 +184,7 @@ def record_daily_coach_action(
     r_label = _RECIPE_LABELS.get(eff_recipe, eff_recipe or "Coach")
 
     if act not in (
-        "copy", "start_chat", "open_thread", "ignore",
+        "copy", "start_chat", "open_thread", "ignore", "done",
         "not_key_area", "ignore_split", "undo_ignore", "undo_override",
     ):
         return {"status": "error", "error": f"Unknown coach action: {action}"}
@@ -312,6 +312,19 @@ def record_daily_coach_action(
 
         eff_stack = max(int(stack_size), int(watch.get("stack_size") or 3))
         watches.pop(eff_card_id, None)
+        if act == "done":
+            done_window_sec = 30 * 86400.0
+            snoozes[eff_card_id] = {
+                "snoozed_at": now, "expires_at": now + done_window_sec, "stack_size": eff_stack,
+                "session_id": eff_session, "recipe": eff_recipe, "escalated": False, "resolved": True,
+            }
+            _save_watches_state(state, data_dir)
+            _log_event(
+                data_dir, event_id, now, eff_session, eff_recipe, "done", "done",
+                harness=eff_harness, summary=f"Marked {r_label} done on {eff_target}",
+                reverted=False, failure_escalation=False, stack_size=eff_stack, target=eff_target,
+            )
+            return {"status": "ok", "action": "done", "card_id": eff_card_id, "snoozed_until": now + done_window_sec}
         snoozes[eff_card_id] = {
             "snoozed_at": now, "expires_at": now + window_sec, "stack_size": eff_stack,
             "session_id": eff_session, "recipe": eff_recipe, "escalated": False,
@@ -810,48 +823,107 @@ def get_earlier_today_features(
         with contextlib.closing(sqlite3.connect(f"file:{resolved}?mode=ro", uri=True, timeout=0.5)) as conn:
             conn.row_factory = sqlite3.Row
             cols = _feature_events_columns(conn)
-            cost_expr = "COALESCE(SUM(cost_usd), 0.0)" if "cost_usd" in cols else "0.0"
-            offload_expr = "COALESCE(SUM(local_offloads), 0)" if "local_offloads" in cols else "0"
-            bbb_expr = "COALESCE(SUM(bbb_intercepts), 0)" if "bbb_intercepts" in cols else "0"
-            rows = conn.execute(
+            cost_expr = "cost_usd" if "cost_usd" in cols else "0.0"
+            offload_expr = "local_offloads" if "local_offloads" in cols else "0"
+            bbb_expr = "bbb_intercepts" if "bbb_intercepts" in cols else "0"
+            meta_expr = "meta_json" if "meta_json" in cols else "'{}'"
+            raw_rows = conn.execute(
                 f"""
                 SELECT
                     feature_key,
-                    SUM(CASE WHEN source_kind = 'commit' THEN 1 ELSE 0 END) AS commits,
-                    COUNT(*) AS events,
-                    COALESCE(SUM(tokens_saved), 0) AS tokens_saved,
-                    {cost_expr} AS cost_usd,
-                    COALESCE(SUM(cost_saved_usd), 0.0) AS cost_saved_usd,
-                    {offload_expr} AS local_offloads,
-                    {bbb_expr} AS bbb_intercepts
+                    source_kind,
+                    source_id,
+                    COALESCE(tokens_saved, 0) AS tokens_saved,
+                    COALESCE({cost_expr}, 0.0) AS cost_usd,
+                    COALESCE(cost_saved_usd, 0.0) AS cost_saved_usd,
+                    COALESCE({offload_expr}, 0) AS local_offloads,
+                    COALESCE({bbb_expr}, 0) AS bbb_intercepts,
+                    {meta_expr} AS meta_json
                 FROM feature_events
                 WHERE created_at >= ?
-                GROUP BY feature_key
-                HAVING SUM(CASE WHEN source_kind = 'commit' THEN 1 ELSE 0 END) > 0
-                    OR COALESCE(SUM(tokens_saved), 0) > 0
-                ORDER BY
-                    (CASE WHEN SUM(CASE WHEN source_kind = 'commit' THEN 1 ELSE 0 END) > 0 THEN 0 ELSE 1 END) ASC,
-                    COALESCE(SUM(cost_saved_usd), 0.0) DESC,
-                    COALESCE(SUM(tokens_saved), 0) DESC,
-                    commits DESC,
-                    feature_key ASC
-                LIMIT ?
                 """,
-                (cutoff_iso, max(1, int(limit))),
+                (cutoff_iso,),
             ).fetchall()
+            # Deduplicate `thread` vs `flush` rows belonging to the same conversation so a
+            # flushed thread's cumulative savings are not counted twice under two feature keys.
+            import json as _json
+
+            best_by_conv: dict[str, tuple[tuple[int, int], sqlite3.Row]] = {}
+            kept_rows: list[sqlite3.Row] = []
+            for r in raw_rows:
+                sk = str(r["source_kind"] or "").strip()
+                if sk in ("thread", "flush"):
+                    conv_key = ""
+                    if sk == "thread":
+                        conv_key = str(r["source_id"] or "").strip()
+                    else:
+                        raw_meta = r["meta_json"]
+                        if raw_meta:
+                            try:
+                                meta_obj = _json.loads(str(raw_meta))
+                                if isinstance(meta_obj, dict):
+                                    conv_key = str(meta_obj.get("conv_id") or "").strip()
+                            except (TypeError, ValueError):
+                                conv_key = ""
+                    if conv_key:
+                        rank = (int(r["tokens_saved"] or 0), 1 if sk == "flush" else 0)
+                        prev = best_by_conv.get(conv_key)
+                        if prev is None or rank > prev[0]:
+                            best_by_conv[conv_key] = (rank, r)
+                        continue
+                kept_rows.append(r)
+            for _rank, r in best_by_conv.values():
+                kept_rows.append(r)
+
+            agg: dict[str, dict[str, Any]] = {}
+            for r in kept_rows:
+                fk = str(r["feature_key"] or "").strip() or "general"
+                bucket = agg.setdefault(
+                    fk,
+                    {
+                        "feature": fk,
+                        "commits": 0,
+                        "events": 0,
+                        "tokens_saved": 0,
+                        "cost_usd": 0.0,
+                        "cost_saved_usd": 0.0,
+                        "local_offloads": 0,
+                        "bbb_intercepts": 0,
+                    },
+                )
+                if str(r["source_kind"] or "").strip() == "commit":
+                    bucket["commits"] += 1
+                bucket["events"] += 1
+                bucket["tokens_saved"] += int(r["tokens_saved"] or 0)
+                bucket["cost_usd"] += float(r["cost_usd"] or 0.0)
+                bucket["cost_saved_usd"] += float(r["cost_saved_usd"] or 0.0)
+                bucket["local_offloads"] += int(r["local_offloads"] or 0)
+                bucket["bbb_intercepts"] += int(r["bbb_intercepts"] or 0)
+
             items = [
                 {
-                    "feature": str(row["feature_key"] or "").strip() or "general",
-                    "commits": int(row["commits"] or 0),
-                    "events": int(row["events"] or 0),
-                    "tokens_saved": int(row["tokens_saved"] or 0),
-                    "cost_usd": round(float(row["cost_usd"] or 0.0), 4),
-                    "cost_saved_usd": round(float(row["cost_saved_usd"] or 0.0), 4),
-                    "local_offloads": int(row["local_offloads"] or 0),
-                    "bbb_intercepts": int(row["bbb_intercepts"] or 0),
+                    "feature": v["feature"],
+                    "commits": v["commits"],
+                    "events": v["events"],
+                    "tokens_saved": v["tokens_saved"],
+                    "cost_usd": round(v["cost_usd"], 4),
+                    "cost_saved_usd": round(v["cost_saved_usd"], 4),
+                    "local_offloads": v["local_offloads"],
+                    "bbb_intercepts": v["bbb_intercepts"],
                 }
-                for row in rows
+                for v in agg.values()
+                if v["commits"] > 0 or v["tokens_saved"] > 0
             ]
+            items.sort(
+                key=lambda r: (
+                    0 if int(r["commits"]) > 0 else 1,
+                    -float(r["cost_saved_usd"]),
+                    -int(r["tokens_saved"]),
+                    -int(r["commits"]),
+                    str(r["feature"]),
+                )
+            )
+            items = items[: max(1, int(limit))]
             _enrich_unlinked_features_from_shield(
                 conn,
                 items,

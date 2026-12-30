@@ -319,6 +319,7 @@ class LiveDifferentialTyper:
         self._committed_segments: list[str] = []
         self._active_segment: str = ""
         self._last_update_ts: float = 0.0
+        self._finalized: bool = False
         self._custom_io = type_fn is not None or backspace_fn is not None
         self._type_fn = type_fn or type_unicode_direct
         self._backspace_fn = backspace_fn or _send_backspaces
@@ -374,9 +375,11 @@ class LiveDifferentialTyper:
         # Atomic single-RPC diff when using default `foveal.sock` broker
         if not self._custom_io and (backspaces > 0 or suffix):
             brokered = _broker_ears_type_diff(backspaces, suffix)
-            if brokered is not None:
+            if brokered is True:
                 self._emitted = target_text
                 return backspaces, suffix
+            if brokered is False:
+                return 0, ""
 
         if backspaces > 0:
             self._backspace_fn(backspaces)
@@ -389,6 +392,8 @@ class LiveDifferentialTyper:
         """Apply differential update for a live partial transcript. Returns `(backspaces, appended)`."""
         now = time.monotonic()
         with self._lock:
+            if self._finalized:
+                return 0, ""
             incoming = new_text.strip()
             if not incoming:
                 # Never backspace already-spoken words on an empty partial reset
@@ -437,17 +442,34 @@ class LiveDifferentialTyper:
             full = f"{prefix_str} {self._active_segment}".strip() if prefix_str else self._active_segment
             return self._apply_diff_locked(full)
 
+    @staticmethod
+    def _ensure_terminal_period(text: str) -> str:
+        """Append a period to multi-word utterances that lack terminal punctuation (opt-out: WBC_EARS_AUTO_PERIOD=0)."""
+        if os.environ.get("WBC_EARS_AUTO_PERIOD") == "0":
+            return text
+        stripped = text.rstrip()
+        if not stripped:
+            return text
+        if stripped[-1] in ".!?,;:…\"')]}>`":
+            return stripped
+        # Skip single/two-word tokens so short code identifiers or commands don't get mangled
+        if len(stripped.split()) < 3:
+            return stripped
+        return stripped + "."
+
     def finalize(self, final_text: str) -> Tuple[int, str]:
-        """Apply final AST-snapped text with a trailing space so consecutive dictations don't glue together."""
+        """Apply final AST-snapped text with terminal period (for sentences) and trailing space."""
         with self._lock:
+            self._finalized = True
             merged = self._merge_segments_locked(final_text)
             if not merged:
                 if self._emitted:
-                    if not self._emitted.endswith(" "):
-                        return self._apply_diff_locked(self._emitted + " ")
+                    punctuated = self._ensure_terminal_period(self._emitted)
+                    if not self._emitted.endswith(" ") or punctuated != self._emitted.rstrip():
+                        return self._apply_diff_locked(punctuated + " ")
                     return 0, ""
                 return 0, ""
-            return self._apply_diff_locked(merged + " ")
+            return self._apply_diff_locked(self._ensure_terminal_period(merged) + " ")
 
 
 def paste_into_focused_app(text: str) -> bool:
@@ -498,7 +520,11 @@ class OrganEars:
             self.highlight_target = "auto"
         self._active_session: Optional[PTTSession] = None
         self._active_typer: Optional[LiveDifferentialTyper] = None
+        self._active_metrics: Dict[str, Optional[float]] = {}
         self._session_lock = threading.Lock()
+        self._session_seq: int = 0
+        self._starting_seq: Optional[int] = None
+        self._daemon_lock_fh: Any = None
 
     def _show_highlight(self, mode: str = "ptt", max_duration_s: float = 95.0) -> None:
         if not self.highlight:
@@ -525,7 +551,40 @@ class OrganEars:
         info["yielding_to_voicefi"] = bool(
             info["voicefi_active"] and os.environ.get("WBC_EARS_FORCE_OVER_VOICEFI") != "1"
         )
+        info["auto_pin_bt_mic_enabled"] = os.environ.get("WBC_EARS_ALLOW_BT_MIC") != "1"
+        try:
+            from whole_body_compute.audio.device import (
+                get_current_input_device_name,
+                is_bluetooth_input_active,
+            )
+
+            info["audio_input_device"] = get_current_input_device_name()
+            info["bluetooth_input_active"] = is_bluetooth_input_active()
+        except Exception:
+            info["audio_input_device"] = None
+            info["bluetooth_input_active"] = False
         return info
+
+    def _maybe_auto_pin_builtin_mic(self) -> Optional[str]:
+        """
+        Keep Bluetooth earbuds in high-fi A2DP stereo output and avoid SCO/HFP cold-start
+        dictation drops by pinning input to the built-in Mac microphone unless opted out
+        via `WBC_EARS_ALLOW_BT_MIC=1`.
+        """
+        if os.environ.get("WBC_EARS_ALLOW_BT_MIC") == "1":
+            return None
+        if platform.system() != "Darwin" or _is_headless_env():
+            return None
+        try:
+            from whole_body_compute.audio.device import auto_pin_mac_microphone
+
+            pinned, msg = auto_pin_mac_microphone()
+            if pinned:
+                print(f"{msg}", flush=True)
+                return msg
+        except Exception as exc:
+            logger.debug("auto_pin_mac_microphone skipped: %s", exc)
+        return None
 
     def upgrade_model(self) -> Dict[str, Any]:
         return self.engine.upgrade_model()
@@ -577,41 +636,172 @@ class OrganEars:
         finally:
             self._hide_highlight()
 
-    def _on_ptt_start(self, mode: str) -> None:
-        if is_voicefi_dictation_active() and os.environ.get("WBC_EARS_FORCE_OVER_VOICEFI") != "1":
-            logger.debug("Yielding PTT hotkey to active VoiceFi daemon (:5140).")
+    @staticmethod
+    def _default_daemon_lock_path() -> Path:
+        from whole_body_compute.core.env import wbc_data_dir
+
+        return wbc_data_dir() / "run" / "ears_daemon.lock"
+
+    def _acquire_daemon_lock(self, lock_path: Optional[Path] = None) -> bool:
+        """Acquire a non-blocking single-instance advisory lock for `body ears --daemon`."""
+        target = Path(lock_path) if lock_path is not None else self._default_daemon_lock_path()
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fh = target.open("a+", encoding="utf-8")
+        except Exception as exc:
+            logger.debug("ears daemon lock open failed (%s): %s", target, exc)
+            return True
+        try:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fh.seek(0)
+            fh.truncate()
+            fh.write(f"{os.getpid()}\n")
+            fh.flush()
+            self._daemon_lock_fh = fh
+            return True
+        except BlockingIOError:
+            try:
+                fh.close()
+            except Exception:
+                pass
+            return False
+        except Exception as exc:
+            logger.debug("ears daemon flock failed (%s): %s", target, exc)
+            try:
+                fh.close()
+            except Exception:
+                pass
+            return True
+
+    def _release_daemon_lock(self) -> None:
+        fh = self._daemon_lock_fh
+        self._daemon_lock_fh = None
+        if fh is None:
             return
+        try:
+            import fcntl
+
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        try:
+            fh.close()
+        except Exception:
+            pass
+
+    def _on_ptt_start(self, mode: str) -> None:
+        """
+        Non-blocking PTT start entrypoint called from the Quartz CGEventTap callback.
+        Dispatches VoiceFi detection, highlight IPC, and ANE mic launch onto a worker thread
+        so the event tap returns immediately (preventing kCGEventTapDisabledByTimeout).
+        """
         with self._session_lock:
-            if self._active_session is not None:
+            if self._active_session is not None or self._starting_seq is not None:
                 return
+            self._session_seq += 1
+            seq = self._session_seq
+            self._starting_seq = seq
+
+        threading.Thread(
+            target=self._start_ptt_worker,
+            args=(seq, mode),
+            daemon=True,
+            name="EarsPTTStart",
+        ).start()
+
+    def _start_ptt_worker(self, seq: int, mode: str) -> None:
+        try:
+            if is_voicefi_dictation_active() and os.environ.get("WBC_EARS_FORCE_OVER_VOICEFI") != "1":
+                logger.debug("Yielding PTT hotkey to active VoiceFi daemon (:5140).")
+                with self._session_lock:
+                    if self._starting_seq == seq:
+                        self._starting_seq = None
+                return
+
+            with self._session_lock:
+                if self._session_seq != seq or self._starting_seq != seq:
+                    return
+
             self._show_highlight(
                 mode=mode,
                 max_duration_s=180.0 if mode in ("hands_free", "opt+space") else 95.0,
             )
+
+            with self._session_lock:
+                if self._session_seq != seq or self._starting_seq != seq:
+                    self._hide_highlight()
+                    return
+
             # Live-type in BOTH Hold-Fn and Hands-Free modes using `type_unicode_direct` (flags=0)
             typer = LiveDifferentialTyper()
+            metrics: Dict[str, Optional[float]] = {
+                "start_ts": time.perf_counter(),
+                "first_partial_ts": None,
+            }
 
             def _on_partial(partial_text: str) -> None:
+                with self._session_lock:
+                    if self._session_seq != seq:
+                        return
+                    if metrics["first_partial_ts"] is None and partial_text.strip():
+                        metrics["first_partial_ts"] = time.perf_counter()
                 typer.update(partial_text)
 
             session = self.engine.start_ptt_mic_session(on_partial=_on_partial)
             if session is None:
+                with self._session_lock:
+                    if self._starting_seq == seq:
+                        self._starting_seq = None
                 self._hide_highlight()
-                print("⚠️  Local ANE mic helper unavailable.", flush=True)
+                print("[WARN]  Local ANE mic helper unavailable.", flush=True)
                 return
-            self._active_session = session
-            self._active_typer = typer
+
+            cancelled = False
+            with self._session_lock:
+                if self._session_seq != seq or self._starting_seq != seq:
+                    cancelled = True
+                else:
+                    self._starting_seq = None
+                    self._active_session = session
+                    self._active_typer = typer
+                    self._active_metrics = metrics
+
+            if cancelled:
+                self._hide_highlight()
+                try:
+                    session.finish(timeout=1.5)
+                except Exception:
+                    pass
+                return
+
             sym_cnt = len(session.bundle.all_symbols)
             mode_label = "Hands-Free" if mode == "hands_free" else "Hold Fn"
-            print(f"🔴 Listening ({mode_label} • {sym_cnt} AST symbols • live-type)...", flush=True)
+            print(f"Listening ({mode_label} • {sym_cnt} AST symbols • live-type)...", flush=True)
+        except Exception as exc:
+            logger.debug("_start_ptt_worker failed: %s", exc)
+            with self._session_lock:
+                if self._starting_seq == seq:
+                    self._starting_seq = None
+            self._hide_highlight()
 
     def _on_ptt_stop(self) -> None:
+        release_ts = time.perf_counter()
         with self._session_lock:
+            self._session_seq += 1
+            self._starting_seq = None
             session = self._active_session
             typer = self._active_typer
+            metrics = self._active_metrics
             self._active_session = None
             self._active_typer = None
-        self._hide_highlight()
+            self._active_metrics = {}
+        threading.Thread(
+            target=self._hide_highlight,
+            daemon=True,
+            name="EarsHighlightHide",
+        ).start()
         if session is None:
             return
 
@@ -628,16 +818,23 @@ class OrganEars:
                         error=res.error,
                     )
             if res.error and not res.text:
-                print(f"⚠️  {res.error}", flush=True)
+                print(f"[WARN]  {res.error}", flush=True)
             elif res.text:
                 if typer is not None:
                     typer.finalize(res.text)
                 else:
                     paste_into_focused_app(res.text + " ")
+                release_ms = (time.perf_counter() - release_ts) * 1000.0
+                timing_parts = [f"release={release_ms:.0f}ms"]
+                start_ts = metrics.get("start_ts")
+                first_partial_ts = metrics.get("first_partial_ts")
+                if start_ts is not None and first_partial_ts is not None:
+                    timing_parts.append(f"first_partial={(first_partial_ts - start_ts) * 1000.0:.0f}ms")
+                timing_parts.append(f"hold={res.latency_ms:.0f}ms")
                 self._record_foveal_transcript(res)
                 snaps = len(res.ast_snaps)
                 badge = f" [{snaps} AST snap{'s' if snaps != 1 else ''}]" if snaps else ""
-                print(f"✅ {res.text}{badge} ({res.latency_ms:.0f}ms)", flush=True)
+                print(f"[OK] {res.text}{badge} ({', '.join(timing_parts)})", flush=True)
             else:
                 print("… (silence)", flush=True)
 
@@ -665,7 +862,10 @@ class OrganEars:
 
         def _callback(proxy, event_type, event, refcon):
             try:
-                if event_type == Quartz.kCGEventTapDisabledByTimeout:
+                if event_type in (
+                    Quartz.kCGEventTapDisabledByTimeout,
+                    getattr(Quartz, "kCGEventTapDisabledByUserInput", -2),
+                ):
                     Quartz.CGEventTapEnable(tap, True)
                     return event
                 flags = Quartz.CGEventGetFlags(event)
@@ -676,7 +876,7 @@ class OrganEars:
                     action = sm.handle_key_down(keycode, int(flags))
                     if action == "lock_hands_free":
                         self._show_highlight(mode="hands_free", max_duration_s=180.0)
-                        print("🔒 Hands-Free locked (tap Fn or Fn+Space to stop)...", flush=True)
+                        print("Hands-Free locked (tap Fn or Fn+Space to stop)...", flush=True)
             except Exception as exc:
                 logger.debug("CGEventTap callback error: %s", exc)
             return event
@@ -706,7 +906,7 @@ class OrganEars:
             while True:
                 Quartz.CFRunLoopRunInMode(Quartz.kCFRunLoopDefaultMode, 0.25, False)
         except KeyboardInterrupt:
-            print("\n🛑 body ears stopped.")
+            print("\nbody ears stopped.")
         finally:
             self._hide_highlight()
             try:
@@ -767,10 +967,10 @@ class OrganEars:
                     action = sm.handle_key_down(int(ev.get("keycode", 0)), flags)
                     if action == "lock_hands_free":
                         self._show_highlight(mode="hands_free", max_duration_s=180.0)
-                        print("🔒 Hands-Free locked (tap Fn or Fn+Space to stop)...", flush=True)
+                        print("Hands-Free locked (tap Fn or Fn+Space to stop)...", flush=True)
         except KeyboardInterrupt:
             interrupted = True
-            print("\n🛑 body ears stopped.")
+            print("\nbody ears stopped.")
         finally:
             self._hide_highlight()
             proc.terminate()
@@ -791,14 +991,31 @@ class OrganEars:
         st = self.status()
         fn_check = st.get("fn_key_check") or {}
         print(
-            f"🎙️  body ears active  •  backend={st['backend']}  •  "
+            f" body ears active  •  backend={st['backend']}  •  "
             f"AST symbols={st['symbols_indexed']}  •  hotkey={self.hotkey.upper()}"
         )
         if self.hotkey == "fn" and fn_check.get("conflict") and fn_check.get("tip"):
-            print(f"⚠️  macOS Fn key currently set to '{fn_check.get('label')}'.")
+            print(f"[WARN]  macOS Fn key currently set to '{fn_check.get('label')}'.")
             print(f"   Tip: {fn_check['tip']}")
 
         if daemon:
+            if not self._acquire_daemon_lock():
+                print(
+                    "[INFO]  Another `body ears --daemon` instance already holds the lock; exiting cleanly.",
+                    flush=True,
+                )
+                return 0
+            self.engine.prewarm_vocab_async(skip_eyes=True)
+            self._maybe_auto_pin_builtin_mic()
+            route_watcher = None
+            if os.environ.get("WBC_EARS_ALLOW_BT_MIC") != "1" and platform.system() == "Darwin":
+                try:
+                    from whole_body_compute.audio.device import AudioRouteWatcher
+
+                    route_watcher = AudioRouteWatcher(interval_s=1.5)
+                    route_watcher.start()
+                except Exception as exc:
+                    logger.debug("AudioRouteWatcher start skipped: %s", exc)
             waited_logged = False
             try:
                 while True:
@@ -806,21 +1023,27 @@ class OrganEars:
                         return 0
                     if not waited_logged:
                         print(
-                            "⏳ Waiting for Accessibility permission to attach global hotkey tap "
+                            "Waiting for Accessibility permission to attach global hotkey tap "
                             f"(auto-retrying every {retry_interval_s:g}s — no restart needed)...",
                             flush=True,
                         )
                         waited_logged = True
                     time.sleep(max(0.1, float(retry_interval_s)))
             except KeyboardInterrupt:
-                print("\n🛑 body ears stopped.")
+                print("\nbody ears stopped.")
                 return 0
+            finally:
+                if route_watcher is not None:
+                    route_watcher.stop()
+                self._release_daemon_lock()
 
+        self.engine.prewarm_vocab_async(skip_eyes=True)
+        self._maybe_auto_pin_builtin_mic()
         if self._run_quartz_event_tap():
             return 0
 
         print(
-            "ℹ️  Global hotkey tap unavailable (grant Input Monitoring / Accessibility to your terminal, "
+            "[INFO]  Global hotkey tap unavailable (grant Input Monitoring / Accessibility to your terminal, "
             "or use Enter-triggered mode below)."
         )
         print("   Press [Enter] to dictate a turn (or Ctrl+C to stop)...")
@@ -829,17 +1052,17 @@ class OrganEars:
                 line = sys.stdin.readline()
                 if not line:
                     break
-                print("🔴 Listening (RAM-only, zero disk audio)...", flush=True)
+                print("Listening (RAM-only, zero disk audio)...", flush=True)
                 res = self.transcribe(paste=True)
                 if res.error:
-                    print(f"⚠️  {res.error}", flush=True)
+                    print(f"[WARN]  {res.error}", flush=True)
                 elif res.text:
                     snaps = len(res.ast_snaps)
                     badge = f" [{snaps} AST snap{'s' if snaps != 1 else ''}]" if snaps else ""
-                    print(f"✅ {res.text}{badge} ({res.latency_ms:.0f}ms)", flush=True)
+                    print(f"[OK] {res.text}{badge} ({res.latency_ms:.0f}ms)", flush=True)
                 else:
                     print("… (silence)", flush=True)
         except KeyboardInterrupt:
-            print("\n🛑 body ears stopped.")
+            print("\nbody ears stopped.")
             return 0
         return 0

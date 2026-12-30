@@ -180,13 +180,13 @@ def _format_thread_vitals(ev: Dict[str, Any]) -> str:
     if turns:
         parts.append(f"\033[90mT{turns}\033[0m")
     if csi_f is not None and csi_f >= 0.70:
-        parts.append("\033[1;31m⚠FLUSH\033[0m")
+        parts.append("\033[1;31m[WARN] FLUSH\033[0m")
     if thermal and thermal not in ("NORMAL", "NOMINAL", "COOL"):
-        parts.append(f"\033[1;31m🔥{thermal}\033[0m")
+        parts.append(f"\033[1;31m{thermal}\033[0m")
     if churn > 0:
-        parts.append(f"\033[1;33m🔁CHURN×{churn}\033[0m")
+        parts.append(f"\033[1;33mCHURN×{churn}\033[0m")
     if trunc:
-        parts.append("\033[1;31m✂️TRUNC\033[0m")
+        parts.append("\033[1;31mTRUNC\033[0m")
     return " ".join(parts)
 
 

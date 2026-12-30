@@ -494,7 +494,7 @@ def run_foveal_daemon(
             ambient_controller = get_global_ambient_discovery()
             ambient_controller.start_background_discovery()
             print(
-                f"🧪 AmbientWorkflowObserver active -> staging motifs to {ambient_controller.stager.candidates_dir}"
+                f"AmbientWorkflowObserver active -> staging motifs to {ambient_controller.stager.candidates_dir}"
             )
     except Exception as exc:
         logger.debug("AmbientWorkflowObserver startup notice: %s", exc)
@@ -510,7 +510,7 @@ def run_foveal_daemon(
         os.umask(old_umask)
     server.listen(5)
     logger.info("Foveal vision daemon listening on %s", socket_path)
-    print(f"📡 Foveal Vision Daemon listening on {socket_path} (sub-5ms hot reflexes)")
+    print(f"Foveal Vision Daemon listening on {socket_path} (sub-5ms hot reflexes)")
 
     _FOVEAL_DAEMON_LOCAL.in_daemon = True
     try:

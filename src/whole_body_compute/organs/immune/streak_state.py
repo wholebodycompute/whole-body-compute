@@ -188,7 +188,7 @@ def _load_streak_state_dict(streak_file: Path) -> dict[str, Any]:
 
 def _save_streak_state_dict(streak_file: Path, state: dict[str, Any], flush_to_disk: bool = True) -> None:
     """Persist `state` to `streak_file`, bounded to `_MAX_TRACKED_CONVS_IN_STREAK` conversations, and refresh cache."""
-    conv_keys = [k for k in state if k != "__daily__"]
+    conv_keys = [k for k in state if k not in ("__daily__", "__monthly__")]
     if len(conv_keys) > _MAX_TRACKED_CONVS_IN_STREAK:
         drop_n = len(conv_keys) - _MAX_TRACKED_CONVS_IN_STREAK
         for drop_k in conv_keys[:drop_n]:
@@ -244,6 +244,96 @@ def _compute_daily_sig(daily: dict[str, Any]) -> str:
         f"{int(daily.get('daily_silicon_offloads', 0))}:{int(daily.get('daily_anti_cheat_blocks', 0))}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _compute_monthly_sig(monthly: dict[str, Any]) -> str:
+    """Compute integrity signature for monthly value-cap cache to detect manual tampering."""
+    raw = (
+        f"wbc-monthly:{monthly.get('month', '')}:{float(monthly.get('usd_saved', 0.0)):.4f}:"
+        f"{1 if monthly.get('nudge_80_shown') else 0}"
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def get_cached_monthly_value_state(
+    audit_log_path: Path | str | None = None,
+    *,
+    streak_file: Path | None = None,
+    loaded_state: dict[str, Any] | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Return `<0.2ms` cached monthly value state (`__monthly__`), rolling over on month change."""
+    from whole_body_compute.onboarding.community_value_cap import (
+        current_month_key,
+        reconcile_month_usd_from_sqlite,
+    )
+
+    streak_file = streak_file if streak_file is not None else _get_bbb_streak_file(audit_log_path)
+    state = loaded_state if loaded_state is not None else _load_streak_state_dict(streak_file)
+    month_key = current_month_key()
+    monthly = state.get("__monthly__")
+
+    needs_reconcile = False
+    if isinstance(monthly, dict) and monthly.get("month") == month_key:
+        stored_sig = monthly.get("sig")
+        if stored_sig != _compute_monthly_sig(monthly):
+            needs_reconcile = True
+    else:
+        monthly = {
+            "month": month_key,
+            "usd_saved": 0.0,
+            "nudge_80_shown": False,
+        }
+        needs_reconcile = True
+
+    if needs_reconcile:
+        allow_sqlite = db_path is not None or (
+            not os.environ.get("PYTEST_CURRENT_TEST")
+            and not wbc_bool_env("WBC_STRICT_TEST_HOOK")
+            and audit_log_path is None
+        )
+        if allow_sqlite:
+            reconciled = reconcile_month_usd_from_sqlite(db_path=db_path, month_key=month_key)
+            monthly["usd_saved"] = round(max(0.0, float(reconciled)), 4)
+        else:
+            monthly["usd_saved"] = round(max(0.0, float(monthly.get("usd_saved", 0.0) or 0.0)), 4)
+        monthly["month"] = month_key
+        monthly["nudge_80_shown"] = bool(monthly.get("nudge_80_shown", False))
+        monthly["sig"] = _compute_monthly_sig(monthly)
+        state["__monthly__"] = monthly
+        _save_streak_state_dict(streak_file, state)
+
+    return monthly
+
+
+def record_monthly_value_delta(
+    usd_delta: float = 0.0,
+    *,
+    mark_nudge_80_shown: bool = False,
+    audit_log_path: Path | str | None = None,
+    streak_file: Path | None = None,
+) -> dict[str, Any]:
+    """Increment cached monthly USD savings and optionally mark the 80% soft nudge as shown."""
+    from whole_body_compute.onboarding.community_value_cap import current_month_key
+
+    streak_file = streak_file if streak_file is not None else _get_bbb_streak_file(audit_log_path)
+    state = _load_streak_state_dict(streak_file)
+    month_key = current_month_key()
+    monthly = state.get("__monthly__")
+    if not isinstance(monthly, dict) or monthly.get("month") != month_key:
+        monthly = {
+            "month": month_key,
+            "usd_saved": 0.0,
+            "nudge_80_shown": False,
+        }
+    cur_usd = max(0.0, float(monthly.get("usd_saved", 0.0) or 0.0))
+    monthly["usd_saved"] = round(max(0.0, cur_usd + float(usd_delta or 0.0)), 4)
+    if mark_nudge_80_shown:
+        monthly["nudge_80_shown"] = True
+    monthly["sig"] = _compute_monthly_sig(monthly)
+    state["__monthly__"] = monthly
+    _save_streak_state_dict(streak_file, state)
+    return monthly
 
 
 def _get_daily_immune_state(
@@ -347,6 +437,8 @@ def _record_daily_immune_metric(
     anti_cheat_blocks_delta: int = 0,
     em_dashes_healed_delta: int = 0,
     audit_log_path: Path | str | None = None,
+    monthly_usd_delta: float = 0.0,
+    mark_nudge_80_shown: bool = False,
 ) -> dict[str, Any]:
     """Increment daily immune interception and silicon offload counters. [direct-edit]"""
     streak_file = _get_bbb_streak_file(audit_log_path)
@@ -377,6 +469,13 @@ def _record_daily_immune_metric(
     _save_streak_state_dict(streak_file, state)
     if interceptions_delta != 0 or fast_cnt > 0:
         _write_fast_bbb_daily_count(today_str, int(daily["daily_interceptions"]), audit_log_path)
+    if monthly_usd_delta != 0.0 or mark_nudge_80_shown:
+        record_monthly_value_delta(
+            usd_delta=monthly_usd_delta,
+            mark_nudge_80_shown=mark_nudge_80_shown,
+            audit_log_path=audit_log_path,
+            streak_file=streak_file,
+        )
     return daily
 
 
@@ -388,11 +487,11 @@ def _warm_silicon_scout_steer(target_label: str, harness_name: str = "claude_cod
         if is_scout_warm():
             if harness_name == "claude_code":
                 return (
-                    f"🔥 Warm Local Silicon online ($0.00): use `mcp__wbc-local-agents-mcp__local_scout` "
+                    f"Warm Local Silicon online ($0.00): use `mcp__wbc-local-agents-mcp__local_scout` "
                     f"on `{target_label}` for AST-sliced answers without context bloat."
                 )
             return (
-                f'🔥 Warm Local Silicon online (:9379, $0.00): call MCP `local_scout` '
+                f'Warm Local Silicon online (:9379, $0.00): call MCP `local_scout` '
                 f'(`ServerName="whole-body-compute-plugin_local_agents", ToolName="local_scout", '
                 f'Arguments={{"target": "{target_label}", "query": "<question>", "budget": "compact"}}` '
                 f'or `{{"slices": ["{target_label}:<Symbol>"]}}`) or '
@@ -617,7 +716,7 @@ def _update_fix_loop_failure_streak(
                 c_state["fix_loop_nudged_target"] = norm_target
                 safe_cmd = cmd_line.replace('"', '\\"')
                 nudge_msg = (
-                    f'[⚡ BBB Local Fix-Loop Gate ({new_streak}x failing `{norm_target}`)]: '
+                    f'[BBB Local Fix-Loop Gate ({new_streak}x failing `{norm_target}`)]: '
                     f'Offload this edit-test loop to local Metal (:9379, $0.00) via '
                     f'`uv run body loop "{safe_cmd}"` (or `body loop "<objective>"`).'
                 )

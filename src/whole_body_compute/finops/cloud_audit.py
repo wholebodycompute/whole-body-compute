@@ -1387,7 +1387,7 @@ def format_cloud_audit_section(cloud_sources: list[dict[str, Any]]) -> str:
     normalized_sources = reconcile_cloud_csv_sources(cloud_sources)
     lines = [
         "",
-        "☁️  Cloud & Anthropic Console Audit (Opt-In):",
+        " Cloud & Anthropic Console Audit (Opt-In):",
     ]
     for src in normalized_sources:
         lbl = _sanitize_terminal_text(src.get("label", src.get("source", "cloud")))
@@ -1422,7 +1422,7 @@ def format_cloud_audit_section(cloud_sources: list[dict[str, Any]]) -> str:
                 f"    ├─ Context Bloat & Quota: {bloat_pct:.1f}% avoidable re-reads • ~{q_mult:.2f}x Pro quota stretch (est. save ${sav_usd:,.2f})"
             )
             lines.append(
-                f"    └─ CSI Health Breakdown:  {red_n} RED (CSI >= 1.0) • {yel_n} YELLOW (CSI >= 0.7) • {mar_n} marathons (25+ turns)"
+                f"    └─ CSI Health Breakdown:  {red_n} RED (CSI >= 1.0) • {yel_n} YELLOW (CSI >= 0.45) • {mar_n} marathons (25+ turns)"
             )
             for idx, tc in enumerate(src.get("top_bloated_conversations", [])[:3], start=1):
                 t_lbl = f' "{tc["title"]}"' if tc.get("title") else ""
@@ -1632,7 +1632,7 @@ def format_proxy_client_receipt(
 
     lines = [
         "",
-        f"💸 FinOps API Proxy - Per-Client Receipt ({summary.get('window', 'all')}):",
+        f"FinOps API Proxy - Per-Client Receipt ({summary.get('window', 'all')}):",
         f"   Calls: {int(summary.get('total_calls', 0)):,} ({int(summary.get('cached_calls', 0)):,} cached) • "  # noqa: ISC004
         f"Actual: ${float(summary.get('actual_usd', 0.0)):,.4f} • Saved: ${float(summary.get('net_usd_saved', 0.0)):,.4f}",
     ]
@@ -1651,6 +1651,6 @@ def format_proxy_client_receipt(
         )
     if float(summary.get("missed_usd_community_cap", 0.0)) > 0.0:
         lines.append(
-            f"   ⚠️ Community cap missed savings: ${float(summary['missed_usd_community_cap']):,.4f} (upgrade to Pro for unlimited caching)"
+            f"   [WARN] Community cap missed savings: ${float(summary['missed_usd_community_cap']):,.4f} (upgrade to Pro for unlimited caching)"
         )
     return "\n".join(lines)

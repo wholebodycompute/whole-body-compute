@@ -279,7 +279,7 @@ def dispatch_hippocampus(cmd: str, args: argparse.Namespace) -> int | None:
                 if is_json:
                     print(json.dumps(out_data, indent=2))
                 else:
-                    print("🧠 [Whole Body Compute Hippocampus: Fact Stored]")
+                    print("[Whole Body Compute Hippocampus: Fact Stored]")
                     print(f"  • Fact:         {remember_fact}")
                     print(f"  • Memory Count: {mem_count}")
                     if mem_res.get("memory_id"):
@@ -311,7 +311,7 @@ def dispatch_hippocampus(cmd: str, args: argparse.Namespace) -> int | None:
                 if is_json:
                     print(json.dumps(out_data, indent=2))
                 else:
-                    print(f"🔍 [Whole Body Compute Hippocampus: Recall for '{recall_query}'] ({len(matches)} matches)")
+                    print(f"[Whole Body Compute Hippocampus: Recall for '{recall_query}'] ({len(matches)} matches)")
                     for m in matches:
                         print(f"  • {m.get('fact') or m.get('content')}")
                 return 0
@@ -322,13 +322,13 @@ def dispatch_hippocampus(cmd: str, args: argparse.Namespace) -> int | None:
                     print(json.dumps(match or {"matched": False, "query": deja_vu}, indent=2))
                 else:
                     if match:
-                        print("🔮 [Déjà Vu Match Detected]")
+                        print("[Déjà Vu Match Detected]")
                         print(f"  • Memory ID:   {match['memory_id']}")
                         print(f"  • Score:       {match['score']:.2f}")
                         print(f"  • Commit Ref:  {match.get('commit_ref') or 'None'}")
                         print(f"  • Content:     {match['content']}")
                     else:
-                        print("⚪ No prior bug or stack trace match found in memory/timeline.")
+                        print("[IDLE] No prior bug or stack trace match found in memory/timeline.")
                 return 0
 
             if rewind_query is not None:
@@ -337,7 +337,7 @@ def dispatch_hippocampus(cmd: str, args: argparse.Namespace) -> int | None:
                     print(json.dumps(timeline, indent=2))
                 else:
                     print(
-                        f"⏪ [Episodic Timeline Rewind for '{rewind_query}'] ({len(timeline)} events)"
+                        f"[Episodic Timeline Rewind for '{rewind_query}'] ({len(timeline)} events)"
                     )
                     for ev in timeline:
                         ts_str = time.strftime(
@@ -354,7 +354,7 @@ def dispatch_hippocampus(cmd: str, args: argparse.Namespace) -> int | None:
                 if is_json:
                     print(json.dumps(decay_res, indent=2))
                 else:
-                    print("🧠 [Ebbinghaus Salience Decay Applied]")
+                    print("[Ebbinghaus Salience Decay Applied]")
                     print(f"  • Evaluated: {decay_res['evaluated']}")
                     print(f"  • Active:    {decay_res['active']}")
                     print(f"  • Archived:  {decay_res['archived']}")
@@ -374,7 +374,7 @@ def dispatch_hippocampus(cmd: str, args: argparse.Namespace) -> int | None:
                 if is_json:
                     print(json.dumps(decomposed, indent=2))
                 else:
-                    print("🎙️  [Voice-to-Zettelkasten Decomposed]")
+                    print(" [Voice-to-Zettelkasten Decomposed]")
                     print(f"  • Atomic Notes:       {len(decomposed['atomic_notes'])}")
                     for n in decomposed["atomic_notes"]:
                         print(

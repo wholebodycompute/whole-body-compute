@@ -86,18 +86,18 @@ def is_headless() -> bool:
 
 ACTION_ICONS: Dict[str, str] = {
     "switch_app": "⌘",
-    "click": "🖱️",
-    "double_click": "🖱️",
-    "right_click": "🖱️",
-    "hotkey": "⌨️",
-    "press_key": "⌨️",
-    "type_text": "✎",
+    "click": "",
+    "double_click": "",
+    "right_click": "",
+    "hotkey": "",
+    "press_key": "",
+    "type_text": "",
     "drag": "✥",
-    "active_item": "🎙️",
-    "applying": "⏳",
-    "select": "✨",
-    "edit_applied": "✅",
-    "edit_failed": "⚠️",
+    "active_item": "",
+    "applying": "",
+    "select": "",
+    "edit_applied": "[OK]",
+    "edit_failed": "[WARN]",
     "undo": "↩",
 }
 
@@ -499,10 +499,10 @@ except objc.nosuchclass_error:
                 0.98, 0.78, 0.35, 0.95
             )
             if voice_note:
-                prefix = "🎙️ REC: " if is_active_edit else "🎙️ "
+                prefix = "REC: " if is_active_edit else ""
                 sub_text = f"{prefix}“{voice_note}”"
             elif is_active_edit:
-                sub_text = "🎙️ Recording for this item — press Enter or say “Next change”"
+                sub_text = "Recording for this item — press Enter or say “Next change”"
                 sub_col = NSColor.colorWithCalibratedRed_green_blue_alpha_(
                     0.38, 0.78, 0.98, 0.92
                 )
@@ -988,7 +988,7 @@ class PalTrainingPanel:
                 if self._pending_voice_note:
                     note_preview = self._pending_voice_note[:42]
                     self._subtitle_lbl.setStringValue_(
-                        f"🎙️ Note queued: '{note_preview}'"
+                        f"Note queued: '{note_preview}'"
                     )
                 elif self._mode == "editing":
                     self._subtitle_lbl.setStringValue_(
@@ -1031,7 +1031,7 @@ class PalTrainingPanel:
             p1 = NSTextField.alloc().initWithFrame_(
                 NSRect(NSPoint(16.0, (fh - 24.0) / 2.0 + 14.0), NSSize(fw - 32.0, 20.0))
             )
-            p1.setStringValue_("🎯 Ready to learn by demonstration")
+            p1.setStringValue_("Ready to learn by demonstration")
             p1.setAlignment_(NSTextAlignmentCenter)
             p1.setFont_(NSFont.boldSystemFontOfSize_(12.5))
             p1.setTextColor_(
@@ -1096,9 +1096,9 @@ class PalTrainingPanel:
                 NSRect(NSPoint(16.0, (fh - 24.0) / 2.0 + 10.0), NSSize(fw - 32.0, 20.0))
             )
             p1.setStringValue_(
-                "✏️ Select text & speak your edit..."
+                "Select text & speak your edit..."
                 if self._mode == "editing"
-                else "👀 Watching your demonstration..."
+                else "Watching your demonstration..."
             )
             p1.setAlignment_(NSTextAlignmentCenter)
             p1.setFont_(NSFont.boldSystemFontOfSize_(12.5))
@@ -1114,7 +1114,7 @@ class PalTrainingPanel:
             empty_box.addSubview_(p1)
 
             sub_msg = (
-                f"🎙️ “{self._pending_voice_note}”"
+                f"“{self._pending_voice_note}”"
                 if self._pending_voice_note
                 else (
                     "Example: Select an em-dash '—' and say “Change this to a colon”"
@@ -1482,7 +1482,7 @@ class PalTrainingPanel:
     def show_edit_mode(self, session_name: str = "Live Website Edit") -> None:
         """Open the Sovereign notepad card in Pal Edit Mode ('Select & Speak')."""
         self._mode = "editing"
-        self._workflow_name = f"✏️ {(session_name or 'Live Website Edit').strip()}"
+        self._workflow_name = f"{(session_name or 'Live Website Edit').strip()}"
         self._start_time = time.time()
         self._steps = []
         self._pending_voice_note = None

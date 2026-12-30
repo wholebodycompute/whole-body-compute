@@ -162,7 +162,7 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
                 if is_json:
                     print(json.dumps(items, indent=2))
                 elif not items:
-                    print("\n⚪ No active Antigravity or Claude Code conversations found.\n")
+                    print("\n[IDLE] No active Antigravity or Claude Code conversations found.\n")
                 else:
                     for it in items:
                         print(_render_community_context_banner(it))
@@ -179,7 +179,7 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
                     )
                 else:
                     print(
-                        "\n⚪ No active Antigravity or Claude Code conversation transcript found.\n"
+                        "\n[IDLE] No active Antigravity or Claude Code conversation transcript found.\n"
                     )
                 return 1
             lw["pro_flush_locked"] = True
@@ -213,7 +213,7 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
                 print(json.dumps([c.to_dict() for c in convs], indent=2))
             else:
                 if not convs:
-                    print("\n⚪ No active Antigravity conversations found in brain logs.\n")
+                    print("\n[IDLE] No active Antigravity conversations found in brain logs.\n")
                 for c in convs:
                     print(format_context_banner(c))
             return 0
@@ -229,7 +229,7 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
                 )
             else:
                 print(
-                    "\n⚪ No conversation transcript found. Ensure you are running within an Antigravity project.\n"
+                    "\n[IDLE] No conversation transcript found. Ensure you are running within an Antigravity project.\n"
                 )
             return 1
 
@@ -262,16 +262,16 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
                 pass
             if not is_json:
                 print(
-                    f"✨ [Zero-Click Handoff] State Capsule `{flush_res['capsule_id']}` saved to dot_memory.db."
+                    f"[Zero-Click Handoff] State Capsule `{flush_res['capsule_id']}` saved to dot_memory.db."
                 )
                 if flush_res.get("new_conversation_link"):
-                    print(f"🚀 New Thread:     {flush_res['new_conversation_link']}")
+                    print(f"New Thread:     {flush_res['new_conversation_link']}")
                 if flush_res.get("handoff_announcement"):
                     print(
-                        f"\n📣 [AGENT HANDOFF ANNOUNCEMENT - INCLUDE THIS LINK IN YOUR REPLY TO THE USER]:\n"
+                        f"\n[AGENT HANDOFF ANNOUNCEMENT - INCLUDE THIS LINK IN YOUR REPLY TO THE USER]:\n"
                         f"{flush_res['handoff_announcement']}\n"
                     )
-                print("📋 Resumption prompt copied to macOS clipboard via pbcopy.")
+                print("Resumption prompt copied to macOS clipboard via pbcopy.")
                 print("=" * 80)
                 print(flush_res["resumption_prompt"])
                 print("=" * 80 + "\n")
@@ -288,7 +288,9 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
         next_step = getattr(args, "next_step", None)
         artifacts = getattr(args, "artifacts", None)
         slack_thread = getattr(args, "slack_thread", None)
-        auto_bridge = getattr(args, "auto", False)
+        # Zero-click handoff is the CLI default for `body flush`; `--auto` is kept as a no-op alias
+        # and `--no-spawn` opts out of opening/submitting a fresh conversation tab.
+        auto_bridge = True
         no_spawn = getattr(args, "no_spawn", False)
         explicit_spawn = getattr(args, "spawn", None)
         spawn_conv: bool | None = (
@@ -400,7 +402,7 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
                     "\n[AGENT HANDOFF ANNOUNCEMENT - INCLUDE THIS LINK IN YOUR REPLY TO THE USER]:"
                 )
                 print(res["handoff_announcement"])
-            print("\n📋 [Ready-to-Paste Resumption Prompt for Fresh Thread]:\n")
+            print("\n[Ready-to-Paste Resumption Prompt for Fresh Thread]:\n")
             print(res["resumption_prompt"])
             print("\n" + "=" * 80 + "\n")
 
@@ -506,6 +508,6 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
         else:
             print(format_metrics_terminal_table(report))
             if write_ledger and report.get("ledger_path"):
-                print(f"📄 Synchronized Canonical 5-Pillar Metrics Ledger -> `{report['ledger_path']}`\n")
+                print(f"Synchronized Canonical 5-Pillar Metrics Ledger -> `{report['ledger_path']}`\n")
         return 0
     return None

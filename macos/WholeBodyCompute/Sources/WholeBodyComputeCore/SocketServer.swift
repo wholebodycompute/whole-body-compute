@@ -48,8 +48,28 @@ public final class SocketServer: @unchecked Sendable {
         try FileManager.default.createDirectory(atPath: parentDir, withIntermediateDirectories: true, attributes: [
             .posixPermissions: NSNumber(value: Int16(0o700))
         ])
+        var parentStat = stat()
+        guard lstat(parentDir, &parentStat) == 0,
+              (parentStat.st_mode & S_IFMT) == S_IFDIR,
+              parentStat.st_uid == getuid()
+        else {
+            throw NSError(domain: "WholeBodyCompute.SocketServer", code: 2, userInfo: [
+                NSLocalizedDescriptionKey: "Refusing symlinked or untrusted socket parent directory: \(parentDir)"
+            ])
+        }
         _ = chmod(parentDir, mode_t(0o700))
-        unlink(socketPath)
+
+        var existingStat = stat()
+        if lstat(socketPath, &existingStat) == 0 {
+            guard existingStat.st_uid == getuid(),
+                  (existingStat.st_mode & S_IFMT) == S_IFSOCK
+            else {
+                throw NSError(domain: "WholeBodyCompute.SocketServer", code: 3, userInfo: [
+                    NSLocalizedDescriptionKey: "Refusing to unlink non-socket or foreign-owned path: \(socketPath)"
+                ])
+            }
+            unlink(socketPath)
+        }
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
@@ -156,14 +176,15 @@ public final class SocketServer: @unchecked Sendable {
 
     private static let actuationRequestKeys: [String] = [
         "click", "click_label", "click_xy", "hover", "right_click",
-        "attach", "chain", "type_text", "type_into", "paste_text",
-        "scroll", "hotkey", "menu",
+        "double_click", "type_text", "type_into", "paste_text",
+        "hotkey", "menu", "scroll", "attach", "chain", "submit",
     ]
 
     /// Returns `true` for any read-only request with zero actuation keys and `submit != true`.
     public static func isPassiveReadRequest(_ req: [String: Any]) -> Bool {
         if (req["submit"] as? Bool) == true { return false }
         for key in actuationRequestKeys {
+            if key == "submit" { continue }
             guard let val = req[key] else { continue }
             if val is NSNull { continue }
             if let s = val as? String, s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }

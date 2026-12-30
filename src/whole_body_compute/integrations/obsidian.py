@@ -68,19 +68,19 @@ def install_obsidian_app() -> bool:
     """
     brew_path = shutil.which("brew")
     if brew_path:
-        print("🍺 Homebrew detected. Installing Obsidian via 'brew install --cask obsidian'...")
+        print("Homebrew detected. Installing Obsidian via 'brew install --cask obsidian'...")
         try:
             res = subprocess.run(
                 [brew_path, "install", "--cask", "obsidian"],
                 check=False,
             )
             if res.returncode == 0 and is_obsidian_installed():
-                print("✅ Obsidian successfully installed via Homebrew!")
+                print("[OK] Obsidian successfully installed via Homebrew!")
                 return True
         except Exception as e:
-            print(f"⚠️ Homebrew installation error: {e}")
+            print(f"[WARN] Homebrew installation error: {e}")
 
-    print("🌐 Opening official Obsidian download page in your browser...")
+    print("Opening official Obsidian download page in your browser...")
     webbrowser.open("https://obsidian.md/download")
     return False
 
@@ -130,16 +130,16 @@ def create_starter_vault(vault_path: Optional[Path] = None) -> Path:
     target.mkdir(parents=True, exist_ok=True)
 
     # Create Welcome Note
-    welcome_note = target / "🎙️ VoiceFi Second Voice.md"
+    welcome_note = target / "VoiceFi Second Voice.md"
     if not welcome_note.is_file():
-        welcome_content = """# 🎙️ Welcome to VoiceFi: Second Brain, Second Voice
+        welcome_content = """# Welcome to VoiceFi: Second Brain, Second Voice
 
 > "The vocal cords for your vault."
 
 VoiceFi connects your Obsidian knowledge base directly to your local voice and AI coding agents.
 
-## 🚀 Quick Voice Actions:
-- **Toggle Active Listening:** Click the 🎙️ microphone icon in the left ribbon (or press `Cmd + P` ➔ *Toggle Active Listening Session*).
+## Quick Voice Actions:
+- **Toggle Active Listening:** Click the microphone icon in the left ribbon (or press `Cmd + P` ➔ *Toggle Active Listening Session*).
 - **Read Note Aloud:** Press `Cmd + P` ➔ *Speak Current Note (TTS)*.
 - **Hands-Free Chat:** Talk naturally to your agents hands-free without copy-pasting code into the terminal.
 
@@ -351,7 +351,7 @@ def append_quick_capture_to_vault(
 
     time_str = now.strftime("%-I:%M %p")
 
-    entry = f"\n### 🎙️ {time_str}\n- {clean_text}\n"
+    entry = f"\n### {time_str}\n- {clean_text}\n"
 
     if not daily_note.is_file():
         title_date = now.strftime("%Y-%m-%d")
@@ -395,7 +395,7 @@ def save_memo_to_vault(
         if target_file.is_file():
             existing = target_file.read_text(encoding="utf-8").rstrip()
             part_label = f"Part {part_number}" if part_number and part_number > 1 else "Next Riff"
-            appended_block = f"\n\n---\n\n## 🎙️ {part_label} ({now.strftime('%-I:%M %p')})\n\n{memo_markdown.strip()}\n"
+            appended_block = f"\n\n---\n\n## {part_label} ({now.strftime('%-I:%M %p')})\n\n{memo_markdown.strip()}\n"
             combined = existing + appended_block
             target_file.write_text(combined, encoding="utf-8")
             note_stem = target_file.stem
@@ -435,7 +435,7 @@ def save_memo_to_vault(
     daily_note = get_daily_note_path(vault, today=date_target, config=config)
     time_str = now.strftime("%-I:%M %p")
     note_stem = memo_file.stem
-    backlink_entry = f"\n### 🎙️ {time_str} - Voice Memo\n- [[{note_stem}]]: {clean_title}\n"
+    backlink_entry = f"\n### {time_str} - Voice Memo\n- [[{note_stem}]]: {clean_title}\n"
 
     if not daily_note.is_file():
         daily_note.write_text(f"# {date_str}\n{backlink_entry}", encoding="utf-8")
@@ -488,7 +488,7 @@ def save_meeting_note(
     time_str = now.strftime("%-I:%M %p")
     note_stem = meeting_file.stem
     backlink_entry = (
-        f"\n### 🎙️ {time_str} - Meeting: {clean_title}\n- [[{note_stem}]]: Structured Meeting Notes\n"
+        f"\n### {time_str} - Meeting: {clean_title}\n- [[{note_stem}]]: Structured Meeting Notes\n"
     )
 
     if not daily_note.is_file():

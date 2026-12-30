@@ -1892,16 +1892,16 @@ class ThermalSupervisor:
         fallback = alert_data.get("fallback_model", "gemma4-26b")
 
         lines = [
-            f"\n⚠️  [VoiceFi ResourceGate] Memory Protection Alert for `{model}`",
+            f"\n[WARN]  [VoiceFi ResourceGate] Memory Protection Alert for `{model}`",
             "=" * 65,
             f"  • Required Headroom:  {req_ram:.1f} GB Free Unified RAM",
             f"  • Currently Available:{avail_ram:.1f} GB Free Unified RAM",
             f"  • Active Disk Swap:   {swap_gb:.1f} GB in use",
             "-" * 65,
             "  Action Options:",
-            "  [1] ☁️  Route to Cloud Frontier (Antigravity/Gemini) - Zero local RAM",
-            f"  [2] 💻 Use Mid-Tier Local Model ({fallback}) - Fits safely in RAM",
-            "  [3] 🛑 Free RAM (quit background apps/VMs) and Retry",
+            "  [1]  Route to Cloud Frontier (Antigravity/Gemini) - Zero local RAM",
+            f"  [2] Use Mid-Tier Local Model ({fallback}) - Fits safely in RAM",
+            "  [3] Free RAM (quit background apps/VMs) and Retry",
             "=" * 65,
         ]
         return "\n".join(lines)
@@ -3893,7 +3893,7 @@ if __name__ == "__main__":
     print("\n=== Model Resource Headroom Gate Check ===")
     for model in ("gemma2:2b", "gemma4-26b", "llama3.3:70b"):
         approved, reason, alert = default_supervisor.can_load_model(model)
-        status = "✅ APPROVED" if approved else "⛔ BLOCKED"
+        status = "[OK] APPROVED" if approved else "BLOCKED"
         print(f"{model:<16} -> {status}: {reason}")
         if alert:
             print(default_supervisor.format_resource_alert(alert))

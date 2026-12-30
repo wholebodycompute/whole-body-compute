@@ -1,0 +1,15 @@
+{
+  "name": "whole-body-compute-plugin",
+  "displayName": "Whole Body Compute",
+  "version": "1.1.1",
+  "description": "5-Organ + Circadian Loop Sovereign Agent OS for Apple Silicon: thermal/RAM guarding, Blood-Brain Barrier AST/CoW SecGates, Foveal AXUIElement vision, Pal Training, REM consolidation, and the wbc-scout/builder/local-coder/bench/auditor subagent suite.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "Jake Trigg / LienLogic Data LLC"
+  },
+  "suggestedPrompts": [
+    "Run body doctor and inspect Apple Silicon thermal and RAM headroom",
+    "Orchestrate a multi-phase build with wbc-scout, wbc-builder, and wbc-auditor",
+    "Inspect the active macOS app or Chrome tab with body eyes"
+  ]
+}

@@ -514,13 +514,13 @@ def slice_markdown_monster_file(
     head_preview = "\n".join(head_buf)
 
     content = (
-        f"🛡️ Blood-Brain Barrier Context-Tax Gate - Markdown Heading Map (`{p.name}`, {total_lines:,} lines, "
+        f"Blood-Brain Barrier Context-Tax Gate - Markdown Heading Map (`{p.name}`, {total_lines:,} lines, "
         f"{byte_len / 1024:.1f} KB, {len(headings)} H1-H3 sections):\n"
         f"--- [MARKDOWN HEADING MAP (H1-H3)] ---\n"
         f"{heading_map}\n"
         f"--- [INTRO HEAD (L1-L{actual_head_n})] ---\n"
         f"{head_preview}\n"
-        f"👉 Re-read only the needed `Lstart-Lend` line range (`StartLine`/`EndLine` or `offset`/`limit`) "
+        f"Re-read only the needed `Lstart-Lend` line range (`StartLine`/`EndLine` or `offset`/`limit`) "
         f"or query Foveal Memory (`body memory recall`)."
     )
     full_tokens = max(1, byte_len // 4)

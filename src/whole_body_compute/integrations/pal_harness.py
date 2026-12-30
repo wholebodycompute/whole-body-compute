@@ -301,7 +301,7 @@ class PalHarness:
             tokens_saved = savings["tokens_saved"]
             screen_mb = savings["screen_mb_saved"]
             tok_label = PalWorkflowRunner.format_token_count(tokens_saved)
-            badge = f"⚡ ~{tok_label} tok/run saved"
+            badge = f"~{tok_label} tok/run saved"
         except Exception:
             pass
         try:
@@ -561,7 +561,7 @@ class PalHarness:
             from whole_body_compute.ui.screen_highlight import PalHighlightOverlay
 
             PalHighlightOverlay.get_instance().show_screen_perimeter(
-                color_type="editing", badge_text="✏️ Pal Edit Mode"
+                color_type="editing", badge_text="Pal Edit Mode"
             )
         except Exception:
             pass
@@ -607,7 +607,7 @@ class PalHarness:
         records = editor.stop()
         applied_count = sum(1 for r in records if r.applied and not r.undone)
         tokens_saved = applied_count * 1200
-        badge = f"⚡ ~{tokens_saved:,} cloud tok saved" if tokens_saved else "100% Local"
+        badge = f"~{tokens_saved:,} cloud tok saved" if tokens_saved else "100% Local"
 
         try:
             from whole_body_compute.audio.chimes import play_chime
@@ -780,7 +780,7 @@ class PalHarness:
             ),
             spoken_summary=rec.spoken_summary,
             cloud_tokens_saved=rec.tokens_saved if rec.applied else 0,
-            telemetry_badge=f"⚡ {rec.elapsed_ms:.0f}ms ({rec.engine_used})" if rec.applied else "",
+            telemetry_badge=f"{rec.elapsed_ms:.0f}ms ({rec.engine_used})" if rec.applied else "",
         )
 
     @classmethod

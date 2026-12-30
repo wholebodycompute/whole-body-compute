@@ -474,9 +474,9 @@ def serve_cached_scout_digest_for_read(
 
     fname = Path(str(target_path)).name
     directive = (
-        f"⚡ Cached Scout Digest (`{fname}`, mtime-verified, 0 bytes read):\n"
+        f"Cached Scout Digest (`{fname}`, mtime-verified, 0 bytes read):\n"
         f"{excerpt}\n\n"
-        f"💡 Line-Anchor Guidance: Use sliced `read_file` with `StartLine`/`EndLine` only for "
+        f"Line-Anchor Guidance: Use sliced `read_file` with `StartLine`/`EndLine` only for "
         f"the specific line range you need to inspect or edit - avoid full-file re-reads."
     )
 

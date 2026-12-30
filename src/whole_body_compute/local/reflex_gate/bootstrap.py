@@ -529,7 +529,7 @@ def format_reflex_stats_table(report: dict[str, object]) -> str:
 
     lines = [
         "",
-        "⚡ SpinalReflexGate Live Scorecard",
+        "SpinalReflexGate Live Scorecard",
         f"{'Gate':<32} {'State':<10} {'Scope':<18} {'Live (Boot)':<13} {'Retries':<8} {'CV Acc':<8} {'FLR':<7} {'Audits':<6}",
         "-" * 108,
     ]

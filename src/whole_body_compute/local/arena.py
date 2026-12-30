@@ -790,7 +790,7 @@ def format_arena_scorecard(report: Dict[str, Any]) -> str:
     if report.get("status") == "setup_complete":
         s = report["setup"]
         return (
-            f"✅ Created WBC Arena fixtures in {s['arena_dir']}: "
+            f"[OK] Created WBC Arena fixtures in {s['arena_dir']}: "
             f"log={s['log_lines']} lines ({s['log_bytes']} bytes), "
             f"module={s['module_lines']} lines ({s['module_bytes']} bytes)"
         )
@@ -801,18 +801,18 @@ def format_arena_scorecard(report: Dict[str, Any]) -> str:
 
     lines = [
         "==========================================================================================",
-        "🏛️  WHOLE BODY COMPUTE — 4-WAY HEAD-TO-HEAD BENCHMARK ARENA SCORECARD",
+        " WHOLE BODY COMPUTE — 4-WAY HEAD-TO-HEAD BENCHMARK ARENA SCORECARD",
         "==========================================================================================",
         f"Gauntlet: 2,500-line (300 KB) Crash Log Triage + 518-line Billing Engine Bugfixes + Pytest",
         "",
         "| Contender Arm                                      | Wall Time | Turns | Tool Chars | Cloud Cost | Pass |",
         "|----------------------------------------------------|-----------|-------|------------|------------|------|",
-        f"| {arm1['arm']:<50} | {arm1['wall_seconds']:>7.2f}s  | {arm1['planner_turns']:>5} | {arm1['tool_payload_chars']:>10,} | ${arm1['est_cost_usd']:>9.5f} | {'✅ 4/4' if arm1['pytest_passed'] and arm1['triage_exact_match'] else '❌'} |",
-        f"| {arm2['arm']:<50} | {arm2['wall_seconds']:>7.2f}s  | {arm2['planner_turns']:>5} | {arm2['tool_payload_chars']:>10,} | ${arm2['est_cost_usd']:>9.5f} | {'✅ 4/4' if arm2['pytest_passed'] and arm2['triage_exact_match'] else '❌'} |",
-        f"| {arm3['arm']:<50} | {arm3['wall_seconds']:>7.2f}s  | {arm3['planner_turns']:>5} | {arm3['tool_payload_chars']:>10,} | ${arm3['est_cost_usd']:>9.5f} | {'✅ 4/4' if arm3['pytest_passed'] and arm3['triage_exact_match'] else '❌'} |",
+        f"| {arm1['arm']:<50} | {arm1['wall_seconds']:>7.2f}s  | {arm1['planner_turns']:>5} | {arm1['tool_payload_chars']:>10,} | ${arm1['est_cost_usd']:>9.5f} | {'[OK] 4/4' if arm1['pytest_passed'] and arm1['triage_exact_match'] else '[FAIL]'} |",
+        f"| {arm2['arm']:<50} | {arm2['wall_seconds']:>7.2f}s  | {arm2['planner_turns']:>5} | {arm2['tool_payload_chars']:>10,} | ${arm2['est_cost_usd']:>9.5f} | {'[OK] 4/4' if arm2['pytest_passed'] and arm2['triage_exact_match'] else '[FAIL]'} |",
+        f"| {arm3['arm']:<50} | {arm3['wall_seconds']:>7.2f}s  | {arm3['planner_turns']:>5} | {arm3['tool_payload_chars']:>10,} | ${arm3['est_cost_usd']:>9.5f} | {'[OK] 4/4' if arm3['pytest_passed'] and arm3['triage_exact_match'] else '[FAIL]'} |",
         f"| {arm4['arm']:<50} |       N/A |     4 |  1,268,788 | ${arm4['est_cost_usd']:>9.4f} |  Proj |",
         "",
-        "⚡ Key Empirical Deltas:",
+        "Key Empirical Deltas:",
         f"  • Arm 1 (Pure Local Metal):   {arm1['wall_seconds']}s wall-clock (Scout: {arm1['task1_scout_seconds']}s via {arm1['task1_scout_model']}, AST Slice: {arm1['ast_slice_ms']}ms), $0.00 cloud cost",
         f"  • Arm 2 vs Arm 3 Speedup:     {deltas.get('wbc_bicameral_vs_cloud_baseline_speedup')} (v1 pre-optimization was {arm2['v1_wall_seconds_before_prefilter']}s / {arm2['v1_planner_turns']} turns)",
         f"  • Arm 2 vs Arm 3 Cost Ratio:  {deltas.get('wbc_bicameral_vs_cloud_baseline_cost_savings')}",
@@ -825,15 +825,15 @@ def format_arena_scorecard(report: Dict[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                "🤝 Claude Code Hook & Implementer Parity Verification:",
-                f"  • Overall Parity Status:                        {'✅ PASS' if cc.get('all_passed') else '❌ FAIL'}",
-                f"  • Port :9380 Stale Mock Process Cleared:        {'✅ Clean' if not cc.get('port_9380_stale_mock_present') else '⚠️ Active'}",
+                "Claude Code Hook & Implementer Parity Verification:",
+                f"  • Overall Parity Status:                        {'PASS' if cc.get('all_passed') else 'FAIL'}",
+                f"  • Port :9380 Stale Mock Process Cleared:        {'[OK] Clean' if not cc.get('port_9380_stale_mock_present') else '[WARN] Active'}",
                 f"  • Ollama :11434 Coder Models Online:            {', '.join(cc.get('ollama_coder_models_online', [])) or 'None'}",
-                f"  • Log Read Zero-Turn Auto-Slice (L1842, 60):    {'✅ PASS' if checks.get('log_zero_turn_auto_slice_L1842') else '❌ FAIL'}",
-                f"  • Source Read Zero-Turn Auto-Slice + AST Map:   {'✅ PASS' if checks.get('source_zero_turn_auto_slice_ast_map') else '❌ FAIL'}",
-                f"  • Source w/ Traceback Literal Not Misclassified:{'✅ PASS' if checks.get('source_with_traceback_literal_not_misclassified') else '❌ FAIL'}",
-                f"  • Task Subagent Auto-Routed to Haiku:           {'✅ PASS' if checks.get('subagent_task_auto_routed_to_haiku') else '❌ FAIL'}",
-                f"  • ReconImplementer :11434 Failover Edit:        {'✅ PASS' if checks.get('recon_implementer_ollama_failover_edit') else '❌ FAIL'} ({cc.get('implementer_model_used')}, {cc.get('implementer_duration_seconds')}s)",
+                f"  • Log Read Zero-Turn Auto-Slice (L1842, 60):    {'PASS' if checks.get('log_zero_turn_auto_slice_L1842') else 'FAIL'}",
+                f"  • Source Read Zero-Turn Auto-Slice + AST Map:   {'PASS' if checks.get('source_zero_turn_auto_slice_ast_map') else 'FAIL'}",
+                f"  • Source w/ Traceback Literal Not Misclassified:{'PASS' if checks.get('source_with_traceback_literal_not_misclassified') else 'FAIL'}",
+                f"  • Task Subagent Auto-Routed to Haiku:           {'PASS' if checks.get('subagent_task_auto_routed_to_haiku') else 'FAIL'}",
+                f"  • ReconImplementer :11434 Failover Edit:        {'PASS' if checks.get('recon_implementer_ollama_failover_edit') else 'FAIL'} ({cc.get('implementer_model_used')}, {cc.get('implementer_duration_seconds')}s)",
             ]
         )
     lines.append("==========================================================================================")

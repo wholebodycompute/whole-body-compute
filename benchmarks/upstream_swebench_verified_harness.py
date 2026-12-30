@@ -1830,7 +1830,7 @@ def render_markdown(data: dict[str, Any]) -> str:
             if not arm_d:
                 return "—"
             d = arm_d["distributions"]
-            hat = "✅" if arm_d["pass_hat_k"] else "❌"
+            hat = "[OK]" if arm_d["pass_hat_k"] else "[FAIL]"
             return (
                 f"`{arm_d['pass_rate_str']}` (`Pass^{k}` {hat}), "
                 f"ctx `{int(round(d['total_context_tokens']['median'])):,}`, "
@@ -1860,7 +1860,7 @@ def render_markdown(data: dict[str, Any]) -> str:
         )
         for r in i_runs:
             arm_lbl = "**`+ Whole Body Compute`**" if r["is_wbc"] else "Vanilla"
-            ver = "✅ PASS" if r["verified_pass"] else "❌ FAIL"
+            ver = "PASS" if r["verified_pass"] else "FAIL"
             lines.append(
                 f"| `{r['worker_name']}` | `{r['instance_id']}` | `t{r['trial']}` | {arm_lbl} | {ver} | "
                 f"`{r['turns']}` | `{r['read_file_calls']}` | `{r['wall_seconds']}s` | "

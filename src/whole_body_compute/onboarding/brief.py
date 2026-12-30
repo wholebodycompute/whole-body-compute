@@ -5,13 +5,13 @@ Phase 18.12: Sovereign Duet on Local Metal (`body brief` / `body duet` / `body m
 Synthesizes all 4 Sovereign OS Intelligence Pillars into a <30-second (<= 75 words)
 proactive morning/channel briefing on Local Metal (:9380 gemma4-26b / :9379 voicefi-coder-mlx
 / local Ollama at $0.00 cloud cost):
-1. 👁️ Pillar 1 - The Eyes (Organ 07): Recent Foveal episodic OCR & Foveal AXUIElement focus,
+1. Pillar 1 - The Eyes (Organ 07): Recent Foveal episodic OCR & Foveal AXUIElement focus,
    with optional `--channel <name>` filtering and mandatory `redact_secrets` scrubbing.
-2. 🧠 Pillar 2 - The Hippocampus (Organ 08): Recent high-salience facts/habits from
+2. Pillar 2 - The Hippocampus (Organ 08): Recent high-salience facts/habits from
    `~/.whole_body_compute/dot_memory.db` + auto-learned `PalWorkflow` candidates (`PalWorkflowRegistry`).
-3. 🦴 Pillar 3 - Workspace & Git State (Organ 09): Live Git branch, porcelain delta count,
+3. Pillar 3 - Workspace & Git State (Organ 09): Live Git branch, porcelain delta count,
    modified/untracked file summary, latest commit, and active pipelines (`.agents/ACTIVE_PIPELINES.md`).
-4. 💰 Pillar 4 - FinOps & Organ Vitals (`body report`): 24h tokens & USD saved at $0.00 Local Metal,
+4. Pillar 4 - FinOps & Organ Vitals (`body report`): 24h tokens & USD saved at $0.00 Local Metal,
    local offload ratio, Blood-Brain Barrier (Organ 05) shield interceptions, CSI, and thermal headroom.
 
 Includes:
@@ -2185,7 +2185,7 @@ def run_interactive_approval_gate(
                 approved = False
             else:
                 try:
-                    ans = input(f"  ⚡ Approve '{title}'? [y/N]: ").strip().lower()
+                    ans = input(f"  Approve '{title}'? [y/N]: ").strip().lower()
                     approved = ans in ("y", "yes", "approve", "1", "true")
                 except (EOFError, KeyboardInterrupt):
                     approved = False
@@ -2265,12 +2265,12 @@ def format_briefing_terminal(briefing: dict[str, Any]) -> str:
     lines: list[str] = []
     lines.append("")
     lines.append(
-        f"🌅 [SOVEREIGN DUET ON LOCAL METAL - CHANNEL: {str(briefing.get('channel', 'morning')).upper()} · $0.00 CLOUD COST]"
+        f"[SOVEREIGN DUET ON LOCAL METAL - CHANNEL: {str(briefing.get('channel', 'morning')).upper()} · $0.00 CLOUD COST]"
     )
     lines.append("═" * 88)
 
     # Top Executive Summary Block (Plain English: Where You Left Off / Up Next / Savings)
-    lines.append("  📋 EXECUTIVE SUMMARY (WHAT HAPPENED & WHAT'S NEXT)")
+    lines.append("  EXECUTIVE SUMMARY (WHAT HAPPENED & WHAT'S NEXT)")
     lines.append(
         f"     • Where You Left Off: {last_done} completed on `{ws.get('git_branch', 'main')}` "
         f"| Active Window: {focus_label} ({mod_count} modified, {untr_count} untracked)"
@@ -2286,7 +2286,7 @@ def format_briefing_terminal(briefing: dict[str, Any]) -> str:
     # Pillar 1: Eyes
     frames_cnt = int(eyes.get("recent_frames_count", 0))
     lines.append(
-        f"  👁️  Pillar 1 · The Eyes (Organ 07):      Focus: {focus_label}"
+        f"   Pillar 1 · The Eyes (Organ 07):      Focus: {focus_label}"
     )
     lines.append(
         f"     • Foveal Recall: {_plural(frames_cnt, 'recent frame')} ({eyes.get('screenpipe_source', 'fallback')}) "
@@ -2297,13 +2297,13 @@ def format_briefing_terminal(briefing: dict[str, Any]) -> str:
     mem_cnt = int(hippo.get("total_active_memories", 0))
     cand_cnt = int(hippo.get("staged_candidates_count", 0))
     lines.append(
-        f"  🧠 Pillar 2 · Hippocampus (Organ 08):   {_plural(mem_cnt, 'active memory', 'active memories')} | "
+        f"  Pillar 2 · Hippocampus (Organ 08):   {_plural(mem_cnt, 'active memory', 'active memories')} | "
         f"{_plural(cand_cnt, 'staged PalWorkflow candidate')}"
     )
     for mem in (hippo.get("recent_memories") or [])[:2]:
         lines.append(f"     • [{mem.get('category', 'fact')}] {mem.get('fact', '')[:105]}")
     for mtg in (hippo.get("recent_meetings") or [])[:2]:
-        lines.append(f"     • 🎙️ [Meeting] {mtg.get('fact', '')[:105]}")
+        lines.append(f"     • [Meeting] {mtg.get('fact', '')[:105]}")
     for cand in (hippo.get("staged_candidates") or [])[:2]:
         lines.append(
             f"     • [Staged Candidate] {cand.get('id')}: {cand.get('title')} "
@@ -2312,7 +2312,7 @@ def format_briefing_terminal(briefing: dict[str, Any]) -> str:
 
     # Pillar 3: Workspace & Git State
     lines.append(
-        f"  🦴 Pillar 3 · Workspace & Git (09):     Branch `{ws.get('git_branch', 'main')}` | "
+        f"  Pillar 3 · Workspace & Git (09):     Branch `{ws.get('git_branch', 'main')}` | "
         f"{_plural(porcelain_count, 'uncommitted change')} "
         f"({mod_count} modified, {int(ws.get('staged_count', 0))} staged, {untr_count} untracked)"
     )
@@ -2322,7 +2322,7 @@ def format_briefing_terminal(briefing: dict[str, Any]) -> str:
 
     # Pillar 4: FinOps & Organ Vitals
     lines.append(
-        f"  💰 Pillar 4 · FinOps & Vitals (10):     "
+        f"  Pillar 4 · FinOps & Vitals (10):     "
         f"{tokens_compact} tokens saved (${usd_24h:,.2f} saved / 24h) | "
         f"{fin.get('local_offload_ratio_pct', 85.0):.1f}% Local Metal ($0.00)"
     )
@@ -2343,7 +2343,7 @@ def format_briefing_terminal(briefing: dict[str, Any]) -> str:
     needs_cnt = int(github.get("needs_review_count", len(needs_rev)))
     created_cnt = int(github.get("created_open_count", 0))
 
-    lines.append("  🎫 Standup (Linear & GitHub PRs):")
+    lines.append("  Standup (Linear & GitHub PRs):")
     if primary_issue:
         lines.append(
             f"     • Linear Issue:  {primary_issue.get('id')} · {primary_issue.get('title')} "
@@ -2378,19 +2378,19 @@ def format_briefing_terminal(briefing: dict[str, Any]) -> str:
 
     lines.append("─" * 88)
     lines.append(
-        f"  🎙️  Spoken Briefing ({syn.get('word_count', 0)} words · ~{syn.get('estimated_duration_sec', 0.0):.1f}s "
+        f"   Spoken Briefing ({syn.get('word_count', 0)} words · ~{syn.get('estimated_duration_sec', 0.0):.1f}s "
         f"· Engine: {syn.get('model', 'local')}):"
     )
     lines.append(f"     \"{briefing.get('spoken_script', '')}\"")
 
     if speech.get("requested"):
         lines.append(
-            f"     🔊 Playback: {'SPOKEN' if speech.get('spoken') else 'FALLBACK'} via {speech.get('backend', 'none')}"
+            f"     Playback: {'SPOKEN' if speech.get('spoken') else 'FALLBACK'} via {speech.get('backend', 'none')}"
         )
 
     if actions:
         lines.append("─" * 88)
-        lines.append("  ⚡ Suggested Next Actions:")
+        lines.append("  Suggested Next Actions:")
         for idx, act in enumerate(actions, 1):
             lines.append(f"     {idx}. [{act.get('priority', 'medium').upper()}] {act.get('title')} -> `{act.get('command')}`")
 
@@ -2398,7 +2398,7 @@ def format_briefing_terminal(briefing: dict[str, Any]) -> str:
         lines.append("─" * 88)
         promo_cnt = len(approvals.get("promoted_candidates", []))
         lines.append(
-            f"  ✅ Approval Gate: {approvals.get('approved_count', 0)} approved, "
+            f"  [OK] Approval Gate: {approvals.get('approved_count', 0)} approved, "
             f"{approvals.get('skipped_count', 0)} skipped "
             f"({_plural(promo_cnt, 'candidate')} promoted)"
         )

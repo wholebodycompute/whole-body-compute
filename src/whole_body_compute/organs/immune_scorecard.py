@@ -1318,7 +1318,7 @@ def format_tools_breakdown_table(sc: Dict[str, Any]) -> str:
     win = sc.get("window", "all")
     win_str = f"Window: {win}" if win != "all" else "All Time"
     lines = [
-        f"\n🔧 Tool Invocation Breakdown ({win_str} • Ranked by Savings):",
+        f"\nTool Invocation Breakdown ({win_str} • Ranked by Savings):",
         "┌──────────────────────┬────────┬─────────┬──────────────┬────────┬────────────────┬──────────────┐",
         "│ Tool Name            │ Invocs │ Allowed │ Intercepted  │ Slices │ Direct Tokens  │ Est. Saved $ │",
         "├──────────────────────┼────────┼─────────┼──────────────┼────────┼────────────────┼──────────────┤",
@@ -1379,7 +1379,7 @@ def format_top_blocked_table(sc: Dict[str, Any]) -> str:
     win = sc.get("window", "all")
     win_str = f"Window: {win}" if win != "all" else "All Time"
     lines = [
-        f"\n🛑 Top Blocked Files & Commands ({win_str}):",
+        f"\nTop Blocked Files & Commands ({win_str}):",
         "┌──────┬─────────────┬─────────────────────┬──────────────────────────────┬──────────────────────────────────────────────────┐",
         "│ Blkd │ Tool        │ Category            │ Target                       │ Primary Reason                                   │",
         "├──────┼─────────────┼─────────────────────┼──────────────────────────────┼──────────────────────────────────────────────────┤",
@@ -1426,21 +1426,21 @@ def format_immune_scorecard_table(
     ) or "no traffic yet"
     total_slices = int(sc.get("bounded_slice_reads", 0)) + int(sc.get("post_sliced_count", 0))
     commit_flush_cell = (
-        f"⚛️ {sc.get('body_commit_count', 0)} commits ({sc.get('body_commit_24h', 0)} 24h) • "
-        f"🌊 {sc.get('body_flush_count', 0)} flushes ({sc.get('body_flush_24h', 0)} 24h)"
+        f"{sc.get('body_commit_count', 0)} commits ({sc.get('body_commit_24h', 0)} 24h) • "
+        f"{sc.get('body_flush_count', 0)} flushes ({sc.get('body_flush_24h', 0)} 24h)"
     )
     lines = [
-        f"🛡️  The Blood-Brain Barrier (BBB) - Pre/Post Context Shield, AST Gate & Vascular Scorecard ({win_label} • {bot_label})",
+        f" The Blood-Brain Barrier (BBB) - Pre/Post Context Shield, AST Gate & Vascular Scorecard ({win_label} • {bot_label})",
         "┌──────────────────────────────┬──────────────────────────────────────────────────────────┐",
         f"│ Bot Traffic (All Observed)   │ {bot_summary[:56]:<56} │",
         f"│ Pre-Tool Checks / Post-Audits│ {sc['total_pre_checks']} pre-checks ({sc['fast_path_count']} fast-sh / {sc['deep_ast_count']} deep-AST) • {sc['total_post_verifications']} post │",
         f"│ Avg Overhead (Pre / Post)    │ {sc['avg_pre_latency_ms']:.2f}ms pre-gate  •  {sc['avg_post_latency_ms']:.2f}ms post-tactile{'':<19}│",
-        f"│ Gate Decisions (All / 24h)   │ 🟢 {sc['allowed_count']} allowed  •  🩹 {sc['auto_healed_count']} healed  •  🛑 {sc['intercepted_count']} intercepted ({sc['intercepted_24h']} 24h)│",
-        f"│ Heal Split (Token / Hygiene) │ ⚡ {sc.get('token_heals_count', 0)} token heals ({sc.get('per_heal_tokens_saved', 0.0):,.0f} tok/heal) • 🧹 {sc.get('hygiene_heals_count', 0)} hygiene (0 tok)│",
-        f"│ Context Shield (AST / Slices)│ 🛡️ {sc['context_gate_intercepts']} full-reads blocked • ⚡ {total_slices} slices • 💬 {sc['pre_invocation_nudges']} nudges│",
+        f"│ Gate Decisions (All / 24h)   │ {sc['allowed_count']} allowed  •  {sc['auto_healed_count']} healed  •  {sc['intercepted_count']} intercepted ({sc['intercepted_24h']} 24h)│",
+        f"│ Heal Split (Token / Hygiene) │ {sc.get('token_heals_count', 0)} token heals ({sc.get('per_heal_tokens_saved', 0.0):,.0f} tok/heal) • {sc.get('hygiene_heals_count', 0)} hygiene (0 tok)│",
+        f"│ Context Shield (AST / Slices)│ {sc['context_gate_intercepts']} full-reads blocked • {total_slices} slices • {sc['pre_invocation_nudges']} nudges│",
         f"│ Body Commit / Flush          │ {commit_flush_cell:<55} │",
-        f"│ Bicameral Compute Split      │ ⚖️ {sc.get('compute_split', {}).get('formatted', '0% Local • 0% Sub • 0% Cloud (0 ops)'):<54}│",
-        f"│ Cloud Tokens Saved (Shield)  │ 📉 {sc['direct_tokens_saved']:,} dir (${sc.get('direct_usd_saved', 0):.2f}) • 🔥 {sc['quadratic_tokens_saved']:,} quad (~${sc['estimated_usd_saved']:.2f}){'':<3}│",
+        f"│ Bicameral Compute Split      │ {sc.get('compute_split', {}).get('formatted', '0% Local • 0% Sub • 0% Cloud (0 ops)'):<54}│",
+        f"│ Cloud Tokens Saved (Shield)  │ {sc['direct_tokens_saved']:,} dir (${sc.get('direct_usd_saved', 0):.2f}) • {sc['quadratic_tokens_saved']:,} quad (~${sc['estimated_usd_saved']:.2f}){'':<3}│",
         f"│ Net Test Assertion Delta     │ {sc['net_assertion_delta']:+d} assertions across audited Python edits{'':<16}│",
         f"│ Active Adaptive Antibodies   │ {sc['active_antibodies']} synthesized signatures in ~/.whole_body_compute/antibodies.json │",
         "└──────────────────────────────┴──────────────────────────────────────────────────────────┘",
@@ -1474,27 +1474,27 @@ def format_immune_scorecard_table(
             if ev.get("phase") == "pre":
                 dec = ev.get("decision", "allow")
                 if ev.get("context_gate_triggered"):
-                    badge = "🛡️ MAP"
+                    badge = "MAP"
                 elif (ev.get("bounded_slice_read") or ev.get("read_auto_sliced")) and int(ev.get("direct_tokens_saved", 0)) > 0:
-                    badge = "⚡ SLICE"
+                    badge = "SLICE"
                 elif ev.get("auto_healed"):
-                    badge = "🩹 HEAL"
+                    badge = "HEAL"
                 else:
-                    badge = "🟢 ALLOW" if dec == "allow" else f"🛑 {dec.upper()}"
+                    badge = "ALLOW" if dec == "allow" else f"{dec.upper()}"
                 lines.append(f"    {bot_tag}[{phase}] {badge:<8} | {tool} | {lat} | {target[:42]}{reason_suffix}")
             elif ev.get("phase") == "pre_invocation":
-                lines.append(f"    {bot_tag}[PINV] 💬 NUDGE | {tool} | {lat} | {target[:42]}{reason_suffix}")
+                lines.append(f"    {bot_tag}[PINV] NUDGE | {tool} | {lat} | {target[:42]}{reason_suffix}")
             elif ev.get("phase") == "commit":
-                lines.append(f"    {bot_tag}[CMIT] ⚛️ COMMIT | {tool} | {lat} | {target[:42]}{reason_suffix}")
+                lines.append(f"    {bot_tag}[CMIT] COMMIT | {tool} | {lat} | {target[:42]}{reason_suffix}")
             elif ev.get("phase") == "flush":
-                lines.append(f"    {bot_tag}[FLSH] 🌊 FLUSH  | {tool} | {lat} | {target[:42]}{reason_suffix}")
+                lines.append(f"    {bot_tag}[FLSH] FLUSH  | {tool} | {lat} | {target[:42]}{reason_suffix}")
             else:
                 chg = "Δfile=True" if ev.get("file_changed") else "Δfile=False"
                 if ev.get("post_output_sliced"):
                     sav = int(ev.get("direct_tokens_saved", 0) or 0)
-                    lines.append(f"    {bot_tag}[{phase}] ⚡ SLICE | {tool} | {lat} | -{sav:,} tok ({target[:32]}){reason_suffix}")
+                    lines.append(f"    {bot_tag}[{phase}] SLICE | {tool} | {lat} | -{sav:,} tok ({target[:32]}){reason_suffix}")
                 else:
-                    lines.append(f"    {bot_tag}[{phase}] ✅ VERIF | {tool} | {lat} | {chg} ({target[:36]}){reason_suffix}")
+                    lines.append(f"    {bot_tag}[{phase}] [OK] VERIF | {tool} | {lat} | {chg} ({target[:36]}){reason_suffix}")
     return "\n".join(lines)
 
 
@@ -1645,18 +1645,18 @@ def _extract_nudge_matches(
             or "[Foveal Eyes & Hands Shortcut" in blk_s
         ):
             nid = "body_eyes"
-        elif "[WBC Context-Tax Nudge]" in blk_s or "[🔍 BBB Repeated read_file Recon Gate" in blk_s:
+        elif "[WBC Context-Tax Nudge]" in blk_s or "[BBB Repeated read_file Recon Gate" in blk_s:
             nid = "body_scout_context_tax"
             hm = re.search(r"Read of `([^`]+)`", blk_s)
             if hm:
                 hint = hm.group(1)
         elif "Blood-Brain Barrier Scout Nudge" in blk_s or "BBB Scout Nudge" in blk_s:
             nid = "bbb_scout_grep"
-        elif "[⚡ BBB Local Edit-Test" in blk_s or "[🧪 BBB Local-QA Loop" in blk_s or "BBB Local Fix-Loop" in blk_s:
+        elif "[BBB Local Edit-Test" in blk_s or "[BBB Local-QA Loop" in blk_s or "BBB Local Fix-Loop" in blk_s:
             nid = "body_loop"
         elif (
-            "[🟡 BBB Context Snowball Guard" in blk_s
-            or "[🔴 BBB Context Snowball Tier 2 Alert" in blk_s
+            "[BBB Context Snowball Guard" in blk_s
+            or "[BBB Context Snowball Tier 2 Alert" in blk_s
             or "BBB Context Snowball" in blk_s
         ):
             nid = "context_snowball_guard"

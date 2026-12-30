@@ -7,6 +7,7 @@ import ctypes
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -15,9 +16,11 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from whole_body_compute.core.env import (
+    wbc_data_dir,
     wbc_is_headless,
     wbc_is_mock_audio,
     wbc_is_testing,
+    wbc_path_env,
     wbc_str_env,
 )
 
@@ -607,16 +610,16 @@ class AudioRouteWatcher:
                     builtin_spk = is_using_builtin_speakers()
                     headphones = is_headphone_or_headset_active()
                     mode_desc = (
-                        "🎧 Headphones (Full-Duplex Barge-In ACTIVE)"
+                        "Headphones (Full-Duplex Barge-In ACTIVE)"
                         if headphones
                         else (
-                            "🔇 Laptop Speakers (Acoustic Safe Mode • Barge-In Paused)"
+                            "Laptop Speakers (Acoustic Safe Mode • Barge-In Paused)"
                             if builtin_spk
-                            else "🔊 External Audio"
+                            else "External Audio"
                         )
                     )
                     print(
-                        f"[AudioRouteWatcher] 🔄 Speaker route changed: '{prev_out or 'Init'}' -> '{cur_out}' ({mode_desc})",
+                        f"[AudioRouteWatcher] Speaker route changed: '{prev_out or 'Init'}' -> '{cur_out}' ({mode_desc})",
                         flush=True,
                     )
 
@@ -700,6 +703,42 @@ def reset_external_mic_detection_state() -> None:
         _PID_APP_CACHE.clear()
 
 
+def _read_trusted_uid_file(path: str | Path, max_bytes: int = 16384) -> Optional[str]:
+    """Read a regular, non-symlink file owned by the current UID using O_NOFOLLOW + fstat."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        fst = os.fstat(fd)
+        if fst.st_ino != st.st_ino or not stat.S_ISREG(fst.st_mode):
+            return None
+        if hasattr(os, "getuid") and fst.st_uid != os.getuid():
+            return None
+        chunks: List[bytes] = []
+        remaining = max_bytes
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks).decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    finally:
+        os.close(fd)
+
+
 def _get_known_voicefi_pids() -> Set[int]:
     """Return set of PIDs belonging to active VoiceFi processes (cached for 1.0s)."""
     global _LAST_VIFI_PIDS_CHECK_TIME, _CACHED_VIFI_PIDS
@@ -709,33 +748,51 @@ def _get_known_voicefi_pids() -> Set[int]:
             return set(_CACHED_VIFI_PIDS)
 
     pids: Set[int] = {os.getpid(), os.getppid()}
-    for pid_path in ("/tmp/voicefi.pid", "/tmp/voicefi_tray.pid"):
+    run_dir = wbc_path_env("WBC_RUN_DIR") or (wbc_data_dir() / "run")
+
+    pid_candidates = [
+        Path("/tmp/voicefi.pid"),
+        Path("/tmp/voicefi_tray.pid"),
+        run_dir / "voicefi.pid",
+        run_dir / "voicefi_tray.pid",
+    ]
+    for pid_path in pid_candidates:
         try:
-            p = Path(pid_path)
-            if p.is_file():
-                raw = p.read_text().strip()
-                if raw.isdigit():
-                    pids.add(int(raw))
+            raw = _read_trusted_uid_file(pid_path)
+            if raw:
+                stripped = raw.strip()
+                if stripped.isdigit():
+                    pids.add(int(stripped))
         except Exception:
             pass
-    for json_path in (
+
+    rec_env = wbc_str_env("WBC_RECORDING_STATUS")
+    spk_env = wbc_str_env("WBC_SPEAKING_STATUS")
+    status_candidates: List[str] = [
         "/tmp/voicefi_hud_owner.json",
-        wbc_str_env("WBC_RECORDING_STATUS", "/tmp/voicefi_recording.status"),
-        wbc_str_env("WBC_SPEAKING_STATUS", "/tmp/voicefi_speaking.status"),
-    ):
+        rec_env or "/tmp/voicefi_recording.status",
+        spk_env or "/tmp/voicefi_speaking.status",
+        str(run_dir / "voicefi_hud_owner.json"),
+        str(run_dir / "voicefi_recording.status"),
+        str(run_dir / "voicefi_speaking.status"),
+    ]
+    seen_status: Set[str] = set()
+    for json_path in status_candidates:
+        if not json_path or json_path in seen_status:
+            continue
+        seen_status.add(json_path)
         try:
-            p = Path(json_path)
-            if p.is_file():
-                raw = p.read_text().strip()
-                if raw:
-                    if raw.startswith("{"):
-                        data = json.loads(raw)
-                        if isinstance(data, dict) and data.get("pid"):
-                            pids.add(int(data["pid"]))
-                    elif ":" in raw:
-                        first = raw.split(":", 1)[0]
-                        if first.isdigit():
-                            pids.add(int(first))
+            raw = _read_trusted_uid_file(json_path)
+            if raw:
+                stripped = raw.strip()
+                if stripped.startswith("{"):
+                    data = json.loads(stripped)
+                    if isinstance(data, dict) and data.get("pid"):
+                        pids.add(int(data["pid"]))
+                elif ":" in stripped:
+                    first = stripped.split(":", 1)[0]
+                    if first.isdigit():
+                        pids.add(int(first))
         except Exception:
             pass
 

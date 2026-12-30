@@ -23,6 +23,7 @@ import os
 import re
 import socket
 import sqlite3
+import stat
 import sys
 import time
 import urllib.request
@@ -69,6 +70,17 @@ DEFAULT_MLX_UDS_PATH = "/tmp/voicefi_mlx.sock"
 DEFAULT_MLX_HTTP_URL = "http://127.0.0.1:9379/v1/chat/completions"
 
 
+def _is_trusted_owned_socket(sock_path: str) -> bool:
+    """Return True only when sock_path is a non-symlink Unix socket owned by the current UID."""
+    try:
+        st = os.lstat(sock_path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISSOCK(st.st_mode):
+        return False
+    return not (hasattr(os, "getuid") and st.st_uid != os.getuid())
+
+
 # ---------------------------------------------------------------------------
 # Unix Domain Socket HTTP Connection Helper
 # ---------------------------------------------------------------------------
@@ -97,7 +109,7 @@ def _query_uds_or_http(
     payload_bytes = json.dumps(payload).encode("utf-8")
 
     # Fast path: Unix Domain Socket
-    if os.path.exists(uds_path):
+    if _is_trusted_owned_socket(uds_path):
         try:
             conn = UnixHTTPConnection(uds_path, timeout=timeout)
             headers = {

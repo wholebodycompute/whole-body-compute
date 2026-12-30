@@ -830,11 +830,11 @@ public final class StatusBarController: NSObject {
         return image
     }
 
-    /// Strips legacy leading status-dot emojis (e.g. `🟢 `) from backend pulse titles so the
+    /// Strips legacy leading status-dot emojis (e.g. ``) from backend pulse titles so the
     /// native SF Symbol `NSMenuItem.image` owns the icon slot cleanly.
     public nonisolated static func stripLeadingStatusEmoji(_ raw: String) -> String {
         var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["🟢", "🟡", "🔴", "⚪", "•"] {
+        for prefix in ["", "", "", "[IDLE]", "•"] {
             if trimmed.hasPrefix(prefix) {
                 trimmed = String(trimmed.dropFirst(prefix.count))
                     .trimmingCharacters(in: .whitespacesAndNewlines)

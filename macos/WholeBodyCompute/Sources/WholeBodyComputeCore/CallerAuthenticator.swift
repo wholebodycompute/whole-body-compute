@@ -80,7 +80,7 @@ public final class CallerAuthenticator: @unchecked Sendable {
     private let secretBytes: Data
     private let symmetricKey: SymmetricKey
     private let maxClockSkewSeconds: Double
-    private let requireCodeSign: Bool
+    internal let requireCodeSign: Bool
     private let allowedTeamIDs: Set<String>
     private let allowedSigningIdentifiers: Set<String>
 
@@ -102,21 +102,38 @@ public final class CallerAuthenticator: @unchecked Sendable {
         self.maxClockSkewSeconds = maxClockSkewSeconds
 
         let env = ProcessInfo.processInfo.environment
-        self.requireCodeSign = requireCodeSign ?? (env["WBC_EYES_REQUIRE_CODESIGN"] == "1")
+        let resolvedAllowedTeams: Set<String>
         if let allowedTeamIDs {
-            self.allowedTeamIDs = allowedTeamIDs
+            resolvedAllowedTeams = allowedTeamIDs
         } else if let rawTeams = env["WBC_EYES_ALLOWED_TEAM_IDS"], !rawTeams.isEmpty {
-            self.allowedTeamIDs = Set(rawTeams.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+            resolvedAllowedTeams = Set(rawTeams.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
         } else {
-            self.allowedTeamIDs = []
+            resolvedAllowedTeams = []
         }
 
+        let resolvedAllowedIDs: Set<String>
         if let allowedSigningIdentifiers {
-            self.allowedSigningIdentifiers = allowedSigningIdentifiers
+            resolvedAllowedIDs = allowedSigningIdentifiers
         } else if let rawIDs = env["WBC_EYES_ALLOWED_IDENTIFIERS"], !rawIDs.isEmpty {
-            self.allowedSigningIdentifiers = Set(rawIDs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+            resolvedAllowedIDs = Set(rawIDs.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
         } else {
-            self.allowedSigningIdentifiers = []
+            resolvedAllowedIDs = []
+        }
+
+        self.allowedTeamIDs = resolvedAllowedTeams
+        self.allowedSigningIdentifiers = resolvedAllowedIDs
+
+        if let requireCodeSign {
+            self.requireCodeSign = requireCodeSign
+        } else {
+            let rawFlag = env["WBC_EYES_REQUIRE_CODESIGN"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if rawFlag == "0" || rawFlag == "false" {
+                self.requireCodeSign = false
+            } else if rawFlag == "1" || rawFlag == "true" || !resolvedAllowedTeams.isEmpty || !resolvedAllowedIDs.isEmpty {
+                self.requireCodeSign = true
+            } else {
+                self.requireCodeSign = false
+            }
         }
 
         if let explicitSecretBytes {
@@ -211,9 +228,9 @@ public final class CallerAuthenticator: @unchecked Sendable {
         }
 
         let actKeys = [
-            "click", "click_xy", "hover", "right_click",
-            "type_text", "paste_text", "hotkey", "menu",
-            "scroll", "attach", "chain", "submit"
+            "click", "click_label", "click_xy", "hover", "right_click",
+            "double_click", "type_text", "type_into", "paste_text",
+            "hotkey", "menu", "scroll", "attach", "chain", "submit",
         ]
         var actParts: [String] = []
         for k in actKeys {

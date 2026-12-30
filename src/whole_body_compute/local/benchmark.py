@@ -645,7 +645,7 @@ class LocalBenchmarkRunner:
 
         lines = [
             "=" * 92,
-            "⚡ VoiceFi Time on Task (ToT) Benchmark: Local On-Device vs All-Cloud",
+            "VoiceFi Time on Task (ToT) Benchmark: Local On-Device vs All-Cloud",
             f"Target: {file_name} ({file_kb:.1f} KB, {res.total_lines:,} lines) | Hardware: {backend_desc}",
             f"Task: {res.task_name} | Multi-Turn Sequence: {res.turns_count} turns",
             "=" * 92,
@@ -764,7 +764,7 @@ class LocalBenchmarkRunner:
 
         lines.append("=" * 92)
         summary = (
-            f"🏆 Summary: On-Device Scout eliminated {res.tokens_saved_pct}% of context bloat, "
+            f"Summary: On-Device Scout eliminated {res.tokens_saved_pct}% of context bloat, "
             f"delivered {res.tot_speedup_ratio}x ToT speedup,\n"
             f"   and cut WAN payload to 0 bytes with $0.00 cloud API cost."
         )
@@ -1317,13 +1317,13 @@ def format_airlock_3arm_benchmark_table(report_data: Union[AirlockBenchmarkRepor
     summary = data.get("summary", {})
 
     lines = [
-        "🛡️  Sovereign Airlock 3-Arm Empirical Benchmark (Biological BBB Permeability Valve)",
+        " Sovereign Airlock 3-Arm Empirical Benchmark (Biological BBB Permeability Valve)",
         "=" * 108,
         f" {'Tier / Arm'.ljust(38)} {'Prep(ms)'.rjust(9)} {'Turns'.rjust(6)} {'Cum.Tokens'.rjust(12)} {'Cost($)'.rjust(10)} {'Time(s)'.rjust(8)} {'Recall'.rjust(7)} {'Recommended Mode'.ljust(20)}",
         "-" * 108,
     ]
     for t in tiers:
-        lines.append(f" 📌 {t['tier_name']} (Share: {int(t.get('workload_share', 0)*100)}% -> {t['recommended_mode']})")
+        lines.append(f" {t['tier_name']} (Share: {int(t.get('workload_share', 0)*100)}% -> {t['recommended_mode']})")
         for arm_key in ("FULL_ACCESS", "STRICT_AIRLOCK", "SELECTIVE_PERFUSION"):
             m = t["arms"][arm_key]
             marker = "★" if (
@@ -1351,7 +1351,7 @@ def format_airlock_3arm_benchmark_table(report_data: Union[AirlockBenchmarkRepor
     recall = float(summary.get("weighted_recall_quality_score") or 1.0)
 
     lines.append(
-        f" 🏆 Adaptive 3-Mode Valve (75/20/5 Split): "
+        f" Adaptive 3-Mode Valve (75/20/5 Split): "
         f"{tok_saved}% fewer cloud tokens "
         f"({valve_toks:,} vs {full_toks:,}), "
         f"{cost_saved}% cost reduction, "

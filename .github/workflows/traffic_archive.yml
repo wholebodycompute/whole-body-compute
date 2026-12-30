@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: traffic-archive-${{ github.repository }}
@@ -18,9 +18,11 @@ jobs:
     name: Snapshot Clones, Views, Referrers & Package Downloads
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository metadata
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
 
@@ -248,7 +250,7 @@ jobs:
 
           # Write human-readable README dashboard on the `traffic-stats` branch
           readme_md = [
-              f"# 📊 `{repo}` - Permanent Clone, Traffic & Adoption Archive",
+              f"# `{repo}` - Permanent Clone, Traffic & Adoption Archive",
               "",
               f"_Last updated: `{iso_now}` (automated daily snapshot preventing GitHub's 14-day traffic wipe)_",
               "",
@@ -258,7 +260,7 @@ jobs:
               f"| **Cumulative Daily Unique Cloners** | **{sum_daily_unique_cloners:,}** | `clones_daily.csv` |",
               f"| **Cumulative GitHub Page Views** | **{total_views:,}** | `views_daily.csv` ({len(views_by_date)} days archived) |",
               f"| **Cumulative Daily Unique Visitors** | **{sum_daily_unique_visitors:,}** | `views_daily.csv` |",
-              f"| **GitHub Stars / Forks** | **{stars:,} ⭐ / {forks:,} 🍴** | `adoption_daily.csv` |",
+              f"| **GitHub Stars / Forks** | **{stars:,} / {forks:,}** | `adoption_daily.csv` |",
               f"| **GitHub Release Asset Downloads** | **{gh_release_downloads:,}** | `adoption_daily.csv` |",
               f"| **PyPI Downloads (Last 30d / 7d)** | **{pypi_month:,} / {pypi_week:,}** | `pypistats.org` |",
               "",

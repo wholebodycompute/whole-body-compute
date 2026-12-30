@@ -1178,7 +1178,7 @@ def run_fast_commit(
             "status": "clean",
             "message": clean_msg,
             "files": [],
-            "receipt": f"⚪ {clean_msg}.",
+            "receipt": f"[IDLE] {clean_msg}.",
         }
 
     # Record active 120s collision touch without overwriting 24h session_edits scope
@@ -1234,14 +1234,38 @@ def run_fast_commit(
                     time.sleep(random.uniform(0.015, 0.060))
                     continue
 
-            # Update only scoped_rel_paths in shadow index (split existing vs deleted so
-            # deleted files and .gitignore'd tracked paths like .agents/* never collide)
-            existing_rel = [p for p in scoped_rel_paths if (root / p).exists() or (root / p).is_symlink()]
-            deleted_rel = [p for p in scoped_rel_paths if p not in existing_rel]
+            # Update only scoped_rel_paths in shadow index: split existing vs deleted,
+            # never force-add __pycache__/bytecode, and respect main-index staged deletions.
+            staged_deletions: set[str] = set()
+            res_st = subprocess.run(
+                ["git", "diff", "--cached", "--name-only", "--diff-filter=D"],
+                check=False,
+                cwd=root,
+                capture_output=True,
+                text=True,
+            )
+            if res_st.returncode == 0:
+                staged_deletions = {line.strip() for line in res_st.stdout.splitlines() if line.strip()}
+
+            existing_rel: list[str] = []
+            deleted_rel: list[str] = []
+            for p in scoped_rel_paths:
+                abs_p = root / p
+                if "__pycache__" in Path(p).parts or p.endswith((".pyc", ".pyo", ".pyd")):
+                    # Only ever untrack bytecode/pycache paths, never force-add them.
+                    deleted_rel.append(p)
+                    continue
+                if abs_p.exists() or abs_p.is_symlink():
+                    if p in staged_deletions:
+                        deleted_rel.append(p)
+                    else:
+                        existing_rel.append(p)
+                else:
+                    deleted_rel.append(p)
 
             if deleted_rel:
                 res_rm = subprocess.run(
-                    ["git", "rm", "--cached", "--ignore-unmatch", "--quiet", "--"] + deleted_rel,
+                    ["git", "rm", "-r", "--cached", "--ignore-unmatch", "--quiet", "--"] + deleted_rel,
                     check=False,
                     cwd=root,
                     env=env,
@@ -1252,8 +1276,21 @@ def run_fast_commit(
                     return {"status": "error", "error": f"Failed to stage deletions in shadow index: {res_rm.stderr}"}
 
             if existing_rel:
+                # Never force-add __pycache__ or compiled bytecode (*.pyc/*.pyo/*.pyd) inside dirs.
                 res_add = subprocess.run(
-                    ["git", "add", "-f", "-A", "--"] + existing_rel,
+                    [
+                        "git",
+                        "add",
+                        "-f",
+                        "-A",
+                        "--",
+                        *existing_rel,
+                        ":(exclude)**/__pycache__/**",
+                        ":(exclude)__pycache__/**",
+                        ":(exclude)*.pyc",
+                        ":(exclude)*.pyo",
+                        ":(exclude)*.pyd",
+                    ],
                     check=False,
                     cwd=root,
                     env=env,
@@ -1418,7 +1455,7 @@ def run_fast_commit(
     preview_files = ", ".join(scoped_rel_paths[:5])
     if len(scoped_rel_paths) > 5:
         preview_files += f", +{len(scoped_rel_paths) - 5} more"
-    receipt_line = f"✅ {commit_sha[:7]} ({short_branch}) - {head_msg} [{len(scoped_rel_paths)} file(s): {preview_files}]"
+    receipt_line = f"[OK] {commit_sha[:7]} ({short_branch}) - {head_msg} [{len(scoped_rel_paths)} file(s): {preview_files}]"
 
     # Best-effort shield_savings_ledger attribution for native `body commit` (Blind Spot 1)
     if _record_shield_ledger:
@@ -1497,7 +1534,7 @@ def run_fast_commit(
             if metrics is not None and metrics.csi >= 0.75:
                 flush_recommended = True
                 receipt_line += (
-                    f"\n💡 Clean commit milestone reached (CSI {metrics.csi:.2f})"
+                    f"\nClean commit milestone reached (CSI {metrics.csi:.2f})"
                     " - ideal point to run 'body flush --auto'."
                 )
 
@@ -1667,7 +1704,7 @@ def run_checkpoint(
             "ref": ref_name,
             "commit_sha": commit_sha,
             "label": label or "snapshot",
-            "receipt": f"📌 Saved checkpoint {ref_name} ({commit_sha[:7]})",
+            "receipt": f"Saved checkpoint {ref_name} ({commit_sha[:7]})",
         }
     finally:
         if shadow_idx.exists():

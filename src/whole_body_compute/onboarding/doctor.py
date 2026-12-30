@@ -22,6 +22,7 @@ import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -32,6 +33,7 @@ from typing import Any
 
 from whole_body_compute.core.env import (
     wbc_bool_env,
+    wbc_data_dir,
     wbc_env,
     wbc_is_headless,
     wbc_is_mock_audio,
@@ -39,8 +41,14 @@ from whole_body_compute.core.env import (
 )
 from whole_body_compute.core.sqlite_db import connect_sqlite
 
+
+def _default_run_dir() -> Path:
+    return wbc_path_env("WBC_RUN_DIR") or (wbc_data_dir() / "run")
+
+
 DEFAULT_DOCTOR_SOCKET_PATH = "/tmp/vifi.sock"
 FALLBACK_DOCTOR_SOCKET_PATH = "/tmp/voicefi.sock"
+LEGACY_DOCTOR_SOCKET_PATHS = ("/tmp/vifi.sock", "/tmp/voicefi.sock")
 DEFAULT_HISTORY_RING_PATH = "/tmp/vifi_history.jsonl"
 DEFAULT_COMPANION_PORTS = (5141, 5142)
 DEFAULT_OLLAMA_PS_URL = "http://localhost:11434/api/ps"
@@ -69,6 +77,89 @@ def _is_pid_alive(pid: int) -> bool:
         return False
 
 
+def _is_trusted_regular_file(path: str | Path) -> bool:
+    """Return True only if path is a non-symlink regular file owned by the current UID."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return False
+    return not (hasattr(os, "getuid") and st.st_uid != os.getuid())
+
+
+def _is_trusted_ipc_socket(path: str | Path) -> bool:
+    """Return True only for a UID-owned Unix socket (or UID-owned symlink to a UID-owned socket)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        return False
+    if stat.S_ISSOCK(st.st_mode):
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        try:
+            target_st = os.stat(path)
+        except OSError:
+            return False
+        if not stat.S_ISSOCK(target_st.st_mode):
+            return False
+        return not (hasattr(os, "getuid") and target_st.st_uid != os.getuid())
+    return False
+
+
+def _read_trusted_regular_text(path: str | Path, max_bytes: int = 65536) -> str | None:
+    """Read UTF-8 text from a UID-owned non-symlink regular file using O_NOFOLLOW + fstat."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        fst = os.fstat(fd)
+        if fst.st_ino != st.st_ino or not stat.S_ISREG(fst.st_mode):
+            return None
+        if hasattr(os, "getuid") and fst.st_uid != os.getuid():
+            return None
+        chunks: list[bytes] = []
+        remaining = max_bytes
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks).decode("utf-8", errors="ignore")
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _resolve_run_or_legacy_file(env_key: str, filename: str) -> Path:
+    """Resolve a runtime file from env var, else trusted /tmp/filename with WBC_RUN_DIR fallback."""
+    if env_key:
+        env_path = wbc_path_env(env_key)
+        if env_path is not None:
+            return env_path
+    primary = Path(f"/tmp/{filename}")
+    if os.path.lexists(primary):
+        return primary
+    fallback = _default_run_dir() / filename
+    if _is_trusted_regular_file(fallback):
+        return fallback
+    return primary
+
+
 # ---------------------------------------------------------------------------
 # 4-Point Instant Pipe & Latency Checks (<200ms)
 # ---------------------------------------------------------------------------
@@ -79,37 +170,69 @@ def check_ipc_socket(
     timeout: float = 0.08,
 ) -> dict[str, Any]:
     """
-    Ping /tmp/vifi.sock (with fallback to /tmp/voicefi.sock and automatic symlink healing)
+    Ping runtime vifi.sock (with trusted legacy /tmp fallback and guarded symlink healing)
     over AF_UNIX and measure round-trip latency in milliseconds.
     """
-    primary_path = socket_path or os.environ.get("VIFI_SOCKET_PATH") or DEFAULT_DOCTOR_SOCKET_PATH
-    candidates: list[str] = [primary_path]
-    if primary_path == DEFAULT_DOCTOR_SOCKET_PATH and FALLBACK_DOCTOR_SOCKET_PATH not in candidates:
-        candidates.append(FALLBACK_DOCTOR_SOCKET_PATH)
+    env_sock = os.environ.get("VIFI_SOCKET_PATH")
+    explicit_requested = socket_path is not None or bool(env_sock)
+    primary_path = socket_path or env_sock or DEFAULT_DOCTOR_SOCKET_PATH
 
     target_path = primary_path
     symlink_healed = False
-    for cand in candidates:
-        if os.path.exists(cand):
-            target_path = cand
-            break
+    if not explicit_requested:
+        run_dir_sock = str(_default_run_dir() / "vifi.sock")
+        candidates: list[str] = []
+        for cand in (
+            DEFAULT_DOCTOR_SOCKET_PATH,
+            FALLBACK_DOCTOR_SOCKET_PATH,
+            *LEGACY_DOCTOR_SOCKET_PATHS,
+            run_dir_sock,
+        ):
+            if cand not in candidates:
+                candidates.append(cand)
+        for cand in candidates:
+            if _is_trusted_ipc_socket(cand):
+                target_path = cand
+                break
 
-    # Auto-heal /tmp/vifi.sock -> /tmp/voicefi.sock symlink drift if fallback is active
-    if (
-        primary_path == DEFAULT_DOCTOR_SOCKET_PATH
-        and target_path == FALLBACK_DOCTOR_SOCKET_PATH
-        and os.path.exists(FALLBACK_DOCTOR_SOCKET_PATH)
-    ):
-        try:
-            p_sock = Path(primary_path)
-            if p_sock.is_symlink() and not p_sock.exists():
-                p_sock.unlink(missing_ok=True)
-            if not p_sock.exists():
-                p_sock.symlink_to(FALLBACK_DOCTOR_SOCKET_PATH)
-                target_path = primary_path
-                symlink_healed = True
-        except Exception:
-            pass
+        # Auto-heal /tmp/vifi.sock -> /tmp/voicefi.sock symlink drift only if both sides are trusted
+        if (
+            target_path == FALLBACK_DOCTOR_SOCKET_PATH
+            and _is_trusted_ipc_socket(FALLBACK_DOCTOR_SOCKET_PATH)
+        ):
+            try:
+                p_sock = Path("/tmp/vifi.sock")
+                can_heal = True
+                if os.path.lexists(p_sock):
+                    st_vifi = os.lstat(p_sock)
+                    can_heal = (
+                        (not hasattr(os, "getuid") or st_vifi.st_uid == os.getuid())
+                        and stat.S_ISLNK(st_vifi.st_mode)
+                    )
+                    if can_heal and not p_sock.exists():
+                        p_sock.unlink(missing_ok=True)
+                if can_heal and not os.path.lexists(p_sock):
+                    p_sock.symlink_to(FALLBACK_DOCTOR_SOCKET_PATH)
+                    if _is_trusted_ipc_socket(p_sock):
+                        target_path = str(p_sock)
+                        symlink_healed = True
+            except Exception:
+                pass
+
+    if os.path.lexists(target_path) and not _is_trusted_ipc_socket(target_path):
+        return {
+            "category": "Pipe & Latency",
+            "name": "IPC Socket",
+            "status": "fail",
+            "details": f"{target_path} (Untrusted socket ownership or symlink rejected)",
+            "socket_path": primary_path,
+            "resolved_socket_path": target_path,
+            "latency_ms": None,
+            "pong": False,
+            "is_connected": False,
+            "symlink_healed": symlink_healed,
+            "replay_ring_count": 0,
+        }
 
     ping_payload = b'{"jsonrpc":"2.0","method":"vifi.ping","id":1}\n'
     start = time.perf_counter()
@@ -138,10 +261,11 @@ def check_ipc_socket(
         ring_count = 0
         try:
             hist_p = Path(os.environ.get("VIFI_HISTORY_PATH", DEFAULT_HISTORY_RING_PATH))
-            if hist_p.is_file():
+            if _is_trusted_regular_file(hist_p):
+                hist_raw = _read_trusted_regular_text(hist_p, max_bytes=1_048_576) or ""
                 ring_count = sum(
                     1
-                    for line in hist_p.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    for line in hist_raw.splitlines()
                     if line.strip()
                 )
         except Exception:
@@ -190,49 +314,59 @@ def check_speech_pipe_locks() -> dict[str, Any]:
     now = time.time()
 
     # 1. Non-blocking probe on SPEECH_LOCK_FILE
-    speech_lock_path = wbc_path_env("WBC_SPEECH_LOCK", "/tmp/voicefi_speech.lock") or Path("/tmp/voicefi_speech.lock")
-    if speech_lock_path.exists() and fcntl is not None:
+    speech_lock_path = _resolve_run_or_legacy_file("WBC_SPEECH_LOCK", "voicefi_speech.lock")
+    if _is_trusted_regular_file(speech_lock_path) and fcntl is not None:
         try:
-            with open(speech_lock_path, "a+") as f:
-                try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-                except (OSError, BlockingIOError):
-                    speech_lock_busy = True
+            fd = os.open(str(speech_lock_path), os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                fst = os.fstat(fd)
+                if stat.S_ISREG(fst.st_mode) and (not hasattr(os, "getuid") or fst.st_uid == os.getuid()):
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except (OSError, BlockingIOError):
+                        speech_lock_busy = True
+            finally:
+                os.close(fd)
         except Exception:
             pass
 
     # 2. Non-blocking probe on AUDIO_LOCK_FILE
-    audio_lock_path = wbc_path_env("WBC_AUDIO_LOCK", "/tmp/voicefi_audio_output.lock") or Path("/tmp/voicefi_audio_output.lock")
-    if audio_lock_path.exists() and fcntl is not None:
+    audio_lock_path = _resolve_run_or_legacy_file("WBC_AUDIO_LOCK", "voicefi_audio_output.lock")
+    if _is_trusted_regular_file(audio_lock_path) and fcntl is not None:
         try:
-            with open(audio_lock_path, "a+") as f:
-                try:
-                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-                except (OSError, BlockingIOError):
-                    audio_lock_busy = True
-                    content = audio_lock_path.read_text(errors="ignore").strip()
-                    m = re.search(r"\bpid=(\d+)", content)
-                    if m and not _is_pid_alive(int(m.group(1))):
-                        issues.append(f"audio_output.lock held by dead PID {m.group(1)}")
-                        stale_files.append(str(audio_lock_path))
+            fd = os.open(str(audio_lock_path), os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                fst = os.fstat(fd)
+                if stat.S_ISREG(fst.st_mode) and (not hasattr(os, "getuid") or fst.st_uid == os.getuid()):
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    except (OSError, BlockingIOError):
+                        audio_lock_busy = True
+                        content = (_read_trusted_regular_text(audio_lock_path) or "").strip()
+                        m = re.search(r"\bpid=(\d+)", content)
+                        if m and not _is_pid_alive(int(m.group(1))):
+                            issues.append(f"audio_output.lock held by dead PID {m.group(1)}")
+                            stale_files.append(str(audio_lock_path))
+            finally:
+                os.close(fd)
         except Exception:
             pass
 
     # 3. Check speaking.status and recording.status for dead PIDs or stuck barge_in_monitor
-    for label, env_key, default_p, max_age in (
-        ("speaking.status", "WBC_SPEAKING_STATUS", "/tmp/voicefi_speaking.status", 45.0),
-        ("recording.status", "WBC_RECORDING_STATUS", "/tmp/voicefi_recording.status", 60.0),
+    for label, env_key, filename, max_age in (
+        ("speaking.status", "WBC_SPEAKING_STATUS", "voicefi_speaking.status", 45.0),
+        ("recording.status", "WBC_RECORDING_STATUS", "voicefi_recording.status", 60.0),
     ):
-        p = wbc_path_env(env_key, default_p) or Path(default_p)
-        if p.is_file():
+        p = _resolve_run_or_legacy_file(env_key, filename)
+        if _is_trusted_regular_file(p):
             try:
-                raw = p.read_text(errors="ignore").strip()
+                raw = (_read_trusted_regular_text(p) or "").strip()
                 if raw:
                     data = json.loads(raw) if raw.startswith("{") else {}
                     pid = int(data.get("pid") or 0)
-                    ts = float(data.get("timestamp") or p.stat().st_mtime)
+                    ts = float(data.get("timestamp") or os.lstat(p).st_mtime)
                     age = now - ts
                     if (pid > 0 and not _is_pid_alive(pid)) or age > max_age:
                         issues.append(f"stale {label} (age={int(age)}s, pid={pid})")
@@ -289,19 +423,21 @@ def check_companion_bridge(
 
     daemon_pid: int | None = None
     try:
-        pid_file = Path("/tmp/voicefi_tray.pid")
-        if pid_file.is_file():
-            pid_data = json.loads(pid_file.read_text(errors="ignore"))
-            cand_pid = int(pid_data.get("pid") or 0)
-            if _is_pid_alive(cand_pid):
-                daemon_pid = cand_pid
+        pid_file = _resolve_run_or_legacy_file("", "voicefi_tray.pid")
+        if _is_trusted_regular_file(pid_file):
+            raw_pid = (_read_trusted_regular_text(pid_file) or "").strip()
+            if raw_pid:
+                pid_data = json.loads(raw_pid)
+                cand_pid = int(pid_data.get("pid") or 0)
+                if _is_pid_alive(cand_pid):
+                    daemon_pid = cand_pid
     except Exception:
         pass
 
     lock_info = check_speech_pipe_locks()
     lock_note = ""
     if lock_info["stale_files"]:
-        lock_note = " • ⚠️ stale lock detected"
+        lock_note = " • stale lock detected"
     elif lock_info["speech_lock_busy"]:
         lock_note = " • speaking"
 
@@ -473,9 +609,9 @@ def check_audio_input() -> dict[str, Any]:
     # Check if mic is actively held by dictation / barge_in_monitor
     mic_state_note = ""
     try:
-        rec_p = wbc_path_env("WBC_RECORDING_STATUS", "/tmp/voicefi_recording.status") or Path("/tmp/voicefi_recording.status")
-        if rec_p.is_file():
-            raw = rec_p.read_text(errors="ignore").strip()
+        rec_p = _resolve_run_or_legacy_file("WBC_RECORDING_STATUS", "voicefi_recording.status")
+        if _is_trusted_regular_file(rec_p):
+            raw = (_read_trusted_regular_text(rec_p) or "").strip()
             if raw.startswith("{"):
                 rdata = json.loads(raw)
                 rpid = int(rdata.get("pid") or 0)
@@ -738,9 +874,9 @@ def format_doctor_table(
 ) -> str:
     """Render a clean ASCII/Unicode status table for the 4-point health check."""
     status_badges = {
-        "pass": "🟢 PASS",
-        "warn": "🟡 WARN",
-        "fail": "🔴 FAIL",
+        "pass": "PASS",
+        "warn": "WARN",
+        "fail": "FAIL",
     }
 
     name_width = max([len(str(c.get("name", ""))) for c in checks] + [16])
@@ -749,7 +885,7 @@ def format_doctor_table(
     detail_width = min(max(detail_width, 44), 84)
 
     lines: list[str] = []
-    lines.append("\n🩺 Whole Body Compute Doctor - Instant Pipe & Latency Health Check")
+    lines.append("\nWhole Body Compute Doctor - Instant Pipe & Latency Health Check")
 
     top_border = (
         f"┌─{'─' * name_width}─┬─{'─' * status_width}─┬─{'─' * detail_width}─┐"
@@ -770,7 +906,7 @@ def format_doctor_table(
 
     for c in checks:
         name = str(c.get("name", ""))
-        badge = status_badges.get(c.get("status", ""), "⚪ INFO")
+        badge = status_badges.get(c.get("status", ""), "[IDLE] INFO")
         raw_detail = str(c.get("details", "")).splitlines()[0]
         badge_padded = f"{badge:<7}"
         lines.append(
@@ -779,7 +915,7 @@ def format_doctor_table(
 
     lines.append(bot_border)
     if elapsed_ms is not None:
-        lines.append(f"⚡ 4-point check completed in {elapsed_ms:.1f}ms (target: < 200ms)")
+        lines.append(f"4-point check completed in {elapsed_ms:.1f}ms (target: < 200ms)")
     return "\n".join(lines)
 
 
@@ -962,7 +1098,7 @@ def check_audio_devices() -> dict[str, Any]:
                 status = "warn"
                 msg = (
                     f"Output: {out_name} ({out_sr}Hz) | Input: {in_name}\n"
-                    f"  ⚠️ Audio Input Device Lock: Input is set to Bluetooth earbuds. "
+                    f"  [WARN] Audio Input Device Lock: Input is set to Bluetooth earbuds. "
                     f"Keeping input on MacBook Pro Microphone in System Settings → Sound → Input "
                     f"will keep your earbuds in high-fidelity stereo (prevents SCO/HFP mono downgrade)."
                 )
@@ -1517,14 +1653,13 @@ def _is_safe_tachycardic_target(pid: Any) -> bool:
 
 
 def _is_safe_stale_unlink_path(stale_path: str) -> bool:
-    """Confine stale lock deletion to non-directory files owned by the current user inside temp/data dirs."""
-    import stat
+    """Confine stale lock deletion to non-symlink regular files owned by the current user inside temp/data dirs."""
     import tempfile
 
     try:
         p = Path(stale_path)
         st = os.lstat(p)
-        if stat.S_ISDIR(st.st_mode):
+        if stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
             return False
         if hasattr(os, "getuid") and st.st_uid != os.getuid():
             return False
@@ -1535,6 +1670,11 @@ def _is_safe_stale_unlink_path(stale_path: str) -> bool:
             (Path.home() / ".whole_body_compute").resolve(),
             (Path.home() / ".voicefi").resolve(),
         }
+        wbc_run_dir = wbc_path_env("WBC_RUN_DIR")
+        if wbc_run_dir is not None:
+            allowed_roots.add(wbc_run_dir.resolve())
+        wbc_data = wbc_data_dir()
+        allowed_roots.add(wbc_data.resolve())
         return any(
             parent_resolved == root or root in parent_resolved.parents
             for root in allowed_roots
@@ -1550,28 +1690,34 @@ def apply_doctor_fixes(diagnostics: dict[str, Any], quiet: bool = False) -> list
     # 1. Clear stale speech/mic status files & dead-PID locks
     lock_check = check_speech_pipe_locks()
     for stale_path in lock_check.get("stale_files", []):
-        if not _is_safe_stale_unlink_path(stale_path):
+        if not _is_trusted_regular_file(stale_path) or not _is_safe_stale_unlink_path(stale_path):
             continue
         try:
             Path(stale_path).unlink(missing_ok=True)
             actions_taken.append(f"Removed stale lock/status file: {stale_path}")
             if not quiet:
-                print(f"  ✅ Removed stale lock/status file: {stale_path}")
+                print(f"  [OK] Removed stale lock/status file: {stale_path}")
         except Exception:
             pass
 
-    # 2. Heal /tmp/vifi.sock -> /tmp/voicefi.sock symlink if needed
-    if os.path.exists(FALLBACK_DOCTOR_SOCKET_PATH) and not os.path.exists(DEFAULT_DOCTOR_SOCKET_PATH):
+    # 2. Heal /tmp/vifi.sock -> /tmp/voicefi.sock symlink if needed (only when both sides are trusted)
+    legacy_vifi_sock = Path("/tmp/vifi.sock")
+    if _is_trusted_ipc_socket(FALLBACK_DOCTOR_SOCKET_PATH) and not _is_trusted_ipc_socket(DEFAULT_DOCTOR_SOCKET_PATH):
         try:
-            p_sock = Path(DEFAULT_DOCTOR_SOCKET_PATH)
-            if p_sock.is_symlink():
-                if not hasattr(os, "getuid") or os.lstat(p_sock).st_uid == os.getuid():
-                    p_sock.unlink(missing_ok=True)
-            if not p_sock.exists():
-                p_sock.symlink_to(FALLBACK_DOCTOR_SOCKET_PATH)
+            can_heal = True
+            if os.path.lexists(legacy_vifi_sock):
+                st_vifi = os.lstat(legacy_vifi_sock)
+                can_heal = (
+                    (not hasattr(os, "getuid") or st_vifi.st_uid == os.getuid())
+                    and stat.S_ISLNK(st_vifi.st_mode)
+                )
+                if can_heal and not legacy_vifi_sock.exists():
+                    legacy_vifi_sock.unlink(missing_ok=True)
+            if can_heal and not os.path.lexists(legacy_vifi_sock):
+                legacy_vifi_sock.symlink_to(FALLBACK_DOCTOR_SOCKET_PATH)
                 actions_taken.append("Restored /tmp/vifi.sock -> /tmp/voicefi.sock symlink")
                 if not quiet:
-                    print("  ✅ Restored /tmp/vifi.sock -> /tmp/voicefi.sock symlink")
+                    print("  [OK] Restored /tmp/vifi.sock -> /tmp/voicefi.sock symlink")
         except Exception:
             pass
 
@@ -1582,19 +1728,19 @@ def apply_doctor_fixes(diagnostics: dict[str, Any], quiet: bool = False) -> list
             if not _is_allowed_doctor_fix_argv(cmd_args):
                 continue
             if not quiet:
-                print(f"🔧 Applying automated fix for {c['name']}...")
+                print(f"Applying automated fix for {c['name']}...")
             try:
                 res = subprocess.run(cmd_args, shell=False, capture_output=True, text=True, timeout=60)
                 if res.returncode == 0:
                     actions_taken.append(f"Successfully ran fix for {c['name']}")
                     if not quiet:
-                        print(f"  ✅ Fixed {c['name']}")
+                        print(f"  [OK] Fixed {c['name']}")
                 else:
                     if not quiet:
-                        print(f"  ❌ Fix failed: {res.stderr[:200]}")
+                        print(f"  [FAIL] Fix failed: {res.stderr[:200]}")
             except Exception as e:
                 if not quiet:
-                    print(f"  ❌ Fix error: {e}")
+                    print(f"  [FAIL] Fix error: {e}")
 
     # 4. Recycle tachycardic Tier-0 autonomic processes (e.g. runaway voicefi tray spinning > 120% CPU)
     try:
@@ -1610,10 +1756,10 @@ def apply_doctor_fixes(diagnostics: dict[str, Any], quiet: bool = False) -> list
                     os.kill(pid, 15)  # SIGTERM for clean launchd respawn
                     actions_taken.append(f"Recycled tachycardic {name} (PID {pid}, {cpu:.0f}% CPU)")
                     if not quiet:
-                        print(f"  ✅ Recycled tachycardic {name} (PID {pid}, {cpu:.0f}% CPU)")
+                        print(f"  [OK] Recycled tachycardic {name} (PID {pid}, {cpu:.0f}% CPU)")
                 except Exception as e:
                     if not quiet:
-                        print(f"  ❌ Failed to recycle {name} (PID {pid}): {e}")
+                        print(f"  Failed to recycle {name} (PID {pid}): {e}")
 
         # 5. Reclaim Unified RAM when swap pressure is elevated/thrashing or idle models are hogging RAM
         mem_check = check_memory_and_swap()
@@ -1641,7 +1787,7 @@ def apply_doctor_fixes(diagnostics: dict[str, Any], quiet: bool = False) -> list
                     msg = f"Unloaded external runner models: {', '.join(evicted_ext)}"
                     actions_taken.append(msg)
                     if not quiet:
-                        print(f"  ✅ {msg}")
+                        print(f"  [OK] {msg}")
             except Exception:
                 pass
 
@@ -1649,14 +1795,14 @@ def apply_doctor_fixes(diagnostics: dict[str, Any], quiet: bool = False) -> list
                 msg = f"Evicted idle local models to relieve swap pressure (reclaimed ~{reclaimed_gb:.1f}GB)"
                 actions_taken.append(msg)
                 if not quiet:
-                    print(f"  ✅ {msg}")
+                    print(f"  [OK] {msg}")
             elif swap_state in ("elevated", "thrashing") and not quiet:
                 top_procs = mem_check.get("top_processes", [])
                 if top_procs:
                     top_str = ", ".join(
                         f"{p.get('name', '?')} ({p.get('rss_gb', 0.0):.1f}GB)" for p in top_procs[:3]
                     )
-                    print(f"  ℹ️ No idle local models to evict. Top RAM consumers: {top_str}")
+                    print(f"  [INFO] No idle local models to evict. Top RAM consumers: {top_str}")
     except Exception:
         pass
 
@@ -1676,7 +1822,7 @@ def apply_doctor_fixes(diagnostics: dict[str, Any], quiet: bool = False) -> list
             msg = f"Repaired stale/unlinked immune hook config: {repaired_path}"
             actions_taken.append(msg)
             if not quiet:
-                print(f"  ✅ {msg}")
+                print(f"  [OK] {msg}")
     except Exception:
         pass
 
@@ -1999,7 +2145,7 @@ def check_organ_heart() -> dict[str, Any]:
             tachy_pids = ", ".join(
                 f"{p['name']} (PID {p['pid']}, {p.get('cpu_pct', 0):.0f}% CPU)" for p in tachycardic
             )
-            tachy_note = f" • ⚠️ Autonomic Tachycardia: {tachy_pids}"
+            tachy_note = f" • [WARN] Autonomic Tachycardia: {tachy_pids}"
         top_note = ""
         if large_procs and swap_state in ("elevated", "thrashing"):
             top_str = ", ".join(
@@ -2852,7 +2998,7 @@ def check_organ_brainstem() -> dict[str, Any]:
                 status = "warn"
             if not fix_hint:
                 fix_hint = "Run `body scout <file> -q \"...\"` (0 local_scout runs in 24h)"
-            details = f"⚠ scout:0/24h ({_rc} reads) • {details}"
+            details = f"[WARN] scout:0/24h ({_rc} reads) • {details}"
         else:
             details = f"scout:{_sr}/24h ({_st:,} tok) • {details}"
     except Exception:
@@ -3241,7 +3387,7 @@ def check_organ_hippocampus() -> dict[str, Any]:
     status = "pass" if mem_count >= 0 else "warn"
     if pro_locked:
         details = (
-            "🔒 Pro Tier ($29/mo) • Unlock Hippocampus SQLite WAL, --remember/--recall & 3:30 AM REM "
+            "Pro Tier ($29/mo) • Unlock Hippocampus SQLite WAL, --remember/--recall & 3:30 AM REM "
             "(`body upgrade --open`)"
         )
     elif episodes_count == 0 and mem_count == 0:
@@ -3725,14 +3871,14 @@ exercise_10_organ_reflex_loop = exercise_5_organ_reflex_loop
 def format_organ_doctor_table(organ_report: dict[str, Any]) -> str:
     """Render a clean ASCII/Unicode table for the 5-organ anatomical health audit."""
     status_badges = {
-        "pass": "🟢 PASS",
-        "warn": "🟡 WARN",
-        "fail": "🔴 FAIL",
+        "pass": "PASS",
+        "warn": "WARN",
+        "fail": "FAIL",
     }
     organs = organ_report.get("organs", [])
 
     lines = []
-    lines.append("\n🫀 Whole Body Compute - 5-Organ Anatomical Health Audit (Sovereign OS)")
+    lines.append("\nWhole Body Compute - 5-Organ Anatomical Health Audit (Sovereign OS)")
 
     col_num = 4
     col_organ = 23
@@ -3754,7 +3900,7 @@ def format_organ_doctor_table(organ_report: dict[str, Any]) -> str:
         num = str(o.get("organ_num", ""))
         name = str(o.get("name", ""))
         sub = str(o.get("subsystem", ""))[:col_sub]
-        badge = status_badges.get(o.get("status", ""), "⚪ INFO")
+        badge = status_badges.get(o.get("status", ""), "[IDLE] INFO")
         lat = f"{o.get('latency_ms', 0.0):.1f}ms"
         det = str(o.get("details", ""))[:col_details]
 
@@ -3765,14 +3911,14 @@ def format_organ_doctor_table(organ_report: dict[str, Any]) -> str:
     lines.append(bot)
     storage_smart = organ_report.get("storage_smart")
     if isinstance(storage_smart, dict) and storage_smart.get("details"):
-        smart_badge = {"pass": "🟢", "warn": "🟡", "fail": "🔴"}.get(
-            storage_smart.get("status", ""), "⚪"
+        smart_badge = {"pass": "", "warn": "", "fail": ""}.get(
+            storage_smart.get("status", ""), "[IDLE]"
         )
-        lines.append(f"💾 Storage SMART: {smart_badge} {storage_smart['details']}")
+        lines.append(f"Storage SMART: {smart_badge} {storage_smart['details']}")
         if storage_smart.get("recommended_action"):
             lines.append(f"   ↳ {storage_smart['recommended_action']}")
     elapsed = organ_report.get("elapsed_ms", 0.0)
-    lines.append(f"⚡ 5-organ anatomical audit completed in {elapsed:.1f}ms across all physiological layers\n")
+    lines.append(f"5-organ anatomical audit completed in {elapsed:.1f}ms across all physiological layers\n")
     return "\n".join(lines)
 
 
@@ -3780,7 +3926,7 @@ def format_reflex_exercise_table(exercise_report: dict[str, Any]) -> str:
     """Render a clean ASCII/Unicode table for the synthetic reflex loop exercise."""
     steps = exercise_report.get("steps", [])
     lines = []
-    lines.append("\n⚡ Whole Body Compute - 5-Organ Closed-Loop Physiological Reflex Exercise")
+    lines.append("\nWhole Body Compute - 5-Organ Closed-Loop Physiological Reflex Exercise")
 
     col_step = 4
     col_organ = 23
@@ -3802,7 +3948,7 @@ def format_reflex_exercise_table(exercise_report: dict[str, Any]) -> str:
         step_num = str(s.get("step", ""))
         organ = str(s.get("organ", ""))
         sub = str(s.get("subsystem", ""))[:col_sub]
-        badge = "🟢 PASS" if s.get("passed") else "🔴 FAIL"
+        badge = "PASS" if s.get("passed") else "FAIL"
         lat = f"{s.get('latency_ms', 0.0):.1f}ms"
         det = str(s.get("details", ""))[:col_details]
 
@@ -3812,7 +3958,7 @@ def format_reflex_exercise_table(exercise_report: dict[str, Any]) -> str:
 
     lines.append(bot)
     elapsed = exercise_report.get("elapsed_ms", 0.0)
-    lines.append(f"⏱️ Closed-loop physiological reflex completed in {elapsed:.1f}ms\n")
+    lines.append(f"Closed-loop physiological reflex completed in {elapsed:.1f}ms\n")
     return "\n".join(lines)
 
 
@@ -3995,8 +4141,8 @@ def cmd_doctor(args: Any) -> int:
     print(format_doctor_table(pipe_checks, elapsed_ms=diag.get("elapsed_ms")))
     try:
         mem_check = check_memory_and_swap()
-        mem_badge = {"pass": "🟢", "warn": "🟡", "fail": "🔴"}.get(mem_check["status"], "⚪")
-        print(f"🧠 Memory & Swap: {mem_badge} {mem_check['details']}")
+        mem_badge = {"pass": "", "warn": "", "fail": ""}.get(mem_check["status"], "[IDLE]")
+        print(f"Memory & Swap: {mem_badge} {mem_check['details']}")
         if mem_check.get("recommended_action"):
             print(f"   ↳ {mem_check['recommended_action']}")
     except Exception:
@@ -4006,8 +4152,8 @@ def cmd_doctor(args: Any) -> int:
             (c for c in diag.get("checks", []) if c.get("name") == "Storage SMART"),
             None,
         ) or check_storage_smart_health()
-        ssd_badge = {"pass": "🟢", "warn": "🟡", "fail": "🔴"}.get(ssd_check["status"], "⚪")
-        print(f"💾 Storage SMART: {ssd_badge} {ssd_check['details']}")
+        ssd_badge = {"pass": "", "warn": "", "fail": ""}.get(ssd_check["status"], "[IDLE]")
+        print(f"Storage SMART: {ssd_badge} {ssd_check['details']}")
         if ssd_check.get("recommended_action"):
             print(f"   ↳ {ssd_check['recommended_action']}")
     except Exception:
@@ -4018,8 +4164,8 @@ def cmd_doctor(args: Any) -> int:
             None,
         ) or check_headless_fleet_guardrail()
         if hf_check.get("status") != "pass":
-            hf_badge = {"pass": "🟢", "warn": "🟡", "fail": "🔴"}.get(hf_check["status"], "⚪")
-            print(f"🛡️ Headless FinOps: {hf_badge} {hf_check['details']}")
+            hf_badge = {"pass": "", "warn": "", "fail": ""}.get(hf_check["status"], "[IDLE]")
+            print(f"Headless FinOps: {hf_badge} {hf_check['details']}")
             if hf_check.get("recommended_action"):
                 print(f"   ↳ {hf_check['recommended_action']}")
     except Exception:
@@ -4033,9 +4179,9 @@ def cmd_doctor(args: Any) -> int:
 
     if is_full and len(diag["checks"]) > 4:
         status_icons = {
-            "pass": "🟢 PASS",
-            "warn": "🟡 WARN",
-            "fail": "🔴 FAIL",
+            "pass": "PASS",
+            "warn": "WARN",
+            "fail": "FAIL",
         }
         print("\nExtended System & Dependency Diagnostics")
         print("=" * 70)
@@ -4045,16 +4191,16 @@ def cmd_doctor(args: Any) -> int:
             if cat != current_cat:
                 print(f"\n[{cat}]")
                 current_cat = cat
-            icon = status_icons.get(c["status"], "⚪")
+            icon = status_icons.get(c["status"], "[IDLE]")
             print(f"  {icon}  {c['name']:<34} | {c['details']}")
         print("\n" + "=" * 70)
 
     if diag["overall_status"] == "pass":
-        print("✨ All pipes warm and ready! Zero-hesitation voice layer active.\n")
+        print("All pipes warm and ready! Zero-hesitation voice layer active.\n")
         return 0
     elif diag["overall_status"] == "warn":
-        print("⚠️ Operational with minor notices above.\n")
+        print("[WARN] Operational with minor notices above.\n")
         return 0
     else:
-        print("❌ Critical issues detected. Run `body doctor --fix` to attempt auto-repair.\n")
+        print("[FAIL] Critical issues detected. Run `body doctor --fix` to attempt auto-repair.\n")
         return 1

@@ -804,15 +804,15 @@ exit(exportSession.status == .completed ? 0 : 2)
 
         if audit.video_reclaimable_gb >= 10.0:
             has_recommendation = True
-            headline = f"🎬 Reclaim {audit.video_reclaimable_gb:.1f} GB from {len(audit.video_candidates)} videos"
+            headline = f"Reclaim {audit.video_reclaimable_gb:.1f} GB from {len(audit.video_candidates)} videos"
             detail = "Shrink with Apple Silicon VideoToolbox to save ~80% space without losing quality."
         elif audit.ai_cache_total_gb >= 30.0:
             has_recommendation = True
-            headline = f"🧠 {audit.ai_cache_total_gb:.1f} GB in AI & Developer caches"
+            headline = f"{audit.ai_cache_total_gb:.1f} GB in AI & Developer caches"
             detail = "HuggingFace and Python build caches can be safely pruned."
         elif audit.disk_used_percent >= 85.0:
             has_recommendation = True
-            headline = f"⚠️ Disk is {audit.disk_used_percent:.0f}% full ({audit.free_disk_gb:.1f} GB free)"
+            headline = f"[WARN] Disk is {audit.disk_used_percent:.0f}% full ({audit.free_disk_gb:.1f} GB free)"
             detail = f"Space Saver can reclaim up to {audit.total_reclaimable_gb:.1f} GB."
 
         return {

@@ -145,7 +145,7 @@ def register_proxy_memo_and_partners(subparsers: argparse._SubParsersAction[argp
     p_partners = subparsers.add_parser(
         "partners",
         aliases=["affiliate", "share", "refer"],
-        help="[Growth] Share WBC Partner referral links (25% rev-share) or export monthly Wise/PayPal payouts",
+        help="[Growth] Share WBC Partner referral links (25%% rev-share) or export monthly Wise/PayPal payouts",
     )
     p_partners.add_argument(
         "--set-slug",

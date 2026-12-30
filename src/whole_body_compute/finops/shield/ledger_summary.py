@@ -134,6 +134,11 @@ class _ShieldLedgerSummaryMixin:
         # Cross-mode commit reflex 120s dedup state per (bot, session)
         commit_generic_last: dict[tuple[str, str], tuple[float, str, int]] = {}
         commit_bucket_modes: dict[tuple[str, str, str], set[str]] = {}
+        # Cross-event flush dedup: track `(ts, raw_db, saved_db, conv_prefix8)` from
+        # `cognitive_capsule_served` and `native_body_flush` so one `body flush` is never
+        # double- or triple-counted across `cognitive_capsule_served`, `native_body_flush`,
+        # and `spinal_short_circuit`.
+        flush_seen_events: list[tuple[float, int, int, str]] = []
         catchall_last_ts: dict[tuple[str, str], float] = {}
         catchall_epoch: dict[tuple[str, str], int] = {}
         observed_rates: set[float] = set()
@@ -281,6 +286,19 @@ class _ShieldLedgerSummaryMixin:
                 dedup_tgt = re.sub(r"\s*\([^)]*\)\s*$", "", tgt_name).strip() or tgt_name
                 is_commit_reflex = (act_mode in _commit_reflex_modes) or (dedup_tgt == "body commit")
                 if dedup_tgt == "body flush":
+                    s_prefix = eff_sess_key[:8] if len(eff_sess_key) >= 8 and eff_sess_key not in ("cli-stan", "default-", "default") else ""
+                    is_dup_flush = False
+                    for f_ts, f_raw, f_saved, f_pref in flush_seen_events:
+                        if abs(ts_val - f_ts) <= 30.0:
+                            same_conv = bool(s_prefix and f_pref and s_prefix == f_pref)
+                            near_raw = abs(raw_db - f_raw) <= 512 or abs(raw_db - f_saved) <= 512
+                            near_saved = abs(saved_db - f_saved) <= 512
+                            if (same_conv and (near_raw or near_saved)) or (raw_db > 10000 and (near_raw or near_saved)):
+                                is_dup_flush = True
+                                break
+                    if is_dup_flush:
+                        continue
+                    flush_seen_events.append((ts_val, raw_db, saved_db, s_prefix))
                     r_key = (b_name, eff_sess_key, dedup_tgt)
                     reflex_last_ts[r_key] = ts_val
                     prev_credited = dedup_credits.get(r_key, 0)
@@ -347,6 +365,10 @@ class _ShieldLedgerSummaryMixin:
                         eff_saved = saved_db
                         eff_raw = (comp_db + eff_saved) if raw_db >= comp_db else comp_db
             else:
+                if ev_t == "cognitive_capsule_served":
+                    cap_m = re.match(r"^cap_([0-9a-fA-F]{6,12})_", raw_tgt_str)
+                    cap_pref = cap_m.group(1)[:8] if cap_m else (eff_sess_key[:8] if len(eff_sess_key) >= 8 and eff_sess_key not in ("cli-stan", "default-", "default") else "")
+                    flush_seen_events.append((ts_val, raw_db, saved_db, cap_pref))
                 eff_saved = saved_db
                 eff_raw = (comp_db + eff_saved) if raw_db >= comp_db else comp_db
 

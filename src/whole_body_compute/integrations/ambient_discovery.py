@@ -2184,13 +2184,13 @@ def format_candidates_table(report: Dict[str, Any]) -> str:
     ambient_on = report.get("ambient_discovery_default_on", True)
     transitions_logged = int(report.get("ambient_transitions_logged", 0) or 0)
     sensor_badge = (
-        f"🟢 DEFAULT-ON ({transitions_logged} transitions observed)"
+        f"DEFAULT-ON ({transitions_logged} transitions observed)"
         if ambient_on
-        else "⚪ OPTED-OUT (WBC_AMBIENT_DISCOVERY=0)"
+        else "[IDLE] OPTED-OUT (WBC_AMBIENT_DISCOVERY=0)"
     )
     lines = [
-        "🧪 Whole Body Compute - Staged Ambient Workflow Candidates (`recipes/candidates/`)",
-        f"👁️ Passive Ambient Observer: {sensor_badge}",
+        "Whole Body Compute - Staged Ambient Workflow Candidates (`recipes/candidates/`)",
+        f"Passive Ambient Observer: {sensor_badge}",
         "┌────────────────────────────────────┬──────────────────────────┬─────────────┬───────┬────────────┐",
         "│ Candidate ID                       │ Dominant Tier            │ Reliability │ Steps │ Status     │",
         "├────────────────────────────────────┼──────────────────────────┼─────────────┼───────┼────────────┤",
@@ -2205,13 +2205,13 @@ def format_candidates_table(report: Dict[str, Any]) -> str:
             tier = str(c["dominant_tier"])[:24].ljust(24)
             rel = f"{float(c['reliability_score']) * 100:.1f}%".ljust(11)
             steps = str(c["steps_count"]).ljust(5)
-            status = "🟢 ACTIVE" if c.get("promoted_to_active") else "🟡 STAGED"
+            status = "ACTIVE" if c.get("promoted_to_active") else "STAGED"
             lines.append(f"│ {cid} │ {tier} │ {rel} │ {steps} │ {status.ljust(10)} │")
     lines.append(
         "└────────────────────────────────────┴──────────────────────────┴─────────────┴───────┴────────────┘"
     )
     lines.append(
-        f"💡 Promote a candidate to production: `body candidates --promote <candidate_id>` "
+        f"Promote a candidate to production: `body candidates --promote <candidate_id>` "
         f"(Active recipes: {report.get('active_recipes_count', 0)})"
     )
     return "\n".join(lines)

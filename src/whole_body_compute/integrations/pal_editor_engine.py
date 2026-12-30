@@ -143,7 +143,7 @@ class LocalSiteFileResolver:
         t0 = time.perf_counter()
         sel_clean = (selected_text or "").strip()
         pal_log(
-            f"🔍 Resolving file for selection: '{sel_clean[:40]}' | explicit: '{explicit_subtarget or ''}' | win: '{window_title[:35]}' | url: '{page_url}'"
+            f"Resolving file for selection: '{sel_clean[:40]}' | explicit: '{explicit_subtarget or ''}' | win: '{window_title[:35]}' | url: '{page_url}'"
         )
 
         # 1. Check direct file:// URL
@@ -163,7 +163,7 @@ class LocalSiteFileResolver:
                 if line_idx is not None and score > 0:
                     ms = (time.perf_counter() - t0) * 1000
                     pal_log(
-                        f"✅ Direct file:// URL matched: {local_p}:{line_idx+1} in {ms:.1f}ms (score: {score:.1f})"
+                        f"[OK] Direct file:// URL matched: {local_p}:{line_idx+1} in {ms:.1f}ms (score: {score:.1f})"
                     )
                     return (local_p, line_idx)
 
@@ -204,7 +204,7 @@ class LocalSiteFileResolver:
                         if line_idx is not None and score > 0:
                             ms = (time.perf_counter() - t0) * 1000
                             pal_log(
-                                f"✅ Companion route matched: {mapped}:{line_idx+1} in {ms:.1f}ms (score: {score:.1f})"
+                                f"[OK] Companion route matched: {mapped}:{line_idx+1} in {ms:.1f}ms (score: {score:.1f})"
                             )
                             return (mapped, line_idx)
             except Exception:
@@ -216,7 +216,7 @@ class LocalSiteFileResolver:
         title_clean = (
             _normalize_whitespace_and_entities(window_title).lower() if window_title else ""
         )
-        pal_log(f"📂 Workspace search order: {[r.name for r in sorted_roots]}")
+        pal_log(f"Workspace search order: {[r.name for r in sorted_roots]}")
 
         # 4. Phase 1: Sub-millisecond direct entry point check on prioritized roots
         best_direct: Optional[Tuple[float, Path, int]] = None
@@ -257,7 +257,7 @@ class LocalSiteFileResolver:
             if best_direct is not None and best_direct[0] >= 35.0:
                 ms = (time.perf_counter() - t0) * 1000
                 pal_log(
-                    f"⚡ Direct candidate hit in {ms:.1f}ms: {best_direct[1]}:{best_direct[2]+1} (score: {best_direct[0]:.1f})"
+                    f"Direct candidate hit in {ms:.1f}ms: {best_direct[1]}:{best_direct[2]+1} (score: {best_direct[0]:.1f})"
                 )
                 return (best_direct[1], best_direct[2])
 
@@ -274,14 +274,14 @@ class LocalSiteFileResolver:
         if rg_match is not None:
             ms = (time.perf_counter() - t0) * 1000
             pal_log(
-                f"⚡ Ripgrep match in {ms:.1f}ms: {rg_match[0]}:{rg_match[1]+1} (score: {rg_match[2]:.1f})"
+                f"Ripgrep match in {ms:.1f}ms: {rg_match[0]}:{rg_match[1]+1} (score: {rg_match[2]:.1f})"
             )
             return (rg_match[0], rg_match[1])
 
         if best_direct is not None:
             ms = (time.perf_counter() - t0) * 1000
             pal_log(
-                f"✅ Using best direct match: {best_direct[1]}:{best_direct[2]+1} in {ms:.1f}ms (score: {best_direct[0]:.1f})"
+                f"[OK] Using best direct match: {best_direct[1]}:{best_direct[2]+1} in {ms:.1f}ms (score: {best_direct[0]:.1f})"
             )
             return (best_direct[1], best_direct[2])
 
@@ -298,13 +298,13 @@ class LocalSiteFileResolver:
         if shallow_match is not None:
             ms = (time.perf_counter() - t0) * 1000
             pal_log(
-                f"✅ Shallow walk match in {ms:.1f}ms: {shallow_match[0]}:{shallow_match[1]+1} (score: {shallow_match[2]:.1f})"
+                f"[OK] Shallow walk match in {ms:.1f}ms: {shallow_match[0]}:{shallow_match[1]+1} (score: {shallow_match[2]:.1f})"
             )
             return (shallow_match[0], shallow_match[1])
 
         ms = (time.perf_counter() - t0) * 1000
         pal_log(
-            f"❌ File resolution found no match for '{sel_clean[:40]}' after {ms:.1f}ms. Roots: {[r.name for r in sorted_roots]}",
+            f"[FAIL] File resolution found no match for '{sel_clean[:40]}' after {ms:.1f}ms. Roots: {[r.name for r in sorted_roots]}",
             level="warning",
         )
         return None

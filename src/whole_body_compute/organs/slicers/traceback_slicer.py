@@ -304,7 +304,7 @@ def _extract_stack_trace_source_slice(
 
     fence_lang = fence_language_for_path(target_path)
 
-    header = f"📍 {rel_path}:{target_line}"
+    header = f"{rel_path}:{target_line}"
     if qual_name:
         header += f" (in `{qual_name}`)"
     header += f" [L{slice_start}-L{slice_end}]:"

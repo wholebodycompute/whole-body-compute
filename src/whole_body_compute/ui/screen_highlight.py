@@ -119,67 +119,67 @@ class PalHighlightOverlay:
             "border": (0.94, 0.22, 0.24, 0.98),  # VoiceFi Brand Red (#EF4444)
             "tint": None,
             "badge_bg": (0.45, 0.08, 0.10, 0.92),
-            "text": "🎙️ Pal Listening",
+            "text": "Pal Listening",
         },
         "training": {
             "border": (0.96, 0.16, 0.20, 0.98),  # Deep Vibrant Brand Red (#E0002A)
             "tint": None,
             "badge_bg": (0.50, 0.06, 0.10, 0.94),
-            "text": "🔴 Pal Training",
+            "text": "Pal Training",
         },
         "editing": {
             "border": (0.055, 0.647, 0.914, 0.98),  # Electric Sky Blue (#0EA5E9)
             "tint": None,
             "badge_bg": (0.03, 0.28, 0.45, 0.94),
-            "text": "✏️ Pal Edit Mode",
+            "text": "Pal Edit Mode",
         },
         "executing": {
             "border": (0.19, 0.82, 0.35, 0.95),  # Emerald Green (#30D158)
             "tint": None,
             "badge_bg": (0.10, 0.35, 0.18, 0.90),
-            "text": "⚡ Pal Executing",
+            "text": "Pal Executing",
         },
         "screen": {
             "border": (0.94, 0.22, 0.24, 0.98),  # Brand Red Screen Perimeter
             "tint": None,
             "badge_bg": (0.45, 0.08, 0.10, 0.92),
-            "text": "👁️ Pal Watching",
+            "text": "Pal Watching",
         },
         "voicefi": {
             "border": (1.0, 0.584, 0.0, 0.95),  # Apple System Mic Orange (#FF9500)
             "tint": None,
             "badge_bg": (0.45, 0.22, 0.02, 0.92),
-            "text": "🎙️ VoiceFi Listening",
+            "text": "VoiceFi Listening",
         },
         "antigravity": {
             "border": (0.26, 0.52, 0.96, 0.92),  # Google Blue (#4285F4)
             "tint": None,
             "badge_bg": (0.10, 0.22, 0.45, 0.92),
-            "text": "🎙️ Antigravity Listening",
+            "text": "Antigravity Listening",
         },
         "claude": {
             "border": (0.85, 0.47, 0.34, 0.95),  # Anthropic Terracotta (#D97757)
             "tint": None,
             "badge_bg": (0.42, 0.20, 0.12, 0.92),
-            "text": "🎙️ Claude Listening",
+            "text": "Claude Listening",
         },
         "codex": {
             "border": (0.06, 0.64, 0.50, 0.95),  # OpenAI Teal (#10A37F)
             "tint": None,
             "badge_bg": (0.04, 0.32, 0.25, 0.92),
-            "text": "🎙️ Codex Listening",
+            "text": "Codex Listening",
         },
         "ears": {
             "border": (1.0, 0.165, 0.165, 0.98),  # Whole Body Compute Electric Red (#FF2A2A)
             "tint": None,
             "badge_bg": (0.45, 0.06, 0.08, 0.92),
-            "text": "🎙️ Listening",
+            "text": "Listening",
         },
         "ears_hands_free": {
             "border": (1.0, 0.24, 0.14, 0.98),  # Warm Electric Coral-Red
             "tint": None,
             "badge_bg": (0.48, 0.10, 0.06, 0.92),
-            "text": "🔒 Hands-Free",
+            "text": "Hands-Free",
         },
     }
 

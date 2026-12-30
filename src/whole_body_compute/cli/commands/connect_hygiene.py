@@ -9,13 +9,13 @@ from typing import Any
 
 
 def _cmd_connect(args: argparse.Namespace) -> int:
-    """Dispatch `body connect <all|hermes|opencode|pi|omp|openclaw|amp|fx|headless>`."""
+    """Dispatch `body connect <all|antigravity|hermes|opencode|pi|omp|openclaw|amp|fx|headless>`."""
     as_json = bool(getattr(args, "json", False))
     target = getattr(args, "connect_target", None)
-    valid_targets = ("all", "hermes", "opencode", "pi", "omp", "openclaw", "amp", "fx", "headless")
+    valid_targets = ("all", "antigravity", "hermes", "opencode", "pi", "omp", "openclaw", "amp", "fx", "headless")
     if target not in valid_targets:
         msg = (
-            "Usage: body connect <all|hermes|opencode|pi|omp|openclaw|amp|fx|headless> "
+            "Usage: body connect <all|antigravity|hermes|opencode|pi|omp|openclaw|amp|fx|headless> "
             "[--local-metal] [--local-model MODEL] [--local-base-url URL] "
             "[--dry-run] [--status] [--rollback] [--create-missing] [--home-dir PATH] [--json]"
         )
@@ -24,6 +24,47 @@ def _cmd_connect(args: argparse.Namespace) -> int:
         else:
             print(msg, file=sys.stderr)
         return 2
+
+    if target == "antigravity":
+        from whole_body_compute.integrations.antigravity_connect import (
+            connect_antigravity,
+            format_antigravity_connect_report,
+            format_antigravity_rollback_report,
+            format_antigravity_status_report,
+            get_antigravity_connect_status,
+            rollback_antigravity_connect,
+        )
+
+        home_dir = getattr(args, "home_dir", None)
+        if bool(getattr(args, "status", False)):
+            st = get_antigravity_connect_status(home_dir=home_dir)
+            if as_json:
+                print(json.dumps(st, indent=2))
+            else:
+                print(format_antigravity_status_report(st))
+            return 0 if st.get("detected") else 1
+
+        if bool(getattr(args, "rollback", False)):
+            rb = rollback_antigravity_connect(
+                home_dir=home_dir,
+                dry_run=bool(getattr(args, "dry_run", False)),
+            )
+            if as_json:
+                print(json.dumps(rb, indent=2))
+            else:
+                print(format_antigravity_rollback_report(rb))
+            return 0 if rb.get("detected") else 1
+
+        res = connect_antigravity(
+            home_dir=home_dir,
+            dry_run=bool(getattr(args, "dry_run", False)),
+            create_missing=bool(getattr(args, "create_missing", False)),
+        )
+        if as_json:
+            print(json.dumps(res, indent=2))
+        else:
+            print(format_antigravity_connect_report(res))
+        return 0 if res.get("ok") else 1
 
     if target == "headless":
         from whole_body_compute.integrations.headless_connect import (

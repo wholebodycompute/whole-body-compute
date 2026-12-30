@@ -116,7 +116,7 @@ def _apply_auto_slice_overwrite_env(ctx: PreToolContext, rs: ReadGateState) -> N
             ctx.overwrite_args["StartLine"] = clamped_start
             ctx.overwrite_args["EndLine"] = clamped_end
         ephemeral_message = (
-            f"🛡️ Blood-Brain Barrier Truncation-Cascade Auto-Clamp (`{fpath.name}`, {total_lines:,} lines -> L{clamped_start}-{clamped_end}):\n"
+            f"Blood-Brain Barrier Truncation-Cascade Auto-Clamp (`{fpath.name}`, {total_lines:,} lines -> L{clamped_start}-{clamped_end}):\n"
             f"Recent truncation cascades triggered stricter slice clamping (<= 80 lines).\n"
             f"Instant AST / Section Map for `{fpath.name}`:\n{rs.outline}"
         )
@@ -135,7 +135,7 @@ def _apply_auto_slice_overwrite_env(ctx: PreToolContext, rs: ReadGateState) -> N
             ctx.overwrite_args["StartLine"] = 1
             ctx.overwrite_args["EndLine"] = 120
         ephemeral_message = (
-            f"🩹 Blood-Brain Barrier Auto-Slice (`{fpath.name}`, {total_lines:,} lines -> L1-120):\n"
+            f"Blood-Brain Barrier Auto-Slice (`{fpath.name}`, {total_lines:,} lines -> L1-120):\n"
             f"Instant AST / Section Map for `{fpath.name}`:\n{rs.outline}"
         )
 
@@ -279,7 +279,7 @@ def _apply_live_auto_slice(ctx: PreToolContext, rs: ReadGateState) -> None:
             except Exception:
                 fast_jsonl_digest = ""
             preinv_stash_text = (
-                f"🩹 Blood-Brain Barrier JSONL Fast-Slice (`{fpath.name}`, {total_lines:,} lines -> L{s_line}-{e_line}):\n"
+                f"Blood-Brain Barrier JSONL Fast-Slice (`{fpath.name}`, {total_lines:,} lines -> L{s_line}-{e_line}):\n"
                 + (f"{fast_jsonl_digest}\n" if fast_jsonl_digest else "")
                 + f"Instant Section Map for `{fpath.name}`:\n{rs.outline}"
             )
@@ -294,7 +294,7 @@ def _apply_live_auto_slice(ctx: PreToolContext, rs: ReadGateState) -> None:
             except Exception:
                 fast_log_digest = ""
             preinv_stash_text = (
-                f"🩹 Blood-Brain Barrier Log Tail Auto-Slice (`{fpath.name}`, {total_lines:,} lines -> L{s_line}-{e_line}):\n"
+                f"Blood-Brain Barrier Log Tail Auto-Slice (`{fpath.name}`, {total_lines:,} lines -> L{s_line}-{e_line}):\n"
                 + (f"{fast_log_digest}\n" if fast_log_digest else "")
                 + f"Instant Section Map for `{fpath.name}`:\n{rs.outline}"
             )
@@ -346,7 +346,7 @@ def _apply_live_auto_slice(ctx: PreToolContext, rs: ReadGateState) -> None:
                 )
             )
             preinv_stash_text = (
-                f"🌉 Blood-Brain Barrier Lossless Tail-Bridge (`{fpath.name}`, lines {rs.line_ceil + 1}-{total_lines} of {total_lines} "
+                f"Blood-Brain Barrier Lossless Tail-Bridge (`{fpath.name}`, lines {rs.line_ceil + 1}-{total_lines} of {total_lines} "
                 f"— bridged automatically so 100% of `{fpath.name}` is visible in 1 turn with zero blind-tail truncation):\n"
                 f"{tail_slice}"
             )
@@ -380,7 +380,7 @@ def _apply_live_auto_slice(ctx: PreToolContext, rs: ReadGateState) -> None:
             if enclosing_sig_hdr:
                 enclosing_sig_hdr = _redact_slice(enclosing_sig_hdr)
                 enclosing_sig_block = (
-                    f"[🧭 Enclosing Scope Signatures]:\n"
+                    f"[Enclosing Scope Signatures]:\n"
                     f"```{fence_language_for_path(fpath) or 'python'}\n{enclosing_sig_hdr}\n```\n"
                 )
             ctx.foveal_jumped = True
@@ -390,8 +390,8 @@ def _apply_live_auto_slice(ctx: PreToolContext, rs: ReadGateState) -> None:
             e_line = j_end
             fence_lang = fence_language_for_path(fpath) or "python"
             preinv_stash_text = (
-                f"🎯 Blood-Brain Barrier Foveal AST Jump (`{fpath.name}`, {total_lines:,} lines -> jumped directly to `{j_sym}` at L{j_start}-L{j_end}):\n"
-                f"[📌 Top-of-File Imports & Globals (L1-L{min(55, max(1, j_start - 1))}) — attached to prevent import donuts]:\n"
+                f"Blood-Brain Barrier Foveal AST Jump (`{fpath.name}`, {total_lines:,} lines -> jumped directly to `{j_sym}` at L{j_start}-L{j_end}):\n"
+                f"[Top-of-File Imports & Globals (L1-L{min(55, max(1, j_start - 1))}) — attached to prevent import donuts]:\n"
                 f"```{fence_lang}\n{header_imports}\n```\n"
                 f"{enclosing_sig_block}"
                 f"Instant AST / Section Map for `{fpath.name}`:\n{rs.outline}"
@@ -494,7 +494,7 @@ def _apply_live_auto_slice(ctx: PreToolContext, rs: ReadGateState) -> None:
             ctx.predictive_symbol = ps_name
             ps_fence = fence_language_for_path(fpath) or "python"
             predict_slice_block = (
-                f"\n[⚡ AUTO-FUSED PREDICTIVE AST SLICE ({ps_name} L{ps_start}-L{ps_end})]:\n"
+                f"\n[AUTO-FUSED PREDICTIVE AST SLICE ({ps_name} L{ps_start}-L{ps_end})]:\n"
                 f"```{ps_fence}\n{ps_code}\n```"
             )
 
@@ -521,7 +521,7 @@ def _apply_live_auto_slice(ctx: PreToolContext, rs: ReadGateState) -> None:
                 pass
             _ctx_fence = fence_language_for_path(fpath) or "python"
             autoslice_ctx_block = (
-                f"\n[📌 Auto-Slice Context Header (Imports & Enclosing Signatures)]:\n"
+                f"\n[Auto-Slice Context Header (Imports & Enclosing Signatures)]:\n"
                 f"```{_ctx_fence}\n{_ctx_hdr}\n```"
             )
 
@@ -555,7 +555,7 @@ def _apply_live_auto_slice(ctx: PreToolContext, rs: ReadGateState) -> None:
     ctx.quadratic_tokens_saved = ctx.direct_tokens_saved * rs.remaining_turns
 
     ephemeral_message = preinv_stash_text or (
-        f"🩹 Blood-Brain Barrier Auto-Slice (`{fpath.name}`, {total_lines:,} lines -> L{s_line}-{e_line}):\n"
+        f"Blood-Brain Barrier Auto-Slice (`{fpath.name}`, {total_lines:,} lines -> L{s_line}-{e_line}):\n"
         f"Instant AST / Section Map for `{fpath.name}`:\n{rs.outline}"
         f"{autoslice_ctx_block}"
         f"{predict_slice_block}"

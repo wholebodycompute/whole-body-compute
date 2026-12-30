@@ -51,7 +51,8 @@ _SCHEMA_SQL = (
     "spec_path TEXT NOT NULL DEFAULT '', resume_prompt TEXT NOT NULL DEFAULT '', "
     "due_at TEXT, expires_at TEXT, receipt_ref TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, "
     "last_touched_at TEXT NOT NULL DEFAULT '', paths_json TEXT NOT NULL DEFAULT '[]', "
-    "origin TEXT NOT NULL DEFAULT 'manual', pinned INTEGER NOT NULL DEFAULT 0);"
+    "origin TEXT NOT NULL DEFAULT 'manual', pinned INTEGER NOT NULL DEFAULT 0, "
+    "feature_keys_json TEXT NOT NULL DEFAULT '[]');"
     "CREATE TABLE IF NOT EXISTS work_events (event_id INTEGER PRIMARY KEY AUTOINCREMENT, "
     "ts TEXT NOT NULL, item_id TEXT NOT NULL, source TEXT NOT NULL, before_json TEXT, after_json TEXT);"
     "CREATE INDEX IF NOT EXISTS idx_work_items_status_pri ON work_items(status, priority);"
@@ -78,6 +79,7 @@ _MOMENTUM_COLUMNS = (
     ("paths_json", "TEXT NOT NULL DEFAULT '[]'"),
     ("origin", "TEXT NOT NULL DEFAULT 'manual'"),
     ("pinned", "INTEGER NOT NULL DEFAULT 0"),
+    ("feature_keys_json", "TEXT NOT NULL DEFAULT '[]'"),
 )
 
 
@@ -103,13 +105,23 @@ def _open_db(repo_root: Path | str, *, readonly: bool = False) -> sqlite3.Connec
 
 def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
-    for src_k, dst_k in (("depends_on_json", "depends_on"), ("phases_json", "phases"), ("paths_json", "paths")):
+    for src_k, dst_k in (
+        ("depends_on_json", "depends_on"),
+        ("phases_json", "phases"),
+        ("paths_json", "paths"),
+        ("feature_keys_json", "feature_keys"),
+    ):
         d[dst_k] = []
         raw_val = d.pop(src_k, "[]")
         with contextlib.suppress(json.JSONDecodeError, TypeError):
             parsed = json.loads(raw_val or "[]")
             if isinstance(parsed, list):
-                d[dst_k] = [str(x) for x in parsed] if dst_k == "paths" else parsed
+                if dst_k == "paths":
+                    d[dst_k] = [str(x) for x in parsed]
+                elif dst_k == "feature_keys":
+                    d[dst_k] = [str(x).strip() for x in parsed if str(x).strip()]
+                else:
+                    d[dst_k] = parsed
     d["last_touched_at"] = str(d.get("last_touched_at") or d.get("updated_at") or "")
     d["origin"] = str(d.get("origin") or "manual")
     d["pinned"] = bool(d.get("pinned", 0))
@@ -136,7 +148,7 @@ def _parse_legacy_markdown(root: Path, now_iso: str) -> list[dict[str, Any]]:
     ad, items = root / ".agents", {}
     rm_p, ap_p, lr_p = ad / "ROADMAP.md", ad / "ACTIVE_PIPELINES.md", ad / "LAUNCH_ROADMAP.md"
     def _base(iid: str, title: str, **kw: Any) -> dict[str, Any]:
-        return {"id": iid, "title": title, "kind": "initiative", "status": "queued", "priority": "P1", "parent_id": None, "depends_on": [], "phases": [], "paths": [], "spec_path": "", "resume_prompt": "", "due_at": None, "expires_at": None, "receipt_ref": "", "updated_at": now_iso, "last_touched_at": now_iso, "origin": "migration", "pinned": False, **kw}
+        return {"id": iid, "title": title, "kind": "initiative", "status": "queued", "priority": "P1", "parent_id": None, "depends_on": [], "phases": [], "paths": [], "feature_keys": [], "spec_path": "", "resume_prompt": "", "due_at": None, "expires_at": None, "receipt_ref": "", "updated_at": now_iso, "last_touched_at": now_iso, "origin": "migration", "pinned": False, **kw}
     if rm_p.is_file() and not is_generated_view(rm_p):
         rm_t = rm_p.read_text(encoding="utf-8", errors="ignore")
         for line in rm_t.splitlines():
@@ -197,6 +209,12 @@ def _write_item_tx(conn: sqlite3.Connection, data: dict[str, Any], *, source: st
     b = before or {}
     raw_paths = data.get("paths") if "paths" in data and data.get("paths") is not None else b.get("paths", [])
     paths_list = list(dict.fromkeys(str(p).strip() for p in raw_paths if str(p).strip()))
+    raw_fkeys = data.get("feature_keys") if "feature_keys" in data and data.get("feature_keys") is not None else data.get("feature_keys_json", b.get("feature_keys", []))
+    if isinstance(raw_fkeys, str):
+        with contextlib.suppress(json.JSONDecodeError, TypeError):
+            parsed_fkeys = json.loads(raw_fkeys)
+            raw_fkeys = parsed_fkeys if isinstance(parsed_fkeys, list) else [raw_fkeys]
+    feature_keys_list = list(dict.fromkeys(str(k).strip() for k in (raw_fkeys or []) if str(k).strip()))
     default_origin = "migration" if source == "migration" else ("plan_register" if source == "plan_register" else "manual")
     origin_val = str(data.get("origin") or b.get("origin") or default_origin).strip() or "manual"
     pinned_int = 1 if bool(data.get("pinned", b.get("pinned", False))) else 0
@@ -213,14 +231,14 @@ def _write_item_tx(conn: sqlite3.Connection, data: dict[str, Any], *, source: st
         str(data.get("spec_path", b.get("spec_path", "")) or ""), str(data.get("resume_prompt", b.get("resume_prompt", "")) or ""),
         data.get("due_at", b.get("due_at")) or None, data.get("expires_at", b.get("expires_at")) or None,
         str(data.get("receipt_ref", b.get("receipt_ref", "")) or ""), now_iso,
-        last_touched, json.dumps(paths_list), origin_val, pinned_int,
+        last_touched, json.dumps(paths_list), origin_val, pinned_int, json.dumps(feature_keys_list),
     )
     conn.execute(
-        "INSERT INTO work_items (id,title,kind,status,priority,parent_id,depends_on_json,phases_json,spec_path,resume_prompt,due_at,expires_at,receipt_ref,updated_at,last_touched_at,paths_json,origin,pinned) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, kind=excluded.kind, status=excluded.status,"
+        "INSERT INTO work_items (id,title,kind,status,priority,parent_id,depends_on_json,phases_json,spec_path,resume_prompt,due_at,expires_at,receipt_ref,updated_at,last_touched_at,paths_json,origin,pinned,feature_keys_json) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title, kind=excluded.kind, status=excluded.status,"
         "priority=excluded.priority, parent_id=excluded.parent_id, depends_on_json=excluded.depends_on_json, phases_json=excluded.phases_json,"
         "spec_path=excluded.spec_path, resume_prompt=excluded.resume_prompt, due_at=excluded.due_at, expires_at=excluded.expires_at, receipt_ref=excluded.receipt_ref, updated_at=excluded.updated_at,"
-        "last_touched_at=excluded.last_touched_at, paths_json=excluded.paths_json, origin=excluded.origin, pinned=excluded.pinned",
+        "last_touched_at=excluded.last_touched_at, paths_json=excluded.paths_json, origin=excluded.origin, pinned=excluded.pinned, feature_keys_json=excluded.feature_keys_json",
         vals,
     )
     after = _row_to_dict(conn.execute("SELECT * FROM work_items WHERE id = ?", (iid,)).fetchone())
@@ -249,6 +267,32 @@ def list_items(repo_root: Path | str, *, status: str | None = None, kind: str | 
 def upsert_item(repo_root: Path | str, item: dict[str, Any] | None = None, *, source: str = "plan_cli", now: datetime | None = None, **fields: Any) -> dict[str, Any]:
     with _open_db(repo_root) as conn:
         res = _write_item_tx(conn, {**(item or {}), **fields}, source=source, now_iso=_iso_utc(now))
+        conn.commit()
+        return res
+
+
+def set_item_features(
+    repo_root: Path | str,
+    item_id: str,
+    feature_keys: Iterable[str],
+    *,
+    source: str = "plan_cli",
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Pin feature stream keys onto an existing work_item while preserving momentum timestamps."""
+    with _open_db(repo_root) as conn:
+        row = conn.execute("SELECT * FROM work_items WHERE id = ?", (item_id,)).fetchone()
+        if row is None:
+            raise KeyError(f"Unknown work_item '{item_id}'")
+        it = _row_to_dict(row)
+        ts_keep = str(it.get("last_touched_at") or it.get("updated_at") or _iso_utc(now))
+        cleaned = list(dict.fromkeys(str(k).strip() for k in feature_keys if str(k).strip()))
+        res = _write_item_tx(
+            conn,
+            {**it, "feature_keys": cleaned, "last_touched_at": ts_keep},
+            source=source,
+            now_iso=_iso_utc(now),
+        )
         conn.commit()
         return res
 
@@ -346,7 +390,7 @@ def audit_state_health(repo_root: Path | str, *, now: datetime | None = None) ->
             if dep == iid or dep not in by_id:
                 errors.append({"code": "self_dependency" if dep == iid else "dangling_dependency", "id": iid, "msg": f"Invalid dependency '{dep}'"})
         if sp and not sp.startswith(("http://", "https://")) and st not in ("done", "frozen"):
-            p = Path(sp)
+            p = Path(sp).expanduser()
             if not (p.exists() if p.is_absolute() else ((root / sp).exists() or (root / ".agents" / sp).exists())):
                 warnings.append({"code": "missing_spec", "id": iid, "msg": f"Missing spec_path '{sp}'"})
         for field, code, bucket in (("expires_at", "expired", errors), ("due_at", "past_due", warnings)):
@@ -420,6 +464,25 @@ def _sync_dot_memory_card(items: list[dict[str, Any]], counts: dict[str, int]) -
         store.add_memory(fact=card, category="work_state", tags="work_state,hot_map", compute_embedding=False)
 
 
+def _strip_md_inline(text: str) -> str:
+    clean = str(text or "").replace("`", "")
+    clean = re.sub(r"\*{1,2}([^*]+)\*{1,2}", r"\1", clean)
+    return " ".join(clean.split())
+
+
+def _truncate_word_boundary(text: str, limit: int) -> str:
+    clean = _strip_md_inline(text)
+    if len(clean) <= limit:
+        return clean
+    if limit <= 1:
+        return clean[:limit]
+    head = clean[: limit - 1]
+    cut = head.rfind(" ")
+    if cut >= max(12, limit // 2):
+        head = head[:cut]
+    return head.rstrip(" ,;:.-/(") + "…"
+
+
 def _touch_epoch(item: dict[str, Any]) -> float:
     raw = str(item.get("last_touched_at") or item.get("updated_at") or "")
     with contextlib.suppress(ValueError):
@@ -456,18 +519,19 @@ def render_generated_views(repo_root: Path | str, *, now: datetime | None = None
     p1 = next((it["resume_prompt"] for it in nxt if it.get("resume_prompt")), top_s)
     p2 = next((it["resume_prompt"] for it in nxt[1:] if it.get("resume_prompt")), "")
     ap_lines = [
-        GENERATED_HEADER, "# 🚦 Active Workspace Pipelines (Generated)", "", "```yaml pipeline-state",
+        GENERATED_HEADER, "# Active Workspace Pipelines (Generated)", "", "```yaml pipeline-state",
         f"current_status_banner: {_yaml_quote(banner)}", f"last_completed_milestone: {_yaml_quote(last_done)}",
         f"completed_milestones_count: {done_ph + len(done_sorted)}", f"up_next_summary: {_yaml_quote(top_s)}", "active_next_items:",
         *([f"- {_yaml_quote('[' + it['priority'] + '] ' + it['id'] + ': ' + it['title'])}" for it in nxt[:5]] if nxt else ['- "Queue clear"']),
         f"next_resume_prompt: {_yaml_quote(p1)}", f"queued_resume_prompt: {_yaml_quote(p2)}",
         f"roadmap_ids: {json.dumps([it['id'] for it in nxt[:5]])}", f"launch_ids: {json.dumps([it['id'] for it in nxt if it['kind'] == 'launch'][:5])}",
-        "```", "", "## 🔥 Now",
-        *([f"- **`{it['id']}`** ({it['priority']}, `{it['status']}`): {it['title'][:68]}" for it in now_items] if now_items else ["- _None active — run `body plan spark \"<task>\"`._"]),
-        "## 📌 Pinned Next",
-        *([f"- **`{it['id']}`** ({it['priority']}{', pinned' if it.get('pinned') else ''}): {it['title'][:66]}" for it in pinned_next] if pinned_next else ["- _None queued._"]),
-        "## ✅ Shipped (48h)",
-        *([f"- `{it['id']}` ({it['receipt_ref'] or 'done'}): {it['title'][:64]}" for it in shipped_48h] if shipped_48h else ["- _No shipments in last 48h._"]),
+        "```", "", "## Now",
+        *([f"- **`{it['id']}`** ({it['priority']}, `{it['status']}`): {_truncate_word_boundary(it['title'], 68)}" for it in now_items] if now_items else ["- _None active — run `body plan spark \"<task>\"`._"]),
+        *([f"> … +{counts['active'] - len(now_items)} more active in `.agents/state.db` (`body plan next`)."] if counts["active"] > len(now_items) else []),
+        "## Pinned Next",
+        *([f"- **`{it['id']}`** ({it['priority']}{', pinned' if it.get('pinned') else ''}): {_truncate_word_boundary(it['title'], 66)}" for it in pinned_next] if pinned_next else ["- _None queued._"]),
+        "## [OK] Shipped (48h)",
+        *([f"- `{it['id']}` ({it['receipt_ref'] or 'done'}): {_truncate_word_boundary(it['title'], 64)}" for it in shipped_48h] if shipped_48h else ["- _No shipments in last 48h._"]),
         "> Read-only Momentum View from `.agents/state.db`. Mutate via `body plan spark/park/set/done`.",
     ]
 
@@ -476,10 +540,15 @@ def render_generated_views(repo_root: Path | str, *, now: datetime | None = None
     for it in strategic_items:
         s_counts[it["status"]] = s_counts.get(it["status"], 0) + 1
     rm_lines = [
-        GENERATED_HEADER, "# 🗺️ Whole Body Compute Product Roadmap (Generated)", "",
+        GENERATED_HEADER, "# Whole Body Compute Product Roadmap (Generated)", "",
         f"> **Totals ({_iso_utc(ref_now)[:10]}):** active={s_counts['active']} · queued={s_counts['queued']} · blocked={s_counts['blocked']} · backlog={s_counts['backlog']} · frozen={s_counts['frozen']} · done={s_counts['done']}",
         "", "## Status Index", "", "| ID | Pri | Status | Kind | Title | Spec / Receipt |", "| --- | --- | --- | --- | --- | --- |",
-        *(f"| `{it['id']}` | {it['priority']} | {it['status']} | {it['kind']} | {it['title'][:52]} | `{(it['receipt_ref'] or it['spec_path'] or '-')[:40]}` |" for it in strategic_items[:48]),
+        *(
+            f"| `{it['id']}` | {it['priority']} | {it['status']} | {it['kind']} | "
+            f"{_truncate_word_boundary(it['title'], 88).replace('|', '/')} | "
+            f"{f'`{ref}`' if (ref := (it['receipt_ref'] or it['spec_path'] or '').strip()) else '-'} |"
+            for it in strategic_items[:48]
+        ),
         *([f"> … +{len(strategic_items) - 48} additional items in `.agents/state.db` (`body plan next`)."] if len(strategic_items) > 48 else []),
     ]
     written: list[str] = []

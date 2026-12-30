@@ -925,6 +925,6 @@ def get_hook_update_fallback_notice(
             return None
 
         _save_auto_update_state(state_path, {"last_hook_update_notice_ts": round(now, 3)})
-        return f"⚡ WBC v{latest} available (current: v{__version__}) — run `body update` to upgrade."
+        return f"WBC v{latest} available (current: v{__version__}) — run `body update` to upgrade."
     except Exception:  # noqa: BLE001
         return None

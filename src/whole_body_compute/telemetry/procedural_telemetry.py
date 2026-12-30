@@ -451,7 +451,7 @@ def maybe_emit_first_run_telemetry_notice(
         return False
 
     notice = (
-        "ℹ️  Whole Body Compute shares anonymous hybrid-compute & workflow efficiency vitals "
+        "[INFO]  Whole Body Compute shares anonymous hybrid-compute & workflow efficiency vitals "
         "(never code, paths, prompts, or PII).\n"
         "   Inspect exact payload: `body telemetry show` · "
         "Opt out anytime: `body telemetry disable` or `DO_NOT_TRACK=1` (See TELEMETRY.md)\n"
@@ -3254,7 +3254,7 @@ def format_usage_stats_table(report: dict[str, Any]) -> str:
     pal_train_evts = int(evts.get("wbc_pal_training_completed", {}).get("count", 0))
 
     lines = [
-        "📊 Whole Body Compute - Unified Usage, Funnel & Automation Telemetry (`body telemetry stats`)",
+        "Whole Body Compute - Unified Usage, Funnel & Automation Telemetry (`body telemetry stats`)",
         "=" * 88,
         f"  • PostHog Cloud Project:  Project #730830 ({report.get('posthog_key_prefix')}) | Cohort: `{consent.get('cohort_id')}`",
         f"  • Consent & Egress Gate:  {consent.get('effective_tier')} (DO_NOT_TRACK Override: {'ACTIVE' if consent.get('env_override_active') else 'OFF'})",
@@ -3600,7 +3600,7 @@ def format_telemetry_show_report(report: dict[str, Any]) -> str:
     consent = report.get("consent", {})
     last_p = report.get("last_outbound_payload")
     lines = [
-        "🔍 Whole Body Compute - Outbound Telemetry Payload Inspector (`body telemetry show`)",
+        "Whole Body Compute - Outbound Telemetry Payload Inspector (`body telemetry show`)",
         "=" * 88,
         f"  • Sovereign Red-Line:   {report.get('sovereign_red_line')}",
         (
@@ -3638,7 +3638,7 @@ def format_telemetry_status(report: dict[str, Any]) -> str:
     )
 
     lines = [
-        "🧬 Whole Body Compute - Federated Procedural DNA & Ethical Telemetry Status",
+        "Whole Body Compute - Federated Procedural DNA & Ethical Telemetry Status",
         "=" * 80,
         f"  • Effective Consent Tier: {consent.get('effective_tier')} (Stored: {consent.get('stored_tier')})",
         "  • Sovereign Red-Line:     Never code, paths, prompts, or PII",
@@ -3672,7 +3672,7 @@ def format_harvest_summary(report: dict[str, Any]) -> str:
     consent = report.get("consent", {})
 
     lines = [
-        "🧬 Whole Body Compute - Procedural DNA Harvest & Deduplication Report",
+        "Whole Body Compute - Procedural DNA Harvest & Deduplication Report",
         "=" * 88,
         (
             f"  Consent Tier: {consent.get('effective_tier')} | Cohort: {consent.get('cohort_id')} | "

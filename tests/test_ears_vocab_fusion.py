@@ -252,7 +252,7 @@ def test_live_differential_typer_preserves_spoken_words_across_ane_reset():
 
     # 5. Finalization preserves both committed pre-reset speech and post-reset speech
     typer.finalize("Wiping what is in the box")
-    assert "".join(buf) == "Right before I said this Wiping what is in the box "
+    assert "".join(buf) == "Right before I said this Wiping what is in the box. "
 
 
 def test_doctor_and_foveal_mcp_transcribe_audio_local(tmp_path: Path):
@@ -437,6 +437,7 @@ def test_ears_daemon_retries_event_tap_until_accessibility_granted(monkeypatch, 
         transcribe_calls["count"] += 1
         raise AssertionError("Daemon mode must never fall back to stdin transcribe loop")
 
+    monkeypatch.setattr(ears, "_acquire_daemon_lock", lambda *_a, **_kw: True)
     monkeypatch.setattr(ears, "_run_quartz_event_tap", _flaky_tap)
     monkeypatch.setattr(ears, "transcribe", _should_not_transcribe)
     monkeypatch.setattr(ears_mod.time, "sleep", lambda _s: None)

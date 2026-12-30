@@ -278,14 +278,14 @@ def _add_pilot_connect_flags(
 
 
 def _ensure_connect_command(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
-    """Register `body connect <all|hermes|opencode|pi|omp|openclaw|amp|fx|headless> ...` subcommands."""
+    """Register `body connect <all|antigravity|hermes|opencode|pi|omp|openclaw|amp|fx|headless> ...` subcommands."""
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
             p_conn = action.choices.get("connect")
             if p_conn is None:
                 p_conn = action.add_parser(
                     "connect",
-                    help="Turn-key integration wiring for external agent harnesses (`all`, `hermes`, `opencode`, `pi`, `omp`, `openclaw`, `amp`, `fx`, `headless`)",
+                    help="Turn-key integration wiring for external agent harnesses (`all`, `antigravity`, `hermes`, `opencode`, `pi`, `omp`, `openclaw`, `amp`, `fx`, `headless`)",
                 )
                 connect_sub = p_conn.add_subparsers(dest="connect_target")
             else:
@@ -295,6 +295,49 @@ def _ensure_connect_command(parser: argparse.ArgumentParser) -> argparse.Argumen
                 )
                 if connect_sub is None:
                     connect_sub = p_conn.add_subparsers(dest="connect_target")
+
+            if "antigravity" not in connect_sub.choices:
+                p_agy = connect_sub.add_parser(
+                    "antigravity",
+                    help="Install and enable the bundled Whole Body Compute plugin in ~/.gemini/config/plugins/",
+                )
+                p_agy.add_argument(
+                    "--home-dir",
+                    type=str,
+                    default=None,
+                    dest="home_dir",
+                    metavar="PATH",
+                    help="Override home directory root (useful for isolated sandboxes/tests)",
+                )
+                p_agy.add_argument(
+                    "--create-missing",
+                    action="store_true",
+                    dest="create_missing",
+                    help="Create ~/.gemini/config directories even if Antigravity is not detected",
+                )
+                p_agy.add_argument(
+                    "--dry-run",
+                    action="store_true",
+                    dest="dry_run",
+                    help="Preview planned plugin install and config.json update without writing files",
+                )
+                p_agy.add_argument(
+                    "--status",
+                    action="store_true",
+                    dest="status",
+                    help="Read-only status check for the installed Antigravity plugin and MCP servers",
+                )
+                p_agy.add_argument(
+                    "--rollback",
+                    action="store_true",
+                    dest="rollback",
+                    help="Remove the installed plugin and restore config.json from the latest backup",
+                )
+                p_agy.add_argument(
+                    "--json",
+                    action="store_true",
+                    help="Emit machine-readable JSON output",
+                )
 
             if "hermes" not in connect_sub.choices:
                 p_hermes = connect_sub.add_parser(

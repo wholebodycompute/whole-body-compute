@@ -38,6 +38,7 @@ def _build_subscription_roi(
     *, threads: list[dict[str, Any]], proxy_rows: list[dict[str, Any]], net_api_buckets: list[dict[str, Any]],
     desktop_data: dict[str, Any], local_offload: dict[str, Any], subscriptions: list[dict[str, Any]],
     by_agent: dict[str, dict[str, Any]], window_days: int, sessions_30d_by_plan: dict[str, int] | None = None,
+    direct_saved_usd: float = 0.0,
 ) -> list[dict[str, Any]]:
     from whole_body_compute.finops import spend_categories as _sc
 
@@ -47,7 +48,10 @@ def _build_subscription_roi(
         hk = str(th.get("harness") or "antigravity").lower()
         _, t_tok, w_tok, b_usd, sav = _thread_metrics(th, _f)
         acc = by_h.setdefault(hk, [0, 0, 0.0, 0.0])
-        acc[0] += t_tok; acc[1] += w_tok; acc[2] += b_usd; acc[3] += sav
+        acc[0] += t_tok
+        acc[1] += w_tok
+        acc[2] += b_usd
+        acc[3] += sav
 
     for sub in (s for s in subscriptions if s.get("active", True)):
         pid, sub_h, monthly = _plan_pool(sub), {str(h).strip().lower() for h in (sub.get("harnesses") or []) if str(h).strip()}, round(_f(sub.get("monthly_usd")), 2)
@@ -57,7 +61,12 @@ def _build_subscription_roi(
             hk = str(th.get("harness") or "antigravity").lower()
             if (hk in sub_h or (pid and pid != "other" and _resolve_thread_pool(th, by_agent) == pid)) and not (hk.replace("-", "_").replace(" ", "_") in _pilot and pid == "google"):
                 sp, tt, wt, bu, sv = _thread_metrics(th, _f)
-                sessions += 1; extracted += sp; tot_tok += tt; w_tok += wt; bloat_usd += bu; wbc_saved += sv
+                sessions += 1
+                extracted += sp
+                tot_tok += tt
+                w_tok += wt
+                bloat_usd += bu
+                wbc_saved += sv
         if ("claude_desktop" in sub_h or pid == "anthropic") and int(desktop_data.get("events", 0) or 0) > 0:
             sessions += max(1, int(desktop_data.get("threads", 0) or 0))
             extracted += _f(desktop_data.get("api_equiv_usd"))
@@ -67,6 +76,18 @@ def _build_subscription_roi(
         s30 = None if (window_days > 3 or sessions_30d_by_plan is None) else sessions_30d_by_plan.get(str(sub.get("id") or pid), sessions_30d_by_plan.get(pid))
         verdict = "zombie" if ((s30 is not None and int(s30) <= 3) or (window_days > 3 and naive_zombie)) else ("underused" if roi < 1.0 else ("healthy" if (window_days <= 3 and naive_zombie) or roi < 3.0 else "high_roi"))
         cards.append({"id": str(sub.get("id") or pid), "name": str(sub.get("name") or sub.get("id") or "Subscription"), "kind": "subscription", "provider": str(sub.get("provider") or pid), "monthly_cost_usd": monthly, "api_equiv_extracted_usd": round(extracted, 2), "roi_mult": roi, "sessions_30d": sessions, "effective_cost_per_session_usd": round(monthly / sessions, 2) if sessions > 0 else monthly, "verdict": verdict, **_card_additive_fields(extracted=extracted, bloat_api_usd=bloat_usd, total_tokens=tot_tok, wasted_tokens=w_tok, wbc_saved=wbc_saved)})
+
+    # If threads didn't carry per-thread shield_saved_usd, allocate window direct_saved_usd across active subs by cloud spend share.
+    sub_cards = [c for c in cards if c.get("kind") == "subscription"]
+    explicit_sub_saved = sum(_f(c.get("wbc_saved_usd")) for c in sub_cards)
+    total_sub_extracted = sum(_f(c.get("api_equiv_extracted_usd")) for c in sub_cards)
+    if direct_saved_usd > 0.0 and explicit_sub_saved <= 0.0 and total_sub_extracted > 0.0:
+        for sc in sub_cards:
+            share = _f(sc.get("api_equiv_extracted_usd")) / total_sub_extracted
+            alloc_saved = round(max(0.0, direct_saved_usd * share), 2)
+            prod = _f(sc.get("productive_api_equiv_usd"))
+            sc["wbc_saved_usd"] = alloc_saved
+            sc["runway_mult"] = round((prod + alloc_saved) / prod, 2) if prod > 0.0 else 1.0
 
     metered: dict[str, dict[str, Any]] = {}
     for ag_k, ag in by_agent.items():
@@ -82,7 +103,9 @@ def _build_subscription_roi(
     for nb in net_api_buckets:
         prov, usd = str(nb.get("provider") or "api").lower(), _f(nb.get("net_usd"))
         ent = metered.setdefault(f"api_{prov}", {"id": f"metered_api_{prov}", "name": f"{prov.title()} Direct API", "kind": "metered", "provider": prov, "monthly_cost_usd": 0.0, "api_equiv_extracted_usd": 0.0, "sessions_30d": 0, "_ext": (0, 0, 0.0, 0.0)})
-        ent["monthly_cost_usd"] += usd; ent["api_equiv_extracted_usd"] += usd; ent["sessions_30d"] += 1
+        ent["monthly_cost_usd"] += usd
+        ent["api_equiv_extracted_usd"] += usd
+        ent["sessions_30d"] += 1
         ent["_ext"] = (ent["_ext"][0] + max(0, int(nb.get("net_tokens", 0) or 0)), 0, 0.0, 0.0)
     for mc in metered.values():
         ht, hw, hb, hs = mc.pop("_ext")

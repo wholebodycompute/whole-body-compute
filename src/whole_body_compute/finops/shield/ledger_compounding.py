@@ -343,7 +343,7 @@ def _compute_flush_continuation_delta(
         if child_t_info is None:
             child_t_info = _inspect_session_transcript(c_sid, bot_name=l_bot)
         child_t_turns = int(child_t_info.get("user_turns", 0) or 0) if child_t_info else 0
-        if since_ts is not None and l_ts > 0 and l_ts < float(since_ts) and child_ledger_turns == 0:
+        if since_ts is not None and l_ts > 0 and l_ts < float(since_ts):
             continue
 
         turn_ctxs = (

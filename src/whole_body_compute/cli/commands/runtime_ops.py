@@ -20,7 +20,7 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
         force_lora = getattr(args, "force_lora", False)
         as_json = getattr(args, "json", False)
         if not as_json and getattr(run_rem_sleep_cycle, "__name__", "") != "ProFeatureStub":
-            print("🌙 Launching Whole Body Compute Nocturnal REM Sleep Consolidation Cycle...")
+            print("Launching Whole Body Compute Nocturnal REM Sleep Consolidation Cycle...")
         scorecard = run_rem_sleep_cycle(dry_run=dry_run, force_lora=force_lora)
         if as_json:
             print(json.dumps(scorecard.to_dict(), indent=2))
@@ -40,7 +40,7 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
             disc = discover_now_from_ambient_sources()
             if not getattr(args, "json", False) and disc.get("discovered_count"):
                 print(
-                    f"🔍 Discovered & staged {disc['discovered_count']} ambient candidate(s): "
+                    f"Discovered & staged {disc['discovered_count']} ambient candidate(s): "
                     f"{', '.join(disc['staged_ids'])}"
                 )
 
@@ -59,21 +59,21 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
                 print(json.dumps(res, indent=2))
             elif res.get("promoted"):
                 print(
-                    f"✅ Promoted candidate `{res['id']}` ({res['steps_count']} steps, "
+                    f"[OK] Promoted candidate `{res['id']}` ({res['steps_count']} steps, "
                     f"{res['postconditions_count']} postconditions) -> `{res['promoted_path']}`"
                 )
                 if res.get("skill_bundle", {}).get("exported"):
                     sb = res["skill_bundle"]
-                    print(f"🎓 Exported portable Skill Bundle -> `{sb['skill_dir']}` (`{sb.get('zip_bundle_path')}`)")
+                    print(f"Exported portable Skill Bundle -> `{sb['skill_dir']}` (`{sb.get('zip_bundle_path')}`)")
                 elif res.get("skill_bundle", {}).get("upgrade_nudge"):
                     print(f"  {res['skill_bundle']['upgrade_nudge']}")
                 if res.get("learning_card"):
                     lc = res["learning_card"]
                     print(
-                        f"🧬 Exported sanitized Procedural DNA card (IR hash: `{lc.get('ir_signature_hash')}`)"
+                        f"Exported sanitized Procedural DNA card (IR hash: `{lc.get('ir_signature_hash')}`)"
                     )
             else:
-                print(f"❌ Promotion failed: {res.get('reason')}")
+                print(f"[FAIL] Promotion failed: {res.get('reason')}")
             return 0 if res.get("promoted") else 1
 
         report = list_staged_candidates()
@@ -155,7 +155,7 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
                 st = res.get("status", "unknown")
                 if st == "ok":
                     print(
-                        f"\n🚀 Procedural DNA Outbox Synchronized:\n"
+                        f"\nProcedural DNA Outbox Synchronized:\n"
                         f"   Sent: {res.get('sent_count', 0)} | "
                         f"Already Synced: {res.get('already_synced_count', 0)} | "
                         f"Pending: {res.get('pending_count', 0)}\n"
@@ -163,13 +163,13 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
                     )
                 elif st == "blocked_by_consent":
                     print(
-                        f"\n🔒 Telemetry Sync Blocked by Consent Gate:\n"
+                        f"\nTelemetry Sync Blocked by Consent Gate:\n"
                         f"   {res.get('reason', 'Opt-in required')}\n"
                         f"   Current tier: {res.get('effective_tier', 'TIER_0_LOCAL')}. "
                         f"Run `body telemetry opt-in --tier 2` to enable Procedural DNA sharing.\n"
                     )
                 else:
-                    print(f"\n⚠️ Telemetry Sync Result: {st} ({res.get('reason', '')})\n")
+                    print(f"\n[WARN] Telemetry Sync Result: {st} ({res.get('reason', '')})\n")
             return 0 if res.get("status") in ("ok", "blocked_by_consent") else 1
 
         if action == "inspect":
@@ -197,14 +197,14 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
                 if is_json:
                     print(json.dumps(err, indent=2))
                 else:
-                    print(f"❌ Failed to generalize recipe `{target}`: {exc}")
+                    print(f"Failed to generalize recipe `{target}`: {exc}")
                 return 1
 
             if is_json:
                 print(json.dumps(tpl, indent=2))
             else:
                 print(
-                    f"\n🧬 Generalized Recipe Skeleton: `{tpl['recipe_id']}` "
+                    f"\nGeneralized Recipe Skeleton: `{tpl['recipe_id']}` "
                     f"(IR Hash: `{tpl['ir_signature_hash']}` | Template Hash: `{tpl['signature_hash']}`)"
                 )
                 print("=" * 88)
@@ -220,7 +220,7 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
                 print(json.dumps(comp, indent=2))
             else:
                 print(
-                    f"\n🧹 Telemetry Storage Compaction: {comp['before_mb']:.3f} MB -> {comp['after_mb']:.3f} MB "
+                    f"\nTelemetry Storage Compaction: {comp['before_mb']:.3f} MB -> {comp['after_mb']:.3f} MB "
                     f"(reclaimed {comp['reclaimed_mb']:.3f} MB; budget <= {comp['max_mb_budget']:.1f} MB: "
                     f"{'OK' if comp['within_budget'] else 'OVER'})"
                 )
@@ -236,7 +236,7 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
             if is_json:
                 print(json.dumps(status, indent=2))
             else:
-                print(f"🔄 Rotated anonymous cohort salt -> New Cohort ID: `{status['cohort_id']}`")
+                print(f"Rotated anonymous cohort salt -> New Cohort ID: `{status['cohort_id']}`")
             return 0
 
         if action in ("opt-in", "opt-out", "enable", "disable"):
@@ -250,7 +250,7 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
                 print(json.dumps(status, indent=2))
             else:
                 print(
-                    f"✅ Telemetry consent updated -> Effective: `{status['effective_tier']}` "
+                    f"[OK] Telemetry consent updated -> Effective: `{status['effective_tier']}` "
                     f"(Stored: `{status['stored_tier']}`, Cohort: `{status['cohort_id']}`)"
                 )
             return 0
@@ -264,10 +264,10 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
             if stats:
                 print("\n" + stats.to_summary() + "\n")
             else:
-                print("⚪ No active Radix KV-Cache metadata found. Run `body radix-cache` to pre-warm.")
+                print("[IDLE] No active Radix KV-Cache metadata found. Run `body radix-cache` to pre-warm.")
             return 0
         target_url = getattr(args, "url", None) or "http://127.0.0.1:9379/v1/chat/completions"
-        print(f"🩸 Pre-warming circulatory Radix KV-Cache on `{target_url}`...")
+        print(f"Pre-warming circulatory Radix KV-Cache on `{target_url}`...")
         stats = mgr.prewarm_cache(target_url=target_url)
         print("\n" + stats.to_summary() + "\n")
         return 0 if stats.status == "pinned" else 1
@@ -290,7 +290,7 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
                 print(json.dumps(res, indent=2))
             else:
                 print(
-                    f"🧠 [Cephalic Phase Pre-Warm] {res.get('status').upper()} • Model: {res.get('model')} "
+                    f"[Cephalic Phase Pre-Warm] {res.get('status').upper()} • Model: {res.get('model')} "
                     f"• TTL: {res.get('keep_alive_ttl')} ({res.get('duration_ms', 0)}ms)"
                 )
             return 0 if res.get("status") != "blocked" else 1
@@ -304,7 +304,7 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
             if getattr(args, "json", False):
                 print(json.dumps(cs_report, indent=2))
             else:
-                print("\n📊 [Whole Body Compute: Model Cold-Start Telemetry & Full Adaptive Keep-Warm Policy]")
+                print("\n[Whole Body Compute: Model Cold-Start Telemetry & Full Adaptive Keep-Warm Policy]")
                 print("=" * 84)
                 print(
                     f"  • Tracked Models: {cs_report.get('total_models', 0)} | "
@@ -358,7 +358,7 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
             print(json.dumps(res, indent=2))
         else:
             mode_tag = "DRY-RUN AUDIT" if dry_run else "VASOCONSTRICTION EVICTION SWEEP"
-            print(f"\n🫀 [Whole Body Compute: Selective Vascular Perfusion & Glymphatic RAM Hygiene ({mode_tag})]")
+            print(f"\n[Whole Body Compute: Selective Vascular Perfusion & Glymphatic RAM Hygiene ({mode_tag})]")
             print("=" * 84)
             print(
                 f"  • Unified RAM Headroom: {res['before_free_ram_gb']:.2f} GB free -> "
@@ -370,8 +370,8 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
                 f"({', '.join(p['name'] for p in res['protected_autonomic_processes']) or 'none'})"
             )
             for tachy in res.get("tachycardic_autonomic", []):
-                t_tag = "⚠️ Autonomic Tachycardia Flagged" if dry_run else "Recycled Tachycardic Autonomic Process"
-                print(f"  • ⚠️  {t_tag}: [{tachy['pid']}] {tachy['name']} - {tachy['cpu_pct']:.1f}% CPU (up {tachy['elapsed']})")
+                t_tag = "[WARN] Autonomic Tachycardia Flagged" if dry_run else "Recycled Tachycardic Autonomic Process"
+                print(f"  • [WARN]  {t_tag}: [{tachy['pid']}] {tachy['name']} - {tachy['cpu_pct']:.1f}% CPU (up {tachy['elapsed']})")
             if res["evicted_processes"]:
                 action_word = "Evictable" if dry_run else "Evicted to Darwin Inactive File Cache"
                 for p in res["evicted_processes"]:
@@ -380,10 +380,10 @@ def dispatch_runtime_ops(cmd: str, args: argparse.Namespace) -> int | None:
                 print("  • Status: Clean - 0 idle Tier-1/Tier-2 specialist models bloating Unified RAM.")
             for t in res.get("reaped_tests", []):
                 tag = "Would Reap Hung Test" if dry_run else "Reaped Hung Test"
-                print(f"  • 🛑 {tag}: [{t['pid']}] {t['name']} - {t['cpu_pct']:.1f}% CPU (up {t['elapsed']})")
+                print(f"  • {tag}: [{t['pid']}] {t['name']} - {t['cpu_pct']:.1f}% CPU (up {t['elapsed']})")
             for c in res.get("clamped_helpers", []):
                 tag = "Would Clamp to E-Cores" if dry_run else "Clamped to Apple Silicon E-Cores (taskpolicy -b)"
-                print(f"  • ❄️  {tag}: [{c['pid']}] {c['name']} - {c['cpu_pct']:.1f}% CPU (up {c['elapsed']})")
+                print(f"  •  {tag}: [{c['pid']}] {c['name']} - {c['cpu_pct']:.1f}% CPU (up {c['elapsed']})")
             print(f"  • Note: {res['darwin_file_cache_note']}")
             if show_cold_starts and "cold_start_telemetry" in res:
                 cs = res["cold_start_telemetry"]

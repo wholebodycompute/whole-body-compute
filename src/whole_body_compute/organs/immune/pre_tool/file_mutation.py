@@ -40,6 +40,47 @@ from .plan_validator import is_plan_artifact_path
 
 _FALLBACK_TACTILE_SNAP_LOCK = threading.Lock()
 
+_WRITE_SECRET_AIRLOCK_RE = re.compile(
+    r"(?:sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{16,}"
+    r"|(?:sk|rk)_live_[A-Za-z0-9]{12,}"
+    r"|gh[pous]_[A-Za-z0-9]{20,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"|xox[baprs]-[A-Za-z0-9\-]{10,}"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+    r"|\bAIza[0-9A-Za-z_\-]{35}\b"
+    r"|-----BEGIN[ A-Z0-9\-]*PRIVATE KEY-----)"
+)
+
+
+def _extract_added_mutation_text(tool_name: str, args: dict[str, Any]) -> str:
+    """Collect newly written/replacement text segments from a file-mutation tool payload."""
+    parts: list[str] = []
+    for key in ("Content", "content", "new_source", "Replacement", "new_string"):
+        val = args.get(key)
+        if isinstance(val, str) and val:
+            parts.append(val)
+    for list_key in ("edits", "Edits"):
+        raw_list = args.get(list_key)
+        if isinstance(raw_list, list):
+            for item in raw_list:
+                if isinstance(item, dict):
+                    for r_key in ("new_string", "Replacement"):
+                        r_val = item.get(r_key)
+                        if isinstance(r_val, str) and r_val:
+                            parts.append(r_val)
+    return "\n".join(parts)
+
+
+def _is_live_secret_token(tok: str) -> bool:
+    """Filter out obvious documentation placeholders (`sk-proj-xxxx`, `EXAMPLE`, `000000`)."""
+    if tok.startswith("-----BEGIN"):
+        return True
+    upper = tok.upper()
+    if any(p in upper for p in ("EXAMPLE", "PLACEHOLDER", "DUMMY", "REDACTED", "YOUR_", "XXXX", "000000")):
+        return False
+    tail = re.sub(r"^(?:sk-(?:ant-|proj-)?|(?:sk|rk)_live_|github_pat_|gh[pous]_|xox[baprs]-|AKIA|ASIA|AIza)", "", tok)
+    return len(set(tail)) >= 4
+
 
 def _get_tactile_snap_lock_and_max() -> tuple[threading.Lock, int]:
     mod = _facade_mod()
@@ -105,7 +146,7 @@ def _collect_patch_candidates_and_check_secrets(
                 ctx.decision = "deny"
                 ctx.stage_triggered = 3
                 ctx.reason = (
-                    "🛡️ Blood-Brain Barrier Self-Protection: Direct or symlinked mutation of `.git/hooks/` "
+                    "Blood-Brain Barrier Self-Protection: Direct or symlinked mutation of `.git/hooks/` "
                     "via `patch` is forbidden."
                 )
                 break
@@ -114,7 +155,7 @@ def _collect_patch_candidates_and_check_secrets(
         ctx.stage_triggered = 3
         ctx.secrets_blocked_in_airlock += 1
         ctx.reason = (
-            "🛡️ Blood-Brain Barrier Secret Blindfold: Secrets or sensitive credential paths "
+            "Blood-Brain Barrier Secret Blindfold: Secrets or sensitive credential paths "
             "in `patch` payload are forbidden."
         )
 
@@ -192,7 +233,7 @@ def _auto_heal_write_or_edit_marks(ctx: PreToolContext, raw_path: str) -> None:
             audit_log_path=ctx.audit_log_path,
         )
         ctx.reason = (
-            f"🩹 Blood-Brain Barrier Auto-Heal: scrubbed {ctx.em_dash_healed} em-dash(es) "
+            f"Blood-Brain Barrier Auto-Heal: scrubbed {ctx.em_dash_healed} em-dash(es) "
             f"via PreToolUse overwrite (+ Walken Cowbell callout) [today: {ctx.em_dashes_healed_today + ctx.em_dash_healed} healed, 100% Free Forever]"
         )  # [direct-edit] em-dash auto heal tally
 
@@ -245,13 +286,13 @@ def handle_file_mutation(ctx: PreToolContext) -> None:
         ctx.stage_triggered = 3
         ctx.secrets_blocked_in_airlock += 1
         ctx.reason = (
-            f"🛡️ Blood-Brain Barrier Secret Blindfold: Direct or symlinked mutation of sensitive credential file "
+            f"Blood-Brain Barrier Secret Blindfold: Direct or symlinked mutation of sensitive credential file "
             f"(`{sens_write_hit}`) is forbidden."
         )
     elif git_hook_hit:
         ctx.decision = "deny"
         ctx.stage_triggered = 3
-        ctx.reason = "🛡️ Blood-Brain Barrier Self-Protection: Direct or symlinked mutation of `.git/hooks/` is forbidden."
+        ctx.reason = "Blood-Brain Barrier Self-Protection: Direct or symlinked mutation of `.git/hooks/` is forbidden."
 
     # Guard 1: Block ad-hoc remediation / patch scripts in scripts/  # [direct-edit]
     if tool_name in ("write_file", "Write") and re.search(
@@ -262,7 +303,7 @@ def handle_file_mutation(ctx: PreToolContext) -> None:
         ctx.stage_triggered = 1
         ctx.context_gate_triggered = True
         ctx.reason = (
-            "🛑 Blood-Brain Barrier Canonical Pipeline Gate: Creating ad-hoc remediation scripts in scripts/ is forbidden. "
+            "Blood-Brain Barrier Canonical Pipeline Gate: Creating ad-hoc remediation scripts in scripts/ is forbidden. "
             "Fix canonical scripts/stage_order.py, utils/evidence_parser.py, or utils/institutional_workbook_engine.py and run scripts/stage_order.py."
         )
 
@@ -283,9 +324,52 @@ def handle_file_mutation(ctx: PreToolContext) -> None:
             ctx.stage_triggered = 1
             ctx.context_gate_triggered = True
             ctx.reason = (
-                "🛑 Blood-Brain Barrier Institutional QA Gate: Hardcoded order-ID exemptions (is_order_<N>) "
+                "Blood-Brain Barrier Institutional QA Gate: Hardcoded order-ID exemptions (is_order_<N>) "
                 "in preflight_nfe_gate.py / nfe_clone_audit.py are forbidden."
             )
+
+    # Guard 3: Block newly introduced hardcoded live vendor API keys / PEM private keys in non-test writes/edits
+    if ctx.decision != "deny" and tool_name in (
+        "write_file",
+        "edit_file",
+        "Write",
+        "Edit",
+        "MultiEdit",
+        "NotebookEdit",
+    ):
+        low_fname = fpath.name.lower()
+        norm_low = norm_write_path.lower()
+        is_test_target = (
+            low_fname.startswith("test_")
+            or low_fname.endswith(("_test.py", ".test.ts", ".test.tsx", ".test.js", ".spec.ts", ".spec.js"))
+            or "/tests/" in norm_low
+            or norm_low.startswith("tests/")
+        )
+        if not is_test_target:
+            added_text = _extract_added_mutation_text(tool_name, args)
+            if added_text:
+                cand_secrets = [
+                    m.group(0)
+                    for m in _WRITE_SECRET_AIRLOCK_RE.finditer(added_text)
+                    if _is_live_secret_token(m.group(0))
+                ]
+                if cand_secrets:
+                    existing_text = ""
+                    if fpath.is_file():
+                        try:
+                            if fpath.stat().st_size <= 512_000:
+                                existing_text = fpath.read_text(encoding="utf-8", errors="ignore")
+                        except OSError:
+                            existing_text = ""
+                    new_secrets = [tok for tok in cand_secrets if tok not in existing_text]
+                    if new_secrets:
+                        ctx.decision = "deny"
+                        ctx.stage_triggered = 3
+                        ctx.secrets_blocked_in_airlock += len(new_secrets)
+                        ctx.reason = (
+                            "Blood-Brain Barrier Secret Airlock: Hardcoded live vendor credential or private key "
+                            f"in `{fpath.name}` is forbidden. Load secrets from environment variables instead."
+                        )
 
     parent_code = ""
     raw_bytes = b""

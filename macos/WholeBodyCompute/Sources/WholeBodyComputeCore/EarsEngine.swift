@@ -111,9 +111,48 @@ public enum EarsEngine {
         return opts
     }
 
+    /// Compute how long `finishMic()` should wait for SFSpeechRecognizer `isFinal` after `endAudio()`.
+    /// On silence (no speech heard and empty transcript), exit immediately so release feels instantaneous.
+    public static func shutdownFlushDelaySeconds(heardSpeech: Bool, hasTranscript: Bool) -> TimeInterval {
+        if !heardSpeech && !hasTranscript {
+            return 0.0
+        }
+        return hasTranscript ? 0.9 : 0.35
+    }
+
     /// Execute `--ears-mic` or `--ears-file <wav>` using 100% on-device ANE `SFSpeechRecognizer`.
     /// Supports `--emit-rms` (~12 Hz waveform telemetry) and `--utterances` (continuous training voice notes).
     public static func runSpeechCLI(arguments: [String]) -> Never {
+        // Install SIGINT/SIGTERM handlers FIRST (before TCC checks, recognizer init, or AVAudioEngine setup)
+        // so a quick Fn tap/release during startup exits cleanly with a JSON final frame instead of dying silently.
+        signal(SIGINT, SIG_IGN)
+        signal(SIGTERM, SIG_IGN)
+        let earlyLock = NSLock()
+        var earlyFinishRequested = false
+        var activeFinishHandler: (() -> Void)?
+        let sigSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global(qos: .userInteractive))
+        let termSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInteractive))
+        let handleTerminationSignal: () -> Void = {
+            earlyLock.lock()
+            let handler = activeFinishHandler
+            if handler == nil {
+                let alreadyDone = earlyFinishRequested
+                earlyFinishRequested = true
+                earlyLock.unlock()
+                if !alreadyDone {
+                    emitJSONLine(["type": "final", "text": "", "backend": "ane_sfspeech"])
+                    exit(0)
+                }
+                return
+            }
+            earlyLock.unlock()
+            handler?()
+        }
+        sigSrc.setEventHandler(handler: handleTerminationSignal)
+        termSrc.setEventHandler(handler: handleTerminationSignal)
+        sigSrc.resume()
+        termSrc.resume()
+
         let parsed = parseSpeechCLIArguments(arguments)
         let mode = parsed.mode
         let filePath = parsed.filePath
@@ -243,9 +282,17 @@ public enum EarsEngine {
             currentSegFirstTs = nil
         }
 
+        func stopAudioEngineIfNeededLocked() {
+            if engine.isRunning {
+                engine.stop()
+            }
+            engine.inputNode.removeTap(onBus: 0)
+        }
+
         func emitAndExitLocked() {
             if finished { return }
             finished = true
+            stopAudioEngineIfNeededLocked()
             let finalOut = rebuildBestText()
             emitJSONLine(["type": "final", "text": finalOut, "backend": "ane_sfspeech"])
             exit(0)
@@ -380,7 +427,9 @@ public enum EarsEngine {
 
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in
             stateQueue.async {
-                activeReq?.append(buf)
+                if !finishRequested && !finished {
+                    activeReq?.append(buf)
+                }
             }
             if let ch = buf.floatChannelData?[0] {
                 let frames = Int(buf.frameLength)
@@ -389,16 +438,15 @@ public enum EarsEngine {
                 let rms = sqrt(sumSq / max(1, Float(frames)))
                 let now = Date().timeIntervalSince1970
                 let isSpeech = rms > 0.015
-                if isSpeech {
+                if isSpeech || emitRMS {
                     stateQueue.async {
-                        heardSpeech = true
-                        lastSpeechTs = now
-                    }
-                }
-                if emitRMS && (now - lastRmsEmitTs) >= 0.08 {
-                    lastRmsEmitTs = now
-                    stateQueue.async {
-                        if !finished {
+                        if finished { return }
+                        if isSpeech {
+                            heardSpeech = true
+                            lastSpeechTs = now
+                        }
+                        if emitRMS && (now - lastRmsEmitTs) >= 0.08 {
+                            lastRmsEmitTs = now
                             emitJSONLine(["type": "rms", "rms": Double(rms), "speech": isSpeech])
                         }
                     }
@@ -406,19 +454,23 @@ public enum EarsEngine {
             }
         }
 
-        signal(SIGINT, SIG_IGN)
-        signal(SIGTERM, SIG_IGN)
-        let sigSrc = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global(qos: .userInteractive))
-        let termSrc = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global(qos: .userInteractive))
-
         func finishMic() {
             stateQueue.async {
-                if finishRequested { return }
+                if finishRequested || finished { return }
                 finishRequested = true
-                engine.stop()
-                inputNode.removeTap(onBus: 0)
+                stopAudioEngineIfNeededLocked()
+                let hasTranscript = !rebuildBestText().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let flushDelay = EarsEngine.shutdownFlushDelaySeconds(
+                    heardSpeech: heardSpeech,
+                    hasTranscript: hasTranscript
+                )
                 activeReq?.endAudio()
-                DispatchQueue.global().asyncAfter(deadline: .now() + 1.8) {
+                if flushDelay <= 0.0 {
+                    activeTask?.cancel()
+                    emitAndExitLocked()
+                    return
+                }
+                DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + flushDelay) {
                     stateQueue.async {
                         emitAndExitLocked()
                     }
@@ -426,10 +478,14 @@ public enum EarsEngine {
             }
         }
 
-        sigSrc.setEventHandler { finishMic() }
-        termSrc.setEventHandler { finishMic() }
-        sigSrc.resume()
-        termSrc.resume()
+        earlyLock.lock()
+        let shouldStopImmediately = earlyFinishRequested
+        activeFinishHandler = finishMic
+        earlyLock.unlock()
+        if shouldStopImmediately {
+            emitJSONLine(["type": "final", "text": "", "backend": "ane_sfspeech"])
+            exit(0)
+        }
 
         do {
             engine.prepare()

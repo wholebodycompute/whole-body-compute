@@ -2514,7 +2514,8 @@ public enum FovealEngine {
         var queue: [(AXUIElement, Int)] = wins.map { ($0, 0) }
         var qIdx = 0
         var seen = Set<String>()
-        let budgetMs = Double(ProcessInfo.processInfo.environment["WBC_FOVEAL_TRAVERSE_BUDGET_MS"] ?? "350") ?? 350.0
+        let defaultBudgetMs = (filterQuery?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) ? 1500.0 : 900.0
+        let budgetMs = Double(ProcessInfo.processInfo.environment["WBC_FOVEAL_TRAVERSE_BUDGET_MS"] ?? "") ?? defaultBudgetMs
         let deadline = CFAbsoluteTimeGetCurrent() + max(0.05, budgetMs / 1000.0)
         let fqLow = filterQuery?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 

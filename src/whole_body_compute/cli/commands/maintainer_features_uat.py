@@ -351,7 +351,7 @@ def dispatch_features_uat_people(cmd: str, args: argparse.Namespace) -> int | No
             if is_json:
                 print(json.dumps(res_cap, indent=2))
             else:
-                print(f"\n👁️ Organ 03 Live Engagement Capture: {json.dumps(res_cap)}\n")
+                print(f"\nOrgan 03 Live Engagement Capture: {json.dumps(res_cap)}\n")
             return 2 if res_cap.get("status") == "upgrade_required" else 0
         if getattr(args, "sent", None):
             res_sent = record_manual_engagement_or_sent(
@@ -360,7 +360,7 @@ def dispatch_features_uat_people(cmd: str, args: argparse.Namespace) -> int | No
             if is_json:
                 print(json.dumps(res_sent, indent=2))
             else:
-                print(f"\n✅ Marked '{res_sent['person_name']}' as contacted on {res_sent['last_outbound_dm_at']}.\n")
+                print(f"\n[OK] Marked '{res_sent['person_name']}' as contacted on {res_sent['last_outbound_dm_at']}.\n")
             return 0
         if getattr(args, "allow", None):
             res_allow = record_manual_engagement_or_sent(
@@ -372,7 +372,7 @@ def dispatch_features_uat_people(cmd: str, args: argparse.Namespace) -> int | No
             if is_json:
                 print(json.dumps(res_allow, indent=2))
             else:
-                print(f"\n✅ Allowed '{res_allow['person_name']}' in circle `{res_allow['circle']}`.\n")
+                print(f"\nAllowed '{res_allow['person_name']}' in circle `{res_allow['circle']}`.\n")
             return 0
         if getattr(args, "quarantine", None):
             res_q = record_manual_engagement_or_sent(
@@ -384,7 +384,7 @@ def dispatch_features_uat_people(cmd: str, args: argparse.Namespace) -> int | No
             if is_json:
                 print(json.dumps(res_q, indent=2))
             else:
-                print(f"\n🚫 Quarantined '{res_q['person_name']}'.\n")
+                print(f"\nQuarantined '{res_q['person_name']}'.\n")
             return 0
 
         q_str = " ".join(getattr(args, "query", []) or []).strip()

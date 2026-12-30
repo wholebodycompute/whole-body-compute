@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -164,14 +165,21 @@ def _collect_local_and_hermes_offload_for_savings(
             win_norm = str(window or "all").strip().lower()
             win_hours_map = {
                 "1h": 1.0,
-                "today": 24.0,
                 "24h": 24.0,
                 "1d": 24.0,
                 "7d": 168.0,
                 "14d": 336.0,
                 "30d": 720.0,
             }
-            win_hours = win_hours_map.get(win_norm, 24.0)
+            if win_norm in ("today", "1d-local", "day"):
+                _, _today_since = _resolve_window_since_ts("today")
+                win_hours = (
+                    max(0.01, (time.time() - float(_today_since)) / 3600.0)
+                    if _today_since is not None
+                    else 24.0
+                )
+            else:
+                win_hours = win_hours_map.get(win_norm, 24.0)
             snap = collect_hermes_snapshot(
                 hermes_home=Path(hermes_home) if hermes_home is not None else None,
                 wbc_run_dir=Path(wbc_run_dir) if wbc_run_dir is not None else None,
@@ -271,10 +279,16 @@ def get_savings_summary(
             from whole_body_compute.subagent_stats import get_subagent_stats
 
             _win_norm = str(eff_window or "all").strip().lower()
-            _sub_days_map = {"today": 1, "1d": 1, "7d": 7, "30d": 30, "all": None}
-            _sub_days = _sub_days_map.get(_win_norm, None)
+            if _win_norm in ("today", "1d-local", "day"):
+                _, _sub_since_ts = _resolve_window_since_ts("today")
+                _sub_days = None
+            else:
+                _sub_since_ts = None
+                _sub_days_map = {"1d": 1, "7d": 7, "30d": 30, "all": None}
+                _sub_days = _sub_days_map.get(_win_norm, None)
             summary["subagent_stats"] = get_subagent_stats(
                 days=_sub_days,
+                since_ts=_sub_since_ts,
                 parent_model=str(summary.get("active_model") or ""),
             )
         except Exception:  # noqa: BLE001, S110
@@ -575,20 +589,25 @@ def get_savings_summary(
 
     # Recompute Amdahl-grounded Quota Runway including ALL savings factors:
     # direct shield/reflex/body-commit + deterministic workflows + 5x-weighted avoided output
-    # + /flush context-reset delta + local Metal/Hermes offloaded tokens.
+    # + cache-weighted /flush context-reset delta + local Metal/Hermes offloaded tokens.
     _turns = max(1, int(summary.get("actual_turns_observed", 0) or 0))
     _comp_sent = max(0, int(summary.get("compressed_tokens_sent", 0) or 0))
     _direct_all = max(0, int(summary.get("direct_tokens_saved", 0) or 0))
     _out_saved = max(0, int(summary.get("output_tokens_saved_est", 0) or 0))
-    _flush_tok = max(
-        0,
-        int(((summary.get("savings_range") or {}).get("components") or {}).get("flush_delta_tokens", 0) or 0),
-    )
+    _sr = summary.get("savings_range") or {}
+    _sr_comps = _sr.get("components") or {}
+    _flush_tok = max(0, int(_sr_comps.get("flush_delta_tokens", 0) or 0))
+    _raw_emp_mult = _sr.get("empirical_cache_mult", _sr_comps.get("empirical_cache_mult", 0.10))
+    try:
+        _flush_cache_weight = min(1.0, max(0.0, float(_raw_emp_mult)))
+    except (TypeError, ValueError):
+        _flush_cache_weight = 0.10
+    _flush_tok_weighted = round(_flush_tok * _flush_cache_weight)
     _lh = summary.get("local_hermes_offload") or {}
     _local_off_tok = max(0, int(_lh.get("local_tokens_saved", 0) or 0)) + max(
         0, int(_lh.get("hermes_local_tokens", 0) or 0)
     )
-    _all_saved_tok_equiv = _direct_all + (_out_saved * 5) + _flush_tok + _local_off_tok
+    _all_saved_tok_equiv = _direct_all + (_out_saved * 5) + _flush_tok_weighted + _local_off_tok
     if _all_saved_tok_equiv > 0:
         _shielded_budget = max(1, (_turns * 4_500) + _comp_sent)
         summary["quota_multiplier_est"] = round(

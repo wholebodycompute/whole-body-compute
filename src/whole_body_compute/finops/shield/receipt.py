@@ -193,7 +193,7 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
         return "\n".join(
             [
                 f"╭{'─' * (width - 2)}╮",
-                _box_line(f"🛡️  WHOLE BODY COMPUTE - LOCAL METAL SHIELD RECEIPT{hdr_suffix}"),
+                _box_line(f"WHOLE BODY COMPUTE - LOCAL METAL SHIELD RECEIPT{hdr_suffix}"),
                 f"├{'─' * (width - 2)}┤",
                 *([_box_line(f"Project Filter:         {proj_filter}")] if proj_filter else []),
                 _box_line("Status:                 ARMED & WAITING FOR FIRST SHIELDED SESSION"),
@@ -217,17 +217,17 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
     flush_line = ""
     if flush_runs > 0:
         flush_line = (
-            f"🧼 Flushes (Separate):   {flush_runs:>3} runs  | "
+            f"Flushes (Separate):   {flush_runs:>3} runs  | "
             f"{flush_auto} auto-spawn | {flush_mb:.2f} MB cleared | {flush_reclaimed:.1f}s/step"
         )
         if _vis_len(flush_line) > width - 4:
             flush_line = (
-                f"🧼 Flushes (Separate): {flush_runs} runs | "
+                f"Flushes (Separate): {flush_runs} runs | "
                 f"{flush_auto} auto-spawn | {flush_mb:.2f} MB cleared | {flush_reclaimed:.1f}s/step"
             )
         if _vis_len(flush_line) > width - 4:
             flush_line = (
-                f"🧼 Flushes (Separate): {flush_runs} runs|"
+                f"Flushes (Separate): {flush_runs} runs|"
                 f"{flush_auto} auto-spawn|{flush_mb:.2f} MB cleared|{flush_reclaimed:.1f}s/step"
             )
 
@@ -291,7 +291,7 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
 
     lines = [
         f"╭{'─' * (width - 2)}╮",
-        _box_line(f"🛡️  WHOLE BODY COMPUTE - LOCAL METAL SHIELD RECEIPT{hdr_suffix}"),
+        _box_line(f"WHOLE BODY COMPUTE - LOCAL METAL SHIELD RECEIPT{hdr_suffix}"),
         f"├{'─' * (width - 2)}┤",
         *([_box_line(f"Project Filter:         {proj_filter}")] if proj_filter else []),
         _box_line(f"Bots Protected:         {bots_str}"),
@@ -322,7 +322,7 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
         *(
             [
                 _box_line(
-                    f"🤖 Subagents (Separate): {sub_calls:>3} runs  | "
+                    f"Subagents (Separate): {sub_calls:>3} runs  | "
                     f"{_fmt_tok_short(sub_direct)} direct | {_fmt_tok_short(sub_snow)} snow"
                 )
             ]
@@ -333,7 +333,7 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
         *(
             [
                 _box_line(
-                    f"⚡ Workflows (Codified): {wf_runs:>3} runs  | "
+                    f"Workflows (Codified): {wf_runs:>3} runs  | "
                     f"{_fmt_tok_short(wf_tok)} saved | {wf_time_disp} saved (~${wf_usd:.2f})"
                 )
             ]
@@ -343,7 +343,7 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
         *(
             [
                 _box_line(
-                    f"🔀 Proxy (Cache/Route): {proxy_calls:>3} reqs  | "
+                    f"Proxy (Cache/Route): {proxy_calls:>3} reqs  | "
                     f"{proxy_cached} cached | ${proxy_usd:.2f} saved"
                 )
             ]
@@ -353,7 +353,7 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
         *(
             [
                 _box_line(
-                    f"🧠 Local/Hermes ($0):   {lh_local_runs} runs ({_fmt_tok_short(lh_local_tok)}) | "
+                    f"Local/Hermes ($0):   {lh_local_runs} runs ({_fmt_tok_short(lh_local_tok)}) | "
                     f"Hermes {lh_hermes_calls} ({_fmt_tok_short(lh_hermes_tok)}, ~${lh_total_usd:.2f})"
                 )
             ]
@@ -383,7 +383,7 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
     cr_sub_rows = _expand_command_reflex_rows(by_action_mode) if isinstance(by_action_mode, dict) else []
     if by_event:
         lines.append("")
-        lines.append("📊 Savings by Organ & Tool:")
+        lines.append("Savings by Organ & Tool:")
         active_rows: list[tuple[str, dict[str, Any], float]] = []
         sec_only_rows: list[tuple[str, dict[str, Any]]] = []
         for etype, stats in by_event.items():
@@ -435,8 +435,8 @@ def format_savings_receipt(summary: dict[str, Any]) -> str:
                     sec_parts.append(f"{ev_cnt:,}x {nm} ({sec_cnt} secrets)")
                 else:
                     sec_parts.append(f"{ev_cnt:,}x {nm}")
-            lines.append(f"  🔒 Security Gates (0 tok): {' | '.join(sec_parts)}")
-        lines.append("  💡 Tip: Run `body leaderboard` (or `body leaderboard --today`) for full file/app rankings.")
+            lines.append(f"  Security Gates (0 tok): {' | '.join(sec_parts)}")
+        lines.append("  Tip: Run `body leaderboard` (or `body leaderboard --today`) for full file/app rankings.")
 
     roi_payload = summary.get("reflex_gate_roi")
     if isinstance(roi_payload, dict) and roi_payload.get("gates"):
@@ -505,7 +505,7 @@ def format_subagent_offload_table(sub_stats: dict[str, Any], *, max_rows: int = 
     )
 
     out = [
-        f"🤖 Subagent Offload ROI ({header_meta}):",
+        f"Subagent Offload ROI ({header_meta}):",
         "┌──────────────────────┬───────┬──────┬──────────────┬───────────┬──────────┬───────────┐",
         "│ Subagent             │  Runs │ Days │ Snowball Cut │  Inline $ │    Sub $ │ Net Saved │",
         "├──────────────────────┼───────┼──────┼──────────────┼───────────┼──────────┼───────────┤",
@@ -589,13 +589,13 @@ def format_savings_leaderboard(summary: dict[str, Any], top_n: int = 15) -> str:
     lines = [
         "",
         "╔══════════════════════════════════════════════════════════════════════════════════════════════════════╗",
-        f"║  🏆 WHOLE BODY COMPUTE - SAVINGS LEADERBOARD [{win_label:<5}] (TOKENS · USD · WALL-CLOCK TIME SAVED)        ║",
+        f"║  WHOLE BODY COMPUTE - SAVINGS LEADERBOARD [{win_label:<5}] (TOKENS · USD · WALL-CLOCK TIME SAVED)        ║",
         "╚══════════════════════════════════════════════════════════════════════════════════════════════════════╝",
         f"  • Window: {win_label}  |  Events: {total_events:,} ({actual_turns:,} turns)  |  {rate_note}",
         *proj_line,
         f"  • Total Saved: {saved_tok:,} direct tok ({cum_tok:,} cum.)  |  Est. USD: ${usd_est:,.2f}  |  Net Time Saved: {time_disp}",
         "",
-        "  🥇 1. LEADERBOARD BY ORGAN GATE (WHAT MECHANISM SAVED THE MOST)",
+        "  1. LEADERBOARD BY ORGAN GATE (WHAT MECHANISM SAVED THE MOST)",
         "  ┌──────┬──────────────────────────┬────────┬───────────────┬─────────┬──────────┬───────────┬────────────┐",
         "  │ Rank │ Organ Gate               │ Events │ Tokens Saved  │ Share % │ Direct $ │ Avg Lat   │ Time Saved │",
         "  ├──────┼──────────────────────────┼────────┼───────────────┼─────────┼──────────┼───────────┼────────────┤",
@@ -620,14 +620,14 @@ def format_savings_leaderboard(summary: dict[str, Any], top_n: int = 15) -> str:
     if sec_scrubbed > 0 or sec_red_cnt > 0 or vasc_cnt > 0:
         lines.extend([
             "",
-            f"  🛡️ SECURITY & AIRLOCK FIREWALL  |  Secrets Scrubbed: {sec_scrubbed:,}  |  "  # noqa: ISC004
+            f"  SECURITY & AIRLOCK FIREWALL  |  Secrets Scrubbed: {sec_scrubbed:,}  |  "  # noqa: ISC004
             f"Secret Redaction Gates: {sec_red_cnt:,}  |  Vascular / Command Blocks: {vasc_cnt:,}  |  "
             f"Avg Airlock Latency: {sec_lat:.1f} ms",
         ])
 
     lines.extend([
         "",
-        f"  📂 2. TOP {len(targets_lb) if targets_lb else top_n} SHIELDED FILES, LOGS & DESKTOP APPS",
+        f"  2. TOP {len(targets_lb) if targets_lb else top_n} SHIELDED FILES, LOGS & DESKTOP APPS",
         "  ┌──────┬────────────────────────────────────┬──────────────────────┬───────┬────────┬──────────────┬────────────┐",
         "  │ Rank │ Target (File / Log / App)          │ Organ Gate           │ Hits  │ Comp % │ Tokens Saved │ Time Saved │",
         "  ├──────┼────────────────────────────────────┼──────────────────────┼───────┼────────┼──────────────┼────────────┤",
@@ -651,7 +651,7 @@ def format_savings_leaderboard(summary: dict[str, Any], top_n: int = 15) -> str:
 
     lines.extend([
         "",
-        "  🤖 3. LEADERBOARD BY AGENT HARNESS",
+        "  3. LEADERBOARD BY AGENT HARNESS",
         "  ┌──────┬────────────────────┬────────┬────────┬────────────────┬──────────────────┬──────────┬────────────┐",
         "  │ Rank │ Bot Harness        │ Turns  │ Events │ Direct Tokens  │ Cumulative Tok   │ Est. USD │ Time Saved │",
         "  ├──────┼────────────────────┼────────┼────────┼────────────────┼──────────────────┼──────────┼────────────┤",
@@ -671,7 +671,7 @@ def format_savings_leaderboard(summary: dict[str, Any], top_n: int = 15) -> str:
     if sessions_lb:
         lines.extend([
             "",
-            f"  🧵 4. TOP {len(sessions_lb)} SESSIONS BY SHIELD LIFT",
+            f"  4. TOP {len(sessions_lb)} SESSIONS BY SHIELD LIFT",
             "  ┌──────┬──────────────────────────────────────┬──────────────┬────────┬───────────────┬──────────┬────────────┐",
             "  │ Rank │ Session / Conversation ID            │ Bot Harness  │ Events │ Tokens Saved  │ Est. USD │ Time Saved │",
             "  ├──────┼──────────────────────────────────────┼──────────────┼────────┼───────────────┼──────────┼────────────┤",
@@ -687,7 +687,7 @@ def format_savings_leaderboard(summary: dict[str, Any], top_n: int = 15) -> str:
             )
         lines.append("  └──────┴──────────────────────────────────────┴──────────────┴────────┴───────────────┴──────────┴────────────┘")
 
-    lines.append("  💡 Filter windows: `body leaderboard --today` | `--window 24h` | `--window 7d` | `--top 25` | `--json`")
+    lines.append("  Filter windows: `body leaderboard --today` | `--window 24h` | `--window 7d` | `--top 25` | `--json`")
     lines.append("")
     return "\n".join(lines)
 
@@ -704,7 +704,7 @@ def format_coverage_gaps(report: dict[str, Any]) -> str:
     recs: list[str] = report.get("recommendations") or []
 
     lines = [
-        f"🔍 WHOLE BODY COMPUTE - SHIELD COVERAGE GAPS (LAST {hours:g}H) - Missed Savings X-Ray",
+        f"WHOLE BODY COMPUTE - SHIELD COVERAGE GAPS (LAST {hours:g}H) - Missed Savings X-Ray",
         "─" * 96,
         f"  • Tool Calls Checked: {ev_cnt:,}  |  Log: {report.get('audit_path', '')}",
         "",
@@ -762,7 +762,7 @@ def format_coverage_gaps(report: dict[str, Any]) -> str:
         active_list = ", ".join(
             f"{g['gate_id']} [{g['repo_key']}] ({float(g['cv_accuracy']) * 100:.1f}%)" for g in grad_gates
         )
-        lines.append(f"     🟢 ACTIVE NOW ({len(grad_gates)}): {active_list}")
+        lines.append(f"     ACTIVE NOW ({len(grad_gates)}): {active_list}")
     if shadow_gates:
         for g in shadow_gates:
             lbl = f"{g['gate_id']} [{g['repo_key']}]"
@@ -773,7 +773,7 @@ def format_coverage_gaps(report: dict[str, Any]) -> str:
             roll = float(g.get("rolling_audit_acc", 1.0)) * 100.0
             n_smp = int(g["sample_count"])
             if gap <= 0.0 and n_smp >= 50 and err <= 5.0 and roll >= 90.0:
-                status_str = "✅ READY TO TURN ON (`body shield --bootstrap-reflex`)"
+                status_str = "READY TO TURN ON (`body shield --bootstrap-reflex`)"
             else:
                 needs = []
                 if n_smp < 50:
@@ -788,7 +788,7 @@ def format_coverage_gaps(report: dict[str, Any]) -> str:
                 status_str = f"needs {', '.join(needs)}" if needs else "checking audit history"
             acc_str = f"{acc:>6.2f}%" if (0.0 < gap < 0.1) else f"{acc:>5.1f}%"
             lines.append(
-                f"     ⏳ {lbl:<40} {n_smp:>4} examples | accuracy {acc_str} (goal {bar:.0f}%) -> {status_str}"
+                f"     {lbl:<40} {n_smp:>4} examples | accuracy {acc_str} (goal {bar:.0f}%) -> {status_str}"
             )
     elif not grad_gates:
         lines.append("     (no shortcut models currently waiting in training)")

@@ -984,4 +984,72 @@ final class WholeBodyComputeTests: XCTestCase {
         )
         XCTAssertEqual(resp2?["status"] as? String, "ok")
     }
+
+    func testFovealOpBindSyncCodeSignDefaultAndSocketLstatHardening() throws {
+        // 1. op_bind includes click_label, type_into, and double_click
+        let bindStr = CallerAuthenticator.computeOpBind(request: [
+            "op": "actuate",
+            "app_name": "Notes",
+            "pid": 4242,
+            "click_label": "Send",
+            "type_into": ["e1", "hello"],
+            "double_click": "e2",
+        ])
+        XCTAssertTrue(bindStr.contains("click_label=Send"))
+        XCTAssertTrue(bindStr.contains("double_click=e2"))
+        XCTAssertTrue(bindStr.contains("type_into="))
+        XCTAssertTrue(SocketServer.isPassiveReadRequest(["app_name": "Notes", "submit": false]))
+
+        // 2. Allowlist non-empty defaults requireCodeSign = true unless WBC_EYES_REQUIRE_CODESIGN=0
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wbc-sec08-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let authWithTeam = try CallerAuthenticator(
+            socketPath: tmpDir.appendingPathComponent("team.sock").path,
+            explicitSecretBytes: Data(repeating: 0x11, count: 32),
+            allowedTeamIDs: ["TEAM123456"]
+        )
+        XCTAssertTrue(authWithTeam.requireCodeSign)
+
+        let origReqCS = getenv("WBC_EYES_REQUIRE_CODESIGN").map { String(cString: $0) }
+        setenv("WBC_EYES_REQUIRE_CODESIGN", "0", 1)
+        defer {
+            if let origReqCS {
+                setenv("WBC_EYES_REQUIRE_CODESIGN", origReqCS, 1)
+            } else {
+                unsetenv("WBC_EYES_REQUIRE_CODESIGN")
+            }
+        }
+        let authOptOut = try CallerAuthenticator(
+            socketPath: tmpDir.appendingPathComponent("optout.sock").path,
+            explicitSecretBytes: Data(repeating: 0x22, count: 32),
+            allowedTeamIDs: ["TEAM123456"]
+        )
+        XCTAssertFalse(authOptOut.requireCodeSign)
+
+        // 3. SocketServer.start() rejects symlinked parent directory & non-socket existing path
+        let realParent = tmpDir.appendingPathComponent("real_dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: realParent, withIntermediateDirectories: true)
+        let symParent = tmpDir.appendingPathComponent("sym_dir", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: symParent, withDestinationURL: realParent)
+
+        let symSockServer = try SocketServer(
+            socketPath: symParent.appendingPathComponent("foveal.sock").path,
+            killSwitch: KillSwitch(initiallyPaused: false, initiallyEarsPaused: false),
+            headlessTestMode: true
+        )
+        XCTAssertThrowsError(try symSockServer.start())
+
+        let regFileSockPath = realParent.appendingPathComponent("not_a_socket.sock").path
+        FileManager.default.createFile(atPath: regFileSockPath, contents: Data("trap".utf8))
+        let trapServer = try SocketServer(
+            socketPath: regFileSockPath,
+            killSwitch: KillSwitch(initiallyPaused: false, initiallyEarsPaused: false),
+            headlessTestMode: true
+        )
+        XCTAssertThrowsError(try trapServer.start())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: regFileSockPath))
+    }
 }

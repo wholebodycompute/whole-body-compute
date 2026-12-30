@@ -328,7 +328,7 @@ def cmd_immune(args: argparse.Namespace) -> int:
         elif res.get("found"):
             print(res["formatted"])
         else:
-            print(f"❌ {res.get('error', 'Airlock blob not found')}", file=sys.stderr)
+            print(f"[FAIL] {res.get('error', 'Airlock blob not found')}", file=sys.stderr)
         return 0 if res.get("found") else 1
 
     if getattr(args, "rotate_logs", False):
@@ -341,14 +341,14 @@ def cmd_immune(args: argparse.Namespace) -> int:
             prev_mb = float(rot_res.get("previous_size_bytes", 0)) / (1024 * 1024)
             new_mb = float(rot_res.get("size_bytes", 0)) / (1024 * 1024)
             print(
-                f"✅ Rotated {rot_res.get('path')} ({prev_mb:.2f} MiB -> {new_mb:.2f} MiB; "
+                f"[OK] Rotated {rot_res.get('path')} ({prev_mb:.2f} MiB -> {new_mb:.2f} MiB; "
                 f"archives: {', '.join(rot_res.get('archives') or [])})"
             )
         else:
             sz_mb = float(rot_res.get("size_bytes", 0)) / (1024 * 1024)
             max_mb = float(rot_res.get("max_bytes", 0)) / (1024 * 1024)
             print(
-                f"ℹ️  Audit log rotation skipped ({rot_res.get('reason', 'below_threshold')}: "
+                f"[INFO]  Audit log rotation skipped ({rot_res.get('reason', 'below_threshold')}: "
                 f"{sz_mb:.2f} MiB <= {max_mb:.2f} MiB)"
             )
         return 0
@@ -416,13 +416,35 @@ def cmd_immune(args: argparse.Namespace) -> int:
 cmd_bbb = cmd_immune
 
 
-def _require_pro_cli_feature(feature_key: str = "glymphatic_flush") -> None:
+def _count_daily_flushes_today() -> int:
+    """Count today's flush/snowball events from local `dot_memory.db` (best-effort, returns 0 if unavailable)."""
+    import sqlite3
+    from pathlib import Path
+
+    db = Path.home() / ".whole_body_compute" / "dot_memory.db"
+    if not db.is_file():
+        return 0
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=0.5)
+        try:
+            row = con.execute(
+                """
+                SELECT COUNT(*) FROM shield_savings_ledger
+                WHERE date(timestamp, 'unixepoch', 'localtime') = date('now', 'localtime')
+                  AND (event_type LIKE '%flush%' OR event_type LIKE '%snowball%' OR action_mode LIKE '%flush%')
+                """
+            ).fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            con.close()
+    except Exception:
+        return 0
+
+
+def _require_pro_cli_feature(feature_key: str = "glymphatic_flush", *, tokens_saved: int = 0) -> None:
     """
-    Enforce Pro/Team feature gating on CLI commands (`context`, `flush`, `perfusion`, `sleep`, `rem-sleep`).
-    In normal dev/founder runs on the host machine, `LicenseManager` defaults to `enterprise` so
-    commands run unrestricted. In exported Open-Core or isolated new-user Community sandboxes
-    (`HOME=/tmp/...`, `WBC_HOME=/tmp/...`, `WBC_FORCE_COMMUNITY=1`, or `--set-tier community` without
-    `PYTEST_CURRENT_TEST`), raises `ProUpgradeRequiredError` so the CLI renders the PLG Upgrade Card.
+    Enforce unified Community `$60/mo` value-cap gating on CLI commands
+    (`context`, `flush`, `perfusion`, `sleep`, `rem-sleep`).
     """
     import os
 
@@ -430,6 +452,13 @@ def _require_pro_cli_feature(feature_key: str = "glymphatic_flush") -> None:
         LicenseManager,
         _is_isolated_home_env,
         _is_open_core_enforced,
+    )
+    from whole_body_compute.onboarding.community_value_cap import (
+        estimate_metered_event_usd,
+    )
+    from whole_body_compute.organs.immune.streak_state import (
+        get_cached_monthly_value_state,
+        record_monthly_value_delta,
     )
     from whole_body_compute.pro_loader import UPGRADE_MESSAGE, ProUpgradeRequiredError
 
@@ -442,9 +471,22 @@ def _require_pro_cli_feature(feature_key: str = "glymphatic_flush") -> None:
     if not (_is_open_core_enforced() or _is_isolated_home_env() or mgr.license_path.is_file()):
         return
 
-    gate = mgr.check_feature_gate(feature_key)
+    is_metered_flush = feature_key in ("context_flush", "glymphatic_flush", "snowball_guard")
+    monthly_st = get_cached_monthly_value_state() if is_metered_flush else {}
+    gate = mgr.check_feature_gate(
+        feature_key,
+        monthly_usd_saved=float(monthly_st.get("usd_saved", 0.0)) if is_metered_flush else None,
+        nudge_80_already_shown=bool(monthly_st.get("nudge_80_shown", False)) if is_metered_flush else False,
+    )
     if not gate.get("allowed"):
         raise ProUpgradeRequiredError(gate.get("upgrade_nudge") or UPGRADE_MESSAGE)
+    if is_metered_flush:
+        mark_nudge = bool(gate.get("should_mark_nudge_80_shown")) and bool(gate.get("soft_nudge"))
+        if mark_nudge:
+            print(gate["soft_nudge"])
+        delta_usd = estimate_metered_event_usd(tokens_saved, feature_key) if tokens_saved > 0 else 0.0
+        if delta_usd > 0.0 or mark_nudge:
+            record_monthly_value_delta(usd_delta=delta_usd, mark_nudge_80_shown=mark_nudge)
 
 
 def _is_community_pro_gated(feature_key: str = "glymphatic_flush") -> bool:
@@ -456,19 +498,31 @@ def _is_community_pro_gated(feature_key: str = "glymphatic_flush") -> bool:
         _is_isolated_home_env,
         _is_open_core_enforced,
     )
+    from whole_body_compute.organs.immune.streak_state import (
+        get_cached_monthly_value_state,
+    )
 
     if "PYTEST_CURRENT_TEST" in os.environ and not _is_open_core_enforced() and os.environ.get("WBC_FORCE_COMMUNITY") != "1":
         return False
     mgr = LicenseManager()
     if not (_is_open_core_enforced() or _is_isolated_home_env() or mgr.license_path.is_file()):
         return False
-    return not bool(mgr.is_feature_allowed(feature_key, emit_telemetry=False))
+    is_metered_flush = feature_key in ("context_flush", "glymphatic_flush", "snowball_guard")
+    monthly_st = get_cached_monthly_value_state() if is_metered_flush else {}
+    return not bool(
+        mgr.is_feature_allowed(
+            feature_key,
+            monthly_usd_saved=float(monthly_st.get("usd_saved", 0.0)) if is_metered_flush else None,
+            nudge_80_already_shown=bool(monthly_st.get("nudge_80_shown", False)) if is_metered_flush else False,
+            emit_telemetry=False,
+        )
+    )
 
 
 def _render_community_context_banner(metrics_dict: dict[str, Any]) -> str:
     """Render read-only Community CSI banner with a contextual Pro handoff teaser."""
     tier = str(metrics_dict.get("health_tier", "GREEN"))
-    badge = {"GREEN": "🟢 GREEN", "YELLOW": "🟡 YELLOW", "RED": "🔴 RED"}.get(tier, tier)
+    badge = {"GREEN": "GREEN", "YELLOW": "YELLOW", "RED": "RED"}.get(tier, tier)
     csi = float(metrics_dict.get("csi", 0.0))
     steps = int(metrics_dict.get("steps", 0))
     kb = float(metrics_dict.get("full_size_kb", 0.0))
@@ -484,7 +538,7 @@ def _render_community_context_banner(metrics_dict: dict[str, Any]) -> str:
     harness_raw = str(metrics_dict.get("harness") or "antigravity")
     harness_label = "Claude Code" if harness_raw == "claude_code" else "Antigravity"
     lines = [
-        f"\n🧠 [Cognitive Thermal Sentry - {harness_label} `{short_id}`] Status: {badge} (CSI {csi:.3f}{compact_tag})",
+        f"\n[Cognitive Thermal Sentry - {harness_label} `{short_id}`] Status: {badge} (CSI {csi:.3f}{compact_tag})",
         "─" * 80,
         f"  • Steps / Transcript: {steps} steps • {kb:.1f} KB • Turn Latency Inflation: {infl:.2f}x",
         f"  • Bloat Attribution:  {metrics_dict.get('primary_bloat_cause', 'NOMINAL')} "
@@ -498,12 +552,12 @@ def _render_community_context_banner(metrics_dict: dict[str, Any]) -> str:
         )
     if tier in ("YELLOW", "RED"):
         lines.append(
-            "  • 🔒 Pro ($29/mo):    Thread is saturated! Unlock 1-click `body flush --auto` "
+            "  • Pro ($29/mo):    Thread is saturated! Unlock 1-click `body flush --auto` "
             "handoff -> `body upgrade --open`"
         )
     else:
         lines.append(
-            "  • 💡 Pro ($29/mo):    Unlock zero-click `body flush --auto` StateCapsule handoffs "
+            "  • Pro ($29/mo):    Unlock zero-click `body flush --auto` StateCapsule handoffs "
             "when CSI >= 0.70 -> `body upgrade --open`"
         )
     lines.append("─" * 80 + "\n")

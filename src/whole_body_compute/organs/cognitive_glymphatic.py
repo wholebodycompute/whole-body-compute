@@ -1,10 +1,11 @@
-"""Whole Body Compute - Open-Core Pro Feature Stub.
+"""Whole Body Compute - Open-Core Community Context Flush Entry Point.
 
-This module is part of Whole Body Compute Pro ($29/mo) and Enterprise tiers.
-It is excluded from the open-core community distribution and dynamically
-bridges to `whole-body-compute-pro` when an active Polar license is verified.
+Provides a lightweight, zero-proprietary-code Community flush helper enforcing the
+5/day free context flush quota (`glymphatic_flush`), paired with dynamic Pro bridging
+to `whole-body-compute-pro` when an active Polar license is verified.
 
-To upgrade and activate this capability:
+Requires Whole Body Compute Pro ($29/mo) for unlimited Glymphatic flushes, full
+State Capsules, and cross-session memory:
     body license --activate <POLAR_KEY>
 or visit https://wholebodycompute.com/pricing
 """
@@ -15,6 +16,7 @@ from typing import Any, Dict, List
 
 __wbc_pro_stub__: bool = True
 __wbc_pro_module_key__: str = "cognitive_glymphatic"
+COMMUNITY_MONTHLY_VALUE_CAP_USD: float = 60.0
 
 UPGRADE_MESSAGE: str = (
     "Requires Whole Body Compute Pro ($29/mo). "
@@ -30,6 +32,90 @@ except Exception:  # pragma: no cover - standalone spec_from_file_location fallb
 
     def load_pro_module(module_key: str, **kwargs: Any) -> Any:  # type: ignore[misc]
         return None
+
+
+def build_community_capsule_preview(
+    *,
+    conv_id: str | None = None,
+    goal: str | None = None,
+    next_step: str | None = None,
+    daily_flushes_used: int = 0,
+    today_saved_usd: float = 0.0,
+    monthly_usd_saved: float | None = None,
+) -> Dict[str, Any]:
+    """Return a basic Free Cognitive Capsule teaser payload without proprietary Pro serialization."""
+    used = max(0, int(daily_flushes_used))
+    month_used = round(max(0.0, float(monthly_usd_saved if monthly_usd_saved is not None else today_saved_usd or 0.0)), 2)
+    remaining_usd = round(max(0.0, COMMUNITY_MONTHLY_VALUE_CAP_USD - month_used), 2)
+    short_id = (str(conv_id or "active").strip() or "active")[:8]
+    summary_goal = (str(goal or "").strip() or "Continue active task in a fresh thread")[:160]
+    summary_next = (str(next_step or "").strip() or "Resume from latest verified step")[:160]
+    return {
+        "tier": "community",
+        "mode": "community_basic_capsule",
+        "short_id": short_id,
+        "goal_preview": summary_goal,
+        "next_step_preview": summary_next,
+        "daily_flushes_used": used,
+        "daily_flush_limit": None,
+        "monthly_usd_saved": month_used,
+        "monthly_value_cap_usd": COMMUNITY_MONTHLY_VALUE_CAP_USD,
+        "remaining_free_usd": remaining_usd,
+        "today_saved_usd": round(max(0.0, float(today_saved_usd or 0.0)), 2),
+        "upgrade_hint": UPGRADE_MESSAGE,
+    }
+
+
+def run_community_context_flush(
+    *,
+    conv_id: str | None = None,
+    goal: str | None = None,
+    next_step: str | None = None,
+    daily_flushes: int = 0,
+    today_saved_usd: float = 0.0,
+    monthly_usd_saved: float | None = None,
+) -> Dict[str, Any]:
+    """Execute the lightweight Community context flush gated by the unified $60/mo value cap."""
+    used = max(0, int(daily_flushes))
+    month_used = max(0.0, float(monthly_usd_saved)) if monthly_usd_saved is not None else None
+    try:
+        from whole_body_compute.onboarding.license import LicenseManager
+
+        gate_kwargs: Dict[str, Any] = {"daily_flushes": used, "emit_telemetry": False}
+        if month_used is not None:
+            gate_kwargs["monthly_usd_saved"] = month_used
+        gate = LicenseManager().check_feature_gate("glymphatic_flush", **gate_kwargs)
+        if not gate.get("allowed"):
+            raise ProUpgradeRequiredError(str(gate.get("upgrade_nudge") or UPGRADE_MESSAGE))
+        if month_used is None:
+            month_used = float(gate.get("monthly_usd_saved") or 0.0)
+    except ProUpgradeRequiredError:
+        raise
+    except Exception:
+        if month_used is not None and month_used >= COMMUNITY_MONTHLY_VALUE_CAP_USD:
+            raise ProUpgradeRequiredError(UPGRADE_MESSAGE) from None
+        if month_used is None:
+            month_used = 0.0
+
+    preview = build_community_capsule_preview(
+        conv_id=conv_id,
+        goal=goal,
+        next_step=next_step,
+        daily_flushes_used=used + 1,
+        today_saved_usd=today_saved_usd,
+        monthly_usd_saved=month_used,
+    )
+    prompt = (
+        f"[Community Free Flush (${preview['monthly_usd_saved']:.2f}/${COMMUNITY_MONTHLY_VALUE_CAP_USD:.0f}/mo free value) — "
+        f"thread {preview['short_id']}]\n"
+        f"Goal: {preview['goal_preview']}\n"
+        f"Next step: {preview['next_step_preview']}\n"
+    )
+    return {
+        "status": "ok",
+        **preview,
+        "resumption_prompt": prompt,
+    }
 
 
 class _ProStubMeta(type):

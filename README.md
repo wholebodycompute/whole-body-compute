@@ -1,9 +1,24 @@
 # Whole Body Compute (`body`)
 
-**Cut agent token burn and latency with zero accuracy loss on SWE-bench Verified.**  
-Whole Body Compute makes AI computing simpler, faster, and local: giving Claude Code, Cursor, Windsurf, Cline, Goose, and Antigravity a `<3ms` AST context shield, native macOS vision, and on-device memory right on your Mac (with cross-platform Blood-Brain Barrier & FinOps audit support on Linux).
+**The local agent manager for coding agents.**  
+Keep using Claude Code, Cursor, Codex, Antigravity, Grok, Windsurf, Cline, or Goose. `body` runs locally inside their tool loop to cut token burn, block secret leaks, manage session handoffs, and offload routine work to your Mac.
 
-[Docs & Pro Tips (`wholebodycompute.com/docs`)](https://wholebodycompute.com/docs) · [Open-Core Spec (`wholebodycompute.com/open-core`)](https://wholebodycompute.com/open-core) · [Security & TCC FAQ (`wholebodycompute.com/security`)](https://wholebodycompute.com/security) · [Zero-Install Audit Source (`audit.py`)](https://wholebodycompute.com/audit.py) · [Commercial Platform (`wholebodycompute.com`)](https://wholebodycompute.com) · [Benchmarks (`benchmarks/`)](https://github.com/wholebodycompute/whole-body-compute/blob/main/benchmarks/README.md) · [Architecture Wiki](https://github.com/wholebodycompute/whole-body-compute/blob/main/docs/WIKI_AND_GLOSSARY.md)
+- **No new IDE or chat app.** Wires into your existing agents in 60 seconds.
+- **No MITM proxy.** Intercepts at the tool boundary in `<3ms`, so provider prompt caches stay intact.
+- **Zero accuracy loss on SWE-bench Verified.** `60/60` solved (`100% Pass^3`), `-29.2%` total context, `-23.0%` billed input, and `0%` prompt-injection compromise on AgentDojo.
+
+[Docs & Pro Tips (`wholebodycompute.com/docs`)](https://wholebodycompute.com/docs) · [Open-Core Spec (`wholebodycompute.com/open-core`)](https://wholebodycompute.com/open-core) · [Security & TCC FAQ (`wholebodycompute.com/security`)](https://wholebodycompute.com/security) · [Benchmarks (`benchmarks/`)](https://github.com/wholebodycompute/whole-body-compute/blob/main/benchmarks/README.md) · [Architecture Wiki](https://github.com/wholebodycompute/whole-body-compute/blob/main/docs/WIKI_AND_GLOSSARY.md)
+
+---
+
+## How It Works
+
+| Tier | Core Commands | What You Get |
+| :--- | :--- | :--- |
+| **Free** | `begin` · `audit-spend` · `bbb` · `scout` · `eyes` · `hands` · `ears` · `flush` | **100% Free Forever** Local Silicon Offloads, Eyes, Hands, Ears, Secret Redaction, Anti-Cheat Guard, Em-Dash Heal, `doctor`, `begin` & `audit-spend` - plus a unified **`$60/mo` free monthly value cap** pooled across BBB, Glymphatic flushes, proxy prompt caching, portable skill exports & `body lower` (80% soft nudge at `$48`, non-destructive Pass-Through / Dry-Run Preview at `$60`). |
+| **Pro** | `bbb` (unlimited) · `flush` (unlimited) · `memory` · `hud` | Unlimited BBB, Glymphatic flushes, proxy caching, skill exports & `body lower` (zero monthly cap), full Cognitive Capsules, persistent semantic memory (`dot_memory_pro`), overnight REM tuning, multi-model chore routing, and the full dashboard. |
+
+> Free gives you the full local speed & safety experience **100% Free Forever** - Local Silicon Offloads, Eyes, Hands, Ears, Secret Redaction, Anti-Cheat Guard, Em-Dash Heal, `doctor`, `begin`, and `audit-spend` - plus a unified **`$60/mo` free monthly value cap** pooled across BBB, Glymphatic flushes, proxy prompt caching, skill exports, and `body lower` (80% soft nudge at `$48`; non-destructive Pass-Through / Dry-Run Preview at `$60`). Pro (`$29/mo`) unlocks all-day unlimited scale, compounding memory, and the full dashboard.
 
 ---
 
@@ -29,17 +44,13 @@ python3 -m venv .venv && source .venv/bin/activate && pip install -e .
 body begin
 ```
 
-Or inspect the standalone stdlib audit script directly before running (`https://wholebodycompute.com/audit.py`):
-
-```bash
-curl -sSL https://wholebodycompute.com/audit/readme | python3
-```
+Or inspect the standalone stdlib audit script directly before running: [`https://wholebodycompute.com/audit.py`](https://wholebodycompute.com/audit.py).
 
 ---
 
-## What It Does
+## Under the Hood
 
-Cloud coding agents burn massive context windows re-ingesting full files, noisy test logs, and screenshots on every turn. **Whole Body Compute (`body`)** sits locally between your coding agent and macOS/Linux hardware, intercepting bloated reads and tool outputs in `<3ms` before they hit your cloud billing meter.
+Under the simple CLI, `body` combines 5 local subsystems across your Mac/Linux hardware:
 
 ```
 ┌────────────────────────────────────────────────────────────────────────────────────────┐
@@ -85,28 +96,31 @@ Full per-repository tables, `120`-trial cross-harness synthesis ([`CROSS_HARNESS
 ## CLI Reference (`body`)
 
 ```bash
-# Core Onboarding, Audit & Organ Primitives (Free Forever)
-body begin          # Wire Blood-Brain Barrier hooks & print 30-day FinOps ROI receipt
-body tips           # Print high-leverage Pro Tips & copy-paste agent rules (--rules, --open)
+# Free - Setup, Audit, Slicing, Local Dictation & CLI Metrics
+body begin          # Wire hooks across installed agents & print 30-day spend receipt
 body audit-spend    # Scan Claude Code, Cursor, Antigravity, Windsurf, Cline, Goose, Codex & Aider spend
-body savings        # Inspect live Blood-Brain Barrier token savings & active shield status
-body report         # 5-Pillar operational & FinOps scorecard (Session, 24h & 7d trends)
-body doctor         # Sub-second 5-organ health check (--exercise runs closed-loop reflex verification)
+body bbb            # Audit tool-boundary interception & redaction (--bot, --hooks, --window, --tools, --blocked)
+body scout          # Digest large files & logs locally on Metal silicon ($0.00)
+body ears           # 100% local code dictation (Hold Fn / Fn+Space) grounded in live symbols.db vocab
+body coach          # Adaptive Progress & Coach CLI scorecard
+body report         # 5-pillar operational & FinOps scorecard (Session, 24h & 7d trends)
+body savings        # Inspect live token savings & active shield status
+body doctor         # Sub-second health check (--exercise runs closed-loop verification)
+body tips           # High-leverage Pro Tips & copy-paste agent rules (--rules, --open)
 body heart          # Thermal state, Unified RAM headroom & model perfusion status
-body eyes           # Live macOS AXUIElement Foveal DOM snapshot (`--install-app` installs unified Whole Body Compute.app TCC broker)
-body hands          # Deterministic UI actuation (ax_act) & <50ms tactile git/file delta sensor
-body ears           # 100% local code dictation (Hold Fn / Fn+Space) grounded in live symbols.db AST vocab
-body bbb            # Blood-Brain Barrier audit (--bot agy|claude|claude-desktop|api|cursor|codex|all --hooks --window 24h --tools --blocked --blob; alias: body immune)
+body eyes           # Live macOS AXUIElement DOM snapshot (`--install-app` installs Whole Body Compute.app TCC broker)
+body hands          # Deterministic UI actuation & <50ms tactile git/file delta sensor
 body telemetry show # Inspect exact zero-PII outbound payload or opt out (`body telemetry disable`)
 body daemon status  # Manage portable macOS LaunchAgents (install / status / logs)
 
-# Sovereign Context, Memory & Autonomous Consolidation [Pro / Team]
-body license        # Activate Pro/Team Polar key (--activate <KEY>) or inspect tier quota
-body context        # Context Saturation Index (CSI) & bloat attribution (--insights) [Pro]
-body flush --auto   # Grounded StateCapsule session handoff & metabolic noise purge [Pro]
-body memory         # Persistent Hippocampus SQLite WAL & FTS5 recall (--remember / --recall) [Pro]
+# Pro - Continuity, Persistent Memory, Automation & Full Dashboard
+body context        # Catch thread bloat early & inspect saturation (--insights) [Pro]
+body flush --auto   # Grounded session handoff & clean thread reset [Pro]
+body memory         # Persistent SQLite WAL & FTS5 recall (--remember / --recall) [Pro]
+body hud            # Full living dashboard & historical logs (:9383) [Pro]
 body perfusion      # Evict idle local Metal models (--evict) or pre-warm weights (--prewarm) [Pro]
-body sleep          # Nocturnal REM consolidation & Radix KV-Cache prefix digest [Pro]
+body sleep          # Overnight REM consolidation & KV-cache prefix digest [Pro]
+body license        # Activate Pro/Team Polar key (--activate <KEY>) or inspect tier quota
 ```
 
 Practical workflows & power-user playbook: **[`wholebodycompute.com/docs`](https://wholebodycompute.com/docs)** · **[`docs/TOOLS_AND_PRO_TIPS.md`](https://github.com/wholebodycompute/whole-body-compute/blob/main/docs/TOOLS_AND_PRO_TIPS.md)**.  

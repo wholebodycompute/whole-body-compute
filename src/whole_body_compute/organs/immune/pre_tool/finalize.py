@@ -34,7 +34,7 @@ from ..state import (
     _write_secure_run_json,
     detect_host_harness,
 )
-from ..streak_state import _record_daily_immune_metric
+from ..streak_state import _record_daily_immune_metric, get_cached_monthly_value_state
 from ..telemetry_db import _is_subagent_conversation
 from .context import PreToolContext
 
@@ -388,14 +388,38 @@ def _emit_debounced_shield_pulse(ctx: PreToolContext) -> None:
         or ctx.shell_auto_healed
         or ctx.secrets_blocked_in_airlock > 0
     ):
-        updated_daily = _record_daily_immune_metric(interceptions_delta=1, audit_log_path=ctx.audit_log_path)
+        _metered_ev = "secret_redaction" if (
+            ctx.secrets_blocked_in_airlock > 0 and not ctx.context_gate_triggered and not ctx.read_auto_sliced and not ctx.shell_auto_healed
+        ) else "bbb_interception"
+        _usd_delta = 0.0
+        try:
+            from whole_body_compute.onboarding.community_value_cap import (
+                estimate_metered_event_usd,
+            )
+
+            _usd_delta = estimate_metered_event_usd(max(0, int(ctx.direct_tokens_saved or 0)), _metered_ev)
+        except Exception:
+            pass
+        _soft_nudge = str(ctx.bbb_gate.get("soft_nudge") or "")
+        _mark_nudge = bool(ctx.bbb_gate.get("should_mark_nudge_80_shown")) and bool(_soft_nudge)
+        if _mark_nudge and _soft_nudge not in (ctx.ephemeral_message or ""):
+            ctx.ephemeral_message = f"{ctx.ephemeral_message}\n{_soft_nudge}".strip() if ctx.ephemeral_message else _soft_nudge
+        updated_daily = _record_daily_immune_metric(
+            interceptions_delta=1,
+            audit_log_path=ctx.audit_log_path,
+            monthly_usd_delta=_usd_delta,
+            mark_nudge_80_shown=_mark_nudge,
+        )
         new_inter_cnt = int(updated_daily.get("daily_interceptions", 0))
         try:
             from whole_body_compute.license import LicenseManager
 
+            monthly_st = get_cached_monthly_value_state()
             LicenseManager().check_feature_gate(
                 "bbb_interception",
                 daily_interceptions=new_inter_cnt,
+                monthly_usd_saved=float(monthly_st.get("usd_saved", 0.0)),
+                nudge_80_already_shown=bool(monthly_st.get("nudge_80_shown", False)),
                 emit_telemetry=True,
             )  # [direct-edit]
         except Exception:
@@ -623,7 +647,7 @@ def finalize_pre_tool_hook(ctx: PreToolContext) -> dict[str, Any]:
             d_tok = silicon_gate.get("estimated_offloaded_tokens_today", 0)
             tally_note = f" [{d_off}/25 Free Offloads Used Today - {d_tok:,} tok handled]"
         additional_notes.append(
-            f"⚡ Blood-Brain Barrier Repeated-Slice Guard: `{Path(target_path_str).name}` read {session_counts['read_count']}x "
+            f"Blood-Brain Barrier Repeated-Slice Guard: `{Path(target_path_str).name}` read {session_counts['read_count']}x "
             f"in this session. Stop death-by-a-thousand-slices and run on-device ReconScout ($0.00){tally_note}: "
             f'`uv run python -m whole_body_compute.local.scout "{target_path_str}" -q "<query>"`'
         )
@@ -649,19 +673,19 @@ def finalize_pre_tool_hook(ctx: PreToolContext) -> dict[str, Any]:
                 d_tok = silicon_gate.get("estimated_offloaded_tokens_today", 0)
                 tally_note = f" [{d_off}/25 Free Offloads Used Today - {d_tok:,} tok handled]"
             additional_notes.append(
-                f"⚡ Blood-Brain Barrier Local Metal Offload (`{Path(target_path_str).name}` edited {session_counts['edit_count']}x){tally_note}: "
+                f"Blood-Brain Barrier Local Metal Offload (`{Path(target_path_str).name}` edited {session_counts['edit_count']}x){tally_note}: "
                 f"Offload iterative single-file edit+test loops to `:9379` (`ReconImplementer` / "
                 f'`body implement "{target_path_str}" -i "..."` or `body loop`) or `:9380` (`LocalAutonomousLoop`).'
             )
     if ctx.is_strict_test and session_counts["streak"] >= 3 and not _is_subagent_conversation(ctx.conv_id, ctx.payload):  # [direct-edit]
         additional_notes.append(
-            f"⚡ 2-Step Exploratory Firewall (streak={session_counts['streak']}): >2 consecutive exploratory calls "
+            f"2-Step Exploratory Firewall (streak={session_counts['streak']}): >2 consecutive exploratory calls "
             "detected without local.scout or subagent delegation. Use `whole_body_compute.local.scout` ($0.00) "
             "or `invoke_subagent`."
         )
     if ctx.is_strict_test and session_counts.get("streak", 0) >= 4 and ctx.step_idx >= 20 and not _is_subagent_conversation(ctx.conv_id, ctx.payload):
         additional_notes.append(
-            f"🛑 URGENT BBB FIREWALL: Main thread step {ctx.step_idx} has reached {session_counts['streak']} consecutive "
+            f"URGENT BBB FIREWALL: Main thread step {ctx.step_idx} has reached {session_counts['streak']} consecutive "
             "exploratory/edit tool calls in the current user turn without delegating. "
             "Severe quadratic O(N^2) token tax is occurring in the main thread. "
             "Immediately stop in-thread investigation and delegate remaining steps to `invoke_subagent(Model=\"flash\")` "
@@ -695,12 +719,12 @@ def finalize_pre_tool_hook(ctx: PreToolContext) -> dict[str, Any]:
             and (
                 "[Foveal Eyes & Hands Shortcut" in ephemeral_message
                 or "[WBC Context-Tax Nudge]" in ephemeral_message
-                or "[🔍 BBB Repeated read_file Recon Gate" in ephemeral_message
-                or "[🔍 BBB Repeat-Read Local Scout Gate" in ephemeral_message
+                or "[BBB Repeated read_file Recon Gate" in ephemeral_message
+                or "[BBB Repeat-Read Local Scout Gate" in ephemeral_message
                 or "[WBC Batch AST Slice]" in ephemeral_message
-                or "[🧭 BBB Sequential-Scroll Auto-Digest" in ephemeral_message
-                or "[🧪 BBB Local-QA" in ephemeral_message
-                or "[🔁 BBB Post-QA Fix-Loop Nudge" in ephemeral_message
+                or "[BBB Sequential-Scroll Auto-Digest" in ephemeral_message
+                or "[BBB Local-QA" in ephemeral_message
+                or "[BBB Post-QA Fix-Loop Nudge" in ephemeral_message
             )
         )
     )  # [direct-edit]
@@ -726,25 +750,50 @@ def finalize_pre_tool_hook(ctx: PreToolContext) -> dict[str, Any]:
                 out.pop("ephemeralMessage", None)
         elif ctx.sensory_vector.autonomic_reflex_cue:
             _raw_cue = ctx.sensory_vector.autonomic_reflex_cue
-            _is_tight_slice_cue = "Tight <=80L slices active." in _raw_cue
-            _suppress_tight_cue = False
-            if _is_tight_slice_cue:
-                if ctx.tool_name not in READ_TOOL_NAMES:
-                    _suppress_tight_cue = True
-                elif safe_conv:
+            _is_flush_cue = "Context saturated." in _raw_cue
+            _suppress_reflex_cue = False
+            if _is_flush_cue:
+                _harness_pre = ctx.sensory_vector.proprioception.harness_name
+                if _is_subagent_conversation(ctx.conv_id, ctx.payload):
+                    _suppress_reflex_cue = True
+                elif _harness_pre == "antigravity" and not bool(
+                    os.environ.get("PYTEST_CURRENT_TEST")
+                ):
+                    # Antigravity consolidates turn-start saturation in PreInvocation
+                    # (BBB Context Snowball Guard) + mid-turn runaway in PostToolUse Bucket-2.
+                    _suppress_reflex_cue = True
+                elif safe_conv and ctx.conv_id not in ("local", "global"):
                     try:
-                        _cue_marker = (
-                            _facade_mod()._get_wbc_run_dir() / f"wbc_tight_cue_{safe_conv}.seen"
+                        _cur_epoch = int(ctx.payload.get("compaction_count") or 0)
+                        if _cur_epoch == 0:
+                            _tp_pre, _ = _facade_mod()._resolve_transcript_metrics_for_hook(
+                                ctx.payload, ctx.conv_id
+                            )
+                            if _tp_pre and Path(_tp_pre).is_file():
+                                _, _, _cur_epoch, _ = (
+                                    _facade_mod()._inspect_hook_transcript_post_checkpoint(
+                                        _tp_pre, 0.0
+                                    )
+                                )
+                        _pre_run_dir = (
+                            Path(ctx.audit_log_path).parent / "run"
+                            if ctx.audit_log_path is not None
+                            else _facade_mod()._get_wbc_run_dir()
                         )
-                        if _cue_marker.exists():
-                            _suppress_tight_cue = True
-                        else:
+                        _pre_run_dir.mkdir(parents=True, exist_ok=True)
+                        _flush_marker = _pre_run_dir / f"wbc_flush_cue_{safe_conv}.epoch"
+                        if _flush_marker.is_file():
+                            _prev_obj = json.loads(_flush_marker.read_text(encoding="utf-8"))
+                            if int(_prev_obj.get("epoch", -1)) == _cur_epoch:
+                                _suppress_reflex_cue = True
+                        if not _suppress_reflex_cue:
                             _write_secure_run_json(
-                                _cue_marker, json.dumps({"step_idx": ctx.step_idx})
+                                _flush_marker,
+                                json.dumps({"epoch": _cur_epoch, "step_idx": ctx.step_idx}),
                             )
                     except Exception:
                         pass
-            if _suppress_tight_cue:
+            if _suppress_reflex_cue:
                 out["autonomic_reflex_cue"] = None
                 if decision == "allow" and not has_zero_donut_or_slice_ctx:
                     out.pop("additionalContext", None)
@@ -782,10 +831,16 @@ def finalize_pre_tool_hook(ctx: PreToolContext) -> dict[str, Any]:
                 if isinstance(out.get("hookSpecificOutput"), dict):
                     out["hookSpecificOutput"]["additionalContext"] = out["additionalContext"]
 
+        else:
+            out["autonomic_reflex_cue"] = None
+            if decision == "allow" and not has_zero_donut_or_slice_ctx:
+                out.pop("additionalContext", None)
+                out.pop("ephemeralMessage", None)
+
     if decision == "allow" and session_counts.get("edit_count", 0) >= 3 and ctx.step_idx >= 12:
         out["escalation_circuit_breaker"] = True
         cb_cue = (
-            f"🛑 Escalation Circuit-Breaker (F*={session_counts['edit_count']}, T*={ctx.step_idx}): "
+            f"Escalation Circuit-Breaker (F*={session_counts['edit_count']}, T*={ctx.step_idx}): "
             "3+ edits past turn 12 without resolution. Escalate sideways to another model family."
         )
         out["additionalContext"] = (

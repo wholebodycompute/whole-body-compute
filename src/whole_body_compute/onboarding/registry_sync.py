@@ -105,8 +105,8 @@ def _stamp_roadmap(text: str, links: dict[str, tuple[str, str]]) -> tuple[str, l
             if rid in links:
                 ref, date_s = links[rid]
                 hline, sep, rest = card.partition("\n")
-                if "✅ Shipped" not in hline:
-                    hline = f"{hline.rstrip()} *(✅ Shipped {ref} · {date_s})*" if ref else f"{hline.rstrip()} *(✅ Shipped · {date_s})*"
+                if "[OK] Shipped" not in hline:
+                    hline = f"{hline.rstrip()} *([OK] Shipped {ref} · {date_s})*" if ref else f"{hline.rstrip()} *([OK] Shipped · {date_s})*"
                     stamped.append(rid)
                 card = hline + sep + _CHECKBOX_RE.sub(r"\1 ", rest)
                 if is_hi:
@@ -120,7 +120,7 @@ def _stamp_roadmap(text: str, links: dict[str, tuple[str, str]]) -> tuple[str, l
         if idx_s is not None:
             updated[idx_s] = (updated[idx_s][0], updated[idx_s][1].rstrip() + "\n\n" + joined)
         else:
-            updated.insert(next((i + 1 for i, (t, _) in enumerate(updated) if "High Priority" in t), len(updated)), ("✅ Recently Shipped", "## ✅ Recently Shipped\n\n" + joined + "---\n\n"))
+            updated.insert(next((i + 1 for i, (t, _) in enumerate(updated) if "High Priority" in t), len(updated)), ("[OK] Recently Shipped", "## [OK] Recently Shipped\n\n" + joined + "---\n\n"))
     return "".join(b for _, b in updated), stamped, moved
 
 
@@ -299,7 +299,7 @@ def audit_registry_hygiene(repo_dir: Path | str | None = None, *, now: datetime 
     for s in (x for x in secs if x["is_completed"]):
         for rid in s["roadmap_ids"]:
             m = re.search(rf"^###[ \t]+{re.escape(rid)}\.[ \t].*$", rm_t, re.MULTILINE)
-            if m and "✅ Shipped" not in m.group(0) and rid not in un_rm:
+            if m and "[OK] Shipped" not in m.group(0) and rid not in un_rm:
                 un_rm.append(rid)
         for lid in s["launch_ids"]:
             m = re.search(rf"####[^\n]*\n(?:(?!^####).)*?\*\*ID:\*\*[ \t]*`?{re.escape(lid)}`?(?:(?!^####).)*", lr_t, re.MULTILINE | re.DOTALL)
@@ -312,7 +312,7 @@ def audit_registry_hygiene(repo_dir: Path | str | None = None, *, now: datetime 
                 h3s = list(_H3_RE.finditer(h2_b))
                 for i, m in enumerate(h3s):
                     card = h2_b[m.start() : (h3s[i + 1].start() if i + 1 < len(h3s) else len(h2_b))]
-                    if "✅ Shipped" not in m.group(1):
+                    if "[OK] Shipped" not in m.group(1):
                         for cmd, rps in _SHIPPED_CMDS:
                             if cmd in card and any((src_pkg / rp).is_file() for rp in rps):
                                 stale.append({"heading": m.group(1).strip(), "command": cmd})
@@ -381,7 +381,7 @@ def reconcile_workspace_registries(
     to_arch = [s for i, s in enumerate(secs) if _should_archive(s, cutoff, ap_before, max_active_lines, i, max_recent_pipelines)]
     arch_heads, ap_after = [], ap_before
     if to_arch:
-        ar_old = ar_p.read_text(encoding="utf-8") if ar_p.is_file() else "# 📦 Archived Workspace Pipelines\n\n"
+        ar_old = ar_p.read_text(encoding="utf-8") if ar_p.is_file() else "# Archived Workspace Pipelines\n\n"
         ar_pre, ar_ex = parse_pipeline_sections(ar_old)
         seen = {s["heading"].strip().lower() for s in ar_ex}
         all_ar, arch_heads = [s for s in to_arch if s["heading"].strip().lower() not in seen] + ar_ex, [s["heading"] for s in to_arch]

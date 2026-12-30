@@ -180,7 +180,7 @@ def _evaluate_sha256_read_dedup(
             max(20, int((max(1, rs.fsize) // 4) * (span_count / max(1, int(rs.total_lines or 1))))),
         )
         receipt = (
-            f"♻️ [WBC Read-Cache Hit (Re-Read Nudge): `{fpath.name}` L{eff_start}-{eff_end} "
+            f"[WBC Read-Cache Hit (Re-Read Nudge): `{fpath.name}` L{eff_start}-{eff_end} "
             f"(sha256:{file_sha256[:12]}) unchanged since Step {prev_step}]\n"
             f"Reuse prior context from Step {prev_step} (pass `[force-read]` in prompt/hint if re-ingestion is required)."
         )

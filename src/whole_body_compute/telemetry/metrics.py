@@ -4,11 +4,11 @@ Whole Body Compute - Canonical 5-Pillar Key Metrics Reporting Engine (`body repo
 
 Aggregates real live data (with graceful fallbacks if any DB table or log is empty/missing)
 across all 5 Canonical Pillars optimized for Per-Session + Daily Rollup (`24h` window + `7d` trend):
-1. 💰 Pillar 1: Bicameral FinOps & Token Shield (`finops_shield`)
-2. 🧠 Pillar 2: Cognitive Health & Thread Hygiene (`cognitive_health`)
-3. ⚡ Pillar 3: Velocity & Autonomous Quality (`velocity_quality`)
-4. 🫀 Pillar 4: Hardware & Organ Vitals (`hardware_vitals`)
-5. 🚀 Pillar 5: Product Adoption & Content GTM (`product_gtm`)
+1. Pillar 1: Bicameral FinOps & Token Shield (`finops_shield`)
+2. Pillar 2: Cognitive Health & Thread Hygiene (`cognitive_health`)
+3. Pillar 3: Velocity & Autonomous Quality (`velocity_quality`)
+4. Pillar 4: Hardware & Organ Vitals (`hardware_vitals`)
+5. Pillar 5: Product Adoption & Content GTM (`product_gtm`)
 """
 
 from __future__ import annotations
@@ -1913,12 +1913,12 @@ def format_session_handoff_receipt(report: dict[str, Any]) -> str:
     edge_str = f"`{edge_ms:.0f}ms`" if edge_ms > 0 else "`standby`"
 
     lines = [
-        f"## 📊 Session & {win.upper()} Canonical Metrics Receipt (`body scorecard`)",
-        f"- **💰 FinOps & Token Shield**: `{p1.get('local_execution_pct_24h', 0.0):.1f}%` Local Metal (`{trend}`: `{p1.get('local_execution_pct_7d', 0.0):.1f}%`) • Net: `${net_usd:.2f}` (`{p1.get('cloud_tokens_saved_24h', 0):,}` tok, `{retention_pct:.1f}%` net retention after `-${rework_usd:.2f}` rework debit on `${gross_usd:.2f}` gross) • BBB Pass `{p1.get('bbb_pass_rate_pct', 100.0):.1f}%` (`{p1.get('bbb_intercepted_24h', 0)}` blocks, `{p1.get('bbb_auto_healed_24h', 0)}` heals) • SWE-bench Ref (`k=3`): `1.48x` context (`-32.4%`), `1.34x` billed runway (`-25.6%`) @ `100% Pass^3`",
-        f"- **🧠 Cognitive & Thread Hygiene**: Session `{p2.get('short_id', 'local')}` CSI `{p2.get('csi_score', 0.0):.2f}` (`{p2.get('csi_status', 'GREEN')}`) • `{p2.get('active_step_count', 0)}` steps (`{p_turns}` planner turns, `{infl_ratio:.2f}x` turn inflation) • Avg 24h CSI `{p2.get('avg_csi_24h', 0.0):.2f}` • Flushes: `{p2.get('glymphatic_flushes_24h', 0)}` (24h){flush_test_note} / `{p2.get('glymphatic_flushes_7d', 0)}` (7d)",
-        f"- **⚡ Velocity & Quality**: Net Reclaimed: `{net_hrs:.2f}h` (gross `{gross_hrs:.2f}h` - `{rework_hrs:.2f}h` rework) • Quality Tier: `{tier}` (`{ftr_pct:.1f}%` First-Time-Right, `{rescues}` human rescues){det_str} • Edge {edge_str} • AST SecGate `{p3.get('ast_secgate_pass_rate_pct', 100.0):.0f}%` • LocalBench `{p3.get('rem_distillation', {}).get('localbench_pass_rate_pct', 96.7):.1f}%`{'' if p3.get('rem_distillation', {}).get('localbench_empirical') else ' (ref)'}",
-        f"- **🫀 Hardware & Organ Vitals**: Thermal `{p4.get('thermal_state', 'NORMAL')}` • RAM `{p4.get('ram_free_gb', 0.0):.1f}GB` free / `{p4.get('ram_total_gb', 64.0):.1f}GB` (`{p4.get('swap_used_gb', 0.0):.2f}GB` swap) • Radix KV `{warm_p}` prefixes ({radix_ttfb_str}) • Organs `{sla.get('healthy_organs_count', 5)}/{sla.get('total_organs_count', 5)}` (`{sla.get('sla_pct', 100.0):.0f}%`)",
-        f"- **🚀 Workspace & Harness Protection**: `{local_repos_count} local repos` (`{repo_names}`) • `{p5.get('mcp_tool_invocations_24h', 0):,}` tool/MCP events (24h){gtm_tail}",
+        f"## Session & {win.upper()} Canonical Metrics Receipt (`body scorecard`)",
+        f"- ** FinOps & Token Shield**: `{p1.get('local_execution_pct_24h', 0.0):.1f}%` Local Metal (`{trend}`: `{p1.get('local_execution_pct_7d', 0.0):.1f}%`) • Net: `${net_usd:.2f}` (`{p1.get('cloud_tokens_saved_24h', 0):,}` tok, `{retention_pct:.1f}%` net retention after `-${rework_usd:.2f}` rework debit on `${gross_usd:.2f}` gross) • BBB Pass `{p1.get('bbb_pass_rate_pct', 100.0):.1f}%` (`{p1.get('bbb_intercepted_24h', 0)}` blocks, `{p1.get('bbb_auto_healed_24h', 0)}` heals) • SWE-bench Ref (`k=3`): `1.48x` context (`-32.4%`), `1.34x` billed runway (`-25.6%`) @ `100% Pass^3`",
+        f"- ** Cognitive & Thread Hygiene**: Session `{p2.get('short_id', 'local')}` CSI `{p2.get('csi_score', 0.0):.2f}` (`{p2.get('csi_status', 'GREEN')}`) • `{p2.get('active_step_count', 0)}` steps (`{p_turns}` planner turns, `{infl_ratio:.2f}x` turn inflation) • Avg 24h CSI `{p2.get('avg_csi_24h', 0.0):.2f}` • Flushes: `{p2.get('glymphatic_flushes_24h', 0)}` (24h){flush_test_note} / `{p2.get('glymphatic_flushes_7d', 0)}` (7d)",
+        f"- ** Velocity & Quality**: Net Reclaimed: `{net_hrs:.2f}h` (gross `{gross_hrs:.2f}h` - `{rework_hrs:.2f}h` rework) • Quality Tier: `{tier}` (`{ftr_pct:.1f}%` First-Time-Right, `{rescues}` human rescues){det_str} • Edge {edge_str} • AST SecGate `{p3.get('ast_secgate_pass_rate_pct', 100.0):.0f}%` • LocalBench `{p3.get('rem_distillation', {}).get('localbench_pass_rate_pct', 96.7):.1f}%`{'' if p3.get('rem_distillation', {}).get('localbench_empirical') else ' (ref)'}",
+        f"- ** Hardware & Organ Vitals**: Thermal `{p4.get('thermal_state', 'NORMAL')}` • RAM `{p4.get('ram_free_gb', 0.0):.1f}GB` free / `{p4.get('ram_total_gb', 64.0):.1f}GB` (`{p4.get('swap_used_gb', 0.0):.2f}GB` swap) • Radix KV `{warm_p}` prefixes ({radix_ttfb_str}) • Organs `{sla.get('healthy_organs_count', 5)}/{sla.get('total_organs_count', 5)}` (`{sla.get('sla_pct', 100.0):.0f}%`)",
+        f"- ** Workspace & Harness Protection**: `{local_repos_count} local repos` (`{repo_names}`) • `{p5.get('mcp_tool_invocations_24h', 0):,}` tool/MCP events (24h){gtm_tail}",
     ]
     return "\n".join(lines)
 
@@ -1982,14 +1982,14 @@ def format_metrics_markdown(report: dict[str, Any]) -> str:
     q = p3.get("quality_scorecard") or {}
 
     md = [
-        "# 📊 Whole Body Compute - Canonical 5-Pillar Key Metrics Scorecard",
+        "# Whole Body Compute - Canonical 5-Pillar Key Metrics Scorecard",
         f"**Last Updated:** `{gen_at}`  |  **Window:** `Per-Session + {win} Rollup + {trend} Trend`  |  **Active Thread:** `{p2.get('short_id', 'local')}`",
         "",
         "> **Sovereign Bicameral Target**: `>= 85.0%` Local Metal Brainstem (`$0.00`) • `<= 12.0%` Ephemeral Subagents • `<= 3.0%` Thin Cloud Cortex (`< 30` steps/thread, `CSI < 0.70`)",
         "",
         "---",
         "",
-        "## 💰 Pillar 1: Bicameral FinOps & Token Shield (`finops_shield`)",
+        "## Pillar 1: Bicameral FinOps & Token Shield (`finops_shield`)",
         "",
         f"| Metric | Per-Session | {win} Window | {trend} Trend | Target / Benchmark |",
         "| :--- | :--- | :--- | :--- | :--- |",
@@ -2006,7 +2006,7 @@ def format_metrics_markdown(report: dict[str, Any]) -> str:
         "",
         "---",
         "",
-        "## 🧠 Pillar 2: Cognitive Health & Thread Hygiene (`cognitive_health`)",
+        "## Pillar 2: Cognitive Health & Thread Hygiene (`cognitive_health`)",
         "",
         f"| Metric | Active Session (`{p2.get('short_id', 'local')}`) | {win} Window | {trend} Trend | Target / Threshold |",
         "| :--- | :--- | :--- | :--- | :--- |",
@@ -2018,7 +2018,7 @@ def format_metrics_markdown(report: dict[str, Any]) -> str:
         "",
         "---",
         "",
-        "## ⚡ Pillar 3: Velocity & Autonomous Quality (`velocity_quality`)",
+        "## Pillar 3: Velocity & Autonomous Quality (`velocity_quality`)",
         "",
         f"| Metric | Per-Session | {win} Window | {trend} Trend | SLA / Gate Status |",
         "| :--- | :--- | :--- | :--- | :--- |",
@@ -2033,19 +2033,19 @@ def format_metrics_markdown(report: dict[str, Any]) -> str:
         "",
         "---",
         "",
-        "## 🫀 Pillar 4: Hardware & Organ Vitals (`hardware_vitals`)",
+        "## Pillar 4: Hardware & Organ Vitals (`hardware_vitals`)",
         "",
         "| Metric | Live Reading | Target / Threshold | Status |",
         "| :--- | :--- | :--- | :--- |",
-        f"| **Apple Silicon Thermal Pressure** | **`{p4.get('thermal_state', 'NORMAL')}`** | `NORMAL` / `FAIR` | {'✅ Nominal' if p4.get('thermal_state', 'NORMAL') in ('NORMAL', 'NOMINAL', 'FAIR') else '⚠️ Throttled'} |",
-        f"| **Unified Memory (Free / Total)** | **`{p4.get('ram_free_gb', 0.0):.2f} GB free / {p4.get('ram_total_gb', 64.0):.1f} GB`** (`{p4.get('ram_used_pct', 0.0):.1f}%` used) | `>= 4.0 GB` free headroom | {'✅ Healthy' if p4.get('ram_free_gb', 8.0) >= 4.0 else '⚠️ Low RAM'} |",
-        f"| **Swap Pressure & 1m CPU Load** | **`{p4.get('swap_used_gb', 0.0):.2f} GB swap`** • `Load {p4.get('cpu_load_1m', 0.0):.2f}` | `0.00 GB` target swap | {'✅ Zero/Low Swap' if p4.get('swap_used_gb', 0.0) <= 8.0 else '⚠️ High Swap'} |",
+        f"| **Apple Silicon Thermal Pressure** | **`{p4.get('thermal_state', 'NORMAL')}`** | `NORMAL` / `FAIR` | {'[OK] Nominal' if p4.get('thermal_state', 'NORMAL') in ('NORMAL', 'NOMINAL', 'FAIR') else '[WARN] Throttled'} |",
+        f"| **Unified Memory (Free / Total)** | **`{p4.get('ram_free_gb', 0.0):.2f} GB free / {p4.get('ram_total_gb', 64.0):.1f} GB`** (`{p4.get('ram_used_pct', 0.0):.1f}%` used) | `>= 4.0 GB` free headroom | {'Healthy' if p4.get('ram_free_gb', 8.0) >= 4.0 else '[WARN] Low RAM'} |",
+        f"| **Swap Pressure & 1m CPU Load** | **`{p4.get('swap_used_gb', 0.0):.2f} GB swap`** • `Load {p4.get('cpu_load_1m', 0.0):.2f}` | `0.00 GB` target swap | {'[OK] Zero/Low Swap' if p4.get('swap_used_gb', 0.0) <= 8.0 else '[WARN] High Swap'} |",
         f"| **Circulatory Radix KV-Cache** | **`{radix.get('warm_prefixes_count', 0)} prefixes pinned`** ({(str(round(radix.get('ttfb_ms', 0.0), 1)) + ' ms TTFB') if int(radix.get('warm_prefixes_count', 0)) > 0 and float(radix.get('ttfb_ms', 0.0)) > 0 else 'cold standby'}) | `< 20.0 ms` Warm TTFB | Status: `{str(radix.get('status', 'community_standby')).upper()}` |",
         f"| **5-Organ Physiological SLA** | **`{sla.get('healthy_organs_count', 5)}/{sla.get('total_organs_count', 5)} Organs Healthy`** (`{sla.get('sla_pct', 100.0):.1f}%`) | `5/5` (`100.0%` SLA) | `{sla.get('status', 'OPTIMAL')}` |",
         "",
         "---",
         "",
-        "## 🚀 Pillar 5: Product Adoption & Content GTM (`product_gtm`)",
+        "## Pillar 5: Product Adoption & Content GTM (`product_gtm`)",
         "",
         f"| Metric | Per-Session | {win} Window | {trend} Trend | Details / Next Up |",
         "| :--- | :--- | :--- | :--- | :--- |",
@@ -2126,12 +2126,12 @@ def format_metrics_terminal_table(report: dict[str, Any]) -> str:
     lines = [
         "",
         "═" * 98,
-        f"  📊 WHOLE BODY COMPUTE - CANONICAL 5-PILLAR KEY METRICS SCORECARD (SESSION · {win} · {trend} TREND)",
+        f"  WHOLE BODY COMPUTE - CANONICAL 5-PILLAR KEY METRICS SCORECARD (SESSION · {win} · {trend} TREND)",
         f"  Generated: {report.get('generated_at')}  |  Thread: {p2.get('short_id', 'local')}  |  Latency: {report.get('elapsed_ms', 0.0):.1f}ms",
         "═" * 98,
         f"  {'PILLAR / KEY METRIC':<38} │ {'PER-SESSION':<16} │ {win + ' WINDOW':<18} │ {trend + ' TREND / TARGET':<18}",
         "─" * 98,
-        "  💰 1. BICAMERAL FINOPS & TOKEN SHIELD",
+        "  1. BICAMERAL FINOPS & TOKEN SHIELD",
         f"    • Local Execution ($0 CLI + Shield)  │ {p1.get('local_execution_pct_session', 0.0):>14.1f}% │ {p1.get('local_execution_pct_24h', 0.0):>16.1f}% │ {p1.get('local_execution_pct_7d', 0.0):>6.1f}% (>=85% tgt)",
         f"    • Local Model & AST Offload Only     │ {p1.get('local_model_shield_pct_session', 0.0):>14.1f}% │ {p1.get('local_model_shield_pct_24h', 0.0):>16.1f}% │ {p1.get('local_model_shield_pct_7d', 0.0):>6.1f}% (scout/AST)",
         f"    • {'Cloud Tokens (Gross -> Net)' if p1.get('gross_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)) != p1.get('net_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)) else 'Cloud Tokens Saved':<34} │ {p1.get('cloud_tokens_saved_session', 0):>15,} │ {(str(format(p1.get('gross_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)), '>8,')) + ' -> ' + str(format(p1.get('net_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)), '<7,'))) if p1.get('gross_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)) != p1.get('net_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)) else format(p1.get('net_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)), '>17,')} │ {(format(p1.get('net_savings_ratio_pct', 100.0), '>5.1f') + '% retention') if p1.get('gross_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)) != p1.get('net_cloud_tokens_saved_24h', p1.get('cloud_tokens_saved_24h', 0)) else (format(p1.get('cloud_tokens_saved_7d', 0), '>11,') + ' (7D)')}",
@@ -2139,22 +2139,22 @@ def format_metrics_terminal_table(report: dict[str, Any]) -> str:
         f"    • BBB Calls / Intercepts / Heals     │ {str(p1.get('bbb_total_calls_session', 0)) + '/' + str(p1.get('bbb_intercepted_session', 0)) + '/' + str(p1.get('bbb_auto_healed_session', 0)):>15} │ {str(p1.get('bbb_total_calls_24h', 0)) + '/' + str(p1.get('bbb_intercepted_24h', 0)) + '/' + str(p1.get('bbb_auto_healed_24h', 0)):>17} │ {p1.get('bbb_pass_rate_pct', 100.0):>10.1f}% pass",
         f"    • {'Subscription Runway & Ultra Fit':<34} │ {sub_sess_cell:>15} │ {sub_win_cell:>17} │ {sub_trend_cell}",
         "─" * 98,
-        "  🧠 2. COGNITIVE HEALTH & THREAD HYGIENE",
+        "  2. COGNITIVE HEALTH & THREAD HYGIENE",
         f"    • Context Saturation Index (CSI)     │ {str(p2.get('csi_score', 0.0)) + ' (' + str(p2.get('csi_status', 'GREEN')) + ')':>15} │ {p2.get('avg_csi_24h', 0.0):>13.2f} avg │ {p2.get('avg_csi_7d', 0.0):>13.2f} avg",
         f"    • Steps / Planner Turns (<30 tgt)    │ {str(p2.get('active_step_count', 0)) + 's / ' + str(p2.get('planner_turns', 0)) + 't':>15} │ {p2.get('avg_thread_steps_24h', 0.0):>11.1f} steps │ {p2.get('avg_thread_steps_7d', 0.0):>11.1f} steps",
         f"    • Turn Latency & Inflation (<1.5x)   │ {infl_cell:>15} │ {p2.get('avg_latency_inflation_24h', 1.0):>12.2f}x avg │ {p2.get('avg_latency_inflation_7d', 1.0):>12.2f}x avg",
         f"    • Ultradian Glymphatic Flushes       │ {p2.get('glymphatic_flushes_session', 0):>15} │ {flush_24_cell:>17} │ {flush_7d_cell}",
         "─" * 98,
-        "  ⚡ 3. VELOCITY & AUTONOMOUS QUALITY",
+        "  3. VELOCITY & AUTONOMOUS QUALITY",
         f"    • Quality Tier / First-Time-Right    │ {(format(q.get('first_time_right_pct_session', 100.0), '.1f') + '% (' + str(q.get('human_rescue_count_session', 0)) + ' resc)'):>15} │ {q.get('first_time_right_pct', 100.0):>8.1f}% ({q.get('quality_tier', 'SOLID')[:5]}) │ {q.get('human_rescue_count', 0)} rescues ({q.get('human_rescue_rate_pct', 0.0):.1f}%)",
         f"    • Deterministic Gate Attempt-#1 FTR  │ {det_sess_cell:>15} │ {det_24h_cell:>17} │ {det_7d_cell:>17}",
         f"    • {'Time Reclaimed (Gross -> Net)' if p3.get('rework_hours_debit_24h', 0.0) > 0.0 else 'Time Reclaimed':<34} │ {(format(p3.get('seconds_saved_session', 0.0), '>14.1f') + 's') if (float(p3.get('hours_reclaimed_session', 0.0)) < 0.05 and float(p3.get('seconds_saved_session', 0.0)) > 0.0) else (format(p3.get('hours_reclaimed_session', 0.0), '>14.2f') + 'h')} │ {(format(p3.get('gross_hours_reclaimed_24h', p3.get('hours_reclaimed_24h', 0.0)), '>7.2f') + 'h -> ' + format(p3.get('net_hours_reclaimed_24h', p3.get('hours_reclaimed_24h', 0.0)), '<6.2f') + 'h') if p3.get('rework_hours_debit_24h', 0.0) > 0.0 else (format(p3.get('net_hours_reclaimed_24h', p3.get('hours_reclaimed_24h', 0.0)), '>16.2f') + 'h')} │ {('-' + format(p3.get('rework_hours_debit_24h', 0.0), '.2f') + 'h debit') if p3.get('rework_hours_debit_24h', 0.0) > 0.0 else (format(p3.get('hours_reclaimed_7d', 0.0), '>10.2f') + 'h (7D)')}",
         "─" * 98,
-        "  🫀 4. HARDWARE & ORGAN VITALS",
+        "  4. HARDWARE & ORGAN VITALS",
         f"    • Thermal / Free Unified RAM / Swap  │ {p4.get('thermal_state', 'NORMAL'):>15} │ {str(p4.get('ram_free_gb', 0.0)) + 'G/' + str(p4.get('ram_total_gb', 64.0)) + 'G free':>17} │ {p4.get('swap_used_gb', 0.0):>8.2f}GB swap",
         f"    • Radix KV-Cache / 5-Organ SLA       │ {str(warm_prefixes) + ' prefixes':>15} │ {radix_ttfb_cell:>17} │ {sla.get('healthy_organs_count', 5)}/{sla.get('total_organs_count', 5)} ({sla.get('sla_pct', 100.0):.0f}% SLA)",
         "─" * 98,
-        "  🚀 5. WORKSPACE & HARNESS PROTECTION",
+        "  5. WORKSPACE & HARNESS PROTECTION",
         f"    • Awakened Workspaces (`body begin`) │ {'WIRED' if awaken.get('current_workspace_wired') else 'UNWIRED':>15} │ {str(awaken.get('local_protected_repos_count', awaken.get('total_workspaces_awakened', 1))) + ' local repos':>17} │ {', '.join(awaken.get('awakened_workspace_names', ['Whole Body Compute'])[:3]) + (' +' + str(len(awaken.get('awakened_workspace_names', [])) - 3) + ' more' if len(awaken.get('awakened_workspace_names', [])) > 3 else '')}",
         f"    • Wired IDE Harnesses                │ {str(len(harnesses_list)) + ' wired':>15} │ {', '.join(harnesses_list)[:17]:>17} │ Pre-commit SecGate",
         "═" * 98,

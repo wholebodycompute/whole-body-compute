@@ -130,7 +130,7 @@ def _get_outline_slab_path(fpath: Path, st_ino: int, max_items: int) -> Optional
         base_dir = (
             wbc_path_env("WBC_RUN_DIR", expanduser=False) or (wbc_data_dir() / "run")
         ) / "ast_outline_slabs"
-        key_digest = hashlib.sha1(f"{fpath}:{st_ino}:{max_items}".encode("utf-8", errors="replace")).hexdigest()[:20]
+        key_digest = hashlib.sha256(f"{fpath}:{st_ino}:{max_items}".encode("utf-8", errors="replace")).hexdigest()[:20]
         return base_dir / f"{key_digest}.slab"
     except Exception:
         return None

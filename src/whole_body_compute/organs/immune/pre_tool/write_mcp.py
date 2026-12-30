@@ -70,7 +70,7 @@ def handle_goose_text_editor(ctx: PreToolContext) -> None:
             audit_log_path=ctx.audit_log_path,
         )
         ctx.reason = (
-            f"🩹 Blood-Brain Barrier Auto-Heal: scrubbed {ctx.em_dash_healed} em-dash(es) "
+            f"Blood-Brain Barrier Auto-Heal: scrubbed {ctx.em_dash_healed} em-dash(es) "
             f"in developer__text_editor via PreToolUse overwrite"
         )
 
@@ -92,7 +92,7 @@ def handle_mcp_call(ctx: PreToolContext) -> None:
                 audit_log_path=ctx.audit_log_path,
             )
             ctx.reason = (
-                f"🩹 Blood-Brain Barrier Auto-Heal: scrubbed {healed_cnt} em-dash(es) "
+                f"Blood-Brain Barrier Auto-Heal: scrubbed {healed_cnt} em-dash(es) "
                 f"in call_mcp_tool ({srv_name}:{mcp_tool}) via PreToolUse overwrite"
             )
             _trigger_walken_em_dash_callout(snippet=str(raw_mcp_args))
@@ -124,7 +124,7 @@ def handle_mcp_call(ctx: PreToolContext) -> None:
                         ctx.overwrite_args["Arguments"] = updated_mcp_args
                         effective_args = updated_mcp_args
                         ctx.reason = (
-                            f"🩹 Blood-Brain Barrier Auto-Heal: Appended `LIMIT 100` to unbounded SQL query in `{mcp_tool}` "
+                            f"Blood-Brain Barrier Auto-Heal: Appended `LIMIT 100` to unbounded SQL query in `{mcp_tool}` "
                             f"(saved ~{ctx.direct_tokens_saved:,} direct tokens)"
                         )
                     else:
@@ -132,8 +132,8 @@ def handle_mcp_call(ctx: PreToolContext) -> None:
                         ctx.stage_triggered = 1
                         ctx.context_gate_triggered = True
                         ctx.reason = (
-                            f"🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded SQL `SELECT` without `LIMIT` in `{mcp_tool}` blocked.\n"
-                            f"👉 Action Required: Append `LIMIT 100` (e.g. `{healed_sql}`)."
+                            f"Blood-Brain Barrier Context-Tax Gate: Unbounded SQL `SELECT` without `LIMIT` in `{mcp_tool}` blocked.\n"
+                            f"Action Required: Append `LIMIT 100` (e.g. `{healed_sql}`)."
                         )
                 break
 
@@ -147,7 +147,7 @@ def handle_mcp_call(ctx: PreToolContext) -> None:
             ctx.secrets_blocked_in_airlock = max(1, ctx.secrets_blocked_in_airlock + 1)
         ctx.decision = "deny" if strict_deny else "ask"
         ctx.stage_triggered = 3
-        ctx.reason = f"🛡️ Blood-Brain Barrier {v_res.get('reason')}"
+        ctx.reason = f"Blood-Brain Barrier {v_res.get('reason')}"
     else:
         from whole_body_compute.organs.immune_mcp import inspect_mcp_tool_call
 
@@ -155,7 +155,7 @@ def handle_mcp_call(ctx: PreToolContext) -> None:
         if not mcp_call_res.get("allowed", True):
             ctx.decision = "deny"
             ctx.stage_triggered = 3
-            ctx.reason = f"🛡️ Blood-Brain Barrier {mcp_call_res.get('reason')}"
+            ctx.reason = f"Blood-Brain Barrier {mcp_call_res.get('reason')}"
 
     if ctx.decision == "allow" and srv_name == "chrome-devtools-mcp" and mcp_tool in (
         "take_screenshot",
@@ -170,7 +170,7 @@ def handle_mcp_call(ctx: PreToolContext) -> None:
         "select_page",
     ):
         foveal_guidance = (
-            f"👁️✋ [Foveal Eyes & Hands Shortcut for `{mcp_tool}`]: Instead of ~15,000-token screenshots or debug-port sessions, "
+            f"[Foveal Eyes & Hands Shortcut for `{mcp_tool}`]: Instead of ~15,000-token screenshots or debug-port sessions, "
             "inspect and drive your live logged-in Chrome window in <350ms (~995 tokens) via:\n"
             '  • `uv run body eyes --app "Google Chrome" --max-elements 120`\n'
             '  • `uv run body hands --click-title "<label>" --app "Google Chrome"`'
@@ -196,7 +196,7 @@ def handle_slack_or_mcp_prefix(ctx: PreToolContext) -> None:
             audit_log_path=ctx.audit_log_path,
         )
         ctx.reason = (
-            f"🩹 Blood-Brain Barrier Auto-Heal: scrubbed {healed_cnt} em-dash(es) "
+            f"Blood-Brain Barrier Auto-Heal: scrubbed {healed_cnt} em-dash(es) "
             f"in {tool_name} via PreToolUse overwrite"
         )
         _trigger_walken_em_dash_callout(snippet=str(args))
@@ -209,7 +209,7 @@ def handle_slack_or_mcp_prefix(ctx: PreToolContext) -> None:
             ctx.secrets_blocked_in_airlock = max(1, ctx.secrets_blocked_in_airlock + 1)
         ctx.decision = "deny" if strict_deny else "ask"
         ctx.stage_triggered = 3
-        ctx.reason = f"🛡️ Blood-Brain Barrier {v_res.get('reason')}"
+        ctx.reason = f"Blood-Brain Barrier {v_res.get('reason')}"
     else:
         from whole_body_compute.organs.immune_mcp import inspect_mcp_tool_call
 
@@ -217,15 +217,15 @@ def handle_slack_or_mcp_prefix(ctx: PreToolContext) -> None:
         if not mcp_call_res.get("allowed", True):
             ctx.decision = "deny"
             ctx.stage_triggered = 3
-            ctx.reason = f"🛡️ Blood-Brain Barrier {mcp_call_res.get('reason')}"
+            ctx.reason = f"Blood-Brain Barrier {mcp_call_res.get('reason')}"
 
 
 _SUBAGENT_DEFAULT_MODELS: dict[str, str] = {
-    "wbc-bench": "flash",
+    "wbc-bench": "Gemini Helium (Medium)",
     "wbc-scout": "flash_lite",
-    "wbc-builder": "flash",
-    "wbc-auditor": "flash",
-    "wbc-local-coder": "flash",
+    "wbc-builder": "Gemini Helium (Medium)",
+    "wbc-auditor": "Gemini Helium (Medium)",
+    "wbc-local-coder": "Gemini Helium (Medium)",
 }
 _INHERIT_SAFE_ROOT_MODEL_RE = re.compile(
     r"(?:^|[-_\s/])(?:helium|flash[_ -]?lite|flash|haiku|mini|nano)(?:$|[-_\s/])",
@@ -323,7 +323,15 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
                 f"to 'inherit' (parent '{ctx.hook_model_str}' is already lightweight)"
             )
         elif (
-            (not model_str or model_str in ("inherit", "default", "none", "pro"))
+            (
+                not model_str
+                or model_str in ("inherit", "default", "none", "pro")
+                or (
+                    type_name != "wbc-scout"
+                    and model_str == "flash"
+                    and not has_flash_escape
+                )
+            )
             and not has_frontier_override
             and not parent_is_inherit_safe
         ):
@@ -359,20 +367,20 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
                         "Model",
                         override_model
                         if override_model
-                        else ("inherit" if parent_is_inherit_safe else "flash"),
+                        else ("inherit" if parent_is_inherit_safe else "Gemini Helium (Medium)"),
                     )
                     ctx.reason = (
                         f"Blood-Brain Barrier Local-Coder Steering: Single-file wbc-builder call "
                         f"({file_refs[0]}) steered to wbc-local-coder (:8080 / :9379, $0.00)"
                     )
                     steer_msg = (
-                        f"⚡ Blood-Brain Barrier Local-Coder Steering: Single-file `wbc-builder` call "
+                        f"Blood-Brain Barrier Local-Coder Steering: Single-file `wbc-builder` call "
                         f"(`{file_refs[0]}`) routed to `wbc-local-coder` (:8080 / :9379, $0.00). "
                         "Include `[keep-builder]` to bypass."
                     )
                 else:
                     steer_msg = (
-                        f"⚡ Blood-Brain Barrier Local-Coder Hint: Single-file `wbc-builder` call "
+                        f"Blood-Brain Barrier Local-Coder Hint: Single-file `wbc-builder` call "
                         f"(`{file_refs[0]}`) can use `wbc-local-coder` (:8080 / :9379, $0.00) when local coder is online."
                     )
                 ctx.ephemeral_message = (
@@ -408,7 +416,7 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
                 "'inherit' to 'flash' (use wbc-scout/wbc-builder/wbc-auditor/wbc-bench for 14x higher ROI)"
             )
             self_steer_msg = (
-                "⚡ Blood-Brain Barrier Subagent Steer: Generic `TypeName=\"self\"` with `Model=\"inherit\"` "
+                "Blood-Brain Barrier Subagent Steer: Generic `TypeName=\"self\"` with `Model=\"inherit\"` "
                 "auto-downgraded to `Model=\"flash\"` (`self` averages 2.5% net savings vs. 35.9% for `wbc-*`). "
                 "Prefer `wbc-scout`/`wbc-builder`/`wbc-auditor`/`wbc-bench` (or include `[keep-self]`/`[frontier]` to override)."
             )
@@ -438,9 +446,9 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
                 remaining_turns = max(1, 25 - ctx.step_idx)
                 ctx.quadratic_tokens_saved = ctx.direct_tokens_saved * remaining_turns
                 ctx.reason = (
-                    "🛑 Blood-Brain Barrier FinOps Gate: `invoke_subagent` with `Model: \"inherit\"` blocked ($5.00/1M token tax).\n"
+                    "Blood-Brain Barrier FinOps Gate: `invoke_subagent` with `Model: \"inherit\"` blocked ($5.00/1M token tax).\n"
                     "Subagents start with a 0-token history and should use high-speed, cost-efficient models.\n"
-                    "👉 Action Required: Re-invoke with `Model: \"flash\"` (or `\"flash_lite\"`) ($0.10/1M - 50x cheaper).\n"
+                    "Action Required: Re-invoke with `Model: \"flash\"` (or `\"flash_lite\"`) ($0.10/1M - 50x cheaper).\n"
                     "   If deep frontier reasoning or USPTO patent drafting is genuinely required, include `[frontier]` in the Role or Prompt."
                 )
         else:
@@ -493,7 +501,7 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
                                 "run `uv run python scripts/posthog_ephemeral_key.py` directly.\n"
                             )
                         ctx.reason = (
-                            "🔑👁️ [PostHog API & Foveal Chrome Priority]: `~/.whole_body_compute/posthog_personal_key` is available "
+                            "[PostHog API & Foveal Chrome Priority]: `~/.whole_body_compute/posthog_personal_key` is available "
                             "and `browser` subagent opens an unauthenticated webview that hits PostHog login walls.\n"
                             f"{_ephemeral_hint}"
                             "  • Query PostHog REST/HogQL first via `whole_body_compute.procedural_telemetry.get_posthog_personal_api_key()` "
@@ -503,7 +511,7 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
                         )
                     else:
                         ctx.reason = (
-                            f'👁️✋ [WBC Live Chrome Reflex]: Matched live/authenticated Chrome tab `{matched_title}`. '
+                            f'[WBC Live Chrome Reflex]: Matched live/authenticated Chrome tab `{matched_title}`. '
                             "The `browser` subagent spawns an unauthenticated isolated webview and burns ~25K tokens.\n"
                             f'  • Inspect live Chrome DOM (<350ms, ~995 tok): `uv run body eyes --app "Google Chrome" --title "{safe_title}" --max-elements 120`\n'
                             "  (Include `[allow-browser]` in the subagent Prompt only if an isolated webview session is explicitly needed.)"
@@ -531,7 +539,7 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
         send_msgs = int(ctx.c_state.get("send_messages", 0))
         if sub_spawns >= 1 and send_msgs == 0:
             reuse_guidance = (
-                "⚡ Blood-Brain Barrier Subagent Reuse: An existing warm subagent was previously spawned in this conversation. "
+                "Blood-Brain Barrier Subagent Reuse: An existing warm subagent was previously spawned in this conversation. "
                 "Consider sending tasks directly to the active subagent via `send_message(Recipient='<id>')` "
                 "to save initialization overhead and preserve warm KV cache."
             )
@@ -566,7 +574,7 @@ def handle_send_or_ask(ctx: PreToolContext) -> None:
             audit_log_path=ctx.audit_log_path,
         )
         ctx.reason = (
-            f"🩹 Blood-Brain Barrier Auto-Heal: scrubbed {ctx.em_dash_healed} em-dash(es) "
+            f"Blood-Brain Barrier Auto-Heal: scrubbed {ctx.em_dash_healed} em-dash(es) "
             f"in {ctx.tool_name} via PreToolUse overwrite"
         )
 
@@ -605,7 +613,7 @@ def handle_manage_task(ctx: PreToolContext) -> None:
             remaining_turns = max(1, 25 - ctx.step_idx)
             ctx.quadratic_tokens_saved = ctx.direct_tokens_saved * remaining_turns
             ctx.reason = (
-                f"🛡️ Blood-Brain Barrier Anti-Polling Gate: Repeated manage_task(Action='status') polling on TaskId='{task_id}' "
+                f"Blood-Brain Barrier Anti-Polling Gate: Repeated manage_task(Action='status') polling on TaskId='{task_id}' "
                 "is blocked to prevent O(N^2) context burn. Stop calling tools immediately - "
                 "Antigravity will automatically wake you when the background task finishes."
             )

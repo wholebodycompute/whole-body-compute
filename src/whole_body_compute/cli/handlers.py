@@ -84,7 +84,7 @@ def dispatch_organ_and_cognitive_command(cmd: str, args: argparse.Namespace) -> 
         return __getattr__("cmd_immune")(args) if "cmd_immune" not in globals() else globals()["cmd_immune"](args)
     if cmd == "spend":
         return __getattr__("cmd_spend")(args) if "cmd_spend" not in globals() else globals()["cmd_spend"](args)
-    if cmd in ("audit-spend", "audit", "roi", "finops", "team-sync", "hive-sync", "share-exemplars"):
+    if cmd in ("audit-spend", "audit", "roi", "finops", "replay", "team-sync", "hive-sync", "share-exemplars"):
         from whole_body_compute.cli.commands.audit_spend_cmd import (
             dispatch_audit_and_sync,
         )

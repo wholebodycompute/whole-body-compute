@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "local_agents": {
+      "command": "bash",
+      "args": ["${PLUGIN_ROOT}/bin/wbc-local-agents-mcp"]
+    },
+    "wbc_receipt": {
+      "command": "bash",
+      "args": ["${PLUGIN_ROOT}/bin/wbc-receipt-mcp"]
+    }
+  }
+}

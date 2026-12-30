@@ -183,7 +183,7 @@ def _build_compact_scroll_ast_digest(
         return ""
     eff_lines = total_lines if total_lines > 0 else (text.count("\n") + 1)
     header = (
-        f"[🧭 BBB Sequential-Scroll Auto-Digest (`{fpath.name}`, read #{read_num}, "
+        f"[BBB Sequential-Scroll Auto-Digest (`{fpath.name}`, read #{read_num}, "
         f"{eff_lines:,}L, 0 edits — compact AST map, non-blocking)]:"
     )
     footer = (
@@ -539,6 +539,7 @@ def _update_bbb_streak_and_file_counts(
             silicon_offloads_delta=1,
             offloaded_tokens_delta=11550,
             audit_log_path=audit_log_path,
+            monthly_usd_delta=0.0,
         )  # [direct-edit]
         try:
             from whole_body_compute.license import LicenseManager
@@ -653,7 +654,7 @@ def _build_retry_churn_ast_assistance(
                 pass
             matched_symbol = ps_name
             blocks.append(
-                f"[⚡ AUTO-FUSED PREDICTIVE AST SLICE ({ps_name} L{ps_start}-L{ps_end})]:\n"
+                f"[AUTO-FUSED PREDICTIVE AST SLICE ({ps_name} L{ps_start}-L{ps_end})]:\n"
                 f"```python\n{ps_code}\n```"
             )
 
@@ -685,7 +686,7 @@ def _build_retry_churn_ast_assistance(
                 matched_symbol = ps_name
                 fence_lang = fence_language_for_path(fpath)
                 blocks.append(
-                    f"[⚡ AUTO-FUSED PREDICTIVE AST SLICE ({ps_name} L{ps_start}-L{ps_end})]:\n"
+                    f"[AUTO-FUSED PREDICTIVE AST SLICE ({ps_name} L{ps_start}-L{ps_end})]:\n"
                     f"```{fence_lang}\n{ps_code}\n```"
                 )
         outline = _build_fast_file_symbol_outline(fpath, text)

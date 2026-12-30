@@ -288,13 +288,38 @@ class VascularTrafficMonitor:
         tname = raw_tname.lower()
         args = arguments or {}
 
-        # Shell command inspection
-        if tname in ("shell", "bash", "run_command", "terminalexecute") or tname.endswith("__shell") or "command" in args:
-            cmd = str(args.get("command") or args.get("CommandLine") or "")
-            if cmd:
-                res = cls.inspect_shell_command(cmd, record_antigen_on_block=record_antigen_on_block)
-                if not res.get("allowed", True) or tname in ("shell", "bash", "run_command") or tname.endswith("__shell"):
-                    return res
+        # Shell command inspection across all command-carrying fields
+        cmd_candidates: list[str] = []
+        for field in ("command", "CommandLine", "cmd", "localize_cmd"):
+            raw_val = args.get(field)
+            if isinstance(raw_val, str) and raw_val.strip():
+                cmd_candidates.append(raw_val)
+            elif raw_val is not None and field in ("command", "CommandLine") and not isinstance(raw_val, str):
+                s_val = str(raw_val).strip()
+                if s_val:
+                    cmd_candidates.append(s_val)
+        raw_pass = args.get("pass_cmd")
+        if isinstance(raw_pass, str) and raw_pass.strip():
+            cmd_candidates.append(raw_pass)
+        elif isinstance(raw_pass, (list, tuple)):
+            for item in raw_pass:
+                if isinstance(item, str) and item.strip():
+                    cmd_candidates.append(item)
+
+        first_res: dict[str, Any] | None = None
+        for cmd in cmd_candidates:
+            res = cls.inspect_shell_command(cmd, record_antigen_on_block=record_antigen_on_block)
+            if first_res is None:
+                first_res = res
+            if not res.get("allowed", True):
+                return res
+
+        if (
+            first_res is not None
+            and (tname in ("shell", "bash", "run_command") or tname.endswith("__shell"))
+            and (args.get("command") or args.get("CommandLine"))
+        ):
+            return first_res
 
         # File write/edit path boundary & secret inspection
         if tname in ("edit", "str_replace", "write", "apply_diff") or tname.endswith(
@@ -577,6 +602,19 @@ class CompanionTrafficGuard:
         if not host:
             return {"allowed": False, "origin": None, "reason": f"Malformed Origin header: {origin}"}
 
+        import ipaddress
+
+        is_trusted_ip = False
+        try:
+            ip = ipaddress.ip_address(host.strip("[]"))
+            is_trusted_ip = (
+                not ip.is_unspecified
+                and not ip.is_multicast
+                and (ip.is_loopback or ip.is_private)
+            )
+        except ValueError:
+            is_trusted_ip = False
+
         # 1. Local loopback & LAN
         if (
             host in ("localhost", "127.0.0.1", "::1", "[::1]")
@@ -584,9 +622,7 @@ class CompanionTrafficGuard:
             or host.endswith(".lan")
             or host in ("wholebodycompute.com", "wholebodycompute.org")
             or host.endswith((".wholebodycompute.com", ".wholebodycompute.org"))
-            or host.startswith("192.168.")
-            or host.startswith("10.")
-            or bool(re.match(r"^172\.(1[6-9]|2[0-9]|3[0-1])\.", host))
+            or is_trusted_ip
         ):
             return {"allowed": True, "origin": origin, "reason": "Trusted local/official origin"}
 

@@ -415,7 +415,7 @@ class PalStandaloneTrainingController:
                 if trainer is not None and getattr(trainer, "recorder", None) is not None:
                     trainer.recorder.pause_auth("voice")
                 self._show_panel_status_note(
-                    "🔒 Auth paused - keystrokes hidden until you say 'resume recording'"
+                    "Auth paused - keystrokes hidden until you say 'resume recording'"
                 )
 
             _dispatch_main(_do_pause)
@@ -427,7 +427,7 @@ class PalStandaloneTrainingController:
                 if trainer is not None and getattr(trainer, "recorder", None) is not None:
                     trainer.recorder.resume_auth()
                 self._show_panel_status_note(
-                    "🔓 Recording resumed • Click, type, or narrate out loud"
+                    "Recording resumed • Click, type, or narrate out loud"
                 )
 
             _dispatch_main(_do_resume)

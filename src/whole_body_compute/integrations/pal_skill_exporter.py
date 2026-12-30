@@ -477,24 +477,42 @@ def export_recipe_as_skill_bundle(
     skill_md_content = render_skill_markdown(recipe, skill_slug, portability)
     runner_py_content = render_standalone_runner_script(recipe, skill_slug)
 
+    from whole_body_compute.onboarding.community_value_cap import (
+        COMMUNITY_MONTHLY_VALUE_CAP_USD,
+        estimate_compiler_bundle_usd,
+    )
+    from whole_body_compute.organs.immune.streak_state import (
+        get_cached_monthly_value_state,
+        record_monthly_value_delta,
+    )
+
     mgr = license_manager or LicenseManager()
     ledger = load_skill_export_ledger(ledger_path)
     exports_used = int(ledger.get("exports_used", 0))
+    monthly_st = get_cached_monthly_value_state()
 
     gate = mgr.check_feature_gate(
         "pal_skill_export",
         skill_exports_used=exports_used,
+        monthly_usd_saved=float(monthly_st.get("usd_saved", 0.0)),
+        nudge_80_already_shown=bool(monthly_st.get("nudge_80_shown", False)),
     )
+    current_tier = str(gate.get("current_tier", "community"))
 
     if dry_run or not gate.get("allowed", False):
         return {
             "exported": False,
             "dry_run_preview": True,
             "gated_by_license": not gate.get("allowed", False),
-            "current_tier": gate.get("current_tier", "community"),
+            "current_tier": current_tier,
             "required_tier": gate.get("required_tier", "pro"),
             "free_exports_used": exports_used,
-            "free_export_limit": 1 if gate.get("current_tier") == "community" else None,
+            "free_export_limit": None,
+            "monthly_value_cap_usd": COMMUNITY_MONTHLY_VALUE_CAP_USD if current_tier == "community" else None,
+            "monthly_usd_saved": float(gate.get("monthly_usd_saved", 0.0)),
+            "remaining_free_usd": float(gate.get("remaining_free_usd", 0.0)),
+            "resets_on": str(gate.get("resets_on") or ""),
+            "soft_nudge": str(gate.get("soft_nudge") or ""),
             "skill_slug": skill_slug,
             "workflow_name": recipe.name,
             "portability": portability,
@@ -529,13 +547,24 @@ def export_recipe_as_skill_bundle(
             zf.write(runner_py_path, arcname=f"{skill_slug}/scripts/run.py")
 
     updated_ledger = record_skill_export_usage(skill_slug, skill_dir, ledger_path=ledger_path)
+    bundle_usd = estimate_compiler_bundle_usd(None)
+    updated_monthly = record_monthly_value_delta(
+        usd_delta=bundle_usd,
+        mark_nudge_80_shown=bool(gate.get("should_mark_nudge_80_shown")),
+    )
 
     return {
         "exported": True,
         "dry_run_preview": False,
         "gated_by_license": False,
-        "current_tier": gate.get("current_tier", "enterprise"),
+        "current_tier": current_tier,
         "free_exports_used": updated_ledger["exports_used"],
+        "free_export_limit": None,
+        "monthly_value_cap_usd": COMMUNITY_MONTHLY_VALUE_CAP_USD if current_tier == "community" else None,
+        "monthly_usd_saved": float(updated_monthly.get("usd_saved", 0.0)),
+        "remaining_free_usd": round(max(0.0, COMMUNITY_MONTHLY_VALUE_CAP_USD - float(updated_monthly.get("usd_saved", 0.0))), 4) if current_tier == "community" else None,
+        "resets_on": str(gate.get("resets_on") or ""),
+        "soft_nudge": str(gate.get("soft_nudge") or ""),
         "skill_slug": skill_slug,
         "workflow_name": recipe.name,
         "skill_dir": str(skill_dir),

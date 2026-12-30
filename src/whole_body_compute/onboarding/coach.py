@@ -1260,7 +1260,7 @@ def format_coach_report(report: dict[str, Any]) -> str:
 
     lines = [
         "=" * 88,
-        f"  🎯 WHOLE BODY COMPUTE - {mode_lbl.upper()} (`body coach`)",
+        f"  WHOLE BODY COMPUTE - {mode_lbl.upper()} (`body coach`)",
         f"  Hardware: {hw.get('chip', 'Apple Silicon')} ({hw.get('ram_total_gb', 0)} GB RAM · {hw.get('ram_free_gb', 0)} GB Free · {hw.get('ram_tier_label', '')})",
         f"  License:  {lic.get('tier_name', 'Community')} ({lic.get('tier', 'community')}) | Version: {upd_note}",
         "=" * 88,
@@ -1303,7 +1303,7 @@ def format_coach_report(report: dict[str, Any]) -> str:
         lines.append(f"  [!] Headless Fleet & Over-Model Alerts ({len(ha_alerts)} active):")
         for al in ha_alerts[:4]:
             sev = str(al.get("severity") or "warn").upper()
-            badge = "🔴" if sev == "CRITICAL" else "🟡"
+            badge = "" if sev == "CRITICAL" else ""
             lines.append(f"      {badge} [{sev}] {al.get('title', '')}")
             if al.get("recommended_action"):
                 lines.append(f"          ↳ {al['recommended_action']}")

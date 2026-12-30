@@ -337,6 +337,23 @@ def get_calibration_profile(
     return default_profile_for_plan(spec)
 
 
+def _same_reset_window(val_a: Any, val_b: Any, *, tolerance_s: float) -> bool:
+    """Return True if two reset timestamps match within `tolerance_s` (handles countdown drift)."""
+    if not (val_a and val_b):
+        return False
+    sa, sb = str(val_a).strip(), str(val_b).strip()
+    if "".join(sa.lower().split()) == "".join(sb.lower().split()):
+        return True
+    try:
+        da = dt.datetime.fromisoformat(sa.replace("Z", "+00:00"))
+        db = dt.datetime.fromisoformat(sb.replace("Z", "+00:00"))
+        da = da if da.tzinfo else da.replace(tzinfo=dt.timezone.utc)
+        db = db if db.tzinfo else db.replace(tzinfo=dt.timezone.utc)
+        return abs((db - da).total_seconds()) <= tolerance_s
+    except ValueError:
+        return False
+
+
 def record_live_probe_snapshot(
     harness: str,
     probe: Mapping[str, Any],
@@ -373,8 +390,8 @@ def record_live_probe_snapshot(
 
     auto_calibrated = False
     if prev and snapshot["ok"] and prev.get("ok") and metered_buckets:
-        same_5h = bool(snapshot["resets_5h_at"] and snapshot["resets_5h_at"] == prev.get("resets_5h_at"))
-        same_7d = bool(snapshot["resets_7d_at"] and snapshot["resets_7d_at"] == prev.get("resets_7d_at"))
+        same_5h = _same_reset_window(snapshot["resets_5h_at"], prev.get("resets_5h_at"), tolerance_s=300.0)
+        same_7d = _same_reset_window(snapshot["resets_7d_at"], prev.get("resets_7d_at"), tolerance_s=3900.0)
         d5 = (
             round(float(snapshot["used_5h_pct"]) - float(prev["used_5h_pct"]), 4)
             if same_5h and snapshot["used_5h_pct"] is not None and prev.get("used_5h_pct") is not None

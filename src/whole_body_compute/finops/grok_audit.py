@@ -1196,7 +1196,7 @@ def format_grok_audit_section(
             f"## Grok Bot (`sand` {app_ver}) Weekly Quota & $0.00 Local Metal Offload Audit",
             "",
             f"- **Plan & Weekly Quota:** `{plan_lbl}` • **`{pct_str}` used** (resets `{reset_str}`)"
-            + (" • **⚠️ Send Refusal Threshold Active**" if wu.get("wouldRefuseSend") else ""),
+            + (" • **[WARN] Send Refusal Threshold Active**" if wu.get("wouldRefuseSend") else ""),
             f"- **Local Mac Runtime:** `sand {app_ver}` ({signed_str}) • Daemon `{daemon_str}` • Permission `{perm_str}` • Connected MCP Apps `{mcp_cnt}` • Retired Tool IDs `{ret_cnt}`",
             f"- **{days}d Modeled Grok-4 (`${in_p:g}/${out_p:g}/M`) Spend:** **`${float(totals.get('modeled_spend_usd', 0.0)):,.2f}`** across `{len(bots)}` active bots (`{int(totals.get('turns', 0)):,}` turns, `{int(totals.get('local_tool_executions', 0)):,}` local Mac tool asks, `{float(totals.get('voice_call_minutes', 0.0)):.1f}m` voice)",
         ]

@@ -42,7 +42,8 @@ class ProxyConfig:
     xai_upstream: str = "https://api.x.ai"
     anti_slop: bool = False
     chore_router: bool = False
-    community_daily_cache_cap: int = 250
+    community_monthly_value_cap_usd: float = 60.0
+    community_daily_cache_cap: int | None = None
     default_route: str = ""
     prefix_stabilization: bool = True
     tool_aging_max_turns: int = 6

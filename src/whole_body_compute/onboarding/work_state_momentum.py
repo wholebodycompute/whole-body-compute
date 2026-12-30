@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import re
+import subprocess
 from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
@@ -37,6 +39,15 @@ _FEAT_FIX_RE = re.compile(r"^(feat|fix)(?:\([^)]+\))?!?:\s+(.+)", re.IGNORECASE)
 _CHORE_PREFIX_RE = re.compile(r"^(chore|test|docs|ci|bench)(?:\([^)]+\))?!?:", re.IGNORECASE)
 _WIP_RE = re.compile(r"\bwip\b", re.IGNORECASE)
 _GENERIC_FOCUS = {"", "autonomous workspace task", "continuous execution"}
+_META_FOCUS_RE = re.compile(
+    r"^\s*(?:flushing\s+context|flush\s+context|handing\s+off|context\s+handoff|creating\s+(?:a\s+)?(?:state\s+)?capsule|starting\s+(?:a\s+)?new\s+(?:thread|conversation)|spawning\s+(?:a\s+)?new\s+(?:thread|conversation))\b",
+    re.IGNORECASE,
+)
+
+
+def _is_generic_focus(raw: str) -> bool:
+    clean = str(raw or "").strip()
+    return clean.lower() in _GENERIC_FOCUS or bool(_META_FOCUS_RE.match(clean))
 
 
 def _epoch(raw: str | None) -> float:
@@ -62,7 +73,7 @@ def _to_repo_rel(root: Path, raw: str | Path, *, keep_trailing_slash: bool = Fal
     if not s or s.startswith(("http://", "https://")):
         return None
     had_slash = keep_trailing_slash and s.endswith("/")
-    p = Path(s)
+    p = Path(s).expanduser() if s.startswith(("~/", "~\\")) or s == "~" else Path(s)
     if p.is_absolute():
         rel: Path | None = None
         for base, target in ((root, p), (root.resolve(), p.resolve())):
@@ -77,7 +88,7 @@ def _to_repo_rel(root: Path, raw: str | Path, *, keep_trailing_slash: bool = Fal
     if not s or s == ".":
         return None
     s = s.rstrip("/")
-    if not s:
+    if not s or "/.gemini/" in f"/{s}/" or "/antigravity/brain/" in f"/{s}/" or re.match(r"^brain/[0-9a-f]{8}-", s):
         return None
     if _is_ignored_generated(s):
         return None
@@ -266,12 +277,29 @@ def auto_cool_stale_items(
     }
 
 
+def _merge_feature_keys(
+    existing: Iterable[str] | None, feature_keys: Iterable[str] | None = None, feature_key: str | None = None
+) -> list[str]:
+    raw = [*(existing or ()), *(feature_keys or ()), *([feature_key] if feature_key else ())]
+    return list(dict.fromkeys(str(k).strip() for k in raw if str(k).strip()))
+
+
+def _record_conv_pin_tx(conn: Any, item: dict[str, Any], conv_id: str | None, now_iso: str) -> None:
+    clean = str(conv_id or "").strip()
+    if clean:
+        conn.execute(
+            "INSERT INTO work_events (ts,item_id,source,before_json,after_json) VALUES (?,?,?,?,?)",
+            (now_iso, item["id"], "auto_flush", json.dumps(item), json.dumps({**item, "conv_id": clean})),
+        )
+
+
 def record_commit_momentum(
     repo_root: Path | str,
     *,
     commit_sha: str,
     subject: str,
     committed_paths: Iterable[str | Path],
+    feature_key: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Stamp matched items with main@<sha> or record compact done receipt for unmatched feat/fix commits."""
@@ -300,24 +328,19 @@ def record_commit_momentum(
             targets = [(by_id[iid], is_close) for iid, is_close in explicit_hits.items()]
         elif norm_paths:
             targets = [
-                (it, False)
+                (it, it.get("origin") == "auto_flush")
                 for it in match_items_for_paths(root, norm_paths, include_statuses=("active", "queued"), items=all_items)
             ]
 
+        clean_fk = str(feature_key or "").strip()
         for it, is_close in targets:
             merged_paths = list(dict.fromkeys([*it.get("paths", []), *norm_paths]))[:24]
-            _write_item_tx(
-                conn,
-                {
-                    **it,
-                    "receipt_ref": ref,
-                    "last_touched_at": now_iso,
-                    "paths": merged_paths,
-                    **({"status": "done"} if is_close else {}),
-                },
-                source="git_commit",
-                now_iso=now_iso,
-            )
+            payload = {**it, "receipt_ref": ref, "last_touched_at": now_iso, "paths": merged_paths}
+            if clean_fk:
+                payload["feature_keys"] = _merge_feature_keys(it.get("feature_keys"), feature_key=clean_fk)
+            if is_close:
+                payload["status"] = "done"
+            _write_item_tx(conn, payload, source="git_commit", now_iso=now_iso)
             matched_ids.append(it["id"])
 
         if not matched_ids:
@@ -331,22 +354,13 @@ def record_commit_momentum(
                 and short_sha
             ):
                 auto_id = f"ship-{short_sha}"
-                _write_item_tx(
-                    conn,
-                    {
-                        "id": auto_id,
-                        "title": subj[:88],
-                        "kind": "task",
-                        "status": "done",
-                        "priority": "P2",
-                        "origin": "auto_commit",
-                        "receipt_ref": ref,
-                        "paths": norm_paths[:12],
-                        "last_touched_at": now_iso,
-                    },
-                    source="auto_commit",
-                    now_iso=now_iso,
-                )
+                auto_item: dict[str, Any] = {
+                    "id": auto_id, "title": subj[:88], "kind": "task", "status": "done", "priority": "P2",
+                    "origin": "auto_commit", "receipt_ref": ref, "paths": norm_paths[:12], "last_touched_at": now_iso,
+                }
+                if clean_fk:
+                    auto_item["feature_keys"] = [clean_fk]
+                _write_item_tx(conn, auto_item, source="auto_commit", now_iso=now_iso)
 
         if matched_ids or auto_id:
             conn.commit()
@@ -361,10 +375,13 @@ def spark_item(
     priority: str = "P1",
     pin: bool = False,
     resume_prompt: str = "",
+    conv_id: str | None = None,
+    feature_keys: Iterable[str] | None = None,
+    feature_key: str | None = None,
     source: str = "plan_spark",
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Promote an existing item or create a new active task in Now with optional paths and pin."""
+    """Promote an existing item or create a new active task in Now with optional paths, pins, and features."""
     root = Path(repo_root).expanduser()
     now_iso = _iso_utc(now)
     raw = str(title_or_id or "").strip()
@@ -378,15 +395,14 @@ def spark_item(
             it = _row_to_dict(row)
             merged_paths = list(dict.fromkeys([*it.get("paths", []), *norm_paths]))[:24]
             payload: dict[str, Any] = {
-                **it,
-                "status": "active",
-                "paths": merged_paths,
-                "last_touched_at": now_iso,
+                **it, "status": "active", "paths": merged_paths, "last_touched_at": now_iso,
                 "pinned": True if pin else bool(it.get("pinned", False)),
+                "feature_keys": _merge_feature_keys(it.get("feature_keys"), feature_keys, feature_key),
             }
             if resume_prompt:
                 payload["resume_prompt"] = resume_prompt
             res = _write_item_tx(conn, payload, source=source, now_iso=now_iso)
+            _record_conv_pin_tx(conn, res, conv_id, now_iso)
             conn.commit()
             return res
 
@@ -401,21 +417,15 @@ def spark_item(
         res = _write_item_tx(
             conn,
             {
-                "id": new_id,
-                "title": raw,
-                "kind": "task",
-                "status": "active",
-                "priority": priority,
-                "paths": norm_paths[:24],
-                "spec_path": norm_paths[0] if norm_paths else "",
-                "resume_prompt": resume_prompt,
-                "pinned": pin,
-                "origin": "manual",
-                "last_touched_at": now_iso,
+                "id": new_id, "title": raw, "kind": "task", "status": "active", "priority": priority,
+                "paths": norm_paths[:24], "spec_path": norm_paths[0] if norm_paths else "",
+                "resume_prompt": resume_prompt, "pinned": pin, "origin": "manual", "last_touched_at": now_iso,
+                "feature_keys": _merge_feature_keys(None, feature_keys, feature_key),
             },
             source=source,
             now_iso=now_iso,
         )
+        _record_conv_pin_tx(conn, res, conv_id, now_iso)
         conn.commit()
         return res
 
@@ -573,6 +583,29 @@ def get_next_items(
     return ordered[: max(0, limit)]
 
 
+def _is_build_artifact_path(path: str) -> bool:
+    norm = str(path or "").replace("\\", "/")
+    parts = norm.split("/")
+    return "__pycache__" in parts or norm.endswith((".pyc", ".pyo"))
+
+
+def _dirty_synth_paths(root: Path, norm_paths: list[str]) -> list[str]:
+    """Keep only dirty/untracked paths when inside a git repo; skip already-committed clean paths."""
+    candidates = [
+        p
+        for p in norm_paths
+        if not p.startswith(_EXCLUDED_SANDBOX_PREFIXES) and not _is_build_artifact_path(p)
+    ]
+    if not candidates or not (root / ".git").exists():
+        return candidates
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        proc = subprocess.run(["git", "status", "--porcelain", "--", *candidates], cwd=str(root), capture_output=True, text=True, timeout=2, check=False)
+        if proc.returncode == 0:
+            dirty = {ln[3:].split(" -> ", 1)[-1].strip('"') for ln in proc.stdout.splitlines() if len(ln) > 3}
+            return [p for p in candidates if p in dirty]
+    return candidates
+
+
 def _derive_cluster_slug(norm_paths: list[str]) -> tuple[str, str]:
     generic_dirs = {"", ".", "src", "whole_body_compute", "tests", "scripts", ".agents"}
     dir_parts = [
@@ -618,9 +651,24 @@ def _format_capsule_dict(
         "items": items,
         "active_item_id": top["id"],
         "origin": top.get("origin", "manual"),
+        "feature_keys": list(top.get("feature_keys") or []),
         "matched_item_id": matched_item_id or top["id"],
         "synthesized": synthesized,
     }
+
+
+def _finalize_capsule(
+    root: Path, top: dict[str, Any], items: list[dict[str, Any]], *,
+    matched_item_id: str | None, synthesized: bool, conv_id: str | None, feature_key: str | None, now_iso: str,
+) -> dict[str, Any]:
+    clean_fk, clean_conv = str(feature_key or "").strip(), str(conv_id or "").strip()
+    if (clean_fk or clean_conv) and state_db_path(root).is_file():
+        with _open_db(root) as conn:
+            if clean_fk and clean_fk not in (top.get("feature_keys") or []):
+                top = _write_item_tx(conn, {**top, "feature_keys": _merge_feature_keys(top.get("feature_keys"), feature_key=clean_fk)}, source="auto_flush", now_iso=now_iso)
+            _record_conv_pin_tx(conn, top, clean_conv, now_iso)
+            conn.commit()
+    return _format_capsule_dict(top, items, matched_item_id=matched_item_id, synthesized=synthesized)
 
 
 def get_capsule_goals(
@@ -630,6 +678,8 @@ def get_capsule_goals(
     touched_paths: Iterable[str | Path] | None = None,
     last_focus: str | None = None,
     synthesize_if_unmatched: bool = False,
+    conv_id: str | None = None,
+    feature_key: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Resolve active capsule goals with organic path-cluster continuity and optional stream synthesis."""
@@ -641,7 +691,11 @@ def get_capsule_goals(
         matches = match_items_for_paths(root, norm_touched, include_statuses=("active", "queued", "backlog"))
         if matches:
             top = matches[0]
-            merged_paths = list(dict.fromkeys([*top.get("paths", []), *norm_touched]))[:24]
+            merged_paths = [
+                p
+                for p in dict.fromkeys([*top.get("paths", []), *norm_touched])
+                if not _is_build_artifact_path(p)
+            ][:24]
             if top["status"] != "active" or merged_paths != top.get("paths", []) or top.get("last_touched_at") != now_iso:
                 top = upsert_item(
                     root,
@@ -656,36 +710,38 @@ def get_capsule_goals(
             items = get_next_items(root, limit=limit, mode="momentum", touched_paths=norm_touched, now=ref_now)
             if not any(it["id"] == top["id"] for it in items):
                 items = [top, *items][: max(1, limit)]
-            return _format_capsule_dict(top, items, matched_item_id=top["id"], synthesized=False)
+            return _finalize_capsule(root, top, items, matched_item_id=top["id"], synthesized=False, conv_id=conv_id, feature_key=feature_key, now_iso=now_iso)
 
         if synthesize_if_unmatched:
-            auto_id, cluster_label = _derive_cluster_slug(norm_touched)
-            focus_clean = str(last_focus or "").strip()
-            title = focus_clean[:88] if focus_clean.lower() not in _GENERIC_FOCUS else f"Active work: {cluster_label}"[:88]
-            existing = get_item(root, auto_id)
-            merged = list(dict.fromkeys([*norm_touched, *(existing.get("paths", []) if existing else [])]))[:12]
-            synth = upsert_item(
-                root,
-                id=auto_id,
-                title=title,
-                kind="task",
-                status="active",
-                priority="P1",
-                origin="auto_flush",
-                paths=merged,
-                spec_path=norm_touched[0],
-                resume_prompt=f"Continue {title} ({', '.join(norm_touched[:3])})",
-                source="auto_flush",
-                now=ref_now,
-            )
-            render_generated_views(root, now=ref_now)
-            items = get_next_items(root, limit=limit, mode="momentum", touched_paths=norm_touched, now=ref_now)
-            if not any(it["id"] == synth["id"] for it in items):
-                items = [synth, *items][: max(1, limit)]
-            return _format_capsule_dict(synth, items, matched_item_id=auto_id, synthesized=True)
+            synth_paths = _dirty_synth_paths(root, norm_touched)
+            if synth_paths:
+                auto_id, cluster_label = _derive_cluster_slug(synth_paths)
+                focus_clean = str(last_focus or "").strip()
+                title = focus_clean[:88] if not _is_generic_focus(focus_clean) else f"Active work: {cluster_label}"[:88]
+                existing = get_item(root, auto_id)
+                merged = list(dict.fromkeys([*synth_paths, *(existing.get("paths", []) if existing else [])]))[:12]
+                synth = upsert_item(
+                    root,
+                    id=auto_id,
+                    title=title,
+                    kind="task",
+                    status="active",
+                    priority="P2",
+                    origin="auto_flush",
+                    paths=merged,
+                    spec_path=synth_paths[0],
+                    resume_prompt=f"Continue {title} ({', '.join(synth_paths[:3])})",
+                    source="auto_flush",
+                    now=ref_now,
+                )
+                render_generated_views(root, now=ref_now)
+                items = get_next_items(root, limit=limit, mode="momentum", touched_paths=synth_paths, now=ref_now)
+                if not any(it["id"] == synth["id"] for it in items):
+                    items = [synth, *items][: max(1, limit)]
+                return _finalize_capsule(root, synth, items, matched_item_id=auto_id, synthesized=True, conv_id=conv_id, feature_key=feature_key, now_iso=now_iso)
 
     focus_needle = str(last_focus or "").strip().lower()
-    if focus_needle and focus_needle not in _GENERIC_FOCUS:
+    if focus_needle and not _is_generic_focus(focus_needle):
         candidates = get_next_items(root, limit=50, mode="momentum", now=ref_now)
         hit = next(
             (it for it in candidates if focus_needle in it["id"].lower() or focus_needle in it["title"].lower()),
@@ -693,7 +749,7 @@ def get_capsule_goals(
         )
         if hit is not None:
             reordered = [hit, *(it for it in candidates if it["id"] != hit["id"])][: max(1, limit)]
-            return _format_capsule_dict(hit, reordered, matched_item_id=hit["id"], synthesized=False)
+            return _finalize_capsule(root, hit, reordered, matched_item_id=hit["id"], synthesized=False, conv_id=conv_id, feature_key=feature_key, now_iso=now_iso)
 
     items = get_next_items(root, limit=limit, mode="momentum", now=ref_now)
     if not items:
@@ -703,4 +759,4 @@ def get_capsule_goals(
             "next_step": "Inspect repository status and resume pending phase",
             "items": [],
         }
-    return _format_capsule_dict(items[0], items, matched_item_id=items[0]["id"], synthesized=False)
+    return _finalize_capsule(root, items[0], items, matched_item_id=items[0]["id"], synthesized=False, conv_id=conv_id, feature_key=feature_key, now_iso=now_iso)

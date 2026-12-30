@@ -714,7 +714,7 @@ def format_model_comparison_terminal(report: dict[str, Any]) -> str:
     lines = [
         "",
         "╔" + "═" * inner + "╗",
-        _box_line(f"  🏆 WHOLE BODY COMPUTE — EMPIRICAL MULTI-MODEL LEADERBOARD ({win} WINDOW)", extra_visual_cols=1),
+        _box_line(f"  WHOLE BODY COMPUTE — EMPIRICAL MULTI-MODEL LEADERBOARD ({win} WINDOW)", extra_visual_cols=1),
         _box_line(
             f"  Transcripts: {scanned:,}  │  Total Turns: {tot_turns:,} "
             f"(Main: {main_turns:,} • Subagents: {sub_turns:,})  │  Scan: {elapsed_ms:.1f}ms"
@@ -726,7 +726,7 @@ def format_model_comparison_terminal(report: dict[str, Any]) -> str:
         fleet_s = driver.get("fleet_task_llm_s", driver["est_task_llm_s"])
         tax_s = float(driver.get("subagent_tax_s") or 0.0)
         crown_body = (
-            f"  👑 RECOMMENDED DAILY DRIVER: {driver['model']}  —  "
+            f"  RECOMMENDED DAILY DRIVER: {driver['model']}  —  "
             f"{fleet_s:.1f}s fleet LLM "
             f"({driver['est_task_llm_s']:.1f}s main + {tax_s:.1f}s sub tax │ "
             f"{driver['med_tool_dispatch_s']:.1f}s × {driver['med_turns_per_req']:.1f} turns/req, "
@@ -780,7 +780,7 @@ def format_model_comparison_terminal(report: dict[str, Any]) -> str:
         lines.append("╠" + "═" * inner + "╣")
         lines.append(
             _box_line(
-                "  🐝 SUBAGENT SWARM COHORTS (Attributed into `+SUB` & `FLEET` above; pass `--include-subagents` to merge)",
+                "  SUBAGENT SWARM COHORTS (Attributed into `+SUB` & `FLEET` above; pass `--include-subagents` to merge)",
                 extra_visual_cols=1,
             )
         )
@@ -810,7 +810,7 @@ def format_model_comparison_markdown(report: dict[str, Any]) -> str:
     sub_cohorts: list[dict[str, Any]] = report.get("subagent_cohorts") or []
 
     md = [
-        f"# 🏆 Whole Body Compute — Multi-Model Leaderboard Receipt (`{win}`)",
+        f"# Whole Body Compute — Multi-Model Leaderboard Receipt (`{win}`)",
         (
             f"**Generated:** `{report.get('generated_at')}`  |  "
             f"**Transcripts:** `{scanned:,}`  |  "
@@ -826,7 +826,7 @@ def format_model_comparison_markdown(report: dict[str, Any]) -> str:
         md.extend(
             [
                 (
-                    f"> **👑 Recommended Daily Driver:** **{driver['model']}** — `{fleet_s:.1f}s` fleet task LLM time "
+                    f"> ** Recommended Daily Driver:** **{driver['model']}** — `{fleet_s:.1f}s` fleet task LLM time "
                     f"(`{driver['est_task_llm_s']:.1f}s` main + `{tax_s:.1f}s` subagent tax; "
                     f"`{driver['med_tool_dispatch_s']:.1f}s` tool dispatch × `{driver['med_turns_per_req']:.1f}` med turns/req, "
                     f"Med Peak CSI `{driver['med_peak_csi']}`, Tool Err `{driver['tool_err_pct']:.2f}%`)"
@@ -846,13 +846,13 @@ def format_model_comparison_markdown(report: dict[str, Any]) -> str:
 
     driver_name = driver["model"] if driver else None
     for r in models:
-        label = f"👑 **{r['model']}**" if r["model"] == driver_name else f"**{r['model']}**"
+        label = f"**{r['model']}**" if r["model"] == driver_name else f"**{r['model']}**"
         med_p90 = f"{_fmt_sec(r.get('med_llm_lat_s'))} / {_fmt_sec(r.get('p90_llm_lat_s'))}"
         csi_v = r.get("med_peak_csi")
         if csi_v is None:
             csi_s = "—"
         elif csi_v >= 1.0:
-            csi_s = f"{csi_v:.2f} 🔴"
+            csi_s = f"{csi_v:.2f}"
         else:
             csi_s = f"{csi_v:.2f}"
         tax_val = float(r.get("subagent_tax_s") or 0.0)

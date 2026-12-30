@@ -34,7 +34,11 @@ from ..state import (
     _MAX_FILE_LINE_COUNT_CACHE,
     _is_sensitive_credential_path,
 )
-from ..streak_state import _fast_resolve_path_and_lstat, _record_daily_immune_metric
+from ..streak_state import (
+    _fast_resolve_path_and_lstat,
+    _record_daily_immune_metric,
+    get_cached_monthly_value_state,
+)
 from .context import PreToolContext, ReadGateState, stash_preinv_context
 from .read_dedup import (
     _READ_OPTION_KEYS,
@@ -176,7 +180,7 @@ def _within_meta_exempt_ceiling(
 def _check_exempt_meta(ctx: PreToolContext, fpath: Path, norm_raw_path: str) -> bool:
     if "/mcp/chrome-devtools-mcp/" in norm_raw_path:
         foveal_guidance = (
-            "👁️✋ [Foveal Eyes & Hands Shortcut]: For inspecting or clicking live logged-in Chrome windows "
+            "[Foveal Eyes & Hands Shortcut]: For inspecting or clicking live logged-in Chrome windows "
             "without `--remote-debugging-port` or ~15,000-token screenshots, use:\n"
             '  • Inspect DOM (<350ms, ~995 tok): `uv run body eyes --app "Google Chrome" --max-elements 120`\n'
             '  • Click element/button:           `uv run body hands --click-title "<label>" --app "Google Chrome"` (or `--act <e_id>`)\n'
@@ -259,7 +263,7 @@ def _record_log_poll_nudge(ctx: PreToolContext, rs: ReadGateState) -> None:
         _poll_count = _prev_polls + 1
         if _poll_count >= 4:
             _poll_nudge = (
-                f"⏳ Blood-Brain Barrier Log-Poll Nudge: `{rs.fpath.name}` has been read "
+                f"Blood-Brain Barrier Log-Poll Nudge: `{rs.fpath.name}` has been read "
                 f"{_poll_count}x in this conversation. Avoid polling task logs in a loop — "
                 f"wait for background task completion notifications or read only the tail."
             )
@@ -284,7 +288,7 @@ def _handle_bounded_slice_fast_path(
         ctx.direct_tokens_saved = 0
         ctx.quadratic_tokens_saved = 0
         _fast_reason = (
-            f"⚡ Context Shield fast-path allow: Bounded slice L{rs.start_line}-{rs.end_line}"
+            f"Context Shield fast-path allow: Bounded slice L{rs.start_line}-{rs.end_line}"
         )
         ctx.reason = f"{ctx.reason}\n{_fast_reason}" if ctx.reason else _fast_reason
         if (
@@ -310,7 +314,7 @@ def _handle_bounded_slice_fast_path(
                     )
                 )
                 bridge_msg = (
-                    f"🌉 Blood-Brain Barrier Lossless Tail-Bridge (`{fpath.name}`, lines {rs.line_ceil + 1}-{rs.total_lines} of {rs.total_lines} "
+                    f"Blood-Brain Barrier Lossless Tail-Bridge (`{fpath.name}`, lines {rs.line_ceil + 1}-{rs.total_lines} of {rs.total_lines} "
                     f"— bridged automatically so 100% of `{fpath.name}` is visible in 1 turn with zero blind-tail truncation):\n"
                     f"{tail_slice_ceil}"
                 )
@@ -337,7 +341,7 @@ def _handle_bounded_slice_fast_path(
             )
             if _slice_key in _seen_slices:
                 _dup_nudge = (
-                    f"♻️ Blood-Brain Barrier Re-Read Nudge: Already read `{fpath.name}` "
+                    f"Blood-Brain Barrier Re-Read Nudge: Already read `{fpath.name}` "
                     f"L{rs.start_line}-{rs.end_line} (file unchanged since last read). "
                     f"Reuse prior context or request a different line range."
                 )
@@ -376,7 +380,7 @@ def _handle_bounded_slice_fast_path(
                 creep_file.write_text(json.dumps(pruned_ledger), encoding="utf-8")
                 if c_count >= 3:
                     ctx.reason += (
-                        f"\n💡 Tip: Multiple slices read on this file - use `body airlock skeleton {rs.raw_path}` "
+                        f"\nTip: Multiple slices read on this file - use `body airlock skeleton {rs.raw_path}` "
                         f"or `body scout {rs.raw_path} -q '...'` to inspect the full contract in 1 turn."
                     )
             except Exception:
@@ -393,11 +397,14 @@ def _handle_bbb_limit_passthrough(ctx: PreToolContext, rs: ReadGateState) -> Non
     live_bbb_nudge = ctx.bbb_gate.get("upgrade_nudge", "")
     if ctx.lic_mgr is not None:
         try:
+            monthly_st = get_cached_monthly_value_state()
             live_bbb_gate = ctx.lic_mgr.check_feature_gate(
                 "bbb_interception",
                 daily_interceptions=int(
                     updated_bbb_daily.get("daily_interceptions", ctx.daily_interceptions + 1)
                 ),
+                monthly_usd_saved=float(monthly_st.get("usd_saved", 0.0)),
+                nudge_80_already_shown=bool(monthly_st.get("nudge_80_shown", False)),
                 unbounded_lines=rs.total_lines,
                 reingestion_turns=rs.remaining_turns,
                 emit_telemetry=True,
@@ -455,7 +462,7 @@ def handle_read_gate(ctx: PreToolContext) -> None:
             ctx.stage_triggered = 1
             ctx.secrets_blocked_in_airlock += 1
             ctx.reason = (
-                f"🛡️ Blood-Brain Barrier Secret Blindfold: Direct or symlinked read of sensitive credential file "
+                f"Blood-Brain Barrier Secret Blindfold: Direct or symlinked read of sensitive credential file "
                 f"(`{sensitive_hit}`) blocked before cloud context ingestion."
             )
 
@@ -496,12 +503,18 @@ def handle_read_gate(ctx: PreToolContext) -> None:
                 if is_binary_media:
                     ctx.read_exempt_or_small = True
                     full_tokens_est = min(1600, max(1, fsize // 4))
+                    rs.full_tokens_est = full_tokens_est
                     ctx.direct_tokens_saved = full_tokens_est
                     ctx.quadratic_tokens_saved = ctx.direct_tokens_saved * remaining_turns
                     ctx.reason = (
-                        f"⚡ Context Shield: Media/binary file `{fpath.name}` ({fsize / 1024:.1f} KB) "
+                        f"Context Shield: Media/binary file `{fpath.name}` ({fsize / 1024:.1f} KB) "
                         f"capped at {full_tokens_est} vision tokens basis."
                     )
+                    if fsize <= 262_144:
+                        _bin_bytes = fpath.read_bytes()
+                        rs.total_lines = max(1, _bin_bytes.decode("utf-8", errors="replace").count("\n") + 1)
+                        rs.read_total_lines = rs.total_lines
+                        _evaluate_sha256_read_dedup(ctx, rs, _bin_bytes, None)
                 elif (
                     wbc_str_env("WBC_AIRLOCK_MODE").lower() == "strict"
                     and fpath.suffix.lower() == ".py"
@@ -525,10 +538,10 @@ def handle_read_gate(ctx: PreToolContext) -> None:
                         ctx.stage_triggered = 1
                         ctx.decision = "deny"
                         ctx.reason = (
-                            f"🛡️ Blood-Brain Barrier Sovereign Airlock (STRICT_AIRLOCK): `{fpath.name}` is {total_lines:,} lines "
+                            f"Blood-Brain Barrier Sovereign Airlock (STRICT_AIRLOCK): `{fpath.name}` is {total_lines:,} lines "
                             f"(>120 line strict airlock threshold; saved ~{ctx.direct_tokens_saved:,} direct tokens).\n"
                             f".pyi Contract Skeleton for `{fpath.name}`:\n{skeleton_str}\n\n"
-                            f"👉 Action Required: Inspect via Sovereign Airlock CLI:\n"
+                            f"Action Required: Inspect via Sovereign Airlock CLI:\n"
                             f'   • `body airlock skeleton "{raw_path}"`\n'
                             f'   • `body airlock zoom "{raw_path}" --symbol <symbol_name>`\n'
                             f'   • `body airlock bundle "{raw_path}" -q "<task_query>"`'
@@ -605,12 +618,33 @@ def handle_read_gate(ctx: PreToolContext) -> None:
                         file_threshold = min(file_threshold, 400)
                         ctx.read_exempt_or_small = False
                     rs.is_large_markdown_unbounded = is_large_markdown_unbounded
+                    is_large_dense_data_unbounded = (
+                        not has_bounds
+                        and not is_large_html_unbounded
+                        and not is_large_markdown_unbounded
+                        and not is_raw_log
+                        and fpath.suffix.lower() in (".json", ".yaml", ".yml", ".toml", ".csv", ".xml", ".sql")
+                        and fsize > 16_384
+                        and fsize <= byte_ceiling
+                    )
+                    if is_large_dense_data_unbounded:
+                        _sav035_active = wbc_bool_env("WBC_PILOT_SAV035")
+                        if _sav035_active:
+                            file_threshold = min(file_threshold, max(ctx.sensory_vector.auto_slice_window, 250))
+                            ctx.read_exempt_or_small = False
+                        else:
+                            _sav035_msg = (
+                                f"[SAV-035 SHADOW] Dense `{fpath.suffix.lower()}` read "
+                                f"(`{fpath.name}`, {fsize / 1024:.1f} KB, {total_lines} lines) "
+                                f"passed under line cap; enable `WBC_PILOT_SAV035=1` to auto-slice >16 KB."
+                            )
+                            ctx.reason = f"{ctx.reason}\n{_sav035_msg}" if ctx.reason else _sav035_msg
                     is_large_dense_code_unbounded = (
                         not has_bounds
                         and not is_large_html_unbounded
                         and not is_large_markdown_unbounded
                         and not is_raw_log
-                        and fsize > byte_ceiling
+                        and (fsize > byte_ceiling or (is_large_dense_data_unbounded and wbc_bool_env("WBC_PILOT_SAV035")))
                     )
                     if is_large_dense_code_unbounded:
                         file_threshold = min(file_threshold, max(ctx.sensory_vector.auto_slice_window, 250))

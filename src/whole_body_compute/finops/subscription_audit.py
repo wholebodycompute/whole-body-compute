@@ -1651,11 +1651,11 @@ def format_subscription_burst_table(report: dict[str, Any]) -> str:
     lines = [
         "",
         "═" * 106,
-        f"  💳 WHOLE BODY COMPUTE - SUBSCRIPTION TIER & 5-HOUR BURST RIGHT-SIZING AUDIT ({days}D / 7D)",
+        f"  WHOLE BODY COMPUTE - SUBSCRIPTION TIER & 5-HOUR BURST RIGHT-SIZING AUDIT ({days}D / 7D)",
         f"  Generated: {report.get('generated_at', '')}  |  Tier 0 Latency: {float(report.get('elapsed_ms', 0.0)):.1f}ms ($0.00)",
         "═" * 106,
         (
-            f"  🛡️  WBC Shield Runway: {runway:.2f}x before 5h cap  │  "
+            f"   WBC Shield Runway: {runway:.2f}x before 5h cap  │  "
             f"Shielded: {_fmt_tok_short(cum_saved)} cum ({_fmt_tok_short(dir_saved)} direct, ~${usd_saved:,.2f})  │  "
             f"Metered {days}d: ${metered_28d:,.2f} (7d: ${metered_7d:,.2f})"
         ),
@@ -1700,7 +1700,7 @@ def format_subscription_burst_table(report: dict[str, Any]) -> str:
             f"  • Antigravity Rationale: {agy.get('rationale', '')}",
             f"  • Claude Code Rationale: {cl.get('rationale', '')}",
             "─" * 106,
-            "  ⚡ TOP 5 NON-OVERLAPPING 5-HOUR BURST WINDOWS",
+            "  TOP 5 NON-OVERLAPPING 5-HOUR BURST WINDOWS",
             f"  {'RANK':<6} │ {'WINDOW START (UTC)':<22} │ {'HARNESS':<14} │ {'TURNS':>8} │ {'TOKENS':>12} │ {'API-EQUIV USD':>14}",
             "─" * 106,
         ]

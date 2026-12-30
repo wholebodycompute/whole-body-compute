@@ -20,6 +20,7 @@ from typing import Any
 from aiohttp import WSMsgType, web
 
 from whole_body_compute.core.local_http import (
+    is_loopback_origin,
     make_aiohttp_health_handler,
     validate_loopback_headers,
 )
@@ -71,14 +72,13 @@ def _read_community_html() -> str | None:
 
 
 def _validate_telemetry_origin(origin: str, path: str) -> tuple[bool, str]:
-    if origin.strip().lower() == "app://obsidian.md" and not path.startswith("/api/obsidian/"):
+    if origin.strip().lower() == "app://obsidian.md":
+        if path.startswith("/api/obsidian/"):
+            return (True, "ok")
         return (False, "Origin app://obsidian.md is only permitted on /api/obsidian/* endpoints")
-    from whole_body_compute.organs.immune import CompanionTrafficGuard
-
-    check = CompanionTrafficGuard.validate_origin(origin)
-    if not check.get("allowed", False):
-        return (False, str(check.get("reason", "Forbidden Origin")))
-    return (True, "ok")
+    if is_loopback_origin(origin):
+        return (True, "ok")
+    return (False, f"Forbidden non-loopback Origin on telemetry daemon: {origin}")
 
 
 def _pro_required_response(feature: str) -> web.Response:
@@ -129,14 +129,66 @@ async def handle_community_index_redirect(_request: web.Request) -> web.StreamRe
 async def handle_community_coach_today(request: web.Request) -> web.Response:
     """Read-only `GET /api/coach/today` via `build_daily_coach_snapshot`."""
     from whole_body_compute.daily_coach import build_daily_coach_snapshot
+    from whole_body_compute.onboarding.community_value_cap import (
+        COMMUNITY_MONTHLY_NUDGE_USD,
+        COMMUNITY_MONTHLY_VALUE_CAP_USD,
+        evaluate_community_value_gate,
+        next_month_reset_label,
+    )
 
     include_archived = request.query.get("include_archived", "0").lower() in ("1", "true", "yes")
+    resets_on = next_month_reset_label()
     try:
+        from whole_body_compute.cli.commands.pro_and_immune import (
+            _count_daily_flushes_today,
+        )
+        from whole_body_compute.organs.immune.streak_state import (
+            get_cached_monthly_value_state,
+        )
+
         snapshot = await asyncio.to_thread(build_daily_coach_snapshot, include_archived=include_archived)
-        payload = {**dict(snapshot), "tier": "community"}
+        flushes_used = await asyncio.to_thread(_count_daily_flushes_today)
+        monthly_state = await asyncio.to_thread(get_cached_monthly_value_state)
+        monthly_usd_saved = round(max(0.0, float(monthly_state.get("usd_saved", 0.0) or 0.0)), 4)
+        gate = evaluate_community_value_gate(
+            "context_flush",
+            monthly_usd_saved,
+            nudge_80_already_shown=bool(monthly_state.get("nudge_80_shown")),
+            active_tier="community",
+        )
+        cap_usd = float(gate.get("monthly_value_cap_usd", COMMUNITY_MONTHLY_VALUE_CAP_USD))
+        nudge_usd = float(gate.get("monthly_nudge_usd", COMMUNITY_MONTHLY_NUDGE_USD))
+        remaining_usd = round(max(0.0, float(gate.get("remaining_free_usd", cap_usd - monthly_usd_saved))), 4)
+        resets_on = str(gate.get("resets_on") or resets_on)
+        payload = {
+            **dict(snapshot),
+            "tier": "community",
+            "monthly_usd_saved": monthly_usd_saved,
+            "monthly_value_cap_usd": cap_usd,
+            "monthly_nudge_usd": nudge_usd,
+            "remaining_free_usd": remaining_usd,
+            "resets_on": resets_on,
+            "value_cap_exceeded": bool(monthly_usd_saved >= cap_usd),
+            "daily_flushes_used": flushes_used,
+            "daily_flush_limit": None,
+        }
     except Exception as exc:  # noqa: BLE001
         logger.debug("Community /api/coach/today fallback on error: %s", exc)
-        payload = {"status": "degraded", "tier": "community", "error": str(exc), "harnesses": [], "cards": []}
+        payload = {
+            "status": "degraded",
+            "tier": "community",
+            "error": str(exc),
+            "harnesses": [],
+            "cards": [],
+            "monthly_usd_saved": 0.0,
+            "monthly_value_cap_usd": COMMUNITY_MONTHLY_VALUE_CAP_USD,
+            "monthly_nudge_usd": COMMUNITY_MONTHLY_NUDGE_USD,
+            "remaining_free_usd": COMMUNITY_MONTHLY_VALUE_CAP_USD,
+            "resets_on": resets_on,
+            "value_cap_exceeded": False,
+            "daily_flushes_used": 0,
+            "daily_flush_limit": None,
+        }
     return web.json_response(payload)
 
 
@@ -210,14 +262,52 @@ def build_community_telemetry_app() -> web.Application:
 
     @web.middleware
     async def community_loopback_middleware(request: web.Request, handler: Any) -> Any:
+        is_obsidian = request.path.startswith("/api/obsidian/")
         ok, code, reason = validate_loopback_headers(
             request.headers,
             path=request.path,
-            allow_missing_host=True,
+            allow_missing_host=False,
             origin_validator=_validate_telemetry_origin,
+            check_sec_fetch_site=not is_obsidian,
         )
         if not ok:
             return web.json_response({"error": reason, "status": "error"}, status=code)
+        if not is_obsidian and request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            ctype = (request.content_type or "").strip().lower()
+            if ctype in (
+                "text/plain",
+                "application/x-www-form-urlencoded",
+                "multipart/form-data",
+            ) or ctype.startswith("text/"):
+                return web.json_response(
+                    {
+                        "error": "Cross-origin form Content-Type forbidden; use application/json",
+                        "status": "error",
+                    },
+                    status=403,
+                )
+            has_body = (request.content_length or 0) > 0 or "Transfer-Encoding" in request.headers
+            if has_body and ctype != "application/json":
+                return web.json_response(
+                    {
+                        "error": "Content-Type application/json required for mutation payloads",
+                        "status": "error",
+                    },
+                    status=403,
+                )
+            is_browser = (
+                "Origin" in request.headers
+                or "Sec-Fetch-Mode" in request.headers
+                or "Sec-Fetch-Site" in request.headers
+            )
+            if is_browser and request.headers.get("X-WBC-CSRF", "").strip() == "":
+                return web.json_response(
+                    {
+                        "error": "Missing X-WBC-CSRF header on browser mutation request",
+                        "status": "error",
+                    },
+                    status=403,
+                )
         return await handler(request)
 
     app = web.Application(middlewares=[community_loopback_middleware])
@@ -269,6 +359,7 @@ def build_community_telemetry_app() -> web.Application:
         ("/api/bicameral-comparison", {"status": "ok", "tier": "community", "available": False}),
         ("/api/metrics", {"status": "ok", "tier": "community", "pillars": {}}),
         ("/api/canonical-metrics", {"status": "ok", "tier": "community", "pillars": {}}),
+        ("/api/coach/recommendations/impact", {"status": "ok", "tier": "community", "summary": {}, "items": []}),
         ("/api/savings/tools", {"status": "ok", "tier": "community", "tools": []}),
     ):
         app.router.add_get(route, _make_static_json_handler(payload))
@@ -302,12 +393,12 @@ def serve_community_telemetry(host: str = "127.0.0.1", port: int = 9383, *, open
 
     bind_port, status = select_or_step_bind_port("telemetry", preferred_port=port, host=host)
     if status == "already_running_same_uid":
-        print(f"🫀 Whole Body Compute Community Preview already active on http://{host}:{bind_port} (same UID {os.getuid()}) — exiting cleanly.")
+        print(f"Whole Body Compute Community Preview already active on http://{host}:{bind_port} (same UID {os.getuid()}) — exiting cleanly.")
         if open_browser:
             subprocess.Popen(["open", f"http://{host}:{bind_port}"])
         return
 
-    print(f"🫀 Whole Body Compute Community Preview (read-only Today) starting on http://{host}:{bind_port}")
+    print(f"Whole Body Compute Community Preview (read-only Today) starting on http://{host}:{bind_port}")
     app = build_community_telemetry_app()
     if bind_port > 0:
         with contextlib.suppress(OSError):
@@ -321,12 +412,12 @@ def serve_community_telemetry(host: str = "127.0.0.1", port: int = 9383, *, open
             raise
         retry_port, retry_status = select_or_step_bind_port("telemetry", preferred_port=bind_port, host=host)
         if retry_status == "already_running_same_uid":
-            print(f"🫀 Whole Body Compute Community Preview already active on http://{host}:{retry_port} (same UID {os.getuid()}) — exiting cleanly.")
+            print(f"Whole Body Compute Community Preview already active on http://{host}:{retry_port} (same UID {os.getuid()}) — exiting cleanly.")
             return
         if retry_port > 0:
             with contextlib.suppress(OSError):
                 record_service_port("telemetry", retry_port)
-        print(f"🫀 Whole Body Compute Community Preview (read-only Today) starting on http://{host}:{retry_port}")
+        print(f"Whole Body Compute Community Preview (read-only Today) starting on http://{host}:{retry_port}")
         web.run_app(app, host=host, port=retry_port, print=print)
 
 

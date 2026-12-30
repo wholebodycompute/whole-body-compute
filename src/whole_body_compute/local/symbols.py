@@ -1833,7 +1833,7 @@ def extract_batch_symbol_slices(
                 "status": "error",
                 "reason": f"File not found: {fpath}",
             }
-            err_line = f"\n❌ `{spec_str}`: File not found ({fpath})"
+            err_line = f"\n[FAIL] `{spec_str}`: File not found ({fpath})"
             formatted_parts.append(err_line)
             formatted_chars += len(err_line) + 1
             continue
@@ -1987,7 +1987,7 @@ def extract_batch_symbol_slices(
                 "status": "not_found",
                 "reason": f"Symbol '{sym_name}' not found in {rel_path}",
             }
-            nf_line = f"\n⚠️ `{spec_str}`: Symbol '{sym_name}' not found in `{rel_path}`"
+            nf_line = f"\n[WARN] `{spec_str}`: Symbol '{sym_name}' not found in `{rel_path}`"
             formatted_parts.append(nf_line)
             formatted_chars += len(nf_line) + 1
 

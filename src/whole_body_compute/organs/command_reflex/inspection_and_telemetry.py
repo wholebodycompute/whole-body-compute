@@ -495,7 +495,7 @@ def rewrite_read_only_inspection_command(
         "target": target_label,
         "tokens_saved": tokens_saved,
         "latency_ms": elapsed_ms,
-        "reason": f"⚡ Blood-Brain Barrier Inspection Fast-Path: `{raw}` -> `{healed_cmd}`",
+        "reason": f"Blood-Brain Barrier Inspection Fast-Path: `{raw}` -> `{healed_cmd}`",
     }
 
 

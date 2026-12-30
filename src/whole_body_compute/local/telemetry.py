@@ -722,39 +722,39 @@ def update_workspace_scorecard(
     edge_vel = stats.get("avg_local_latency_ms", 235.0)
 
     md = [
-        "# ⚡ VoiceFi Hybrid Cloud + Apple Silicon Telemetry Scorecard",
+        "# VoiceFi Hybrid Cloud + Apple Silicon Telemetry Scorecard",
         f"**Last Updated:** `{now_str}`  |  **Active Pipeline ID:** `{active_pid}`",
         "",
-        f"> ### ⏳ **Time Reclaimed: {today_hrs:.1f} Hours Saved Today (vs. {CLOUD_BASELINE_ROUNDTRIP_SEC}s Cloud Round-Trip Baseline)**",
-        f"> **⚡ Edge Velocity:** `{edge_vel:.0f}ms avg` local execution | **0.1ms Unified RAM Ingress** | **Zero Network Wait Time**",
+        f"> ### **Time Reclaimed: {today_hrs:.1f} Hours Saved Today (vs. {CLOUD_BASELINE_ROUNDTRIP_SEC}s Cloud Round-Trip Baseline)**",
+        f"> ** Edge Velocity:** `{edge_vel:.0f}ms avg` local execution | **0.1ms Unified RAM Ingress** | **Zero Network Wait Time**",
         "",
         "---",
         "",
-        "## 🍏 1. Live Apple Silicon Vital Signs (`ThermalSupervisor`)",
+        "## 1. Live Apple Silicon Vital Signs (`ThermalSupervisor`)",
         "",
         "| Metric | Live Reading | Gate Status |",
         "| :--- | :--- | :--- |",
-        f"| **Thermal Pressure State** | `{telem.thermal_state}` | {'✅ Nominal' if telem.thermal_state in ('NORMAL', 'FAIR') else '⚠️ Throttled'} |",
-        f"| **Unified Memory (RAM)** | `{telem.free_ram_gb:.2f} GB free / {telem.total_ram_gb:.1f} GB total ({telem.ram_percent:.1f}% used)` | {'✅ Healthy Headroom' if telem.free_ram_gb >= 4.0 else '⚠️ Low Headroom'} |",
-        f"| **Active Disk Swap** | `{telem.swap_used_gb:.2f} GB` | {'✅ Low Swap' if telem.swap_used_gb <= 8.0 else '⚠️ High Swap Pressure'} |",
-        f"| **1m CPU Load Average** | `{telem.load_avg_1m:.2f}` | {'✅ Nominal' if telem.load_avg_1m <= 12.0 else '⚠️ Elevated Load'} |",
+        f"| **Thermal Pressure State** | `{telem.thermal_state}` | {'[OK] Nominal' if telem.thermal_state in ('NORMAL', 'FAIR') else '[WARN] Throttled'} |",
+        f"| **Unified Memory (RAM)** | `{telem.free_ram_gb:.2f} GB free / {telem.total_ram_gb:.1f} GB total ({telem.ram_percent:.1f}% used)` | {'Healthy Headroom' if telem.free_ram_gb >= 4.0 else '[WARN] Low Headroom'} |",
+        f"| **Active Disk Swap** | `{telem.swap_used_gb:.2f} GB` | {'[OK] Low Swap' if telem.swap_used_gb <= 8.0 else '[WARN] High Swap Pressure'} |",
+        f"| **1m CPU Load Average** | `{telem.load_avg_1m:.2f}` | {'[OK] Nominal' if telem.load_avg_1m <= 12.0 else '[WARN] Elevated Load'} |",
         "",
-        "### 🔀 Dynamic Hardware-Aware Tier Routing (`HybridRouter`)",
+        "### Dynamic Hardware-Aware Tier Routing (`HybridRouter`)",
         "",
         "| Task Role | Requested Tier | Selected Model | Route Status |",
         "| :--- | :--- | :--- | :--- |",
-        f"| **Recon Scout / Pre-Digest** | `{scout_route.requested_model}` | `{scout_route.selected_model}` | {'🔀 Cascaded (' + (scout_route.cascade_reason or '')[:60] + ')' if scout_route.cascaded else '✅ Direct Hardware Lock'} |",
-        f"| **Surgical Coder / Refactor** | `{coder_route.requested_model}` | `{coder_route.selected_model}` | {'🔀 Cascaded (' + (coder_route.cascade_reason or '')[:60] + ')' if coder_route.cascaded else '✅ Direct Hardware Lock'} |",
-        f"| **Frontier 70B Gate** | `{frontier_route.requested_model}` | `{frontier_route.selected_model}` | {'🔀 Cascaded (' + (frontier_route.cascade_reason or '')[:60] + ')' if frontier_route.cascaded else '✅ Direct Hardware Lock'} |",
+        f"| **Recon Scout / Pre-Digest** | `{scout_route.requested_model}` | `{scout_route.selected_model}` | {'Cascaded (' + (scout_route.cascade_reason or '')[:60] + ')' if scout_route.cascaded else '[OK] Direct Hardware Lock'} |",
+        f"| **Surgical Coder / Refactor** | `{coder_route.requested_model}` | `{coder_route.selected_model}` | {'Cascaded (' + (coder_route.cascade_reason or '')[:60] + ')' if coder_route.cascaded else '[OK] Direct Hardware Lock'} |",
+        f"| **Frontier 70B Gate** | `{frontier_route.requested_model}` | `{frontier_route.selected_model}` | {'Cascaded (' + (frontier_route.cascade_reason or '')[:60] + ')' if frontier_route.cascaded else '[OK] Direct Hardware Lock'} |",
         "",
         "---",
         "",
-        f"## 💰 2. Token & Quota Offload Ledger (Last {days} Days)",
+        f"## 2. Token & Quota Offload Ledger (Last {days} Days)",
         "",
         "| Metric | Value | Architectural Impact |",
         "| :--- | :--- | :--- |",
-        f"| **⏳ Time Reclaimed (Wall-Clock)** | **`{reclaimed_h:.1f} Hours`** (`{wall_sec:,.1f}s` saved) | Eliminated API round-trip & network wait time |",
-        f"| **⚡ Edge Velocity (Decision Latency)** | **`{edge_vel:.0f} ms`** avg local execution | ~8-25x faster than 1,800ms cloud round-trip |",
+        f"| ** Time Reclaimed (Wall-Clock)** | **`{reclaimed_h:.1f} Hours`** (`{wall_sec:,.1f}s` saved) | Eliminated API round-trip & network wait time |",
+        f"| ** Edge Velocity (Decision Latency)** | **`{edge_vel:.0f} ms`** avg local execution | ~8-25x faster than 1,800ms cloud round-trip |",
         f"| **Total Hybrid & Local Steps** | `{stats['total_steps']:,}` (`{stats['local_steps']:,}` Local / `{stats['cloud_steps']:,}` Cloud) | `{stats['local_offload_ratio_pct']:.1f}%` steps executed on-device |",
         f"| **Raw Input Tokens Digested Locally** | `{stats['total_input_tokens']:,} tokens` | Zero cloud context bloat |",
         f"| **Cloud Context Tokens Saved** | `{stats['total_tokens_saved']:,} tokens` (`{stats['avg_savings_pct']:.1f}%` compression) | Filtered before reaching Cloud Pro |",
@@ -766,7 +766,7 @@ def update_workspace_scorecard(
         "",
         "---",
         "",
-        "## 🚦 3. Recent 3-Stage Hybrid Gate Executions",
+        "## 3. Recent 3-Stage Hybrid Gate Executions",
         "",
         "| Timestamp | Pipeline ID | Stage | Model | In → Out Tok | Saved (%) | Ingress | Duration | Time Saved | Status |",
         "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
@@ -788,9 +788,9 @@ def update_workspace_scorecard(
             dur_s = round(step.get("duration_ms", 0) / 1000.0, 2)
             t_saved_sec = step.get("wall_time_saved_sec", 0.0)
             t_saved_str = f"+{t_saved_sec:.2f}s" if t_saved_sec > 0 else "-"
-            ok = "✅ PASS" if step.get("success", True) else "❌ FAIL"
+            ok = "PASS" if step.get("success", True) else "FAIL"
             if step.get("cascaded"):
-                ok += " 🔀"
+                ok += ""
             md.append(
                 f"| `{ts_str}` | `{pid}` | `{stg}` | `{mdl}` | `{in_t:,} → {out_t:,}` | `{sav_p:.1f}%` | `{ing:.2f}ms` | `{dur_s}s` | `{t_saved_str}` | {ok} |"
             )
@@ -800,7 +800,7 @@ def update_workspace_scorecard(
             "",
             "---",
             "",
-            "## 🧠 4. Session Context Snowball Telemetry",
+            "## 4. Session Context Snowball Telemetry",
             "",
         ]
     )
@@ -863,7 +863,7 @@ def update_workspace_scorecard(
         [
             "---",
             "",
-            "## 🔄 4. The 3-Stage Hybrid Cloud + Local Operating Protocol",
+            "## 4. The 3-Stage Hybrid Cloud + Local Operating Protocol",
             "",
             "1. **Stage 1 — Local Scout Pre-Digest (`local-scout`)**:",
             "   - Before loading >300-line files, logs, or stack traces into Cloud Pro context, run `uv run python -m whole_body_compute.local.scout <target> -q \"<query>\"`.",
@@ -895,20 +895,20 @@ def print_summary(days: int = 1, store: Optional[AnalyticsStore] = None) -> None
 
     print("\n" + "=" * 76)
     print(
-        f"⏳ Time Reclaimed: {hrs:.1f} Hours Saved {day_label} (vs. {CLOUD_BASELINE_ROUNDTRIP_SEC}s Cloud Round-Trip Baseline)"
+        f"Time Reclaimed: {hrs:.1f} Hours Saved {day_label} (vs. {CLOUD_BASELINE_ROUNDTRIP_SEC}s Cloud Round-Trip Baseline)"
     )
     print("=" * 76)
-    print(f"⚡ Edge Velocity:           {avg_lat:.0f}ms avg local execution (<250ms target)")
+    print(f"Edge Velocity:           {avg_lat:.0f}ms avg local execution (<250ms target)")
     print(
-        f"🍏 Local Steps Offloaded:  {stats['local_steps']:,} / {stats['total_steps']:,} ({stats['local_offload_ratio_pct']:.1f}% on-device)"
+        f"Local Steps Offloaded:  {stats['local_steps']:,} / {stats['total_steps']:,} ({stats['local_offload_ratio_pct']:.1f}% on-device)"
     )
     print(
-        f"💰 Cloud Quota Saved:      ${stats['estimated_usd_saved']:.4f} USD ({stats['total_tokens_saved']:,} tokens saved)"
+        f"Cloud Quota Saved:      ${stats['estimated_usd_saved']:.4f} USD ({stats['total_tokens_saved']:,} tokens saved)"
     )
     print(
-        f"🚀 Apple Silicon Speed:    {stats['avg_ingress_ms']:.3f} ms RAM ingress  ·  {stats['avg_tok_per_sec']:.1f} tok/s Metal GPU"
+        f"Apple Silicon Speed:    {stats['avg_ingress_ms']:.3f} ms RAM ingress  ·  {stats['avg_tok_per_sec']:.1f} tok/s Metal GPU"
     )
-    print(f"🛡️ QA Gate Pass Rate:      {stats['qa_pass_rate_pct']:.1f}% ({stats['qa_runs']} verification runs)")
+    print(f"QA Gate Pass Rate:      {stats['qa_pass_rate_pct']:.1f}% ({stats['qa_runs']} verification runs)")
     print("=" * 76 + "\n")
 
 
@@ -964,7 +964,7 @@ def main() -> int:
         if args.json:
             print(json.dumps(dec.to_dict(), indent=2))
         else:
-            print(f"🔀 HybridRouter Decision for `{args.route}`:")
+            print(f"HybridRouter Decision for `{args.route}`:")
             print(f"   Requested: {dec.requested_model}")
             print(f"   Selected:  {dec.selected_model} ({dec.tier})")
             print(f"   Cascaded:  {dec.cascaded} ({dec.cascade_reason or 'Direct match'})")
@@ -988,7 +988,7 @@ def main() -> int:
         if args.json:
             print(json.dumps(rec.to_dict(), indent=2))
         else:
-            print(f"✅ Recorded cloud step `{rec.stage}` under pipeline `{rec.pipeline_id}`.")
+            print(f"[OK] Recorded cloud step `{rec.stage}` under pipeline `{rec.pipeline_id}`.")
         return 0
 
     path = update_workspace_scorecard()
@@ -996,10 +996,10 @@ def main() -> int:
         from voicefi.analytics.dashboard_html import generate_hybrid_telemetry_html
 
         html_path = generate_hybrid_telemetry_html()
-        print(f"✅ Updated Workspace Scorecard: {path}")
-        print(f"✅ Generated Interactive HTML Telemetry Dashboard: {html_path}")
+        print(f"[OK] Updated Workspace Scorecard: {path}")
+        print(f"[OK] Generated Interactive HTML Telemetry Dashboard: {html_path}")
     except Exception:
-        print(f"✅ Updated Workspace Scorecard: {path}")
+        print(f"[OK] Updated Workspace Scorecard: {path}")
     return 0
 
 

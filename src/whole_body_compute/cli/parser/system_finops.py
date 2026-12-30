@@ -161,11 +161,11 @@ def register_system_and_finops(subparsers: argparse._SubParsersAction[argparse.A
     p_fl.add_argument("--next-step", help="Immediate next action override")
     p_fl.add_argument("--artifact", action="append", dest="artifacts", help="Additional artifact file path to SHA-256 hash (repeatable)")
     p_fl.add_argument("--slack-thread", help="External Slack thread URL or thread_ts")
-    p_fl.add_argument("--auto", action="store_true", help="Zero-Click Handoff: spawn fresh conversation + paste & submit prompt, pbcopy, IPC, TTS")
-    p_fl.add_argument("--spawn", dest="spawn", action="store_true", default=None, help="Explicitly spawn a fresh conversation and paste/submit the handoff prompt")
+    p_fl.add_argument("--auto", action="store_true", help="Zero-Click Handoff (now the default for `body flush`; kept as a backwards-compatible alias)")
+    p_fl.add_argument("--spawn", dest="spawn", action="store_true", default=None, help="Explicitly spawn a fresh conversation and paste/submit the handoff prompt (default unless --no-spawn)")
     p_fl.add_argument("--no-spawn", dest="no_spawn", action="store_true", help="Copy to clipboard without opening/submitting a new conversation tab")
     p_fl.add_argument("--no-submit", dest="no_submit", action="store_true", help="Paste into the new conversation composer without pressing Enter")
-    p_fl.add_argument("--app", dest="spawn_app", default="Antigravity", help="Target IDE/Agent app for --auto / --spawn (default: Antigravity)")
+    p_fl.add_argument("--app", dest="spawn_app", default="Antigravity", help="Target IDE/Agent app for auto-handoff / --spawn (default: Antigravity)")
     p_fl.add_argument("--model", dest="model", default=None, help="Model tier or ID for spawned conversation (default: inherit active conversation model)")
     p_fl.add_argument("--evict-models", action="store_true", help="Also trigger Selective Vascular Perfusion idle model eviction")
     p_fl.add_argument("--feature", default=None, help="Explicitly attribute flush to a feature (and set it active)")
@@ -311,6 +311,83 @@ def register_system_and_finops(subparsers: argparse._SubParsersAction[argparse.A
     )
     p_fin.add_argument("--export-receipt", dest="export_receipt", metavar="PATH", help="Optional path to write a shareable Markdown FinOps ROI receipt")
     p_fin.add_argument("--json", action="store_true", help="Output structured JSON")
+
+    # body replay [--last 7d | --days N] [--sync] [--bench] [--mine-leaks] [--export-fixtures PATH] [--json]
+    p_rep = subparsers.add_parser(
+        "replay",
+        help="[FinOps] Deterministic $0.00 offline trace replay, corpus sync & leak-mining engine",
+    )
+    p_rep.add_argument(
+        "--last",
+        "--window",
+        dest="window",
+        default=None,
+        help="Lookback window (e.g. 24h, 7d, 30d, all; default: 7d for trace replay, all for corpus commands)",
+    )
+    p_rep.add_argument(
+        "--days",
+        type=float,
+        default=None,
+        help="Explicit lookback window in days (overrides --last/--window)",
+    )
+    p_rep.add_argument(
+        "--harness",
+        choices=["antigravity", "claude_code", "codex", "hermes"],
+        default=None,
+        help="Optional harness filter",
+    )
+    p_rep.add_argument(
+        "--top",
+        type=int,
+        default=None,
+        help="Max leaky threads/leaks/fixtures to return (default: 5 for trace replay, 10 for leak mining)",
+    )
+    p_rep.add_argument(
+        "--max-sessions",
+        dest="max_sessions",
+        type=int,
+        default=200,
+        help="Maximum recent sessions to scan (default: 200)",
+    )
+    p_rep.add_argument("--claude-dir", dest="claude_dir", default=None, help="Override Claude Code projects dir")
+    p_rep.add_argument("--codex-dir", dest="codex_dir", default=None, help="Override Codex sessions dir")
+    p_rep.add_argument("--hermes-dir", dest="hermes_dir", default=None, help="Override Hermes sessions dir")
+    p_rep.add_argument("--brain-dir", dest="brain_dir", default=None, help="Override Antigravity brain dir")
+    p_rep.add_argument(
+        "--sync",
+        action="store_true",
+        help="Incrementally index new immune_audit.jsonl + transcripts into replay_corpus.db",
+    )
+    p_rep.add_argument(
+        "--bench",
+        action="store_true",
+        help="Run <300ms zero-model hook/slicer evaluation over the indexed corpus",
+    )
+    p_rep.add_argument(
+        "--mine-leaks",
+        dest="mine_leaks",
+        action="store_true",
+        help="Surface top unintercepted bloat & high-bounce false positives",
+    )
+    p_rep.add_argument(
+        "--export-fixtures",
+        dest="export_fixtures",
+        default=None,
+        metavar="PATH",
+        help="Export anonymized top leak cases as deterministic pytest JSON fixtures",
+    )
+    p_rep.add_argument(
+        "--limit",
+        type=int,
+        default=1000,
+        help="Max events to evaluate for --bench (default: 1000)",
+    )
+    p_rep.add_argument(
+        "--tool",
+        default=None,
+        help="Optional tool name filter for --bench",
+    )
+    p_rep.add_argument("--json", action="store_true", help="Output structured JSON")
 
     # body spend [--window 7d|30d|all] [--sync-providers] [--open] [--json]
     p_spend = subparsers.add_parser(

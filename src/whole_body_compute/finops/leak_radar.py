@@ -23,11 +23,37 @@ _WEEK_SECONDS = 7.0 * _DAY_SECONDS
 _EDIT_KEYWORDS = ("edit", "write", "replace", "patch")
 _CLOUD_SKIP_TIERS = frozenset({"local", "local_metal", "tier0", "on_device"})
 _LOCAL_TIERS = frozenset({"local", "local_metal", "on_device"})
+_BINARY_EXTENSIONS = frozenset({
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp", ".ico", ".tiff", ".tif", ".psd",
+    ".mp4", ".mov", ".webm", ".mkv", ".avi",
+    ".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac",
+    ".pdf", ".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".dmg", ".pkg", ".whl",
+    ".so", ".dylib", ".dll", ".exe", ".pyc", ".pyo",
+    ".db", ".sqlite", ".sqlite3", ".safetensors", ".gguf", ".bin",
+    ".woff", ".woff2", ".ttf", ".otf", ".eot",
+})
 _MCP_SERVERS_TTL_SEC = 60.0
 _ACTIVE_LEAKS_TTL_SEC = 30.0
+_MODULARIZED_BUNDLE_SOURCES: dict[str, tuple[str, bool]] = {
+    "body_telemetry.html": ("site/telemetry_src/", False),
+    "index.html": ("site/index_src/", True),
+}
 _LEAK_CACHE_LOCK = threading.Lock()
 _MCP_SERVERS_CACHE: tuple[float, list[dict[str, Any]]] | None = None
 _ACTIVE_LEAKS_CACHE: dict[tuple[str, int], tuple[float, list[dict[str, Any]]]] = {}
+
+
+def _modularized_bundle_src_dir(target: str, basename: str) -> str | None:
+    entry = _MODULARIZED_BUNDLE_SOURCES.get(basename)
+    if entry is None:
+        return None
+    src_rel, require_exists = entry
+    if not require_exists:
+        return src_rel
+    src_name = Path(src_rel).name
+    if (Path(target).parent / src_name).is_dir():
+        return src_rel
+    return None
 
 
 def _invalidate_leak_cache() -> None:
@@ -154,16 +180,24 @@ def _tail_read_jsonl(path: Path, max_bytes: int = _TAIL_MAX_BYTES) -> list[dict[
     return events
 
 
+def _is_binary_path(path_str: str) -> bool:
+    return Path(path_str).suffix.lower() in _BINARY_EXTENSIONS
+
+
 def _count_file_lines(path_str: str, cache: dict[str, int | None]) -> int | None:
     if path_str in cache:
         return cache[path_str]
     lines: int | None = None
-    try:
-        if (p := Path(path_str)).is_file():
-            with p.open("rb") as fh:
-                lines = sum(1 for _ in fh)
-    except OSError:
-        lines = None
+    if not _is_binary_path(path_str):
+        try:
+            if (p := Path(path_str)).is_file():
+                with p.open("rb") as fh:
+                    head = fh.read(8192)
+                    if b"\x00" not in head:
+                        fh.seek(0)
+                        lines = sum(1 for _ in fh)
+        except OSError:
+            lines = None
     cache[path_str] = lines
     return lines
 
@@ -199,7 +233,13 @@ def _detect_from_immune_audit(events: list[dict[str, Any]], now: float) -> list[
         phase, tool = str(ev.get("phase") or "").lower(), str(ev.get("tool") or "").strip()
         target, cid = str(ev.get("target") or "").strip(), str(ev.get("conversation_id") or "").strip()
 
-        if ts >= since_24h and phase == "pre" and target and ("read" in tool.lower() or "view" in tool.lower()):
+        if (
+            ts >= since_24h
+            and phase == "pre"
+            and target
+            and ("read" in tool.lower() or "view" in tool.lower())
+            and not _is_binary_path(target)
+        ):
             lines = _count_file_lines(target, line_cache)
             if lines is None:
                 lines = _safe_int(ev.get("target_lines") or ev.get("file_lines")) or None
@@ -260,24 +300,26 @@ def _detect_from_immune_audit(events: list[dict[str, Any]], now: float) -> list[
         cand: dict[str, Any] | None = None
         lid = ""
         est = 0
+        src_dir = _modularized_bundle_src_dir(target, basename)
         if (u_count >= 15 and u_convs >= 3) or (lines > 750 and u_count >= 6 and u_convs >= 2):
             est = int(u_count * max(lines - 160, 400) * 8)
             lid = f"hot_monolith_read:{basename}"
             fix_cmd = f'body scout "{display_path}" -q "summarize target section"'
-            if basename == "body_telemetry.html":
+            if src_dir:
                 fix_prompt = (
-                    f"Fix the active token leak on `{display_path}` ({lines}L, read {u_count}x across {u_convs} threads "
-                    f"in 24h, {_fmt_tok_day(est)}). This file is already modularized under `site/telemetry_src/`. "
-                    "Add or tighten a `pre_tool` read-guard redirect (and/or AGENTS rule) so agents read "
-                    "`site/telemetry_src/*` instead of the bundled `site/body_telemetry.html`, then run tests "
-                    "and confirm the smoke check passes."
+                    f"Whole Body Compute flagged an active token leak on `{display_path}` ({lines}L, read {u_count}x across {u_convs} threads "
+                    f"in 24h, {_fmt_tok_day(est)}). Decide if this is worth fixing before making changes. "
+                    f"This file is already modularized under `{src_dir}`. If worth doing, add or tighten a "
+                    f"`pre_tool` read-guard redirect (and/or AGENTS rule) so agents read `{src_dir}*` instead "
+                    f"of the bundled `{display_path}`, then run tests and confirm the smoke check passes."
                 )
             else:
                 fix_prompt = (
-                    f"Fix the active token leak on `{display_path}` ({lines}L, read {u_count}x across {u_convs} threads "
-                    f"in 24h, {_fmt_tok_day(est)}). Use `local_scout` (`{fix_cmd}`) to map its responsibilities, "
-                    "then either split it into cohesive modules under <=750L or add a `pre_tool` / AGENTS hot-map "
-                    "redirect so future threads stop full-reading it. Verify with targeted pytest and ruff."
+                    f"Whole Body Compute flagged an active token leak on `{display_path}` ({lines}L, read {u_count}x across {u_convs} threads "
+                    f"in 24h, {_fmt_tok_day(est)}). Decide if this is worth fixing before making changes. "
+                    f"If worth doing, use `local_scout` (`{fix_cmd}`) to map its responsibilities, then either split it into "
+                    "cohesive modules under <=750L or add a `pre_tool` / AGENTS hot-map redirect so future threads stop "
+                    "full-reading it. Verify with targeted pytest and ruff."
                 )
             cand = _leak_card(
                 lid, "monolith_read", f"Hot monolith read ({basename})",
@@ -286,7 +328,8 @@ def _detect_from_immune_audit(events: list[dict[str, Any]], now: float) -> list[
                 "high" if (u_count >= 30 or est >= 200_000) else "warn", est, float(u_count),
                 fix_prompt=fix_prompt,
             )
-        elif lines > 750 and total_count >= 12 and total_convs >= 4:
+        # Require >1000L for slice-churn alerts (above the 800L single-read window) so borderline ~751-1000L files stay quiet.
+        elif lines > 1000 and total_count >= 12 and total_convs >= 4:
             extra_slices = max(total_count - total_convs, 1)
             est = int(u_count * max(lines - 160, 400) * 8 + extra_slices * 2400 + s_count * 600)
             lid = f"hot_monolith_churn:{basename}"
@@ -296,19 +339,20 @@ def _detect_from_immune_audit(events: list[dict[str, Any]], now: float) -> list[
                 if u_count > 0
                 else f"{basename} ({lines}L) sliced {s_count}x across {total_convs} threads in 24h"
             )
-            if basename == "body_telemetry.html":
+            if src_dir:
                 fix_prompt = (
-                    f"Eliminate multi-slice churn on `{display_path}` ({lines}L, {total_count} reads across {total_convs} threads "
-                    f"in 24h, {_fmt_tok_day(est)}). This file is already modularized under `site/telemetry_src/`. "
-                    "Add or tighten a `pre_tool` read-guard redirect (and/or AGENTS rule) so agents read "
-                    "`site/telemetry_src/*` instead of the bundled `site/body_telemetry.html`, then run tests "
-                    "and confirm the smoke check passes."
+                    f"Whole Body Compute flagged multi-slice churn on `{display_path}` ({lines}L, {total_count} reads across {total_convs} threads "
+                    f"in 24h, {_fmt_tok_day(est)}). Decide if this is worth fixing before making changes. "
+                    f"This file is already modularized under `{src_dir}`. If worth doing, add or tighten a "
+                    f"`pre_tool` read-guard redirect (and/or AGENTS rule) so agents read `{src_dir}*` instead "
+                    f"of the bundled `{display_path}`, then run tests and confirm the smoke check passes."
                 )
             else:
                 fix_prompt = (
-                    f"Eliminate multi-slice churn on `{display_path}` ({lines}L, {total_count} reads across {total_convs} threads "
-                    f"in 24h, {_fmt_tok_day(est)}). Use `local_scout` (`{fix_cmd}`) to map its responsibilities, "
-                    "split it into cohesive modules under <=750L behind a backward-compatible facade, and verify with targeted pytest and ruff."
+                    f"Whole Body Compute flagged multi-slice churn on `{display_path}` ({lines}L, {total_count} reads across {total_convs} threads "
+                    f"in 24h, {_fmt_tok_day(est)}). Decide if this is worth fixing before making changes. "
+                    f"If worth doing, use `local_scout` (`{fix_cmd}`) to map its responsibilities, split it into cohesive "
+                    "modules under <=750L behind a backward-compatible facade, and verify with targeted pytest and ruff."
                 )
             cand = _leak_card(
                 lid,
@@ -334,9 +378,10 @@ def _detect_from_immune_audit(events: list[dict[str, Any]], now: float) -> list[
                 f"{tool} ran {calls} calls today with 0% hook trimming", "body doctor --fix-hooks",
                 "high" if calls >= 250 else "warn", int(calls * 250), float(calls),
                 fix_prompt=(
-                    f"Fix the zero-trim tool leak on `{tool}` ({calls} calls today with 0% hook trimming). "
-                    "Run `body doctor --fix-hooks`, inspect why the post-tool immune hook is not trimming "
-                    f"`{tool}` outputs, fix the hook registration or slicer matcher, and verify with pytest."
+                    f"Whole Body Compute flagged a zero-trim tool leak on `{tool}` ({calls} calls today with 0% hook trimming). "
+                    "Decide if this is worth fixing before making changes. If worth doing, run `body doctor --fix-hooks`, "
+                    f"inspect why the post-tool immune hook is not trimming `{tool}` outputs, fix the hook registration "
+                    "or slicer matcher, and verify with pytest."
                 ),
             ))
 
@@ -351,9 +396,10 @@ def _detect_from_immune_audit(events: list[dict[str, Any]], now: float) -> list[
             f"{dup_count} duplicate post-tool hook events <0.25s apart today", "body doctor --fix-hooks",
             "high" if dup_count >= 50 else "warn", int(dup_count * 300), float(dup_count),
             fix_prompt=(
-                f"Fix duplicate post-tool hook firing ({dup_count} duplicates <0.25s apart today). "
-                "Run `body doctor --fix-hooks`, check both workspace and global hook configs for duplicate "
-                "`body-immune-hook` entries while preserving custom user hooks, and verify."
+                f"Whole Body Compute flagged duplicate post-tool hook firing ({dup_count} duplicates <0.25s apart today). "
+                "Decide if this is worth fixing before making changes. If worth doing, run `body doctor --fix-hooks`, "
+                "check both workspace and global hook configs for duplicate `body-immune-hook` entries while preserving "
+                "custom user hooks, and verify."
             ),
         ))
     return leaks
@@ -376,9 +422,9 @@ def _detect_unused_mcp(servers: list[dict[str, Any]], now: float) -> list[dict[s
                 f"body skills prune-mcp {name}", "high" if tokens >= 5000 else "warn",
                 int(tokens * 40), float(tokens),
                 fix_prompt=(
-                    f"Fix the unused MCP token leak for `{name}` ({tokens:,} Turn-0 tokens, {total_calls} calls in 7d). "
-                    f"Check whether `{name}` is still needed; if not, run `body skills prune-mcp {name}` to remove "
-                    "its Turn-0 schema injection and confirm the savings."
+                    f"Whole Body Compute flagged an unused MCP token leak for `{name}` ({tokens:,} Turn-0 tokens, {total_calls} calls in 7d). "
+                    f"Decide if this is worth doing before making changes. Check whether `{name}` is still needed; if not, "
+                    f"run `body skills prune-mcp {name}` to remove its Turn-0 schema injection and confirm the savings."
                 ),
             ))
     return leaks
@@ -421,9 +467,9 @@ def _detect_local_idle_cloud_edits(db_path: Path, now: float, *, local_scout_war
             f":9379 local Metal is warm with 0 offloads while {cloud_edits} cloud edits ran today",
             "body implement", "high" if cloud_edits >= 50 else "warn", int(cloud_edits * 3500), float(cloud_edits),
             fix_prompt=(
-                f"Local Metal (:9379) is warm with 0 offloads while {cloud_edits} cloud edits ran today. "
-                "Route routine 1-file edits and fix loops through `wbc-local-coder` (`body implement`) or "
-                "`body loop` instead of cloud edit retries."
+                f"Whole Body Compute flagged that local Metal (:9379) is warm with 0 offloads while {cloud_edits} cloud edits ran today. "
+                "Decide if this is worth acting on before changing workflow. If appropriate, route routine 1-file edits "
+                "and fix loops through `wbc-local-coder` (`body implement`) or `body loop` instead of cloud edit retries."
             ),
         )]
     return []

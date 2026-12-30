@@ -9,7 +9,136 @@ import os
 from typing import Any
 
 
+def _parse_window_days(raw: str | None) -> float | None:
+    """Parse window strings like '7d', '24h', '12h', '2w', or bare days into float days."""
+    if raw is None:
+        return None
+    text = str(raw).strip().lower()
+    if not text or text == "all":
+        return None
+    if text.endswith("h"):
+        return float(text[:-1]) / 24.0
+    if text.endswith("d"):
+        return float(text[:-1])
+    if text.endswith("w"):
+        return float(text[:-1]) * 7.0
+    return float(text)
+
+
+def _format_replay_corpus_human(results: dict[str, Any]) -> str:
+    lines: list[str] = []
+    if "sync" in results:
+        s = results["sync"]
+        lines.append(
+            f"[Replay Corpus Sync] inserted={s.get('events_inserted', 0)} "
+            f"episodes={s.get('episodes_updated', 0)} "
+            f"cassettes={s.get('cassettes_hydrated', 0)} "
+            f"skipped={s.get('files_skipped', 0)}"
+        )
+    if "bench" in results:
+        b = results["bench"]
+        lines.append(
+            f"[Replay Bench] evaluated={b.get('events_evaluated', 0)} "
+            f"bounce_rate={float(b.get('bounce_rate', 0.0)):.1%} "
+            f"net_tokens_saved={b.get('net_tokens_saved', 0):,} "
+            f"est_usd=${float(b.get('est_usd_saved', 0.0)):.4f} "
+            f"p50={float(b.get('p50_ms', 0.0)):.2f}ms "
+            f"p99={float(b.get('p99_ms', 0.0)):.2f}ms "
+            f"elapsed={float(b.get('elapsed_ms', 0.0)):.2f}ms "
+            f"cost=$0.00"
+        )
+    if "mine_leaks" in results:
+        m = results["mine_leaks"]
+        leaks = m.get("leaks") or []
+        lines.append(f"[Replay Leak Miner] top={len(leaks)} model_calls=0 cost=$0.00")
+        for idx, item in enumerate(leaks, 1):
+            lines.append(
+                f"  {idx}. {item.get('category', 'unknown')} "
+                f"tool={item.get('tool_name', '?')} "
+                f"wasted_tokens={int(item.get('est_wasted_tokens', 0)):,}"
+            )
+    if "export_fixtures" in results:
+        e = results["export_fixtures"]
+        lines.append(
+            f"[Replay Export Fixtures] count={e.get('fixture_count', 0)} "
+            f"path={e.get('out_path', '')}"
+        )
+    return "\n".join(lines)
+
+
+def _dispatch_replay(args: argparse.Namespace) -> int:
+    do_sync = bool(getattr(args, "sync", False))
+    do_bench = bool(getattr(args, "bench", False))
+    do_mine = bool(getattr(args, "mine_leaks", False))
+    export_path = getattr(args, "export_fixtures", None)
+    is_json = bool(getattr(args, "json", False))
+
+    if do_sync or do_bench or do_mine or export_path:
+        raw_days = getattr(args, "days", None)
+        window_days = float(raw_days) if raw_days is not None else _parse_window_days(getattr(args, "window", None))
+        raw_top = getattr(args, "top", None)
+        corpus_top = int(raw_top) if raw_top is not None else 10
+        limit = int(getattr(args, "limit", 1000) or 1000)
+        tool = getattr(args, "tool", None)
+
+        results: dict[str, Any] = {}
+        if do_sync:
+            from whole_body_compute.finops.history_corpus import sync_corpus
+
+            results["sync"] = sync_corpus(window_days=window_days)
+        if do_bench:
+            from whole_body_compute.finops.history_bench import bench_hooks
+
+            results["bench"] = bench_hooks(limit=limit, window_days=window_days, tool=tool)
+        if do_mine:
+            from whole_body_compute.finops.history_bench import mine_leaks
+
+            results["mine_leaks"] = mine_leaks(window_days=window_days, top=corpus_top)
+        if export_path:
+            from whole_body_compute.finops.history_bench import export_leak_fixtures
+
+            results["export_fixtures"] = export_leak_fixtures(
+                export_path,
+                window_days=window_days,
+                top=corpus_top,
+            )
+
+        if is_json:
+            payload = next(iter(results.values())) if len(results) == 1 else results
+            print(json.dumps(payload, indent=2))
+        else:
+            print(_format_replay_corpus_human(results))
+        return 0
+
+    from whole_body_compute.finops.trace_replay import (
+        format_replay_receipt,
+        run_offline_trace_replay,
+    )
+
+    raw_window = getattr(args, "window", None)
+    raw_top = getattr(args, "top", None)
+    report = run_offline_trace_replay(
+        window=str(raw_window or "7d"),
+        days=getattr(args, "days", None),
+        harness=getattr(args, "harness", None),
+        top=int(raw_top) if raw_top is not None else 5,
+        max_sessions=int(getattr(args, "max_sessions", 200) or 200),
+        claude_dir=getattr(args, "claude_dir", None),
+        codex_dir=getattr(args, "codex_dir", None),
+        hermes_dir=getattr(args, "hermes_dir", None),
+        brain_dir=getattr(args, "brain_dir", None),
+    )
+    if is_json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_replay_receipt(report))
+    return 0
+
+
 def dispatch_audit_and_sync(cmd: str, args: argparse.Namespace) -> int | None:
+    if cmd == "replay":
+        return _dispatch_replay(args)
+
     if cmd in ("audit-spend", "audit", "roi", "finops"):
         from pathlib import Path
 
@@ -313,7 +442,7 @@ def dispatch_audit_and_sync(cmd: str, args: argparse.Namespace) -> int | None:
                             pass
                         print(format_proxy_client_receipt(p_sum, clients_cfg=clients_cfg))
                     elif cli_calls > 0:
-                        print(f"\n💸 FinOps API Proxy - Route Accounting ({p_sum.get('window', 'all')}):")
+                        print(f"\nFinOps API Proxy - Route Accounting ({p_sum.get('window', 'all')}):")
 
                     if (by_client or client_slug) and int(p_sum.get("total_calls") or 0) > 0 or cli_calls > 0:
                         local_calls = int(p_sum.get("local_metal_calls") or 0)
@@ -356,7 +485,7 @@ def dispatch_audit_and_sync(cmd: str, args: argparse.Namespace) -> int | None:
             print(json.dumps(res, indent=2))
         else:
             print(
-                f"🧠 [Team Hive-Mind Exemplar Sync] {res['sync_path']}\n"
+                f"[Team Hive-Mind Exemplar Sync] {res['sync_path']}\n"
                 f"  • Imported Teammate Exemplars: +{res['imported_count']}\n"
                 f"  • Exported Local Exemplars:    +{res['exported_count']}\n"
                 f"  • Total Shared Team Ledger:    {res['total_team_exemplars']} verified patterns\n"

@@ -328,7 +328,7 @@ def format_headless_alerts_lines(alert_report: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     for alert in alerts:
         sev = str(alert.get("severity") or "warn").upper()
-        badge = "🔴" if sev == "CRITICAL" else "🟡"
+        badge = "" if sev == "CRITICAL" else ""
         lines.append(f"  {badge} [{sev}] {alert.get('title', '')}")
         if alert.get("summary"):
             lines.append(f"      {alert['summary']}")

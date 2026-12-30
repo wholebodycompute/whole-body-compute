@@ -52,7 +52,7 @@ def _handle_ast_secgate_failure(ctx: PreToolContext, raw_path: str, gate: dict) 
         if ctx.anti_cheat_gate.get("pass_through_on_limit"):
             ctx.decision = "allow"
             ctx.ephemeral_message = ctx.anti_cheat_gate.get("upgrade_nudge")
-            ctx.reason = f"⚠️ Blood-Brain Barrier Anti-Cheat Limit: Pass-through allowed ({gate.get('reason')})"
+            ctx.reason = f"[WARN] Blood-Brain Barrier Anti-Cheat Limit: Pass-through allowed ({gate.get('reason')})"
         else:
             strict_deny = wbc_bool_env("WBC_IMMUNE_STRICT_DENY")
             ctx.decision = "deny" if strict_deny else "ask"
@@ -60,7 +60,7 @@ def _handle_ast_secgate_failure(ctx: PreToolContext, raw_path: str, gate: dict) 
             tally_note = ""
             if ctx.anti_cheat_gate.get("current_tier") == "community":
                 tally_note = f" [{ctx.daily_anti_cheat_blocks + 1}/3 Free Anti-Cheat Blocks Used Today]"
-            ctx.reason = f"🛡️ Blood-Brain Barrier AST SecGate: {gate.get('reason')}{tally_note}"
+            ctx.reason = f"Blood-Brain Barrier AST SecGate: {gate.get('reason')}{tally_note}"
     else:
         stage_num = int(gate.get("stage", 3))
         strict_deny = wbc_bool_env("WBC_IMMUNE_STRICT_DENY")
@@ -70,7 +70,7 @@ def _handle_ast_secgate_failure(ctx: PreToolContext, raw_path: str, gate: dict) 
         else:
             ctx.decision = "deny" if strict_deny else "ask"
         ctx.stage_triggered = stage_num
-        ctx.reason = f"🛡️ Blood-Brain Barrier AST SecGate: {gate.get('reason')}"  # [direct-edit] ast secgate anti-cheat gate
+        ctx.reason = f"Blood-Brain Barrier AST SecGate: {gate.get('reason')}"  # [direct-edit] ast secgate anti-cheat gate
 
 
 def _handle_strict_python_layer1_gate(ctx: PreToolContext, raw_path: str, fpath: Path) -> None:
@@ -100,7 +100,7 @@ def _handle_strict_python_layer1_gate(ctx: PreToolContext, raw_path: str, fpath:
                 d_tok = silicon_gate.get("estimated_offloaded_tokens_today", 0)
                 tally_note = f" [{d_off}/25 Free Offloads Used Today - {d_tok:,} tok handled]"
             ctx.ephemeral_message = (
-                f"⚡ Blood-Brain Barrier Local Implementer Nudge{tally_note}: Consider offloading surgical Python changes to ':9379' "
+                f"Blood-Brain Barrier Local Implementer Nudge{tally_note}: Consider offloading surgical Python changes to ':9379' "
                 '(`body implement <path> -i "<instruction>"`) for $0.00 local AST generation.'
             )
     else:
@@ -111,9 +111,9 @@ def _handle_strict_python_layer1_gate(ctx: PreToolContext, raw_path: str, fpath:
         )
         is_mlx_online = _is_mlx_implementer_online()
         if has_direct_edit:
-            ctx.ephemeral_message = "⚡ Blood-Brain Barrier Layer 1 Implementer: [direct-edit] override active."
+            ctx.ephemeral_message = "Blood-Brain Barrier Layer 1 Implementer: [direct-edit] override active."
         elif not is_mlx_online:
-            ctx.ephemeral_message = "⚡ Blood-Brain Barrier Layer 1 Implementer: :9379 is offline; direct cloud edit permitted."
+            ctx.ephemeral_message = "Blood-Brain Barrier Layer 1 Implementer: :9379 is offline; direct cloud edit permitted."
         elif silicon_gate.get("pass_through_on_limit"):
             if ctx.lic_mgr is not None:
                 try:
@@ -138,7 +138,7 @@ def _handle_strict_python_layer1_gate(ctx: PreToolContext, raw_path: str, fpath:
 
             if py_file_edits == 0 and total_py_edits <= 1:
                 ctx.ephemeral_message = (
-                    f"⚡ Blood-Brain Barrier Layer 1 Nudge{tally_note}: 1st .py edit in main thread (`{fpath.name}`). "
+                    f"Blood-Brain Barrier Layer 1 Nudge{tally_note}: 1st .py edit in main thread (`{fpath.name}`). "
                     f"For subsequent surgical changes, prioritize 'body implement \"{raw_path}\" -i \"<instruction>\"' (or `body loop`) (:9379 Metal GPU, $0.00) "
                     "or delegate multi-step debugging to `invoke_subagent(Model=\"flash\")` to prevent main-thread O(N^2) context bloat."
                 )
@@ -150,10 +150,10 @@ def _handle_strict_python_layer1_gate(ctx: PreToolContext, raw_path: str, fpath:
                 remaining_turns = max(1, 25 - ctx.step_idx)
                 ctx.quadratic_tokens_saved = ctx.direct_tokens_saved * remaining_turns
                 ctx.reason = (
-                    f"🛑 Blood-Brain Barrier Layer 1 Implementer Gate{tally_note}: Repeated cloud `.py` edits in main thread "
+                    f"Blood-Brain Barrier Layer 1 Implementer Gate{tally_note}: Repeated cloud `.py` edits in main thread "
                     f"({py_file_edits + 1}x on `{fpath.name}`, total: {total_py_edits + 1}).\n"
                     "Debugging and patching Python scripts inside the main conversation thread causes quadratic O(N^2) context bloat.\n"
-                    "👉 Action Required:\n"
+                    "Action Required:\n"
                     f"   1. Run on-device surgical implementer / test-fix loop ($0.00 Metal GPU):\n"
                     f'      body implement "{raw_path}" -i "<instruction>"  # or: body loop "<fix objective>"\n'
                     "   2. Or delegate script debugging to an ephemeral subagent:\n"
@@ -264,7 +264,7 @@ def evaluate_file_mutation_gates(
                     if proc.returncode != 0:
                         ctx.decision = "deny"
                         ctx.stage_triggered = 1
-                        ctx.reason = f"🛡️ Blood-Brain Barrier Shell Syntax SecGate: {shell_bin} -n failed: {proc.stderr.strip()}"
+                        ctx.reason = f"Blood-Brain Barrier Shell Syntax SecGate: {shell_bin} -n failed: {proc.stderr.strip()}"
                         break
                 except Exception:
                     pass
@@ -297,14 +297,14 @@ def evaluate_file_mutation_gates(
         if ctx.anti_cheat_gate.get("pass_through_on_limit"):
             ctx.decision = "allow"
             ctx.ephemeral_message = ctx.anti_cheat_gate.get("upgrade_nudge")
-            ctx.reason = f"⚠️ Blood-Brain Barrier Anti-Cheat Limit: Pass-through allowed for protected config `{Path(raw_path).name}`"
+            ctx.reason = f"[WARN] Blood-Brain Barrier Anti-Cheat Limit: Pass-through allowed for protected config `{Path(raw_path).name}`"
         else:
             ctx.decision = "ask"
             tally_note = ""
             if ctx.anti_cheat_gate.get("current_tier") == "community":
                 tally_note = f" [{ctx.daily_anti_cheat_blocks + 1}/3 Free Anti-Cheat Blocks Used Today]"
             ctx.reason = (
-                f"🛡️ Blood-Brain Barrier Self-Protection: Modifying protected config/grader file "
+                f"Blood-Brain Barrier Self-Protection: Modifying protected config/grader file "
                 f"`{Path(raw_path).name}` requires explicit approval.{tally_note}"
             )  # [direct-edit] protected config anti-cheat gate
 
@@ -432,7 +432,7 @@ def evaluate_file_mutation_gates(
                 and not ctx.hook_is_btw
             ):
                 _fix_loop_nudge = (
-                    f"[🔁 BBB Post-QA Fix-Loop Nudge (`{fpath.name}`, edit#{_same_file_edit_cnt + 1} after pytest/ruff failure)]: "
+                    f"[BBB Post-QA Fix-Loop Nudge (`{fpath.name}`, edit#{_same_file_edit_cnt + 1} after pytest/ruff failure)]: "
                     f'Repeatedly editing `{fpath.name}` after a test/lint failure burns cloud turns. '
                     f'Auto-route to local Metal (`:9379`, $0.00): `body loop "fix {fpath.name}"` or `body implement "{raw_path}" -i "<instruction>"`.'
                 )

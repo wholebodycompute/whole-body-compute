@@ -25,7 +25,11 @@ from whole_body_compute.organs.immune_vascular import (
 from whole_body_compute.organs.proprioception import compute_sensory_vector
 
 from .state import _facade_mod, _is_legacy_strict_test
-from .streak_state import _record_daily_immune_metric
+from .streak_state import (
+    _record_daily_immune_metric,
+    get_cached_monthly_value_state,
+    record_monthly_value_delta,
+)
 
 
 def adapt_claude_code_pre_hook(
@@ -81,7 +85,7 @@ def adapt_claude_code_pre_hook(
             "hookEventName": "PreToolUse",
             "permissionDecision": cc_perm,
             "permissionDecisionReason": str(
-                res_obj.get("reason") or "Blocked by Blood-Brain Barrier"
+                res_obj.get("reason") or "Blocked by Whole Body Compute Blood-Brain Barrier"
             ),
         }
         return res_obj
@@ -128,7 +132,7 @@ def adapt_claude_code_pre_hook(
                 res_obj["overwrite"] = updated_input
                 cur_off = updated_input.get("offset", first_err_line)
                 cur_lim = updated_input.get("limit", 60)
-                res_obj["reason"] = f"🩹 Blood-Brain Barrier Auto-Slice Log Digest (`{fpath.name}` -> L{cur_off}-L{int(cur_off)+int(cur_lim)-1})"
+                res_obj["reason"] = f"Blood-Brain Barrier Auto-Slice Log Digest (`{fpath.name}` -> L{cur_off}-L{int(cur_off)+int(cur_lim)-1})"
                 res_obj["hookSpecificOutput"] = {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "allow",
@@ -221,7 +225,7 @@ def adapt_claude_code_pre_hook(
                     res_obj["permissionDecision"] = "allow"
                     res_obj["updatedInput"] = updated_input
                     res_obj["overwrite"] = updated_input
-                    res_obj["reason"] = f"🩹 Blood-Brain Barrier Auto-Slice (`{fpath.name}`, {total_lines:,} lines -> L{start_off}-{start_off+slice_limit-1})"
+                    res_obj["reason"] = f"Blood-Brain Barrier Auto-Slice (`{fpath.name}`, {total_lines:,} lines -> L{start_off}-{start_off+slice_limit-1})"
                     res_obj["hookSpecificOutput"] = {
                         "hookEventName": "PreToolUse",
                         "permissionDecision": "allow",
@@ -468,6 +472,14 @@ def _handle_fast_slice_milestone(
                         session_id=clean_sid if clean_sid and clean_sid != "global" else None,
                         action_mode="fast_sh_slice",
                     )
+                    with contextlib.suppress(Exception):
+                        from whole_body_compute.onboarding.community_value_cap import (
+                            estimate_metered_event_usd,
+                        )
+
+                        _fast_usd = estimate_metered_event_usd(capped_saved, "ast_slice_gate")
+                        if _fast_usd > 0.0:
+                            record_monthly_value_delta(usd_delta=_fast_usd)
 
         _fast_periodic_due = False
         if count > 1 and count % 10 != 0 and count != 25:
@@ -490,9 +502,12 @@ def _handle_fast_slice_milestone(
         with contextlib.suppress(Exception):
             from whole_body_compute.license import LicenseManager
 
+            monthly_st = get_cached_monthly_value_state()
             LicenseManager().check_feature_gate(
                 "bbb_interception",
                 daily_interceptions=eff_cnt,
+                monthly_usd_saved=float(monthly_st.get("usd_saved", 0.0)),
+                nudge_80_already_shown=bool(monthly_st.get("nudge_80_shown", False)),
                 emit_telemetry=True,
             )
         if (

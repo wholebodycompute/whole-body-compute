@@ -407,6 +407,7 @@ def _build_thread_detail(
             last_turn_cache_read_tokens=int(sess.get("last_turn_cache_read_tokens") or 0),
             last_turn_input_tokens=int(sess.get("last_turn_input_tokens") or 0),
             turn_count=turns,
+            observed_cache_ttl_sec=int(sess.get("observed_cache_ttl_sec") or 0) or None,
         )
         marginal = compute_marginal_turn_cost(
             live_tokens,
@@ -482,6 +483,36 @@ def _build_thread_detail(
         detail["cache_read_tokens"] = cr_tok
         detail["cache_write_tokens"] = cw_tok
         detail["output_tokens"] = out_tok
+    cw_1h_tok = max(0, int(sess.get("cache_write_1h_tokens") or 0))
+    if cw_1h_tok > 0:
+        detail["cache_write_1h_tokens"] = cw_1h_tok
+    think_tok = max(0, int(sess.get("thinking_tokens") or 0))
+    if think_tok > 0:
+        detail["thinking_tokens"] = think_tok
+    models_used = sess.get("models_used")
+    if isinstance(models_used, list) and len(models_used) > 1:
+        detail["models_used"] = [str(m) for m in models_used if str(m).strip()]
+    compaction_cnt = max(0, int(sess.get("compaction_count") or 0))
+    if compaction_cnt > 0:
+        detail["compaction_count"] = compaction_cnt
+    web_search_cnt = max(0, int(sess.get("web_search_requests") or 0))
+    if web_search_cnt > 0:
+        detail["web_search_requests"] = web_search_cnt
+    sparkline = sess.get("turn_cost_sparkline")
+    if isinstance(sparkline, list) and len(sparkline) >= 2:
+        detail["turn_cost_sparkline"] = [round(float(x or 0.0), 4) for x in sparkline]
+    inflections = sess.get("cost_inflections")
+    if isinstance(inflections, list) and inflections:
+        detail["cost_inflections"] = [dict(ev) for ev in inflections if isinstance(ev, dict)]
+    if (
+        turns >= 3
+        and out_tok >= 4_000
+        and think_tok >= 0.70 * out_tok
+        and len(sess.get("edited_files") or ()) <= 1
+        and "thinking_heavy" not in hints
+    ):
+        hints.append("thinking_heavy")
+        detail["hints"] = hints
     if spend_usd > 0.0 or total_tok > 0 or live_tokens > 0:
         try:
             from whole_body_compute.finops.subscription_quota_calibration import (
@@ -515,6 +546,8 @@ def _build_thread_detail(
             detail["quota_plan_id"] = quota_est["plan_id"]
             detail["quota_plan_label"] = quota_est["plan_label"]
             detail["quota_monthly_usd"] = quota_est["monthly_usd"]
+            if (detail.get("quota_5h_pct") or 0) >= 100.0 or (detail.get("quota_weekly_pct") or 0) >= 100.0:
+                detail["quota_overage_risk"] = True
         except Exception:  # noqa: BLE001, S110
             pass
     if suggested_prompt and not sess.get("is_subagent"):

@@ -59,6 +59,11 @@ _SBFL_SKIP_DIRS = frozenset(
 )
 
 
+_CUE_DYNAMIC_NUM_RE = re.compile(
+    r"\b(?:Step\s+\d+|CSI\s+\d+(?:\.\d+)?|\d+(?:\.\d+)?KB|\d+K\s+tok|\d+\s+turns|\d+x)\b"
+)
+
+
 def _maybe_stash_antigravity_post_cue(
     payload: dict[str, Any], conv_id: str, step_idx: int, audit_log_path: Path | str | None, cues: list[str]
 ) -> None:
@@ -74,9 +79,13 @@ def _maybe_stash_antigravity_post_cue(
         cooldowns: dict[str, Any] = dict(c_state.get("preinv_cue_cooldowns") or {}) if isinstance(c_state.get("preinv_cue_cooldowns"), dict) else {}
         dirty = False
         for cue in clean_cues:
-            cue_hash = hashlib.sha256(cue.encode("utf-8")).hexdigest()[:16]
+            cue_key = _CUE_DYNAMIC_NUM_RE.sub("#", cue)
+            cue_hash = hashlib.sha256(cue_key.encode("utf-8")).hexdigest()[:16]
             prev = cooldowns.get(cue_hash)
-            if isinstance(prev, dict) and (now_ts - float(prev.get("ts", 0.0))) < 60.0 and 0 <= (cur_step - int(prev.get("step", 0))) < 3:
+            if isinstance(prev, dict) and (
+                (now_ts - float(prev.get("ts", 0.0))) < 60.0
+                or 0 <= (cur_step - int(prev.get("step", 0))) < 3
+            ):
                 continue
             cooldowns[cue_hash] = {"ts": now_ts, "step": cur_step}
             to_stash.append(cue)
@@ -205,7 +214,7 @@ def _maybe_emit_adaptive_sbfl_nudge(
     else:
         sbfl_call = f'`local_scout(localize_cmd="{cmd_preview}")` or `uv run body scout --localize "{cmd_preview}"`'
     sbfl_nudge = (
-        f"⚡ [WBC Spectrum Scout (SBFL) Nudge (>800L repo, {reason_tag})]: "
+        f"[WBC Spectrum Scout (SBFL) Nudge (>800L repo, {reason_tag})]: "
         f"Non-crash / test failure detected — localize the exact buggy function in 1 turn ($0.00) via "
         f"{sbfl_call} before reading >800L files."
     )
@@ -355,10 +364,46 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
 
     _append_immune_audit_event(_post_audit_entry, audit_log_path=audit_log_path)
 
-    active_reflex_cue = (
-        (None if sensory_vector.is_nominal else sensory_vector.autonomic_reflex_cue)
-        or tactile_fault_cue
-    )
+    raw_sensory_cue = None if sensory_vector.is_nominal else sensory_vector.autonomic_reflex_cue
+    if raw_sensory_cue and "Context saturated." in raw_sensory_cue:
+        _post_harness = sensory_vector.proprioception.harness_name
+        if _is_subagent_conversation(conv_id, payload) or _post_harness == "antigravity":
+            # Subagents cannot flush user chats; Antigravity uses turn-start PreInvocation
+            # Context Snowball Guard + mid-turn Bucket-2 (`csiBucketAlert`) below.
+            raw_sensory_cue = None
+        elif not is_strict_test and conv_id and conv_id not in ("local", "global"):
+            with contextlib.suppress(Exception):
+                _safe_post_cid = re.sub(r"[^a-zA-Z0-9._-]+", "_", conv_id)[:80]
+                _post_epoch = int(payload.get("compaction_count") or 0)
+                if _post_epoch == 0:
+                    _tp_post_chk, _ = _facade_mod()._resolve_transcript_metrics_for_hook(
+                        payload, conv_id
+                    )
+                    if _tp_post_chk and Path(_tp_post_chk).is_file():
+                        _, _, _post_epoch, _ = _inspect_hook_transcript_post_checkpoint(
+                            _tp_post_chk, 0.0
+                        )
+                _post_run_dir = (
+                    Path(audit_log_path).parent / "run"
+                    if audit_log_path is not None
+                    else _facade_mod()._get_wbc_run_dir()
+                )
+                _post_flush_marker = (
+                    _post_run_dir
+                    / f"wbc_flush_cue_{_safe_post_cid}.epoch"
+                )
+                if _post_flush_marker.is_file():
+                    _prev_post_obj = json.loads(_post_flush_marker.read_text(encoding="utf-8"))
+                    if int(_prev_post_obj.get("epoch", -1)) == _post_epoch:
+                        raw_sensory_cue = None
+                if raw_sensory_cue is not None:
+                    _post_flush_marker.parent.mkdir(parents=True, exist_ok=True)
+                    _post_flush_marker.write_text(
+                        json.dumps({"epoch": _post_epoch, "step_idx": int(step_idx or 0)}),
+                        encoding="utf-8",
+                    )
+
+    active_reflex_cue = raw_sensory_cue or tactile_fault_cue
     out_dict: dict[str, Any] = {
         "injectSteps": [],
         "homeostaticRegime": sensory_vector.homeostatic_regime,
@@ -469,7 +514,7 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
                 _pure_redact_logged = True
         if _ledger_secrets_cnt > 0:
             _secret_alert = (
-                f"🛡️ Blood-Brain Barrier Secret Egress Alert: Redacted {_ledger_secrets_cnt} "
+                f"Blood-Brain Barrier Secret Egress Alert: Redacted {_ledger_secrets_cnt} "
                 f"credential/secret token(s) from `{tool_name or 'tool'}` output in BBB airlock/telemetry. "
                 "Do not echo, log, or commit raw credentials."
             )
@@ -564,7 +609,7 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
             if crash_slices:
                 safe_slices = [_redact_crash(s) for s in crash_slices]
                 crash_block = (
-                    "[⚡ Blood-Brain Barrier Zero-Turn Crash Triage — Auto-Attached Source Frame(s)]:\n"
+                    "[Blood-Brain Barrier Zero-Turn Crash Triage — Auto-Attached Source Frame(s)]:\n"
                     + "\n\n".join(safe_slices)
                 )
                 out_dict["crashFrameFusion"] = crash_block
@@ -578,7 +623,7 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
                 from whole_body_compute.shield import record_shield_event
 
                 comp_crash_tok = max(1, len(crash_block) // 4)
-                m_loc = re.search(r"📍\s+([^\s:]+:\d+)", crash_slices[0])
+                m_loc = re.search(r"\s+([^\s:]+:\d+)", crash_slices[0])
                 crash_target = m_loc.group(1) if m_loc else (target_path_str or tool_name or "crash_triage")
                 saved_crash_tok = 1_200
                 if m_loc:
@@ -731,8 +776,8 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
                     _stash_preinv_context(
                         conv_id,
                         (
-                            f"[🌐 HTML Preview Live (`{html_p.name}`)]: When sharing HTML pages, always include "
-                            f"1-click `[👁️ Open Page]({view_url})` + `[✏️ Edit Visually]({edit_url})` + IDE `#L<copy>` line link."
+                            f"[HTML Preview Live (`{html_p.name}`)]: When sharing HTML pages, always include "
+                            f"1-click `[Open Page]({view_url})` + `[Edit Visually]({edit_url})` + IDE `#L<copy>` line link."
                         ),
                     )
 
@@ -746,7 +791,7 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
         out_dict["planRegistered"] = plan_reg
         out_dict["plan_registered"] = plan_reg
         reg_cue = (
-            f"[📋 WBC Plan Auto-Registered: `{plan_reg['id']}` "
+            f"[WBC Plan Auto-Registered: `{plan_reg['id']}` "
             f"({len(plan_reg.get('phases') or [])} phase(s)) -> `.agents/state.db`]"
         )
         prev_eph = out_dict.get("ephemeralMessage")
@@ -765,7 +810,7 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
         if m_handoff_cid:
             spawned_cid = m_handoff_cid.group(1)
             handoff_cue = (
-                f"[🚀 Context Handoff Spawned]: Tell the user that you completed the handoff "
+                f"[Context Handoff Spawned]: Tell the user that you completed the handoff "
                 f"and include this clickable link to the newly spawned conversation: "
                 f"[{spawned_cid}](conversation://{spawned_cid})"
             )
@@ -830,11 +875,11 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
                 else ""
             )
             csi_midturn_cue = (
-                f"[🔴 CSI RED ({post_active_kb:.0f}KB): Finish turn, then run `body flush --auto{conv_flag}`.]"
+                f"[CSI RED ({post_active_kb:.0f}KB): Finish turn, then run `body flush --auto{conv_flag}`.]"
             )
             out_dict["csiBucketAlert"] = True
             out_dict["csiPreinvStash"] = (
-                f"[🔴 Organ 04 Mid-Turn Cognitive Saturation Alert ({post_active_kb:.0f}KB, bucket {crossed_post})]: "
+                f"[Organ 04 Mid-Turn Cognitive Saturation Alert ({post_active_kb:.0f}KB, bucket {crossed_post})]: "
                 f"Context crossed >={crossed_post * int(CSI_WARN_BUCKET_KB)}KB during tool execution. "
                 "In your final response for this turn, proactively notify the user that context saturation is high "
                 f'and offer to run `body flush --auto{conv_flag} --goal "..." --milestone "..." --next-step "..."` '
@@ -944,7 +989,7 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
 
     if _fire_marathon_cp:
         _marathon_cue = (
-            f"[🧭 Marathon Checkpoint (streak={_post_streak_val}): "
+            f"[Marathon Checkpoint (streak={_post_streak_val}): "
             "Avoid re-reading inspected files, use local_scout ($0.00), and wrap up / compact.]"
         )
         out_dict["marathonCheckpoint"] = _marathon_cue
@@ -995,7 +1040,7 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
                     if _m_ctr:
                         _ctr_name = _m_ctr.group(1)
                 _eda_hint = (
-                    f"[🐳 Container EDA Batching Hint ({_eda_cnt} sequential `docker exec ... python3 -c` probes)]: "
+                    f"[Container EDA Batching Hint ({_eda_cnt} sequential `docker exec ... python3 -c` probes)]: "
                     f"Batch multiple container EDA checks into one script (`docker exec -i {_ctr_name} python3 - <<'PY'\n...\nPY`) "
                     f"or inspect container files directly via `body scout docker://{_ctr_name}/<path>`."
                 )
@@ -1029,7 +1074,7 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
                 _save_streak_state_dict(_post_streak_file, _post_streak_state)
             if _ci_poll_cnt >= 2 and _post_streak_val >= 25:
                 _ci_nudge = (
-                    f"[🔁 BBB CI-Polling Guardrail (poll #{_ci_poll_cnt}, streak={_post_streak_val})]: "
+                    f"[BBB CI-Polling Guardrail (poll #{_ci_poll_cnt}, streak={_post_streak_val})]: "
                     "Run `gh pr checks --watch` outside the LLM turn or exit once auto-merge is armed instead of polling CI in-turn."
                 )
                 out_dict["ciPollingGuardrail"] = _ci_nudge

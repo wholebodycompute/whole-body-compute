@@ -1460,6 +1460,7 @@ def compute_dual_metric_accounting(
     window_days: int,
     shield_quota_multiplier: float = 1.0,
     hermes_pool_spend: dict[str, float] | None = None,
+    direct_realistic_saved_usd: float | None = None,
 ) -> dict[str, Any]:
     """Compute Dual-Metric accounting: API-Equiv Value ($) vs Actual Cash Billed ($) + Runway."""
     active_subs = [p for p in subscriptions if p.get("active", True)]
@@ -1581,12 +1582,37 @@ def compute_dual_metric_accounting(
     )
     actual_billed_usd = round(sub_window_usd + metered_api_usd, 2)
 
+    local_metal_usd = round(max(0.0, float(local_metal_api_equiv_usd or 0.0)), 2)
+    cloud_quota_used_usd = round(max(0.0, api_equiv_usd - local_metal_usd), 2)
+
     if actual_billed_usd > 0.0:
         sub_stretch = round(max(1.0, api_equiv_usd / actual_billed_usd), 2)
     else:
         sub_stretch = 1.0
     shield_quota_mult = round(max(1.0, float(shield_quota_multiplier or 1.0)), 2)
-    quota_runway_mult = round(max(1.0, shield_quota_mult, sub_stretch), 2)
+
+    if direct_realistic_saved_usd is not None:
+        cloud_quota_avoided_usd = round(max(0.0, float(direct_realistic_saved_usd or 0.0)), 2)
+        if cloud_quota_used_usd <= 0.0:
+            quota_runway_mult = 1.0
+            quota_runway_status = (
+                "local_only" if (local_metal_usd > 0.0 or cloud_quota_avoided_usd > 0.0) else "idle"
+            )
+        else:
+            quota_runway_mult = round(
+                max(1.0, (cloud_quota_used_usd + cloud_quota_avoided_usd) / cloud_quota_used_usd),
+                2,
+            )
+            quota_runway_status = "low_sample" if cloud_quota_used_usd < 2.0 else "ok"
+    else:
+        cloud_quota_avoided_usd = 0.0
+        quota_runway_mult = shield_quota_mult
+        if cloud_quota_used_usd <= 0.0:
+            quota_runway_status = "local_only" if local_metal_usd > 0.0 else "idle"
+        else:
+            quota_runway_status = "low_sample" if cloud_quota_used_usd < 2.0 else "ok"
+
+    quota_runway_gain_pct = round(max(0.0, (quota_runway_mult - 1.0) * 100.0), 1)
 
     return {
         "api_equiv_usd": api_equiv_usd,
@@ -1594,8 +1620,12 @@ def compute_dual_metric_accounting(
         "subscription_monthly_usd": sub_monthly_usd,
         "subscription_window_usd": sub_window_usd,
         "metered_api_usd": metered_api_usd,
-        "local_metal_value_usd": round(max(0.0, float(local_metal_api_equiv_usd or 0.0)), 2),
+        "local_metal_value_usd": local_metal_usd,
+        "cloud_quota_used_usd": cloud_quota_used_usd,
+        "cloud_quota_avoided_usd": cloud_quota_avoided_usd,
         "quota_runway_mult": quota_runway_mult,
+        "quota_runway_gain_pct": quota_runway_gain_pct,
+        "quota_runway_status": quota_runway_status,
         "shield_quota_mult": shield_quota_mult,
         "subscription_stretch_mult": sub_stretch,
         "covered_harnesses": sorted(set(covered_agent_names)),
@@ -2571,6 +2601,7 @@ def _collect_universal_spend_report(
         window_days=window_days,
         shield_quota_multiplier=float(shield_summary.get("quota_multiplier_est", 1.0) or 1.0),
         hermes_pool_spend=hermes_pool_spend or None,
+        direct_realistic_saved_usd=float(savings_range.get("direct_realistic_usd", 0.0) or 0.0),
     )
 
     covered_set = set(dual_metric["covered_harnesses"]) | covered_agents
@@ -2859,6 +2890,7 @@ def _collect_universal_spend_report(
         by_agent=by_agent,
         failed_retry_sessions=failed_retry_sessions,
         window_days=window_days,
+        direct_saved_usd=sr_direct_realistic,
     )
 
     report: dict[str, Any] = {

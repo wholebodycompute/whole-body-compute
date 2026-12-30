@@ -140,7 +140,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
             ctx.secrets_blocked_in_airlock = max(1, ctx.secrets_blocked_in_airlock + 1)
         ctx.decision = "deny" if strict_deny else "ask"
         ctx.stage_triggered = 3
-        ctx.reason = f"🛡️ Blood-Brain Barrier {v_res.get('reason')}"
+        ctx.reason = f"Blood-Brain Barrier {v_res.get('reason')}"
     elif ctx.decision == "allow" and not no_rewrite and not _is_isolated_docker:
         # Pre-flight egress secret scrub for direct file-dump commands (`cat`/`head`/`tail` <file>)
         # so harnesses whose PostToolUse hook cannot rewrite stdout still receive `[REDACTED]` output.
@@ -199,7 +199,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
                             ctx.shell_auto_healed = True
                             ctx.secrets_blocked_in_airlock += len(_secret_hits)
                             ctx.reason = (
-                                f"🛡️ Blood-Brain Barrier Secret Egress Scrub: Auto-redacted "
+                                f"Blood-Brain Barrier Secret Egress Scrub: Auto-redacted "
                                 f"{len(_secret_hits)} credential(s) from `{_cat_path.name}`"
                             )
                 except OSError:
@@ -240,7 +240,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
             ctx.overwrite_args[cmd_arg_key] = healed_cmd
             ctx.direct_tokens_saved = max(ctx.direct_tokens_saved, 1200)
             ctx.reason = (
-                f"🛡️ Blood-Brain Barrier Truncation-Cascade Auto-Clamp: Auto-healed `{cmd_line[:80]}` to `{healed_cmd}` "
+                f"Blood-Brain Barrier Truncation-Cascade Auto-Clamp: Auto-healed `{cmd_line[:80]}` to `{healed_cmd}` "
                 f"due to recent truncation cascade events (capped at 60 lines)."
             )
         else:
@@ -337,7 +337,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
                         ctx.direct_tokens_saved = 0
                         ctx.quadratic_tokens_saved = 0
                     ctx.reason = (
-                        f"🩹 Blood-Brain Barrier Auto-Heal: Rewrote `{cmd_line[:80]}` to `{pytest_healed}`"
+                        f"Blood-Brain Barrier Auto-Heal: Rewrote `{cmd_line[:80]}` to `{pytest_healed}`"
                     )
                 elif pytest_explicit_handled:
                     ctx.decision = "allow"
@@ -397,7 +397,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
                             ctx.direct_tokens_saved = 0
                             ctx.quadratic_tokens_saved = 0
                             ctx.reason = (
-                                f"🩹 Blood-Brain Barrier Auto-Heal: Rewrote `{cmd_line[:80]}` to `{healed_cmd}`"
+                                f"Blood-Brain Barrier Auto-Heal: Rewrote `{cmd_line[:80]}` to `{healed_cmd}`"
                             )
                             if _bloat_cat in ("git_diff_flood", "unbounded_search", "container_log_flood"):
                                 ctx.inspection_fastpath_rewritten = True
@@ -429,7 +429,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
                             ctx.quadratic_tokens_saved = ctx.direct_tokens_saved * remaining_turns
                             ctx.reason = str(
                                 bloat_res.get("reason")
-                                or "🛡️ Blood-Brain Barrier Context-Tax Gate: Shell bloat blocked"
+                                or "Blood-Brain Barrier Context-Tax Gate: Shell bloat blocked"
                             )
                     elif not ctx.shell_auto_healed:
                         _harness_name = (
@@ -446,7 +446,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
                             ctx.direct_tokens_saved = 0
                             ctx.quadratic_tokens_saved = 0
                             ctx.reason = (
-                                f"🩹 Blood-Brain Barrier PreTool Compaction: Rewrote `{cmd_line[:80]}` to `{compacted_cmd[:120]}`"
+                                f"Blood-Brain Barrier PreTool Compaction: Rewrote `{cmd_line[:80]}` to `{compacted_cmd[:120]}`"
                             )
 
     if (
@@ -475,7 +475,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
             match_tool = re.search(r"\b(grep|rg)\b", cmd_line)
             tool_kw = match_tool.group(1) if match_tool else "grep"
             _grep_nudge_msg = (
-                f'⚡ Blood-Brain Barrier Scout Nudge: `{tool_kw}` used {raw_grep_cnt}x — '
+                f'Blood-Brain Barrier Scout Nudge: `{tool_kw}` used {raw_grep_cnt}x — '
                 f'batch via MCP `local_scout(target=".", query="...")` or `body scout <dir> -q "..."` ($0).'
             )
             ctx.ephemeral_message = (
@@ -490,7 +490,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
         or ("osascript" in cmd_line and "System Events" in cmd_line)
     ):
         foveal_guidance = (
-            "👁️✋ [Foveal Eyes & Hands Shortcut]: For inspecting or clicking live macOS apps or logged-in Chrome windows "
+            "[Foveal Eyes & Hands Shortcut]: For inspecting or clicking live macOS apps or logged-in Chrome windows "
             "without `--remote-debugging-port`, `osascript`, or ~15,000-token screenshots, use:\n"
             '  • Inspect DOM (<350ms, ~995 tok): `uv run body eyes --app "Google Chrome" --max-elements 120`\n'
             '  • Click element/button:           `uv run body hands --click-title "<label>" --app "Google Chrome"` (or `--act <e_id>`)\n'
@@ -543,7 +543,7 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
                         else "Gate"
                     )
                     _qa_msg = (
-                        f"[🧪 BBB Local-QA Loop {_qa_tag} (qa#{_cur_qa_count})]: "
+                        f"[BBB Local-QA Loop {_qa_tag} (qa#{_cur_qa_count})]: "
                         "Use `body loop` ($0.00 local edit-test loop), "
                         "`uv run ruff check --select E9,F63,F7,F82,F811`, "
                         "or bounded `pytest -q --tb=short`."
@@ -615,11 +615,11 @@ def handle_search_dir_gate(ctx: PreToolContext) -> None:
                 ctx.direct_tokens_saved = 3500
                 ctx.quadratic_tokens_saved = ctx.direct_tokens_saved * max(1, 25 - ctx.step_idx)
                 ctx.reason = (
-                    f"🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `{tool_name}` blocked "
+                    f"Blood-Brain Barrier Context-Tax Gate: Unbounded `{tool_name}` blocked "
                     f"(path='{search_path or '.'}', pattern='{query_val}', filter='{include_filter or 'none'}').\n"
                     "Searching root directories without file/glob filters, searching inside `node_modules`/`.venv`/`.git`/`dist`/`build`, "
                     "or using generic single-char/wildcard regexes floods cloud context.\n"
-                    "👉 Action Required: Scope directory/glob filters, use bounded `rg -n --max-count=50 <pattern> <subdir>`, "
+                    "Action Required: Scope directory/glob filters, use bounded `rg -n --max-count=50 <pattern> <subdir>`, "
                     "or run local on-device scout ($0.00):\n"
                     '   body scout <path> -q "<your question>"  (or: python3 -m whole_body_compute.local.scout <path> -q "<your question>")'
                 )
@@ -630,8 +630,8 @@ def handle_search_dir_gate(ctx: PreToolContext) -> None:
             ctx.direct_tokens_saved = 3000
             ctx.quadratic_tokens_saved = ctx.direct_tokens_saved * max(1, 25 - ctx.step_idx)
             ctx.reason = (
-                f"🛡️ Blood-Brain Barrier Context-Tax Gate: Directory/glob crawl into `{search_path}` blocked.\n"
-                "👉 Action Required: Avoid crawling `node_modules`/`.venv`/`.git`/`dist`/`build` or use `body scout <path> -q \"<query>\"` (`whole_body_compute.local.scout`)."
+                f"Blood-Brain Barrier Context-Tax Gate: Directory/glob crawl into `{search_path}` blocked.\n"
+                "Action Required: Avoid crawling `node_modules`/`.venv`/`.git`/`dist`/`build` or use `body scout <path> -q \"<query>\"` (`whole_body_compute.local.scout`)."
             )
 
     if (
@@ -656,7 +656,7 @@ def handle_search_dir_gate(ctx: PreToolContext) -> None:
         ):
             _grep_dir_hint = search_path or "<dir>"
             _grep_nudge_msg = (
-                f'⚡ Blood-Brain Barrier Scout Nudge: `{tool_name}` used {raw_grep_cnt}x — '
+                f'Blood-Brain Barrier Scout Nudge: `{tool_name}` used {raw_grep_cnt}x — '
                 f'batch via MCP `local_scout(target="{_grep_dir_hint}", query="...")` or `body scout "{_grep_dir_hint}" -q "..."` ($0).'
             )
             ctx.ephemeral_message = (
@@ -692,7 +692,7 @@ def handle_db_browser_gate(ctx: PreToolContext) -> None:
                 ctx.shell_auto_healed = True
                 ctx.overwrite_args[sql_key] = healed_sql
                 ctx.reason = (
-                    f"🩹 Blood-Brain Barrier Auto-Heal: Appended `LIMIT 100` to unbounded SQL query in `{tool_name}` "
+                    f"Blood-Brain Barrier Auto-Heal: Appended `LIMIT 100` to unbounded SQL query in `{tool_name}` "
                     f"(saved ~{ctx.direct_tokens_saved:,} direct tokens)"
                 )
             else:
@@ -700,6 +700,6 @@ def handle_db_browser_gate(ctx: PreToolContext) -> None:
                 ctx.stage_triggered = 1
                 ctx.context_gate_triggered = True
                 ctx.reason = (
-                    f"🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded SQL `SELECT` without `LIMIT` in `{tool_name}` blocked.\n"
-                    f"👉 Action Required: Append `LIMIT 100` (e.g. `{healed_sql}`)."
+                    f"Blood-Brain Barrier Context-Tax Gate: Unbounded SQL `SELECT` without `LIMIT` in `{tool_name}` blocked.\n"
+                    f"Action Required: Append `LIMIT 100` (e.g. `{healed_sql}`)."
                 )

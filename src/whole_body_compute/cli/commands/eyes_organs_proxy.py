@@ -485,22 +485,22 @@ def dispatch_eyes_organs_proxy(cmd: str, args: argparse.Namespace) -> int | None
                 large_procs = vitals.get("large_processes", [])
                 tachy_procs = vitals.get("tachycardic_processes", [])
                 print()
-                print("📡 [High-RAM / High-CPU Process Radar (>= 500 MB or >= 20% CPU)]")
+                print("[High-RAM / High-CPU Process Radar (>= 500 MB or >= 20% CPU)]")
                 print("─" * 84)
                 if large_procs or tachy_procs:
                     for p in tachy_procs:
-                        print(f"  • ⚠️  [RUNAWAY TACHYCARDIA] [{p['pid']}] {p['name']} - {p.get('rss_mb', 0):.1f} MB RSS ({p.get('rss_gb', 0):.2f} GB), {p.get('cpu_pct', 0):.1f}% CPU (up {p.get('elapsed', '0s')})")
+                        print(f"  • [WARN]  [RUNAWAY TACHYCARDIA] [{p['pid']}] {p['name']} - {p.get('rss_mb', 0):.1f} MB RSS ({p.get('rss_gb', 0):.2f} GB), {p.get('cpu_pct', 0):.1f}% CPU (up {p.get('elapsed', '0s')})")
                     for p in large_procs:
                         if any(tp.get("pid") == p.get("pid") for tp in tachy_procs):
                             continue
-                        tag = "⚠️ HIGH-LOAD" if p.get("cpu_pct", 0) >= 20.0 or p.get("rss_mb", 0) >= 1500.0 else "ℹ️ HEAVY"
+                        tag = "[WARN] HIGH-LOAD" if p.get("cpu_pct", 0) >= 20.0 or p.get("rss_mb", 0) >= 1500.0 else "[INFO] HEAVY"
                         print(f"  • {tag} [{p['pid']}] {p['name']} - {p.get('rss_mb', 0):.1f} MB RSS ({p.get('rss_gb', 0):.2f} GB), {p.get('cpu_pct', 0):.1f}% CPU (up {p.get('elapsed', '0s')})")
                 else:
                     print("  • Status: Clean - 0 runaway or oversized (>= 500 MB / >= 20% CPU) processes detected.")
                 print("─" * 84)
                 print()
             elif cmd == "eyes":
-                print("  💡 Tip: Pass `--app <App>` or `--max-elements 20` to capture a live Foveal AXUIElement DOM snapshot.")
+                print("  Tip: Pass `--app <App>` or `--max-elements 20` to capture a live Foveal AXUIElement DOM snapshot.")
                 print()
         return 0 if organ_res.get("status") != "fail" else 1
 

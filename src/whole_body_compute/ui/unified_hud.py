@@ -3,16 +3,17 @@ Native macOS Pure Apple-Style Unified Dynamic Island HUD.
 Provides a clean, borderless, frosted-glass fixed-size (480x58) capsule HUD anchored
 at the lower-right of the screen just above the lower dock/bar (or configured position)
 or user-dragged position, smoothly updating its internal content across agent lifecycle states:
-- IDLE: "🎙️ VoiceFi • Ready (⇧⌘N)"
-- THINKING: Reasoning indicator ("🧠 Antigravity • Thinking...")
-- WORKING: Tool action card ("⚡ Antigravity • Running pytest...")
+- IDLE: "VoiceFi • Ready (⇧⌘N)"
+- THINKING: Reasoning indicator ("Antigravity • Thinking...")
+- WORKING: Tool action card ("Antigravity • Running pytest...")
 - SPEAKING: Live speech subtitles ("Antigravity • Viv [Speaking • Esc to stop]")
-- LISTENING: Microphone VAD indicator with live typing stream ("🎙️ Listening (Jake) • Live Stream")
-- EDITING: Interactive review & edit capsule before prompt submission ("✏️ Review & Edit Prompt")
+- LISTENING: Microphone VAD indicator with live typing stream ("Listening (Jake) • Live Stream")
+- EDITING: Interactive review & edit capsule before prompt submission ("Review & Edit Prompt")
 - PAUSED / TRANSCRIBING / DONE: Acoustic state indicators
 """
 
 import os
+import stat
 import sys
 import math
 import threading
@@ -75,36 +76,36 @@ from PyObjCTools import AppHelper
 from whole_body_compute.config import load_config, save_config
 
 AVATAR_ICONS: Dict[str, str] = {
-    "antigravity": "🤖",
-    "main": "🤖",
-    "researcher": "🔍",
-    "debugger": "🐞",
-    "qa": "🐞",
-    "tester": "🐞",
-    "architect": "📐",
-    "devops": "📐",
-    "claude": "🎭",
-    "cursor": "⚡",
-    "openai": "✨",
-    "chatgpt": "✳️",
-    "codex": "✳️",
-    "terminal": "💻",
-    "windsurf": "🏄",
-    "obsidian": "💎",
-    "vscode": "💻",
-    "christopher": "🧔",
-    "aria": "⚡",
-    "sonia": "🔬",
-    "guy": "☕",
-    "william": "🦘",
-    "jenny": "👩‍💻",
-    "samantha": "🍎",
-    "alex": "🍏",
-    "daniel": "🎙️",
-    "viv": "✨",
-    "emily": "🍀",
-    "steffan": "🎩",
-    "andrew": "🤠",
+    "antigravity": "",
+    "main": "",
+    "researcher": "",
+    "debugger": "",
+    "qa": "",
+    "tester": "",
+    "architect": "",
+    "devops": "",
+    "claude": "",
+    "cursor": "",
+    "openai": "",
+    "chatgpt": "✳",
+    "codex": "✳",
+    "terminal": "",
+    "windsurf": "",
+    "obsidian": "",
+    "vscode": "",
+    "christopher": "",
+    "aria": "",
+    "sonia": "",
+    "guy": "",
+    "william": "",
+    "jenny": "‍",
+    "samantha": "",
+    "alex": "",
+    "daniel": "",
+    "viv": "",
+    "emily": "",
+    "steffan": "",
+    "andrew": "",
 }
 
 
@@ -189,6 +190,96 @@ def is_headless() -> bool:
 HUD_OWNER_FILE = Path("/tmp/voicefi_hud_owner.json")
 
 
+def _is_trusted_hud_owner_lstat(st: os.stat_result) -> bool:
+    """Validate lstat result is a regular, non-symlink file owned by the current UID."""
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return False
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        return False
+    return True
+
+
+def _read_hud_owner_text(p: Path) -> str:
+    """Read HUD owner marker strictly from a trusted UID-owned regular non-symlink file."""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return ""
+    if not _is_trusted_hud_owner_lstat(st):
+        return ""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(p), flags)
+    except OSError:
+        return ""
+    try:
+        fst = os.fstat(fd)
+        if fst.st_ino != st.st_ino or not stat.S_ISREG(fst.st_mode):
+            return ""
+        if hasattr(os, "getuid") and fst.st_uid != os.getuid():
+            return ""
+        chunks: list[bytes] = []
+        remaining = 16384
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks).decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    finally:
+        os.close(fd)
+
+
+def _write_hud_owner_text(p: Path, content: str) -> None:
+    """Write HUD owner marker using O_NOFOLLOW and 0600 permissions without chmodding /tmp."""
+    parent = p.parent
+    if parent not in (Path("/tmp"), Path("/private/tmp")):
+        if parent.is_symlink():
+            raise PermissionError(f"Refusing symlinked HUD run directory: {parent}")
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            pst = os.lstat(parent)
+            if stat.S_ISLNK(pst.st_mode) or not stat.S_ISDIR(pst.st_mode):
+                raise PermissionError(f"Invalid HUD run directory: {parent}")
+            if hasattr(os, "getuid") and pst.st_uid != os.getuid():
+                raise PermissionError(f"Untrusted HUD run directory owner: {parent}")
+            os.chmod(parent, 0o700)
+        except OSError:
+            pass
+    if os.path.lexists(p):
+        st = os.lstat(p)
+        if not _is_trusted_hud_owner_lstat(st):
+            raise PermissionError(f"Refusing to overwrite untrusted HUD owner file: {p}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(p), flags, 0o600)
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or (hasattr(os, "getuid") and fst.st_uid != os.getuid()):
+            raise PermissionError(f"Untrusted HUD owner descriptor: {p}")
+        os.chmod(fd, 0o600)
+        data = content.encode("utf-8")
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            view = view[written:]
+    finally:
+        os.close(fd)
+
+
+def _unlink_hud_owner(p: Path) -> None:
+    """Unlink HUD owner marker only if lstat confirms it is a UID-owned regular non-symlink file."""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return
+    if not _is_trusted_hud_owner_lstat(st):
+        return
+    p.unlink(missing_ok=True)
+
+
 def _is_pid_alive(pid: int) -> bool:
     """Check if a process ID is running on macOS."""
     if pid <= 0:
@@ -207,19 +298,18 @@ def _get_active_hud_owner_pid() -> Optional[int]:
     my_pid = os.getpid()
 
     # 1. Check HUD owner lock/marker file
-    if HUD_OWNER_FILE.is_file():
-        try:
-            raw = HUD_OWNER_FILE.read_text(encoding="utf-8").strip()
-            if raw:
-                data = json.loads(raw)
-                if isinstance(data, dict):
-                    owner_pid = int(data.get("pid", 0))
-                    if owner_pid > 0 and owner_pid != my_pid and _is_pid_alive(owner_pid):
-                        return owner_pid
-                    elif owner_pid > 0 and not _is_pid_alive(owner_pid):
-                        HUD_OWNER_FILE.unlink(missing_ok=True)
-        except Exception:
-            pass
+    try:
+        raw = _read_hud_owner_text(HUD_OWNER_FILE).strip()
+        if raw:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                owner_pid = int(data.get("pid", 0))
+                if owner_pid > 0 and owner_pid != my_pid and _is_pid_alive(owner_pid):
+                    return owner_pid
+                elif owner_pid > 0 and not _is_pid_alive(owner_pid):
+                    _unlink_hud_owner(HUD_OWNER_FILE)
+    except Exception:
+        pass
 
     # 2. Check Quartz window server for an existing on-screen HUD window
     try:
@@ -327,7 +417,7 @@ except objc.nosuchclass_error:
         def drawRect_(self, dirtyRect):
             objc.super(HUDQuickControlsButtonView, self).drawRect_(dirtyRect)
             try:
-                gear_str = objc.lookUpClass("NSString").stringWithString_("⚙️")
+                gear_str = objc.lookUpClass("NSString").stringWithString_("")
                 font = NSFont.systemFontOfSize_(13.0)
                 import AppKit
 
@@ -858,7 +948,7 @@ class UnifiedDynamicIslandHUD:
             a_key = agent_name.lower().strip()
             if a_key in AVATAR_ICONS:
                 return AVATAR_ICONS[a_key]
-        return "🤖"
+        return ""
 
     def _resolve_voicefi_state_icon(self, state: str = "idle") -> Optional[Any]:
         """Generate and cache crisp native vector NSImage for VoiceFi reactive character."""
@@ -1006,9 +1096,9 @@ class UnifiedDynamicIslandHUD:
             hrs = stats.get("time_reclaimed_hours", 0.0)
             avg_lat = stats.get("avg_local_latency_ms", 0.0)
             lat_str = f"{avg_lat:.0f}ms avg" if avg_lat > 0 else "<250ms avg"
-            return f"⚡ Edge Velocity: {lat_str} | ⏳ Today's Time Reclaimed: {hrs:.1f} hrs"
+            return f"Edge Velocity: {lat_str} | Today's Time Reclaimed: {hrs:.1f} hrs"
         except Exception:
-            return "⚡ Edge Velocity: <250ms avg | ⏳ Today's Time Reclaimed: 0.0 hrs"
+            return "Edge Velocity: <250ms avg | Today's Time Reclaimed: 0.0 hrs"
 
     def _resolve_active_conversation_app(self, conv_id: Optional[str] = None) -> Optional[str]:
         """Resolve the originating application name for the active or given conversation."""
@@ -1086,25 +1176,25 @@ class UnifiedDynamicIslandHUD:
     def _resolve_app_emoji(self, name: Optional[str]) -> str:
         """Resolve fallback emoji for an application or agent."""
         if not name:
-            return "🤖"
+            return ""
         key = name.lower().strip()
         if key in ("antigravity", "gemini", "main"):
-            return "🤖"
+            return ""
         if key in ("claude", "claude code", "claude_code", "claude-code"):
-            return "🎭"
+            return ""
         if key in ("codex", "openai_codex", "openai-codex", "chatgpt", "openai"):
-            return "✳️"
+            return "✳"
         if key in ("cursor", "cursor composer"):
-            return "⚡"
+            return ""
         if key in ("windsurf", "windsurf cascade"):
-            return "🏄"
+            return ""
         if key in ("terminal", "iterm", "ghostty"):
-            return "💻"
+            return ""
         if key in ("obsidian",):
-            return "💎"
+            return ""
         if key in ("vscode", "code", "visual studio code"):
-            return "💻"
-        return AVATAR_ICONS.get(key, "🤖")
+            return ""
+        return AVATAR_ICONS.get(key, "")
 
     def _resolve_app_colors(self, name: Optional[str]) -> Dict[str, Any]:
         """Resolve signature accent, border, tag, and waveform colors based on the app or AI agent speaking."""
@@ -1497,9 +1587,9 @@ class UnifiedDynamicIslandHUD:
             try:
                 import json
 
-                HUD_OWNER_FILE.write_text(
+                _write_hud_owner_text(
+                    HUD_OWNER_FILE,
                     json.dumps({"pid": os.getpid(), "created_at": time.time()}),
-                    encoding="utf-8",
                 )
             except Exception:
                 pass
@@ -1510,12 +1600,11 @@ class UnifiedDynamicIslandHUD:
                 try:
                     import json
 
-                    if HUD_OWNER_FILE.is_file():
-                        raw = HUD_OWNER_FILE.read_text(encoding="utf-8").strip()
-                        if raw:
-                            data = json.loads(raw)
-                            if data.get("pid") == os.getpid():
-                                HUD_OWNER_FILE.unlink(missing_ok=True)
+                    raw = _read_hud_owner_text(HUD_OWNER_FILE).strip()
+                    if raw:
+                        data = json.loads(raw)
+                        if isinstance(data, dict) and data.get("pid") == os.getpid():
+                            _unlink_hud_owner(HUD_OWNER_FILE)
                 except Exception:
                     pass
 
@@ -1581,7 +1670,7 @@ class UnifiedDynamicIslandHUD:
         self._effect_view.setAutoresizingMask_(NSViewWidthSizable | NSViewHeightSizable)
         self._root_view.addSubview_(self._effect_view)
 
-        # Quick Controls Settings button (⚙️)
+        # Quick Controls Settings button ()
         try:
             self._gear_btn = HUDQuickControlsButtonView.alloc().initWithFrame_(
                 NSRect(NSPoint(454, 27), NSSize(32, 26))
@@ -2998,7 +3087,7 @@ class UnifiedDynamicIslandHUD:
             pass
 
         if mute_mac:
-            tag = "📱 Companion (🔇 Muted)"
+            tag = "Companion (Muted)"
             body = "Remote companion active • Laptop speakers muted"
         else:
             tag = "Ready (⇧⌘N • ⌃M)" if antigravity_mic else "Ready (⇧⌘N)"
@@ -3508,13 +3597,13 @@ class UnifiedDynamicIslandHUD:
         self._training_last_action = current_action
         mins = int(elapsed_seconds) // 60
         secs = int(elapsed_seconds) % 60
-        tag = f"🔴 Step {step_count} • {mins:02d}:{secs:02d}"
+        tag = f"Step {step_count} • {mins:02d}:{secs:02d}"
         crimson_border = NSColor.colorWithCalibratedRed_green_blue_alpha_(1.0, 0.18, 0.25, 0.92)
         crimson_tag = NSColor.colorWithCalibratedRed_green_blue_alpha_(1.0, 0.22, 0.28, 0.98)
 
         self._apply_rich_state(
             state="training",
-            avatar_emoji="🔴",
+            avatar_emoji="",
             avatar_bg=NSColor.colorWithCalibratedRed_green_blue_alpha_(0.9, 0.1, 0.2, 0.25),
             title="Pal Training",
             tag_text=tag,
@@ -3584,7 +3673,7 @@ class UnifiedDynamicIslandHUD:
             self._training_last_action = last_action
         mins = int(elapsed_seconds) // 60
         secs = int(elapsed_seconds) % 60
-        tag = f"🔴 Step {step_count} • {mins:02d}:{secs:02d}"
+        tag = f"Step {step_count} • {mins:02d}:{secs:02d}"
 
         def _update():
             if (
@@ -3685,7 +3774,7 @@ class UnifiedDynamicIslandHUD:
         """Set to Meeting State with real-time note-taking and action execution indicator (fixed 480x58)."""
         self._apply_rich_state(
             state="meeting",
-            avatar_emoji="👥",
+            avatar_emoji="",
             avatar_bg=NSColor.colorWithCalibratedRed_green_blue_alpha_(0.25, 0.45, 0.95, 0.35),
             title=title,
             tag_text=status_tag,
@@ -3703,7 +3792,7 @@ class UnifiedDynamicIslandHUD:
         """Morph HUD to dynamic Auditing / Ecosystem Scan state (fixed 480x58)."""
         self._apply_rich_state(
             state="auditing",
-            avatar_emoji="🔄",
+            avatar_emoji="",
             avatar_bg=NSColor.clearColor(),
             avatar_image=self._resolve_app_icon("antigravity"),
             title=title,
@@ -3723,11 +3812,11 @@ class UnifiedDynamicIslandHUD:
         linger: float = 4.5,
     ):
         """Morph HUD to Verified state displaying active tools with emerald glow (fixed 480x58)."""
-        tag = f"🟢 {count} Active ({summary})" if count > 0 else f"⚪ {summary}"
-        body = detail or f"{summary} • Port 5141 Online • Permissions: AX ✅ Mic ✅"
+        tag = f"{count} Active ({summary})" if count > 0 else f"[IDLE] {summary}"
+        body = detail or f"{summary} • Port 5141 Online • Permissions: AX [OK] Mic [OK]"
         self._apply_rich_state(
             state="verified",
-            avatar_emoji="⚡",
+            avatar_emoji="",
             avatar_bg=NSColor.clearColor(),
             avatar_image=self._resolve_app_icon("antigravity"),
             title=title,
@@ -3746,7 +3835,7 @@ class UnifiedDynamicIslandHUD:
         """Morph HUD to Repairing / Re-linking state (fixed 480x58)."""
         self._apply_rich_state(
             state="repairing",
-            avatar_emoji="🪝",
+            avatar_emoji="",
             avatar_bg=NSColor.clearColor(),
             avatar_image=self._resolve_app_icon("antigravity"),
             title=title,
@@ -3766,11 +3855,11 @@ class UnifiedDynamicIslandHUD:
         """Morph HUD to Repaired state displaying success confirmation (fixed 480x58)."""
         self._apply_rich_state(
             state="repaired",
-            avatar_emoji="✅",
+            avatar_emoji="[OK]",
             avatar_bg=NSColor.clearColor(),
             avatar_image=self._resolve_app_icon("antigravity"),
             title=title,
-            tag_text="🟢 Hooks Active",
+            tag_text="Hooks Active",
             tag_color=NSColor.colorWithCalibratedRed_green_blue_alpha_(0.2, 0.95, 0.5, 0.98),
             body_text=detail,
             border_color=NSColor.colorWithCalibratedRed_green_blue_alpha_(0.15, 0.85, 0.45, 0.90),
@@ -3979,7 +4068,7 @@ class UnifiedDynamicIslandHUD:
                 NSColor.colorWithCalibratedRed_green_blue_alpha_(0.3, 0.65, 1.0, 0.9).CGColor()
             )
 
-            header_text = f"✏️ Review & Edit ({target_name}):"
+            header_text = f"Review & Edit ({target_name}):"
             self._edit_header.setStringValue_(header_text)
             self._edit_text_field.setStringValue_(initial_text)
 
@@ -4194,10 +4283,9 @@ class UnifiedDynamicIslandHUD:
             try:
                 import json
 
-                if HUD_OWNER_FILE.is_file():
-                    raw = HUD_OWNER_FILE.read_text(encoding="utf-8").strip()
-                    if raw and json.loads(raw).get("pid") == os.getpid():
-                        HUD_OWNER_FILE.unlink(missing_ok=True)
+                raw = _read_hud_owner_text(HUD_OWNER_FILE).strip()
+                if raw and json.loads(raw).get("pid") == os.getpid():
+                    _unlink_hud_owner(HUD_OWNER_FILE)
             except Exception:
                 pass
 
@@ -4252,7 +4340,7 @@ class UnifiedDynamicIslandHUD:
             avatar_emoji="",
             avatar_bg=NSColor.clearColor(),
             title="VoiceFi",
-            tag_text="🔴 Recording (Live Mic)",
+            tag_text="Recording (Live Mic)",
             tag_color=NSColor.colorWithCalibratedRed_green_blue_alpha_(1.0, 0.3, 0.3, 0.95),
             body_text=prompt_preview or "Listening...",
             border_color=NSColor.colorWithCalibratedRed_green_blue_alpha_(1.0, 0.2, 0.2, 0.8),
@@ -4381,29 +4469,29 @@ class UnifiedDynamicIslandHUD:
         """Update the HUD subtitle/status when a model is auto-swept, downgraded, or blocked."""
         norm_status = (status or "BLOCKED").upper()
         if norm_status == "AUTO_SWEPT":
-            tag_text = "🧹 RAM Auto-Swept"
+            tag_text = "RAM Auto-Swept"
             tag_color = NSColor.colorWithCalibratedRed_green_blue_alpha_(0.4, 0.9, 1.0, 0.98)
             border_color = NSColor.colorWithCalibratedRed_green_blue_alpha_(0.2, 0.75, 0.95, 0.85)
             body = reason[:56] if reason else f"Freed idle RAM → {resolved_model or requested_model}"
         elif norm_status == "FALLBACK":
-            tag_text = "⚡ Model Fallback"
+            tag_text = "Model Fallback"
             tag_color = NSColor.colorWithCalibratedRed_green_blue_alpha_(1.0, 0.75, 0.2, 0.98)
             border_color = NSColor.colorWithCalibratedRed_green_blue_alpha_(0.95, 0.65, 0.15, 0.85)
-            body = f"⚡ {requested_model} → {resolved_model or 'gemma2:2b'}"
+            body = f"{requested_model} → {resolved_model or 'gemma2:2b'}"
         elif norm_status == "APPROVED":
-            tag_text = "✅ Model Ready"
+            tag_text = "[OK] Model Ready"
             tag_color = NSColor.colorWithCalibratedRed_green_blue_alpha_(0.3, 0.9, 0.45, 0.98)
             border_color = NSColor.colorWithCalibratedRed_green_blue_alpha_(0.2, 0.8, 0.35, 0.85)
             body = f"{resolved_model or requested_model} approved"
         else:
-            tag_text = "⛔ RAM Gate Blocked"
+            tag_text = "[BLOCKED] RAM Gate Blocked"
             tag_color = NSColor.colorWithCalibratedRed_green_blue_alpha_(1.0, 0.35, 0.35, 0.98)
             border_color = NSColor.colorWithCalibratedRed_green_blue_alpha_(0.95, 0.25, 0.25, 0.85)
             body = reason[:56] if reason else f"{requested_model} blocked (low RAM)"
 
         self._apply_rich_state(
             state="working",
-            avatar_emoji="🛡️",
+            avatar_emoji="",
             avatar_bg=NSColor.clearColor(),
             title="ResourceGate",
             tag_text=tag_text,

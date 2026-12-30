@@ -29,10 +29,10 @@ WALKEN_DEBOUNCE_FILE = Path("/tmp/wbc_walken_sfx_ts")
 WALKEN_DEBOUNCE_SEC = 2.0
 
 EM_DASH_CHAR = "\u2014"
-_EXTENDED_DASH_CHARS = ("\u2014", "\u2015", "\u2e3a", "\u2e3b")
-_EXTENDED_DASH_REPEAT_RE = lazy_compile(r"[\u2014\u2015\u2e3a\u2e3b]{2,}")
-_EXTENDED_DASH_LINE_START_RE = lazy_compile(r"(?:^|(?<=[\n\r]))[\u2014\u2015\u2e3a\u2e3b][ \t]*")
-_EXTENDED_DASH_INLINE_RE = lazy_compile(r"[ \t]*[\u2014\u2015\u2e3a\u2e3b][ \t]*")
+_EXTENDED_DASH_CHARS = ("\u2014", "\u2015", "\u2e3a", "\u2e3b", "\u00b7")
+_EXTENDED_DASH_REPEAT_RE = lazy_compile(r"[\u2014\u2015\u2e3a\u2e3b\u00b7]{2,}")
+_EXTENDED_DASH_LINE_START_RE = lazy_compile(r"(?:^|(?<=[\n\r]))[\u2014\u2015\u2e3a\u2e3b\u00b7][ \t]*")
+_EXTENDED_DASH_INLINE_RE = lazy_compile(r"[ \t]*[\u2014\u2015\u2e3a\u2e3b\u00b7][ \t]*")
 _HTML_EM_DASH_RE = lazy_compile(r"[ \t]*&(?:mdash|#8212|#x2014);?[ \t]*", re.IGNORECASE)
 _SPACED_EN_DASH_RE = lazy_compile(r"[ \t]+\u2013[ \t]+")
 _LINE_START_EN_DASH_RE = lazy_compile(r"(?:^|(?<=[\n\r]))\u2013[ \t]+")
@@ -78,8 +78,8 @@ LEXICAL_SLOP_REPLACEMENTS = [
 def auto_heal_em_dash(text: str) -> Tuple[str, int]:
     """
     Autonomic Typography Reflex: detect and scrub Unicode em-dashes (U+2014),
-    horizontal bars (U+2015), two-em/three-em dashes (U+2E3A, U+2E3B), HTML entities,
-    and spaced clause-break en-dashes (U+2013) into clean ' - ' in <0.5ms.
+    horizontal bars (U+2015), two-em/three-em dashes (U+2E3A, U+2E3B), middle dots (U+00B7),
+    HTML entities, and spaced clause-break en-dashes (U+2013) into clean ' - ' in <0.5ms.
     Preserves unspaced numeric/date/line ranges (e.g. '2020\u20132026', '1065\u20131071').
     """
     if not text:
@@ -108,7 +108,7 @@ def auto_heal_em_dash(text: str) -> Tuple[str, int]:
     if has_ext_dash:
         healed = _EXTENDED_DASH_REPEAT_RE.sub(lambda m: "-" * len(m.group(0)), healed)
         healed = _EXTENDED_DASH_LINE_START_RE.sub("- ", healed)
-        healed = re.sub(r"[ \t]*[\u2014\u2015\u2e3a\u2e3b][ \t]*(?=[\n\r]|$)", " -", healed)
+        healed = re.sub(r"[ \t]*[\u2014\u2015\u2e3a\u2e3b\u00b7][ \t]*(?=[\n\r]|$)", " -", healed)
         healed = _EXTENDED_DASH_INLINE_RE.sub(" - ", healed)
 
     if has_html_dash:

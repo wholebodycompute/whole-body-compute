@@ -409,7 +409,7 @@ def format_breadcrumb_footer(crumb: AgentBridgeCrumb) -> str:
     """Format structured reply command instructions to append to the target agent's payload."""
     return (
         f"\n---\n"
-        f"💡 Cross-Agent Reply Link:\n"
+        f"Cross-Agent Reply Link:\n"
         f"To send findings or reply back to {crumb.source_engine.capitalize()} (\"{crumb.source_conv_name}\"), run:\n"
         f"{crumb.reply_command}\n"
         f"# or:\n"
@@ -420,7 +420,7 @@ def format_breadcrumb_footer(crumb: AgentBridgeCrumb) -> str:
 def format_breadcrumb_receipt(crumb: AgentBridgeCrumb) -> str:
     """Format clean structured return receipt for the source agent's thread / CLI output."""
     return (
-        f"🌉 Cross-Agent Bridge Dispatch:\n"
+        f"Cross-Agent Bridge Dispatch:\n"
         f"  • Source: {crumb.source_engine.capitalize()} (\"{crumb.source_conv_name}\" / {crumb.source_conv_id})\n"
         f"  • Target: {crumb.target_engine.capitalize()} (\"{crumb.target_conv_name}\" / {crumb.target_conv_id})\n"
         f"  • Ledger: ~/.whole_body_compute/agent_bridge_crumbs.json\n"

@@ -492,7 +492,7 @@ def run_ide_post_tool_hook(
     if tactile_delta is not None:
         if not tactile_delta.ast_syntax_valid:
             tactile_fault_cue = (
-                "[⚠️ Vagus Tactile Fault: Post-edit AST SyntaxError detected. Repair syntax immediately.]"
+                "[WARN Vagus Tactile Fault: Post-edit AST SyntaxError detected. Repair syntax immediately.]"
             )
             _fast_resolve_pending_memory_recalls(passed=False, target_file=target_path_str, conv_id=conv_id)
         else:
@@ -500,7 +500,7 @@ def run_ide_post_tool_hook(
                 _fast_resolve_pending_memory_recalls(passed=True, target_file=target_path_str, conv_id=conv_id)
             if not tactile_delta.assertions_preserved:
                 tactile_fault_cue = (
-                    "[⚠️ Vagus Tactile Fault: Post-edit test assertion regression detected. Restore assertions.]"
+                    "[WARN Vagus Tactile Fault: Post-edit test assertion regression detected. Restore assertions.]"
                 )
 
     default_max_lines = 250 if is_strict_test else sensory_vector.effective_post_line_ceiling
@@ -666,7 +666,7 @@ def run_ide_post_tool_hook(
             if pre_info.get("read_dedup_hit"):
                 _orig_bytes = len(tool_resp_str.encode("utf-8", errors="replace"))
                 _dedup_msg = (
-                    f"♻️ [WBC Read-Cache Hit: `{Path(target_path_str).name or 'file'}` unchanged since prior read]\n"
+                    f"[WBC Read-Cache Hit: `{Path(target_path_str).name or 'file'}` unchanged since prior read]\n"
                     f"Reuse prior context (pass `[force-read]` in prompt/hint if re-ingestion is required)."
                 )
                 post_slice_info = {
@@ -682,7 +682,7 @@ def run_ide_post_tool_hook(
                 _dr = pre_info["read_diff_receipt"]
                 _orig_bytes = len(tool_resp_str.encode("utf-8", errors="replace"))
                 _diff_msg = (
-                    f"📝 [WBC Read-Diff Receipt: `{Path(target_path_str).name or 'file'}` changed since Step "
+                    f"[WBC Read-Diff Receipt: `{Path(target_path_str).name or 'file'}` changed since Step "
                     f"{_dr.get('prev_step', 0)} ({_dr.get('line_shift', '')})]\n"
                     f"```diff\n{_dr['diff_text']}\n```"
                 )

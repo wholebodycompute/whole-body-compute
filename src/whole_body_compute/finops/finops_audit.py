@@ -3592,7 +3592,7 @@ def format_finops_audit_receipt(audit: dict[str, Any]) -> str:
             f"{wasted_tok:,} tok ({tok_reduction_pct:.1f}% token cut • {sav_pct:.1f}% USD cut)",
         ),
         _row(
-            "  ├─ Projected Flush (CSI >= 0.70)",
+            "  ├─ Projected Flush (CSI >= 0.45)",
             f"{quad_tok:,} tok (Glymphatic StateCapsule Estimate)",
         ),
         _row(
@@ -3655,7 +3655,7 @@ def format_finops_audit_receipt(audit: dict[str, Any]) -> str:
         ),
         "└───────────────────────────────────┴───────────────────────────────────────────────────────────────────┘",
         "",
-        "💳 Multi-Tier Frontier Pricing & Caching Comparison (30-Day Window):",
+        "Multi-Tier Frontier Pricing & Caching Comparison (30-Day Window):",
         "  ┌──────────────────────────────────────┬────────────────┬────────────────┬────────────────┬──────────────┬─────────────────┐",
         "  │ Frontier Model Tier                  │ 90%-Cached Sav │ Blended Saved  │ Uncached Saved │ With WBC BBB │ Pro ROI ($29/m) │",
         "  ├──────────────────────────────────────┼────────────────┼────────────────┼────────────────┼──────────────┼─────────────────┤",
@@ -3689,7 +3689,7 @@ def format_finops_audit_receipt(audit: dict[str, Any]) -> str:
     if hb:
         lines.append("")
         lines.append(
-            "🔌 Multi-Harness Breakdown (Antigravity • Claude Code • Cursor • Goose • Codex • Cline/Roo • Windsurf • Aider • Continue • Zed):"
+            "Multi-Harness Breakdown (Antigravity • Claude Code • Cursor • Goose • Codex • Cline/Roo • Windsurf • Aider • Continue • Zed):"
         )
         lines.append(
             "  ┌──────────────────────────────┬─────────┬───────────┬────────────┬──────────────────┬──────────────────┐"
@@ -3741,7 +3741,7 @@ def format_finops_audit_receipt(audit: dict[str, Any]) -> str:
     t0_msrv = int(t0_meta.get("mcp_servers_count", 0))
     if t0_tot > 0 or t0_msrv > 0 or t0_ifiles > 0:
         lines.append("")
-        lines.append("🛡️ Turn-0 Fixed Startup Context Tax (Static Rules + MCP Tool Schemas vs `body` OS Hooks):")
+        lines.append("Turn-0 Fixed Startup Context Tax (Static Rules + MCP Tool Schemas vs `body` OS Hooks):")
         lines.append(
             f"  • Startup Payload / Session: {t0_tot:,} tok/session "
             f"({t0_inst:,} instruction tok across {t0_ifiles} files + {t0_mcp:,} MCP schema tok across {t0_msrv} servers)"
@@ -3754,7 +3754,7 @@ def format_finops_audit_receipt(audit: dict[str, Any]) -> str:
     mo_models = mo.get("models", []) or []
     if mo_models:
         lines.append("")
-        lines.append("🧠 Read-Only Model Mix & Routing Opportunity Insights (Zero-Mutation):")
+        lines.append("Read-Only Model Mix & Routing Opportunity Insights (Zero-Mutation):")
         lines.append(
             "  ┌──────────────────────────────┬──────────┬──────────┬──────────────┬──────────────┬────────────┬──────────┐"
         )
@@ -3796,7 +3796,7 @@ def format_finops_audit_receipt(audit: dict[str, Any]) -> str:
         s_snow = int(sub_stats.get("total_snowball_saved_tokens", 0))
         s_usd = float(sub_stats.get("est_usd_saved_cached", 0.0))
         lines.append("")
-        lines.append("🤖 Subagent Context Savings:")
+        lines.append("Subagent Context Savings:")
         lines.append(
             f"  • Mapped Calls: {s_mapped:,} / {s_total:,} total | "
             f"Direct 1-Turn Saved: {s_direct:,} tok | "
@@ -3815,7 +3815,7 @@ def format_finops_audit_receipt(audit: dict[str, Any]) -> str:
             )
 
     lines.append("")
-    lines.append("🔥 Top Expensive Threads & Context Bloat Triggers:")
+    lines.append("Top Expensive Threads & Context Bloat Triggers:")
     top_convs = audit.get("top_bloated_conversations", [])
     if top_convs:
         for idx, c in enumerate(top_convs, start=1):
@@ -3831,7 +3831,7 @@ def format_finops_audit_receipt(audit: dict[str, Any]) -> str:
         lines.append("  • (No conversations found in window)")
     lines.append("")
     lines.append(
-        "🌐 Shareable Zero-Install Audit: `curl -sSL https://wholebodycompute.com/audit.py | python3`  •  Awaken Workspace: `curl -fsSL https://wholebodycompute.com/begin | sh`"
+        "Shareable Zero-Install Audit: `curl -sSL https://wholebodycompute.com/audit.py | python3`  •  Awaken Workspace: `curl -fsSL https://wholebodycompute.com/begin | sh`"
     )
     lines.append("")
     return "\n".join(lines)
@@ -3917,7 +3917,7 @@ def format_finops_markdown_receipt(audit: dict[str, Any]) -> str:
         f"| **Window-Capped Re-Ingested Input** | **{in_tok:,} tokens** (200k sliding window cap; `{raw_unbounded_tok:,}` raw unbounded) |",
         f"| **Output Tokens Generated** | **{out_tok:,} tokens** |",
         f"| **Wasted Context Tax (Avoidable Bloat)** | **{wasted_tok:,} tokens** ({tok_reduction_pct:.1f}% token cut • {sav_pct:.1f}% USD cut) |",
-        f"| **├─ Projected Post-Saturation (CSI >= 0.70)** | `{quad_tok:,} tokens` (eliminated by `body flush` StateCapsule) |",
+        f"| **├─ Projected Post-Saturation (CSI >= 0.45)** | `{quad_tok:,} tokens` (eliminated by `body flush` StateCapsule) |",
         f"| **├─ Actual Verified Handoff Lineage** | `{ audit.get('verified_handoff_lineage', {}).get('actual_tokens_saved', 0):,} tokens` ({audit.get('verified_handoff_lineage', {}).get('handoff_children_count', 0)} spawned child threads / {audit.get('verified_handoff_lineage', {}).get('child_planner_turns', 0)} turns) |",
         f"| **├─ Unfiltered Tool Output Bloat (>2KB)** | `{tool_tok:,} tokens` (compressed 90% by Whole Body Compute AST Slicer) |",
         f"| **└─ Local Silicon Offload** | `{offload_tok:,} tokens` (Bicameral Metal Offload) |",

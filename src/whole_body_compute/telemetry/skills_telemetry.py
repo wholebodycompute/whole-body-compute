@@ -1420,7 +1420,7 @@ def set_skill_profile(
 def format_skills_audit_table(report: dict[str, Any], show_all: bool = False) -> str:
     """Format a human-readable terminal table for `body skills`."""
     lines = [
-        "\n🧬 [Whole Body Compute: Skill Telemetry, Token-Tax Audit & Cold-Storage Shelf]",
+        "\n[Whole Body Compute: Skill Telemetry, Token-Tax Audit & Cold-Storage Shelf]",
         "=" * 94,
         (
             f"  • Conversations Audited: {report['total_conversations_scanned']} transcripts "
@@ -1452,12 +1452,12 @@ def format_skills_audit_table(report: dict[str, Any], show_all: bool = False) ->
         if s["is_builtin"] and not show_all:
             continue
         tier_badge = {
-            "ACTIVE": "🟢 ACTIVE",
-            "OCCASIONAL": "🟡 1-HIT",
-            "DORMANT": "⚪ 0-USE",
-            "BUILTIN": "🔵 BUILTIN",
+            "ACTIVE": "ACTIVE",
+            "OCCASIONAL": "1-HIT",
+            "DORMANT": "[IDLE] 0-USE",
+            "BUILTIN": "BUILTIN",
         }.get(s["tier"], s["tier"])
-        prot = " 🔒" if s["is_protected"] and s["tier"] == "DORMANT" else ""
+        prot = "" if s["is_protected"] and s["tier"] == "DORMANT" else ""
         src_short = s["source_label"][:23]
         lines.append(
             f"  {s['name'][:25]:<26} {src_short:<24} {tier_badge:<10} "
@@ -1467,7 +1467,7 @@ def format_skills_audit_table(report: dict[str, Any], show_all: bool = False) ->
 
     if report.get("archived_skills"):
         lines.append("-" * 94)
-        lines.append("  📦 Cold-Storage Shelf (`~/.gemini/config/skills_archive/` - restore via `body skills restore <name>`):")
+        lines.append("  Cold-Storage Shelf (`~/.gemini/config/skills_archive/` - restore via `body skills restore <name>`):")
         arch_names = [
             f"{a['name']} (~{a['prompt_tokens_saved_per_turn']} tok/turn)"
             for a in report["archived_skills"]
@@ -1479,21 +1479,21 @@ def format_skills_audit_table(report: dict[str, Any], show_all: bool = False) ->
     mcp_arch = mcp_audit.get("archived_servers") or []
     lines.append("-" * 94)
     lines.append(
-        f"  🔌 MCP Server Schema & 5-Hour Quota Audit: {mcp_audit.get('mcp_servers_count', 0)} active "
+        f"  MCP Server Schema & 5-Hour Quota Audit: {mcp_audit.get('mcp_servers_count', 0)} active "
         f"({mcp_audit.get('mcp_turn0_tokens', 0):,} Turn-0 tok | "
         f"~{mcp_audit.get('mcp_quota_burn_25_turns', 0):,} 5h-quota tok/25-turn session)"
     )
     if mcp_srvs:
         if mcp_audit.get("reclaimable_turn0_tokens", 0) > 0:
             lines.append(
-                f"     ⚠️  Reclaimable 0-Use MCP Tax: {mcp_audit['reclaimable_turn0_tokens']:,} Turn-0 tok "
+                f"     [WARN]  Reclaimable 0-Use MCP Tax: {mcp_audit['reclaimable_turn0_tokens']:,} Turn-0 tok "
                 f"(~{mcp_audit['reclaimable_quota_burn_25_turns']:,} 5h-quota tok/session) -> run `body skills prune-mcp`"
             )
         for ms in mcp_srvs:
             m_badge = {
-                "ACTIVE": "🟢 ACTIVE",
-                "OCCASIONAL": "🟡 1-HIT",
-                "DORMANT": "⚪ 0-USE",
+                "ACTIVE": "ACTIVE",
+                "OCCASIONAL": "1-HIT",
+                "DORMANT": "[IDLE] 0-USE",
             }.get(ms["tier"], ms["tier"])
             lines.append(
                 f"     • {ms['name'][:24]:<24} {m_badge:<10} "
@@ -1502,7 +1502,7 @@ def format_skills_audit_table(report: dict[str, Any], show_all: bool = False) ->
             )
     else:
         lines.append(
-            "     🟢 0-MCP LEAN MODE: 0 MCP schema tokens/session (~3.4x longer 5-hour quota runway preserved)"
+            "     0-MCP LEAN MODE: 0 MCP schema tokens/session (~3.4x longer 5-hour quota runway preserved)"
         )
     if mcp_arch:
         arch_mcp_names = [
@@ -1510,14 +1510,14 @@ def format_skills_audit_table(report: dict[str, Any], show_all: bool = False) ->
             for a in mcp_arch
         ]
         lines.append(
-            "     📦 Shelved MCP Servers (`body skills restore-mcp <name>`): " + ", ".join(arch_mcp_names)
+            "     Shelved MCP Servers (`body skills restore-mcp <name>`): " + ", ".join(arch_mcp_names)
         )
     mcp_orphans = mcp_audit.get("orphaned_mcp_schema_dirs") or []
     if mcp_orphans:
         orphan_tok = sum(int(o.get("disk_tokens", 0)) for o in mcp_orphans)
         orphan_names = ", ".join(o["name"] for o in mcp_orphans[:5])
         lines.append(
-            f"     🧹 Residual MCP Schema Cache: {len(mcp_orphans)} disabled dir(s) ({orphan_names}; "
+            f"     Residual MCP Schema Cache: {len(mcp_orphans)} disabled dir(s) ({orphan_names}; "
             f"~{orphan_tok:,} cached tok) -> archive via `prune_mcp_servers(prune_orphans=True)`"
         )
 

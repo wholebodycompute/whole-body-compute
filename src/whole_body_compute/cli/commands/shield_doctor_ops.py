@@ -31,7 +31,7 @@ def dispatch_shield_and_doctor(cmd: str, args: argparse.Namespace) -> int | None
                 deleted_rows = rg.prune_test_repo_keys()
                 action_res["pruned_rows"] = deleted_rows
                 if not getattr(args, "json", False):
-                    print(f"🧹 Pruned {deleted_rows} stale test/temp reflex gate row(s).")
+                    print(f"Pruned {deleted_rows} stale test/temp reflex gate row(s).")
             if bootstrap_reflex:
                 boot_res = bootstrap_reflex_gates_from_logs(
                     gate=rg,
@@ -40,7 +40,7 @@ def dispatch_shield_and_doctor(cmd: str, args: argparse.Namespace) -> int | None
                 action_res["bootstrap"] = boot_res
                 if not getattr(args, "json", False):
                     print(
-                        f"⚡ Bootstrapped SpinalReflexGates: "
+                        f"Bootstrapped SpinalReflexGates: "
                         f"+{boot_res['recon_scout_samples']} recon_scout_sufficiency, "
                         f"+{boot_res.get('read_autoslice_samples', 0)} read_autoslice_window, "
                         f"+{boot_res['stdout_compaction_samples']} stdout_compaction sample(s)."
@@ -50,7 +50,7 @@ def dispatch_shield_and_doctor(cmd: str, args: argparse.Namespace) -> int | None
                 rg.reset_circuit_breaker(reset_gate_id, repo_key=r_key)
                 action_res["reset_gate"] = {"gate_id": reset_gate_id, "repo_key": r_key, "state": "SHADOW"}
                 if not getattr(args, "json", False):
-                    print(f"🔄 Reset SpinalReflexGate `{reset_gate_id}` [{r_key}] back to SHADOW.")
+                    print(f"Reset SpinalReflexGate `{reset_gate_id}` [{r_key}] back to SHADOW.")
             if getattr(args, "json", False):
                 print(json.dumps(action_res, indent=2))
             return 0
@@ -109,7 +109,7 @@ def dispatch_shield_and_doctor(cmd: str, args: argparse.Namespace) -> int | None
             if getattr(args, "json", False):
                 print(json.dumps({"recorded": bool(ok), "workflow_name": wf_name}, indent=2))
             elif ok:
-                print(f"⚡ Recorded deterministic workflow run: {wf_name}")
+                print(f"Recorded deterministic workflow run: {wf_name}")
             else:
                 print(f"Failed to record workflow run: {wf_name}", file=sys.stderr)
             return 0 if ok else 1
@@ -128,7 +128,7 @@ def dispatch_shield_and_doctor(cmd: str, args: argparse.Namespace) -> int | None
             if getattr(args, "json", False):
                 print(json.dumps({"reset": True, "deleted_rows": deleted}, indent=2))
             else:
-                print(f"🧹 Reset Shield Telemetry Ledger ({deleted} records cleared).")
+                print(f"Reset Shield Telemetry Ledger ({deleted} records cleared).")
             return 0
 
         eff_win = getattr(args, "window", None)

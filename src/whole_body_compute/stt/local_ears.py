@@ -435,7 +435,7 @@ def check_macos_fn_key_conflict() -> Dict[str, Any]:
             "label": labels.get(usage, "Default"),
             "conflict": conflict,
             "tip": (
-                "macOS System Settings -> Keyboard -> 'Press 🌐 key to' -> 'Do Nothing' "
+                "macOS System Settings -> Keyboard -> 'Press key to' -> 'Do Nothing' "
                 "(or run `body ears --hotkey opt+space`)."
                 if conflict
                 else None
@@ -642,6 +642,71 @@ class LocalEarsEngine:
         self.whisper_model = whisper_model
         self._lock = threading.Lock()
         self._fw_model: Any = None
+        self._cached_bundle: Optional[VocabBundle] = None
+        self._cached_bundle_ts: float = 0.0
+        self._cached_bundle_lock = threading.Lock()
+        self._refreshing_bundle = False
+
+    def get_cached_bundle(
+        self,
+        *,
+        active_file: Optional[str] = None,
+        max_age_s: float = 15.0,
+        skip_eyes: bool = False,
+    ) -> VocabBundle:
+        """Return a cached VocabBundle immediately when warm, refreshing asynchronously in the background."""
+        now = time.monotonic()
+        with self._cached_bundle_lock:
+            cached = self._cached_bundle
+            age = now - self._cached_bundle_ts
+            should_refresh = (
+                active_file is not None
+                or cached is None
+                or age >= max_age_s
+            )
+            already_refreshing = self._refreshing_bundle
+            if cached is not None and active_file is None:
+                if should_refresh and not already_refreshing:
+                    self._refreshing_bundle = True
+                    threading.Thread(
+                        target=self._refresh_bundle_bg,
+                        kwargs={"skip_eyes": skip_eyes},
+                        daemon=True,
+                        name="EarsVocabRefresh",
+                    ).start()
+                return cached
+
+        bundle = self.hydrator.hydrate(active_file_override=active_file, skip_eyes=skip_eyes)
+        if active_file is None:
+            with self._cached_bundle_lock:
+                self._cached_bundle = bundle
+                self._cached_bundle_ts = time.monotonic()
+        return bundle
+
+    def _refresh_bundle_bg(self, *, skip_eyes: bool = False) -> None:
+        try:
+            bundle = self.hydrator.hydrate(skip_eyes=skip_eyes)
+            with self._cached_bundle_lock:
+                self._cached_bundle = bundle
+                self._cached_bundle_ts = time.monotonic()
+        except Exception as exc:
+            logger.debug("Background vocab refresh failed: %s", exc)
+        finally:
+            with self._cached_bundle_lock:
+                self._refreshing_bundle = False
+
+    def prewarm_vocab_async(self, *, skip_eyes: bool = True) -> None:
+        """Warm the AST vocabulary cache off the hot path (e.g. when `body ears` starts)."""
+        with self._cached_bundle_lock:
+            if self._refreshing_bundle:
+                return
+            self._refreshing_bundle = True
+        threading.Thread(
+            target=self._refresh_bundle_bg,
+            kwargs={"skip_eyes": skip_eyes},
+            daemon=True,
+            name="EarsVocabPrewarm",
+        ).start()
 
     def resolve_backend(self) -> str:
         """Select the optimal available local STT backend."""
@@ -779,7 +844,7 @@ class LocalEarsEngine:
         if helper is None:
             return None
         t0 = time.perf_counter()
-        bundle = self.hydrator.hydrate(active_file_override=active_file)
+        bundle = self.get_cached_bundle(active_file=active_file, max_age_s=15.0)
         ctx_json = json.dumps(bundle.to_ane_contextual_strings(limit=100))
         cmd = [
             str(helper),
@@ -1022,7 +1087,7 @@ class PTTSession:
         finally:
             self._done_evt.set()
 
-    def finish(self, timeout: float = 8.0) -> TranscriptionResult:
+    def finish(self, timeout: float = 4.0) -> TranscriptionResult:
         """Send SIGINT to stop mic cleanly, wait for final ANE transcript, and run Stage-2 AST snap."""
         import signal
 
@@ -1035,6 +1100,10 @@ class PTTSession:
             if not self._done_evt.wait(timeout=timeout):
                 try:
                     self.proc.kill()
+                except Exception:
+                    pass
+                try:
+                    self.proc.wait(timeout=1.0)
                 except Exception:
                     pass
                 if not self._final_text:

@@ -27,10 +27,10 @@ from whole_body_compute.finops.subscription_roi_cards import (
 
 DEFAULT_MONTHLY_BUDGET_USD = 400.0
 BUILTIN_CATEGORIES: tuple[dict[str, Any], ...] = (
-    {"id": "new_features", "label": "New Features", "icon": "✨", "scope": "dev", "default_budget_usd": 180.0},
-    {"id": "ops_gtm_admin", "label": "Ops / GTM / Admin", "icon": "📣", "scope": "dev", "default_budget_usd": 80.0},
-    {"id": "bugs_hardening", "label": "Bugs & Hardening", "icon": "🛡️", "scope": "dev", "default_budget_usd": 90.0},
-    {"id": "process_rework", "label": "Process Rework", "icon": "♻️", "scope": "dev", "default_budget_usd": 50.0},
+    {"id": "new_features", "label": "New Features", "icon": "", "scope": "dev", "default_budget_usd": 180.0},
+    {"id": "ops_gtm_admin", "label": "Ops / GTM / Admin", "icon": "", "scope": "dev", "default_budget_usd": 80.0},
+    {"id": "bugs_hardening", "label": "Bugs & Hardening", "icon": "", "scope": "dev", "default_budget_usd": 90.0},
+    {"id": "process_rework", "label": "Process Rework", "icon": "", "scope": "dev", "default_budget_usd": 50.0},
 )
 DEFAULT_CATEGORY_BUDGETS_USD: dict[str, float] = {c["id"]: float(c["default_budget_usd"]) for c in BUILTIN_CATEGORIES}
 
@@ -126,7 +126,7 @@ def _normalize_config(raw: Any) -> dict[str, Any]:
             continue
         seen.add(cid)
         sc = str(item.get("scope") or "dev").strip().lower()
-        ent: dict[str, Any] = {"id": cid, "label": str(item.get("label") or cid.replace("_", " ").title()).strip(), "icon": str(item.get("icon") or "🏷️").strip() or "🏷️", "scope": sc if sc in ("dev", "prod") else "dev"}
+        ent: dict[str, Any] = {"id": cid, "label": str(item.get("label") or cid.replace("_", " ").title()).strip(), "icon": str(item.get("icon") or "").strip() or "", "scope": sc if sc in ("dev", "prod") else "dev"}
         if item.get("budget_usd") is not None:
             ent["budget_usd"] = round(_f(item["budget_usd"]), 2)
             cfg["category_budgets_usd"].setdefault(cid, ent["budget_usd"])
@@ -178,7 +178,7 @@ def get_categories_taxonomy(cfg: dict[str, Any] | None = None) -> list[dict[str,
     c = _normalize_config(cfg) if cfg is not None else default_categories_config()
     budgets = c.get("category_budgets_usd") or {}
     return [
-        {"id": str(i["id"]), "label": str(i["label"]), "icon": str(i.get("icon") or "🏷️"), "scope": str(i.get("scope") or "dev"), "budget_usd": round(_f(budgets.get(i["id"], i.get("default_budget_usd", 0.0))), 2), "builtin": i["id"] in DEFAULT_CATEGORY_BUDGETS_USD}
+        {"id": str(i["id"]), "label": str(i["label"]), "icon": str(i.get("icon") or ""), "scope": str(i.get("scope") or "dev"), "budget_usd": round(_f(budgets.get(i["id"], i.get("default_budget_usd", 0.0))), 2), "builtin": i["id"] in DEFAULT_CATEGORY_BUDGETS_USD}
         for i in (*BUILTIN_CATEGORIES, *(c.get("custom_categories") or []))
     ]
 
@@ -226,13 +226,13 @@ def remove_rule(rule_id: str, *, path: Path | str | None = None) -> dict[str, An
 
 
 def upsert_custom_category(
-    cat_id: str, label: str, *, scope: str = "dev", budget_usd: float | None = None, icon: str = "🏷️", path: Path | str | None = None,
+    cat_id: str, label: str, *, scope: str = "dev", budget_usd: float | None = None, icon: str = "", path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Create or update a user custom category and optional monthly budget."""
     with _STORE_LOCK:
         cfg = load_categories_config(path)
         slug = _slugify(cat_id or label, "custom_tag")
-        entry: dict[str, Any] = {"id": slug, "label": str(label or slug).strip(), "icon": str(icon or "🏷️").strip(), "scope": scope if scope in ("dev", "prod") else "dev"}
+        entry: dict[str, Any] = {"id": slug, "label": str(label or slug).strip(), "icon": str(icon or "").strip(), "scope": scope if scope in ("dev", "prod") else "dev"}
         if budget_usd is not None:
             entry["budget_usd"] = round(_f(budget_usd), 2)
             cfg["category_budgets_usd"][slug] = entry["budget_usd"]
@@ -675,6 +675,7 @@ def build_spend_categories_and_rollups(
     by_agent: dict[str, dict[str, Any]], failed_retry_sessions: int = 0, window_days: int = 30,
     categories_path: Path | str | None = None, now_ts: float | None = None,
     dot_memory_db_path: Path | str | None = None,
+    direct_saved_usd: float = 0.0,
 ) -> dict[str, Any]:
     """Enrich ledger rows in-place and compute all Mint FinOps rollups in one pass."""
     cfg = load_categories_config(categories_path)
@@ -682,7 +683,7 @@ def build_spend_categories_and_rollups(
     cat_meta, eff_now = {t["id"]: t for t in taxonomy}, time.time() if now_ts is None else float(now_ts)
     unalloc_sub, pool_eq, pool_bud = _enrich_and_allocate(threads=threads, proxy_rows=proxy_rows, net_api_buckets=net_api_buckets, desktop_data=desktop_data, subscriptions=subscriptions, by_agent=by_agent, window_days=window_days, cfg=cfg, cat_meta=cat_meta)
     by_category = _build_by_category(threads=threads, proxy_rows=proxy_rows, net_api_buckets=net_api_buckets, desktop_data=desktop_data, local_offload=local_offload, by_agent=by_agent, unalloc_sub=unalloc_sub, pool_budget=pool_bud, pool_eq=pool_eq, cfg=cfg, cat_meta=cat_meta)
-    sub_roi = _build_subscription_roi(threads=threads, proxy_rows=proxy_rows, net_api_buckets=net_api_buckets, desktop_data=desktop_data, local_offload=local_offload, subscriptions=subscriptions, by_agent=by_agent, window_days=window_days)
+    sub_roi = _build_subscription_roi(threads=threads, proxy_rows=proxy_rows, net_api_buckets=net_api_buckets, desktop_data=desktop_data, local_offload=local_offload, subscriptions=subscriptions, by_agent=by_agent, window_days=window_days, direct_saved_usd=direct_saved_usd)
     delivery_eff = build_delivery_efficiency_summary(subscriptions=subscriptions, threads=threads, window_days=window_days, now_ts=eff_now, dot_memory_db_path=dot_memory_db_path, by_agent=by_agent, proxy_rows=proxy_rows, net_api_buckets=net_api_buckets)
     gauges, fixes = _build_cuttable_gauges_and_fixes(threads=threads, proxy_rows=proxy_rows, subscription_roi=sub_roi, failed_retry_sessions=failed_retry_sessions)
     return {

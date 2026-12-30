@@ -571,14 +571,13 @@ def evaluate_preinvocation_command_reflex(
                     f"- **Handoff:** {new_link}\n"
                     f"- **Flush shed:** `~{shed_str}` tokens (`~${shed_usd:.2f}`)"
                 )
-                avoided_tok = max(
-                    shed_tok,
-                    _estimate_avoided_commit_tokens(
-                        transcript_kb,
-                        "spinal_short_circuit",
-                        transcript_path_str=transcript_path_str,
-                        user_named_body=user_named_body,
-                    ),
+                # `UltradianGlymphaticFlush.run_flush()` already credits `shed_tok` in the ledger;
+                # only credit the avoided tool-turn orchestration overhead here to avoid double-counting.
+                avoided_tok = _estimate_avoided_commit_tokens(
+                    transcript_kb,
+                    "spinal_short_circuit",
+                    transcript_path_str=transcript_path_str,
+                    user_named_body=user_named_body,
                 )
                 receipt_comp = max(45, len(md) // 4)
                 _record_reflex_telemetry(

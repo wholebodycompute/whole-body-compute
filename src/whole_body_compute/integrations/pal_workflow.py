@@ -865,7 +865,7 @@ class PalWorkflowRunner:
         tokens_saved = savings["tokens_saved"]
         screen_mb_saved = savings["screen_mb_saved"]
         tok_label = savings["tokens_saved_formatted"]
-        badge = f"⚡ {elapsed_s:.1f}s · 0 tok (~{tok_label} saved)"
+        badge = f"{elapsed_s:.1f}s · 0 tok (~{tok_label} saved)"
 
         if not wbc_is_headless():
             cls.record_cloud_savings(

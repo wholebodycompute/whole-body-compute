@@ -196,12 +196,12 @@ def format_reflex_gate_status_lines(
                 if isinstance(info, dict)
             ]
             return [
-                "🧠 SpinalReflexGate: standby (no graduated gates yet)",
+                "SpinalReflexGate: standby (no graduated gates yet)",
                 f"  • shadow_eval [dot_memory.db]: {', '.join(parts)}",
             ]
-        return ["🧠 SpinalReflexGate: standby (no gates recorded yet)"]
+        return ["SpinalReflexGate: standby (no gates recorded yet)"]
     min_samples = int(data.get("min_samples", 50))
-    lines = [f"🧠 SpinalReflexGate Status (min_samples={min_samples}):"]
+    lines = [f"SpinalReflexGate Status (min_samples={min_samples}):"]
     present_base_gate_ids = {str(g.get("gate_id", "")).split("@", 1)[0] for g in gates}
     hidden_low_sample = 0
     for g in gates:
@@ -298,13 +298,19 @@ def estimate_cache_warmth(
     last_turn_cache_read_tokens: int = 0,
     last_turn_input_tokens: int = 0,
     turn_count: int = 0,
+    observed_cache_ttl_sec: int | None = None,
 ) -> dict[str, Any]:
     """Determine whether the next turn on a thread is expected to hit prompt cache.
 
     Combines empirical last-turn cache telemetry (`last_turn_cache_read_tokens` /
-    `last_turn_input_tokens`) with provider cache TTL vs thread idle `age_sec`.
+    `last_turn_input_tokens`) with provider cache TTL (or an observed ephemeral
+    cache TTL such as `3600` for Anthropic 1h cache writes) vs thread idle `age_sec`.
     """
-    ttl = provider_cache_ttl_sec(model)
+    ttl = (
+        int(observed_cache_ttl_sec)
+        if (observed_cache_ttl_sec is not None and int(observed_cache_ttl_sec) > 0)
+        else provider_cache_ttl_sec(model)
+    )
     last_in = max(0, int(last_turn_input_tokens or 0))
     last_cr = max(0, int(last_turn_cache_read_tokens or 0))
     turns = max(0, int(turn_count or 0))

@@ -489,7 +489,7 @@ def _evaluate_bench_polling_advisory(
         return ""
 
     return (
-        f"[🏎️ BBB Benchmark Polling Advisory (poll #{poll_count} on {model_label})]: "
+        f"[BBB Benchmark Polling Advisory (poll #{poll_count} on {model_label})]: "
         "Root model turns re-ingest full context on every timer/task poll. "
         "Stop polling via schedule/manage_task; use `uv run python scripts/bench_supervisor.py` or delegate single-flight benchmark, eval, or training runs to "
         'invoke_subagent(TypeName="wbc-bench", Model="flash", Workspace="inherit") for a <=300-token scorecard.'

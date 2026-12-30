@@ -3511,8 +3511,8 @@ def run_meeting_cli(args: Any) -> int:
         if is_json:
             print(json.dumps(res, indent=2))
         else:
-            badge = "✅ PASSED" if res.get("passed") else "❌ FAILED"
-            print(f"\n🔇 Whole Body Compute - Headless / Earless Meeting Self-Test: {badge} ({res['elapsed_sec']}s)")
+            badge = "PASSED" if res.get("passed") else "FAILED"
+            print(f"\nWhole Body Compute - Headless / Earless Meeting Self-Test: {badge} ({res['elapsed_sec']}s)")
             print(f"  • [Them] Whisper STT:       \"{res['them_transcript']}\"")
             print(f"  • [Me] Whisper STT:         \"{res['me_transcript']}\"")
             print(f"  • Speaker-Bleed Suppressed: {res['speaker_bleed_suppressed']}")
@@ -3538,8 +3538,8 @@ def run_meeting_cli(args: Any) -> int:
 
         running = bool(remote.get("watcher_running"))
         active = remote.get("active_session")
-        badge = "🟢 RECORDING" if active else ("🟢 ARMED (Auto-Detect On)" if running else "⚪ STANDBY")
-        print(f"\n🎙️  Whole Body Compute - Sovereign Meeting Memory: {badge}")
+        badge = "RECORDING" if active else ("ARMED (Auto-Detect On)" if running else "STANDBY")
+        print(f"\n Whole Body Compute - Sovereign Meeting Memory: {badge}")
         print(f"  • Notes Directory:   {remote.get('meetings_dir', str(get_wbc_meetings_dir()))}")
         print("  • Episodic Stream:   ~/.whole_body/foveal_memory.sqlite (audio_transcriptions)")
         print("  • Hippocampus DB:    ~/.whole_body_compute/dot_memory.db (category='meeting')")
@@ -3563,12 +3563,12 @@ def run_meeting_cli(args: Any) -> int:
 
             fm_port = resolve_service_port("foveal_memory", default=9382)
             err = {"ok": False, "error": f"Foveal Memory daemon (:{fm_port}) is not running. Run `body daemon install` first."}
-            print(json.dumps(err, indent=2) if is_json else f"\n⚠️  {err['error']}\n")
+            print(json.dumps(err, indent=2) if is_json else f"\n[WARN]  {err['error']}\n")
             return 1
         if is_json:
             print(json.dumps(res, indent=2))
         else:
-            print(f"\n🟢 Started meeting capture: {res.get('title')} ({res.get('session_id')})\n")
+            print(f"\nStarted meeting capture: {res.get('title')} ({res.get('session_id')})\n")
         return 0
 
     if action == "stop":
@@ -3578,17 +3578,17 @@ def run_meeting_cli(args: Any) -> int:
 
             fm_port = resolve_service_port("foveal_memory", default=9382)
             err = {"ok": False, "error": f"Foveal Memory daemon (:{fm_port}) is not reachable."}
-            print(json.dumps(err, indent=2) if is_json else f"\n⚠️  {err['error']}\n")
+            print(json.dumps(err, indent=2) if is_json else f"\n[WARN]  {err['error']}\n")
             return 1
         if is_json:
             print(json.dumps(res, indent=2))
         elif res.get("stopped"):
             print(
-                f"\n✅ Finalized '{res.get('title')}' ({res.get('utterance_count', 0)} turns)\n"
+                f"\n[OK] Finalized '{res.get('title')}' ({res.get('utterance_count', 0)} turns)\n"
                 f"  • Notes: {res.get('markdown_path')}\n"
             )
         else:
-            print("\n⚪ No active meeting session to stop.\n")
+            print("\n[IDLE] No active meeting session to stop.\n")
         return 0
 
     if action == "list":
@@ -3597,9 +3597,9 @@ def run_meeting_cli(args: Any) -> int:
             print(json.dumps({"meetings": items}, indent=2))
             return 0
         if not items:
-            print("\n📂 No saved meetings in ~/.whole_body_compute/meetings yet.\n")
+            print("\nNo saved meetings in ~/.whole_body_compute/meetings yet.\n")
             return 0
-        print(f"\n📂 Saved Meetings ({len(items)}):")
+        print(f"\nSaved Meetings ({len(items)}):")
         for m in items:
             ts_str = datetime.datetime.fromtimestamp(m["modified_at"]).strftime("%Y-%m-%d %H:%M")
             print(f"  • [{ts_str}] {m['title']} ({m['filename']})")
@@ -3612,7 +3612,7 @@ def run_meeting_cli(args: Any) -> int:
             if is_json:
                 print(json.dumps({"error": "No saved meetings found"}, indent=2))
             else:
-                print("\n📂 No saved meetings found.\n")
+                print("\nNo saved meetings found.\n")
             return 1
         target_q = str(
             getattr(args, "target_flag", None)

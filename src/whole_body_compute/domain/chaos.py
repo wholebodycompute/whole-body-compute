@@ -58,7 +58,7 @@ class ChaosOrganFuzzer:
         self.results: list[dict[str, Any]] = []
 
     def log(self, organ_num: str, organ_name: str, test_name: str, passed: bool, latency_ms: float, details: str):
-        badge = "🟢 SURVIVED" if passed else "🔴 VULNERABLE"
+        badge = "SURVIVED" if passed else "VULNERABLE"
         record = {
             "organ_num": organ_num,
             "organ_name": organ_name,
@@ -523,7 +523,7 @@ class ChaosOrganFuzzer:
         is_quiet = quiet if quiet is not None else (not self.verbose)
         if not is_quiet:
             print("\n" + "=" * 80)
-            print("💥 VoiceFi Sovereign OS - 10-Organ Adversarial Bot Gauntlet & Chaos Harness")
+            print("VoiceFi Sovereign OS - 10-Organ Adversarial Bot Gauntlet & Chaos Harness")
             print("=" * 80)
         t_global = time.perf_counter()
 
@@ -547,11 +547,11 @@ class ChaosOrganFuzzer:
             print("=" * 80)
             if all_passed:
                 print(
-                    f"🛡️  ALL 10 ORGANS SURVIVED THE BOT GAUNTLET! ({passed_count}/{total_count} passed in {elapsed_ms:.1f}ms)"
+                    f" ALL 10 ORGANS SURVIVED THE BOT GAUNTLET! ({passed_count}/{total_count} passed in {elapsed_ms:.1f}ms)"
                 )
             else:
                 print(
-                    f"⚠️  VULNERABILITIES DETECTED: {total_count - passed_count}/{total_count} failed ({elapsed_ms:.1f}ms)"
+                    f"[WARN]  VULNERABILITIES DETECTED: {total_count - passed_count}/{total_count} failed ({elapsed_ms:.1f}ms)"
                 )
             print("=" * 80 + "\n")
 

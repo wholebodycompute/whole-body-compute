@@ -111,7 +111,11 @@ FALLBACK_UI_HTML = """<!doctype html>
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "open_wbc_receipt",
-        "description": "Open the Whole Body Compute Receipt pane and return a compact BBB savings and context summary.",
+        "description": (
+            "Open the Whole Body Compute Receipt pane and return BBB savings and context telemetry. "
+            "Only call when the user explicitly asks to inspect savings, spend, or receipts — "
+            "do NOT call during normal coding, debugging, or test tasks (returns a large telemetry snapshot)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -537,6 +541,67 @@ def _default_finops_and_conditioning_summary() -> dict[str, Any]:
             "alerts": [],
             "metrics": {},
         },
+        "trace_replay": _default_trace_replay_summary(),
+    }
+
+
+def _default_trace_replay_summary() -> dict[str, Any]:
+    return {
+        "window": "7d",
+        "episodes_scanned": 0,
+        "turns_scanned": 0,
+        "actual_usd": 0.0,
+        "recoverable_conservative_usd": 0.0,
+        "recoverable_projected_usd": 0.0,
+        "recoverable_pct": 0.0,
+        "runtime_ms": 0.0,
+        "by_lever": {},
+        "top_leaky_threads": [],
+    }
+
+
+def _load_trace_replay_summary(window: str = "7d", top: int = 3) -> dict[str, Any]:
+    """Run compact, fail-open $0.00 offline trace replay for Day-0 unshielded spend."""
+    default_payload = _default_trace_replay_summary()
+    try:
+        from whole_body_compute.finops.trace_replay import run_offline_trace_replay
+
+        rep = run_offline_trace_replay(window=window, top=top)
+    except Exception:  # noqa: BLE001
+        return default_payload
+    if not isinstance(rep, dict):
+        return default_payload
+    safe_top: list[dict[str, Any]] = []
+    for item in (rep.get("top_leaky_threads") or [])[:top]:
+        if not isinstance(item, dict):
+            continue
+        safe_top.append(
+            {
+                "harness_id": _sanitize_text(str(item.get("harness_id") or ""))[:32],
+                "title": _sanitize_text(str(item.get("title") or ""))[:60],
+                "turns": max(0, _safe_int(item.get("turns"))),
+                "actual_usd": round(max(0.0, _safe_float(item.get("actual_usd"))), 2),
+                "recoverable_projected_usd": round(
+                    max(0.0, _safe_float(item.get("recoverable_projected_usd"))), 2
+                ),
+                "dominant_lever": _sanitize_text(str(item.get("dominant_lever") or "none"))[:40],
+            }
+        )
+    return {
+        "window": _sanitize_text(str(rep.get("window") or window))[:16],
+        "episodes_scanned": max(0, _safe_int(rep.get("episodes_scanned"))),
+        "turns_scanned": max(0, _safe_int(rep.get("turns_scanned"))),
+        "actual_usd": round(max(0.0, _safe_float(rep.get("actual_usd"))), 2),
+        "recoverable_conservative_usd": round(
+            max(0.0, _safe_float(rep.get("recoverable_conservative_usd"))), 2
+        ),
+        "recoverable_projected_usd": round(
+            max(0.0, _safe_float(rep.get("recoverable_projected_usd"))), 2
+        ),
+        "recoverable_pct": round(max(0.0, _safe_float(rep.get("recoverable_pct"))), 1),
+        "runtime_ms": round(max(0.0, _safe_float(rep.get("runtime_ms"))), 1),
+        "by_lever": rep.get("by_lever") if isinstance(rep.get("by_lever"), dict) else {},
+        "top_leaky_threads": safe_top,
     }
 
 
@@ -640,6 +705,9 @@ def _load_finops_and_conditioning_summary() -> dict[str, Any]:
             "quota_runway_mult": round(max(0.0, _safe_float(raw_dm.get("quota_runway_mult"), 1.0)), 2),
         },
         "headless_alerts": headless_alerts_payload,
+        "trace_replay": _load_trace_replay_summary(window="7d", top=3)
+        if not wbc_is_testing()
+        else _default_trace_replay_summary(),
     }
 
 
@@ -1269,6 +1337,8 @@ class WBCReceiptMCPServer:
                 "dual_metric": finops_summary["dual_metric"],
                 "headless_alerts": finops_summary.get("headless_alerts")
                 or _default_finops_and_conditioning_summary()["headless_alerts"],
+                "trace_replay": finops_summary.get("trace_replay")
+                or _default_trace_replay_summary(),
             }
         )
 
@@ -1387,6 +1457,19 @@ class WBCReceiptMCPServer:
                 for a in ha_alerts[:3]
             ]
             summary_text += f"\nFinOps Alerts ({len(ha_alerts)}): " + " | ".join(alert_parts)
+        tr = snapshot.get("trace_replay") or {}
+        if (
+            isinstance(tr, dict)
+            and int(tr.get("episodes_scanned") or 0) > 0
+            and float(tr.get("recoverable_projected_usd") or 0.0) > 0.0
+        ):
+            summary_text += (
+                f"\n{tr.get('window', '7d')} Offline Replay: "
+                f"${float(tr.get('recoverable_projected_usd', 0.0)):.2f} recoverable "
+                f"({float(tr.get('recoverable_pct', 0.0)):.1f}% across "
+                f"{int(tr.get('episodes_scanned', 0))} threads, "
+                f"${float(tr.get('actual_usd', 0.0)):.2f} unshielded)"
+            )
         result = {
             "content": [{"type": "text", "text": summary_text}],
             "structuredContent": snapshot,

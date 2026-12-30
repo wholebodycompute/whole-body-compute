@@ -442,6 +442,12 @@ def _row_to_origin_dict(row: sqlite3.Row) -> dict[str, Any]:
         "quota_runway_mult": float(row["quota_runway_mult"]),
         "is_empirical_fallback": bool(raw_extra.get("is_empirical_fallback", False)),
         "schema_version": int(raw_extra.get("schema_version", 1) or 1),
+        "harness_counts": dict(raw_extra.get("harness_counts") or {}),
+        "unmetered_pct": (
+            float(raw_extra["unmetered_pct"])
+            if raw_extra.get("unmetered_pct") is not None
+            else None
+        ),
     }
 
 
@@ -503,6 +509,8 @@ def get_or_freeze_origin_baseline(
             cohort = _filter_substantive_threads(unshielded)
 
         is_empirical_fallback = False
+        harness_counts: dict[str, int] = {}
+        unmetered_pct: float | None = None
         if cohort:
             steps_list = [max(0, int(r.get("steps", 0) or 0)) for r in cohort]
             tot_steps = sum(steps_list)
@@ -524,6 +532,13 @@ def get_or_freeze_origin_baseline(
             avg_cost_per_step = round(tot_usd / max(1, tot_steps), 4) if tot_steps > 0 else 0.0
             avg_in_tok_per_step = round(tot_in / max(1, tot_steps), 0) if tot_steps > 0 else 0.0
             t_count = len(cohort)
+            unmetered_cnt = 0
+            for r in cohort:
+                h_key = str(r.get("harness") or r.get("agent") or r.get("source") or "unknown").strip().lower() or "unknown"
+                harness_counts[h_key] = harness_counts.get(h_key, 0) + 1
+                if bool(r.get("is_estimated", False)) or str(r.get("metering") or "").lower() == "unmetered" or h_key in {"cline", "roo", "cline_roo"}:
+                    unmetered_cnt += 1
+            unmetered_pct = round((unmetered_cnt / t_count) * 100.0, 1)
         else:
             is_empirical_fallback = True
             t_count = 0
@@ -543,6 +558,8 @@ def get_or_freeze_origin_baseline(
             "schema_version": _ORIGIN_SCHEMA_VERSION,
             "avg_cost_per_step_usd": avg_cost_per_step,
             "avg_input_tokens_per_step": avg_in_tok_per_step,
+            "harness_counts": harness_counts,
+            "unmetered_pct": unmetered_pct,
         }
         insert_verb = "INSERT OR REPLACE" if upgrading_snapshot else "INSERT OR IGNORE"
         conn.execute(
@@ -580,12 +597,105 @@ def get_or_freeze_origin_baseline(
         conn.close()
 
 
+_TRACE_REPLAY_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+_TRACE_REPLAY_CACHE_TTL_SEC = 60.0
+
+
+def _normalize_replay_window(window: str | None) -> str:
+    raw = str(window or "7d").strip().lower()
+    if raw in {"today", "1d", "24h"}:
+        return "24h"
+    if raw in {"7d", "14d", "30d", "all"}:
+        return raw
+    return "7d"
+
+
+def summarize_trace_replay(report: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Return a slim, UI-ready summary of a `run_offline_trace_replay` report."""
+    if not isinstance(report, dict):
+        return None
+    actual = float(report.get("actual_usd", 0.0) or 0.0)
+    shielded = float(report.get("shielded_usd", 0.0) or 0.0)
+    rec_proj = float(report.get("recoverable_projected_usd", 0.0) or 0.0)
+    rec_cons = float(report.get("recoverable_conservative_usd", 0.0) or 0.0)
+    rec_pct = float(report.get("recoverable_pct", 0.0) or 0.0)
+    shielded_pct = round(max(0.0, min(100.0, (shielded / actual) * 100.0)), 1) if actual > 0.0 else 100.0
+    by_lever = dict(report.get("by_lever") or {})
+    dom_lever = "none"
+    dom_usd = 0.0
+    for key, info in by_lever.items():
+        val = float((info or {}).get("projected_usd", 0.0) or 0.0)
+        if val > dom_usd:
+            dom_usd = val
+            dom_lever = str(key)
+    dom_share_pct = round(min(100.0, (dom_usd / rec_proj) * 100.0), 0) if (rec_proj > 0.0 and dom_usd > 0.0) else 0.0
+    cliff_events = int((by_lever.get("long_context_cliff") or {}).get("events", 0) or 0)
+    return {
+        "window": str(report.get("window") or "7d"),
+        "episodes_scanned": int(report.get("episodes_scanned", 0) or 0),
+        "turns_scanned": int(report.get("turns_scanned", 0) or 0),
+        "actual_usd": round(actual, 2),
+        "shielded_usd": round(shielded, 2),
+        "shielded_pct": shielded_pct,
+        "recoverable_conservative_usd": round(rec_cons, 2),
+        "recoverable_projected_usd": round(rec_proj, 2),
+        "recoverable_pct": round(rec_pct, 1),
+        "dominant_lever": dom_lever,
+        "dominant_lever_share_pct": dom_share_pct,
+        "cliff_events": cliff_events,
+        "by_lever": by_lever,
+        "by_harness": dict(report.get("by_harness") or {}),
+        "runtime_ms": round(float(report.get("runtime_ms", 0.0) or 0.0), 1),
+    }
+
+
+def _safe_trace_replay_summary(
+    window: str,
+    *,
+    claude_dir: Path | str | None = None,
+    codex_dir: Path | str | None = None,
+    brain_dir: Path | str | None = None,
+    now_ts: float | None = None,
+    use_cache: bool = True,
+) -> dict[str, Any] | None:
+    """Compute (with 60s TTL cache) a slim 4-lever offline trace replay summary."""
+    has_explicit_dirs = any(d is not None for d in (claude_dir, codex_dir, brain_dir))
+    if _is_testing_env() and not has_explicit_dirs:
+        return None
+    replay_win = _normalize_replay_window(window)
+    cache_key = (replay_win, f"{claude_dir}|{codex_dir}|{brain_dir}")
+    now_val = time.time()
+    if use_cache and not has_explicit_dirs:
+        cached = _TRACE_REPLAY_CACHE.get(cache_key)
+        if cached is not None and (now_val - cached[0]) < _TRACE_REPLAY_CACHE_TTL_SEC:
+            return cached[1]
+    try:
+        from whole_body_compute.finops.trace_replay import run_offline_trace_replay
+
+        raw = run_offline_trace_replay(
+            window=replay_win,
+            max_sessions=200,
+            now_ts=now_ts,
+            claude_dir=claude_dir,
+            codex_dir=codex_dir,
+            brain_dir=brain_dir,
+        )
+        summary = summarize_trace_replay(raw)
+        if summary is not None and not has_explicit_dirs:
+            _TRACE_REPLAY_CACHE[cache_key] = (now_val, summary)
+        return summary
+    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        logger.debug("trace_replay summary unavailable: %s", exc)
+        return None
+
+
 def compute_day0_efficiency_lift(
     origin_baseline: dict[str, Any],
     active_threads: list[dict[str, Any]],
     *,
     shield_summary: dict[str, Any] | None = None,
     immune_scorecard: dict[str, Any] | None = None,
+    trace_replay: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compare active rolling WBC-era cohort against frozen Day-0 Origin Baseline."""
     cutoff_epoch = float(
@@ -610,12 +720,28 @@ def compute_day0_efficiency_lift(
         b_cost_step = round(b_usd / b_steps, 4)
     b_tok_step = float(origin_baseline.get("avg_input_tokens_per_step", 0.0) or 0.0)
 
+    b_count = int(origin_baseline.get("thread_count", 0) or 0)
+    b_cutoff_raw = str(origin_baseline.get("cutoff_timestamp") or "")
+    b_cutoff_date = b_cutoff_raw[:10] if len(b_cutoff_raw) >= 10 else ""
+    b_med_steps = float(origin_baseline.get("median_steps_per_thread", 0.0) or 0.0)
+    b_avg_steps = float(origin_baseline.get("avg_steps_per_thread", 0.0) or 0.0)
+    b_harness_counts = dict(origin_baseline.get("harness_counts") or {})
+    b_unmetered_pct = origin_baseline.get("unmetered_pct")
+    replay_summary = summarize_trace_replay(trace_replay) if trace_replay is not None else None
+
     if not cohort:
         return {
             "has_active_data": False,
             "active_thread_count": 0,
             "baseline_mode": b_mode,
             "badge_label": str(origin_baseline.get("badge_label") or "Day-0 Origin Baseline"),
+            "baseline_thread_count": b_count,
+            "baseline_cutoff_date": b_cutoff_date,
+            "baseline_avg_steps": b_avg_steps,
+            "baseline_median_steps": b_med_steps,
+            "baseline_harness_counts": b_harness_counts,
+            "baseline_unmetered_pct": b_unmetered_pct,
+            "is_empirical_fallback": bool(origin_baseline.get("is_empirical_fallback", False)),
             "avg_steps": {"before": b_steps, "after": b_steps, "delta_pct": 0.0},
             "bloat_pct": {"before": b_bloat, "after": b_bloat, "delta_pts": 0.0},
             "marathon_rate_pct": {"before": b_mar, "after": b_mar, "delta_pts": 0.0},
@@ -626,17 +752,28 @@ def compute_day0_efficiency_lift(
             "headline_lift_pct": 0.0,
             "highlights": [],
             "daily_series": [],
+            "trace_replay": replay_summary,
         }
 
     tot_steps = sum(max(0, int(r.get("steps", 0) or 0)) for r in cohort)
     a_steps = round(tot_steps / len(cohort), 1)
+    a_steps_list = [max(0, int(r.get("steps", 0) or 0)) for r in cohort]
+    a_med_steps = round(float(statistics.median(a_steps_list)), 1) if a_steps_list else 0.0
     tot_in = sum(max(0, int(r.get("actual_cumulative_input_tokens", 0) or 0)) for r in cohort)
     tot_w = sum(max(0, int(r.get("wasted_bloat_tokens", 0) or 0)) for r in cohort)
     a_bloat = round(min(100.0, (tot_w / max(1, tot_in)) * 100.0), 1) if tot_in > 0 else 0.0
     mar_cnt = sum(1 for r in cohort if _is_red_tight_thread(r))
     a_mar = round((mar_cnt / len(cohort)) * 100.0, 1)
-    tot_usd = sum(_thread_api_equiv_usd(r) for r in cohort)
+    thread_usds = [_thread_api_equiv_usd(r) for r in cohort]
+    tot_usd = sum(thread_usds)
     a_usd = round(tot_usd / len(cohort), 2)
+    a_med_usd = round(float(statistics.median(thread_usds)), 2) if thread_usds else 0.0
+    step_costs = [
+        _thread_api_equiv_usd(r) / max(1, int(r.get("steps", 0) or 0))
+        for r in cohort
+        if int(r.get("steps", 0) or 0) > 0
+    ]
+    a_med_cost_step = round(float(statistics.median(step_costs)), 4) if step_costs else 0.0
     a_cost_step = round(tot_usd / max(1, tot_steps), 4) if tot_steps > 0 else 0.0
     a_tok_step = round(tot_in / max(1, tot_steps), 0) if tot_steps > 0 else 0.0
 
@@ -697,12 +834,19 @@ def compute_day0_efficiency_lift(
         "active_thread_count": len(cohort),
         "baseline_mode": b_mode,
         "badge_label": str(origin_baseline.get("badge_label") or "Day-0 Origin Baseline"),
-        "avg_steps": {"before": b_steps, "after": a_steps, "delta_pct": steps_delta_pct},
+        "baseline_thread_count": b_count,
+        "baseline_cutoff_date": b_cutoff_date,
+        "baseline_avg_steps": b_avg_steps,
+        "baseline_median_steps": b_med_steps,
+        "baseline_harness_counts": b_harness_counts,
+        "baseline_unmetered_pct": b_unmetered_pct,
+        "is_empirical_fallback": bool(origin_baseline.get("is_empirical_fallback", False)),
+        "avg_steps": {"before": b_steps, "after": a_steps, "median_before": b_med_steps, "median_after": a_med_steps, "delta_pct": steps_delta_pct},
         "bloat_pct": {"before": b_bloat, "after": a_bloat, "delta_pts": bloat_delta_pts},
         "marathon_rate_pct": {"before": b_mar, "after": a_mar, "delta_pts": mar_delta_pts},
         "git_turns_per_commit": {"before": b_git, "after": a_git, "delta_pct": git_delta_pct},
-        "avg_api_equiv_per_thread": {"before": b_usd, "after": a_usd, "delta_pct": usd_delta_pct},
-        "avg_cost_per_step": {"before": b_cost_step, "after": a_cost_step, "delta_pct": cost_step_delta_pct},
+        "avg_api_equiv_per_thread": {"before": b_usd, "after": a_usd, "median_after": a_med_usd, "delta_pct": usd_delta_pct},
+        "avg_cost_per_step": {"before": b_cost_step, "after": a_cost_step, "median_after": a_med_cost_step, "delta_pct": cost_step_delta_pct},
         "input_tokens_per_step": {"before": b_tok_step, "after": a_tok_step, "delta_pct": tok_step_delta_pct},
         "headline_lift_pct": headline_lift_pct,
         "highlights": highlights,
@@ -717,6 +861,7 @@ def compute_day0_efficiency_lift(
             thread_usd_fn=_thread_api_equiv_usd,
             utc_day_fn=_utc_day,
         ),
+        "trace_replay": replay_summary,
     }
 
 
@@ -924,13 +1069,20 @@ def compute_missed_pro_savings(
     license_path: Path | str | None = None,
     since_ts: float | None = None,
 ) -> dict[str, Any]:
-    """Compute measured missed savings on Community tier (>100/day BBB cap + unflushed marathons)."""
+    """Compute measured missed savings on Community tier (overflow above `$60/mo` + unflushed marathons)."""
+    from whole_body_compute.onboarding.community_value_cap import (
+        COMMUNITY_MONTHLY_VALUE_CAP_USD,
+        estimate_metered_event_usd,
+        next_month_reset_label,
+    )
+
     active_tier = LicenseManager(license_path=Path(license_path) if license_path else None).get_active_tier()
     is_community = active_tier == "community"
 
     db_p = _resolve_shield_db_path(shield_db_path)
     _, _, flushed_parents = _inspect_shield_cutoff_and_sessions(shield_db_path=db_p)
 
+    monthly_usd_saved = 0.0
     bbb_cap_missed_usd = 0.0
     proxy_cap_missed_usd = 0.0
     overflow_days_count = 0
@@ -943,26 +1095,27 @@ def compute_missed_pro_savings(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='shield_savings_ledger'"
             ).fetchone()
             if has_shield:
-                sql = "SELECT timestamp, tokens_saved, target, session_id FROM shield_savings_ledger"
+                sql = "SELECT timestamp, event_type, tokens_saved, target, session_id FROM shield_savings_ledger"
                 params: tuple[Any, ...] = ()
                 if since_ts is not None:
                     sql += " WHERE timestamp >= ?"
                     params = (float(since_ts),)
-                by_day_cnt: dict[str, int] = {}
-                by_day_tok: dict[str, int] = {}
+                by_day_usd: dict[str, float] = {}
                 for r in conn.execute(sql, params).fetchall():
                     if _is_test_shield_row(str(r["target"] or ""), str(r["session_id"] or "")):
                         continue
+                    ev_usd = estimate_metered_event_usd(
+                        max(0, int(r["tokens_saved"] or 0)),
+                        str(r["event_type"] or ""),
+                    )
+                    if ev_usd <= 0.0:
+                        continue
+                    monthly_usd_saved += ev_usd
                     d_k = _utc_day(float(r["timestamp"] or 0.0))
-                    by_day_cnt[d_k] = by_day_cnt.get(d_k, 0) + 1
-                    by_day_tok[d_k] = by_day_tok.get(d_k, 0) + max(0, int(r["tokens_saved"] or 0))
-                for d_k, cnt in by_day_cnt.items():
-                    if cnt > 100:
-                        overflow_days_count += 1
-                        overflow = cnt - 100
-                        avg_tok = by_day_tok[d_k] / max(1, cnt)
-                        per_ev_usd = max(0.02, (avg_tok / 1_000_000.0) * 3.0)
-                        bbb_cap_missed_usd += overflow * per_ev_usd
+                    by_day_usd[d_k] = by_day_usd.get(d_k, 0.0) + ev_usd
+                if monthly_usd_saved > COMMUNITY_MONTHLY_VALUE_CAP_USD:
+                    bbb_cap_missed_usd = monthly_usd_saved - COMMUNITY_MONTHLY_VALUE_CAP_USD
+                    overflow_days_count = len(by_day_usd)
 
             has_proxy = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='proxy_finops_ledger'"
@@ -1000,10 +1153,16 @@ def compute_missed_pro_savings(
     bbb_total_missed = round(bbb_cap_missed_usd + proxy_cap_missed_usd, 2)
     unflushed_total_missed = round(unflushed_marathon_missed_usd, 2)
     raw_total = round(bbb_total_missed + unflushed_total_missed, 2)
+    monthly_rounded = round(monthly_usd_saved, 2)
+    remaining_free = round(max(0.0, COMMUNITY_MONTHLY_VALUE_CAP_USD - monthly_usd_saved), 2)
 
     return {
         "is_community_tier": is_community,
         "active_tier": active_tier,
+        "monthly_usd_saved": monthly_rounded,
+        "monthly_value_cap_usd": COMMUNITY_MONTHLY_VALUE_CAP_USD,
+        "remaining_free_usd": remaining_free,
+        "resets_on": next_month_reset_label(),
         "missed_usd_total": raw_total if is_community else 0.0,
         "raw_missed_usd_total": raw_total,
         "bbb_cap_missed_usd": bbb_total_missed if is_community else 0.0,
@@ -1288,6 +1447,7 @@ def get_universal_finops_and_conditioning_bundle(
     transport: Callable[..., Any] | None = None,
     use_cache: bool = True,
     threads_override: list[dict[str, Any]] | None = None,
+    trace_replay_override: dict[str, Any] | None = None,
     now_ts: float | None = None,
 ) -> dict[str, Any]:
     """Single-call JSON bundle combining Universal Spend, Day-0 Baseline, Conditioning & Check-Ins."""
@@ -1343,12 +1503,25 @@ def get_universal_finops_and_conditioning_bundle(
 
     shield_summary = _safe_shield_summary(shield_db_path, spend["window"])
     immune_sc = _safe_immune_scorecard(spend["window"])
+    replay_summary = (
+        summarize_trace_replay(trace_replay_override)
+        if trace_replay_override is not None
+        else _safe_trace_replay_summary(
+            spend["window"],
+            claude_dir=claude_dir,
+            codex_dir=codex_dir,
+            brain_dir=brain_dir,
+            now_ts=now_ts,
+            use_cache=use_cache,
+        )
+    )
 
     day0_lift = compute_day0_efficiency_lift(
         origin_baseline,
         threads,
         shield_summary=shield_summary,
         immune_scorecard=immune_sc,
+        trace_replay=replay_summary,
     )
     conditioning = compute_conditioning_score(
         threads=threads,
@@ -1398,6 +1571,7 @@ def get_universal_finops_and_conditioning_bundle(
         "spend": spend,
         "origin_baseline": origin_baseline,
         "day0_lift": day0_lift,
+        "trace_replay": replay_summary,
         "conditioning": conditioning,
         "missed_pro_savings": missed_pro_savings,
         "checkins": checkins,
@@ -1414,5 +1588,6 @@ __all__ = [
     "evaluate_and_get_checkins",
     "get_or_freeze_origin_baseline",
     "get_universal_finops_and_conditioning_bundle",
+    "summarize_trace_replay",
     "update_finops_rollups",
 ]

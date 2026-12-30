@@ -167,7 +167,7 @@ def prune_airlock_vault(
 def format_airlock_receipt(blob_id: str) -> str:
     """Format the immutable single-line tool-boundary receipt (`0%` proxy cache invalidation)."""
     return (
-        f"🔎 Lossless Airlock Receipt [blob: {blob_id}] - "
+        f"Lossless Airlock Receipt [blob: {blob_id}] - "
         f"inspect exact raw lines via: body immune --blob {blob_id} --lines <start>:<end>"
     )
 
@@ -383,7 +383,7 @@ def read_airlock_blob_slice(
         f"L{start_ln + idx}: {line}" for idx, line in enumerate(redacted_lines)
     ]
     formatted = (
-        f"🔎 Airlock Blob [{candidate.stem}] (L{start_ln}-L{end_ln} of {total_lines:,} lines):\n"
+        f"Airlock Blob [{candidate.stem}] (L{start_ln}-L{end_ln} of {total_lines:,} lines):\n"
         + "\n".join(numbered_lines)
     )
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)

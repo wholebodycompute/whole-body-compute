@@ -142,7 +142,7 @@ def _extract_fast_log_digest_and_offset(
     )
 
     parts = [
-        f"📋 Fast Log Traceback & Error Digest (Zero-Turn Deterministic Error Windows & Frames) for `{p.name}` ({total_lines:,} lines, {size_kb:.1f} KB):"
+        f"Fast Log Traceback & Error Digest (Zero-Turn Deterministic Error Windows & Frames) for `{p.name}` ({total_lines:,} lines, {size_kb:.1f} KB):"
     ]
     if traceback_blocks:
         parts.append("\n[Traceback Blocks]:")
@@ -289,7 +289,7 @@ def extract_fast_jsonl_slice(
     recent = raw_lines[-eff_tail:]
 
     parts: List[str] = [
-        f"📋 Deterministic JSONL Fast-Slice (`{fpath.name}`, {total_records:,} records; older={len(older):,}, tail={len(recent):,}):"
+        f"Deterministic JSONL Fast-Slice (`{fpath.name}`, {total_records:,} records; older={len(older):,}, tail={len(recent):,}):"
     ]
 
     if older:

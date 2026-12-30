@@ -994,14 +994,26 @@ def lower_workflow(
         patterns=selected.get("patterns"),
     )
 
+    from whole_body_compute.onboarding.community_value_cap import (
+        COMMUNITY_MONTHLY_VALUE_CAP_USD,
+        estimate_compiler_bundle_usd,
+    )
+    from whole_body_compute.organs.immune.streak_state import (
+        get_cached_monthly_value_state,
+        record_monthly_value_delta,
+    )
+
     mgr = license_manager or LicenseManager()
     ledger = load_lowering_quota(ledger_path)
     month_key = str(ledger.get("month") or _current_month_key())
     scripts_used = int(ledger.get("scripts_used", 0))
+    monthly_st = get_cached_monthly_value_state()
 
     gate = mgr.check_feature_gate(
         "code_lowering",
         lowering_scripts_used=scripts_used,
+        monthly_usd_saved=float(monthly_st.get("usd_saved", 0.0)),
+        nudge_80_already_shown=bool(monthly_st.get("nudge_80_shown", False)),
     )
     allowed = bool(gate.get("allowed", False))
     current_tier = str(gate.get("current_tier", "community"))
@@ -1016,7 +1028,12 @@ def lower_workflow(
             "required_tier": str(gate.get("required_tier", "pro")),
             "month": month_key,
             "monthly_scripts_used": scripts_used,
-            "monthly_limit": 1 if current_tier == "community" else None,
+            "monthly_limit": None,
+            "monthly_value_cap_usd": COMMUNITY_MONTHLY_VALUE_CAP_USD if current_tier == "community" else None,
+            "monthly_usd_saved": float(gate.get("monthly_usd_saved", 0.0)),
+            "remaining_free_usd": float(gate.get("remaining_free_usd", 0.0)),
+            "resets_on": str(gate.get("resets_on") or ""),
+            "soft_nudge": str(gate.get("soft_nudge") or ""),
             "workflow": workflow_slug,
             "category": category,
             "target_path": str(target_path),
@@ -1048,6 +1065,17 @@ def lower_workflow(
         ledger_path=ledger_path,
         month=month_key,
     )
+    measured_usd = None
+    if isinstance(lowering_analysis, dict):
+        for k in ("estimated_monthly_usd_saved", "monthly_usd_saved", "est_usd_saved"):
+            if lowering_analysis.get(k) is not None:
+                measured_usd = float(lowering_analysis[k])
+                break
+    bundle_usd = estimate_compiler_bundle_usd(measured_usd)
+    updated_monthly = record_monthly_value_delta(
+        usd_delta=bundle_usd,
+        mark_nudge_80_shown=bool(gate.get("should_mark_nudge_80_shown")),
+    )
 
     result = {
         "ok": True,
@@ -1058,7 +1086,12 @@ def lower_workflow(
         "required_tier": str(gate.get("required_tier", "community")),
         "month": month_key,
         "monthly_scripts_used": int(updated_ledger["scripts_used"]),
-        "monthly_limit": 1 if current_tier == "community" else None,
+        "monthly_limit": None,
+        "monthly_value_cap_usd": COMMUNITY_MONTHLY_VALUE_CAP_USD if current_tier == "community" else None,
+        "monthly_usd_saved": float(updated_monthly.get("usd_saved", 0.0)),
+        "remaining_free_usd": round(max(0.0, COMMUNITY_MONTHLY_VALUE_CAP_USD - float(updated_monthly.get("usd_saved", 0.0))), 4) if current_tier == "community" else None,
+        "resets_on": str(gate.get("resets_on") or ""),
+        "soft_nudge": str(gate.get("soft_nudge") or ""),
         "workflow": workflow_slug,
         "category": category,
         "target_path": str(target_path),

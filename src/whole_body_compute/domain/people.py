@@ -4,7 +4,7 @@ Sovereign Relationship Memory ("People Hippocampus" - Organ 03 Eyes -> Organ 04 
 
 Distills historical social/comment archives (`.jsonl`, `.csv`, `.zip` exports from Facebook, LinkedIn,
 X/Twitter, or GitHub) and live browser engagements (Organ 03 `FovealVisionEngine` AXUIElement DOM)
-through a 5-Gate Signal-vs-Nonsense filter into Organ 04 `~/.whole_body_compute/dot_memory.db`
+through a 5-Gate Signal-vs-Nonsense filter into `~/.whole_body_compute/people.db`
 (`relationship_threads` + `relationship_events`):
 
   - Gate 1 (Action Trigger): Drops self-comments (`his own post/comment` or `owner_name`) and bare URLs;
@@ -43,9 +43,16 @@ from typing import Any
 
 from whole_body_compute.core.env import wbc_path_env
 from whole_body_compute.core.sqlite_db import connect_sqlite
-from whole_body_compute.local.dot_memory import _resolve_default_dot_db_path
 from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 from whole_body_compute.redaction import redact_secrets
+
+
+def _resolve_default_people_db_path() -> Path:
+    """Resolve the dedicated People Hippocampus SQLite DB (`~/.whole_body_compute/people.db`)."""
+    env_db = wbc_path_env("WBC_PEOPLE_DB_PATH", legacy_name="")
+    if env_db is not None:
+        return env_db
+    return (get_wbc_data_dir() / "people.db").expanduser()
 
 COMMUNITY_MAX_QUERY_LIMIT = 5
 COMMUNITY_DAILY_COPY_LIMIT = 3
@@ -431,7 +438,7 @@ def sync_relationship_archive(
     owner_name = str(cfg.get("owner_name") or "").strip()
     raw_arch = str(archive_path or cfg.get("archive_path") or "").strip()
     src_path = Path(raw_arch).expanduser() if raw_arch else None
-    target_db = Path(db_path or _resolve_default_dot_db_path()).expanduser()
+    target_db = Path(db_path or _resolve_default_people_db_path()).expanduser()
     conn = connect_sqlite(target_db, busy_timeout_ms=10000)
     ensure_relationship_tables(conn)
 
@@ -690,7 +697,7 @@ def record_manual_engagement_or_sent(
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Record an outbound DM (`--sent`) or update a contact's circle/status in Organ 04 `dot_memory.db`."""
-    target_db = Path(db_path or _resolve_default_dot_db_path()).expanduser()
+    target_db = Path(db_path or _resolve_default_people_db_path()).expanduser()
     conn = connect_sqlite(target_db, busy_timeout_ms=10000)
     ensure_relationship_tables(conn)
 
@@ -859,7 +866,7 @@ def query_people(
     archive_path: Path | None = None,
 ) -> dict[str, Any]:
     """Query ranked contacts from Organ 04 `dot_memory.db` (enforcing Community Top-5 vs. Pro unlimited)."""
-    target_db = Path(db_path or _resolve_default_dot_db_path()).expanduser()
+    target_db = Path(db_path or _resolve_default_people_db_path()).expanduser()
     conn = connect_sqlite(target_db, busy_timeout_ms=10000)
     ensure_relationship_tables(conn)
 
@@ -959,7 +966,7 @@ def format_people_table(report: dict[str, Any], copied_rank: int | None = None) 
     q = report.get("query") or "all topics"
     total_m = int(report.get("total_matched", len(people)))
     lines = [
-        f"🤝 Whole Body Compute - Organ 04 Relationship Hippocampus (`body people` | Circle: `{circle}` | Query: `{q}`)",
+        f"Whole Body Compute - Organ 04 Relationship Hippocampus (`body people` | Circle: `{circle}` | Query: `{q}`)",
         "=" * 98,
     ]
     if not people:
@@ -986,12 +993,12 @@ def format_people_table(report: dict[str, Any], copied_rank: int | None = None) 
     if report.get("capped_by_community_tier"):
         hidden = max(0, total_m - len(people))
         lines.append(
-            f"  🔒 Community Preview: Showing top {len(people)} of {total_m} warm contacts (+{hidden} more unlocked in Pro $29/mo -> `body upgrade`)."
+            f"  Community Preview: Showing top {len(people)} of {total_m} warm contacts (+{hidden} more unlocked in Pro $29/mo -> `body upgrade`)."
         )
     if copied_rank is not None:
-        lines.append(f"  📋 Copied #{copied_rank}'s 2-line DM to macOS clipboard (Cmd+V ready)!")
+        lines.append(f"  Copied #{copied_rank}'s 2-line DM to macOS clipboard (Cmd+V ready)!")
     else:
-        lines.append("  💡 Tip: Run `body people --copy 1` to copy #1's DM, `body people --sent \"Name\"` after sending, or `--import <file>`.")
+        lines.append("  Tip: Run `body people --copy 1` to copy #1's DM, `body people --sent \"Name\"` after sending, or `--import <file>`.")
     lines.append("=" * 98)
     return "\n".join(lines)
 

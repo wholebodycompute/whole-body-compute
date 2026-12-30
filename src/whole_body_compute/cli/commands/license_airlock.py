@@ -182,19 +182,19 @@ def dispatch_license_and_airlock(cmd: str, args: argparse.Namespace) -> int | No
                 cur_tier = str(status.get("tier") or "community").strip().lower()
                 if cur_tier not in ("", "community", "free"):
                     print(
-                        f"  💡 Looking to update the CLI to the latest version? Run `body update` "
+                        f"  Looking to update the CLI to the latest version? Run `body update` "
                         f"(your {cur_tier.title()} license is already active).\n"
                     )
                 else:
                     print(
-                        "  💡 Tip: `body upgrade` manages your plan tier; "
+                        "  Tip: `body upgrade` manages your plan tier; "
                         "to update the CLI to the latest release, run `body update`.\n"
                     )
             if open_checkout and status.get("checkout_opened"):
                 co = status["checkout_opened"]
                 state_tag = "Opened in browser" if co["opened_browser"] else "Checkout link ready"
                 print(
-                    f"  🛒 [{state_tag}] Whole Body Compute {open_checkout.title()} Checkout:\n"
+                    f"  [{state_tag}] Whole Body Compute {open_checkout.title()} Checkout:\n"
                     f"     -> {co['checkout_url']}\n"
                     f"     -> Direct Polar: {POLAR_CHECKOUT_URLS.get(open_checkout, co['polar_url'])}\n"
                     f"     -> After purchase, run: `body license --activate <POLAR_KEY>`\n"
@@ -292,7 +292,7 @@ def dispatch_license_and_airlock(cmd: str, args: argparse.Namespace) -> int | No
             if is_json:
                 print(json.dumps(res, indent=2))
             else:
-                print(f"🛡️  BBB Airlock Permeability Mode: {res['mode']}")
+                print(f" BBB Airlock Permeability Mode: {res['mode']}")
                 print(f"  • Reason:              {res['reason']}")
                 print(f"  • Allow Raw Read:      {res['allow_raw_read']}")
                 print(f"  • Recommended Command: {res['recommended_command']}")
@@ -332,7 +332,7 @@ def dispatch_license_and_airlock(cmd: str, args: argparse.Namespace) -> int | No
                 print(json.dumps(payload, indent=2))
             else:
                 sym_tag = f"::{symbol}" if symbol else ""
-                print(f"🧠 Recorded Airlock Lesson for `{target}{sym_tag}`: {query}")
+                print(f"Recorded Airlock Lesson for `{target}{sym_tag}`: {query}")
                 print(
                     f"  • Mastery Score:     {mastery['mastery_score'] * 100:.1f}% "
                     f"({mastery['local_passes']}/{mastery['total_runs']} local passes, {mastery['escalations']} escalations)"
@@ -349,7 +349,7 @@ def dispatch_license_and_airlock(cmd: str, args: argparse.Namespace) -> int | No
                 if is_json:
                     print(json.dumps(m_res, indent=2))
                 else:
-                    print(f"📊 Airlock File Mastery: {m_res['target_file']}")
+                    print(f"Airlock File Mastery: {m_res['target_file']}")
                     print(f"  • Total Runs:        {m_res['total_runs']}")
                     print(f"  • Local Passes:      {m_res['local_passes']}")
                     print(f"  • Escalations:       {m_res['escalations']}")
@@ -360,7 +360,7 @@ def dispatch_license_and_airlock(cmd: str, args: argparse.Namespace) -> int | No
                 if is_json:
                     print(json.dumps({"files": all_m}, indent=2))
                 else:
-                    print(f"📊 Airlock File Mastery Ledger ({len(all_m)} tracked files)")
+                    print(f"Airlock File Mastery Ledger ({len(all_m)} tracked files)")
                     for m_res in all_m:
                         print(
                             f"  • {m_res['target_file']:<28} | "

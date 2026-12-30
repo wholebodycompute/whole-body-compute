@@ -105,7 +105,7 @@ def apply_strict_slice_denial(ctx: PreToolContext, rs: ReadGateState) -> None:
                                 )
                                 ctx.secrets_blocked_in_airlock += _scout_secrets_delta
                             log_airlock_block = (
-                                f"\n📋 Zero-Turn Deterministic Error Windows & Frames (Reverse-Tail Airlock):\n"
+                                f"\nZero-Turn Deterministic Error Windows & Frames (Reverse-Tail Airlock):\n"
                                 f"```\n{scrubbed_chunks}\n```\n"
                             )
                         if _scout_cache_key is not None:
@@ -136,7 +136,7 @@ def apply_strict_slice_denial(ctx: PreToolContext, rs: ReadGateState) -> None:
             pass
         ps_fence = fence_language_for_path(fpath) or "python"
         predict_slice_block = (
-            f"\n[⚡ AUTO-FUSED PREDICTIVE AST SLICE ({ps_name} L{ps_start}-L{ps_end})]:\n"
+            f"\n[AUTO-FUSED PREDICTIVE AST SLICE ({ps_name} L{ps_start}-L{ps_end})]:\n"
             f"```{ps_fence}\n{ps_code}\n```\n"
         )
 
@@ -154,14 +154,14 @@ def apply_strict_slice_denial(ctx: PreToolContext, rs: ReadGateState) -> None:
 
     if rs.is_read_trunc_offender:
         reason = (
-            f"🛡️ Blood-Brain Barrier Truncation-Cascade Auto-Clamp: `{fpath.name}` has {total_lines:,} lines "
+            f"Blood-Brain Barrier Truncation-Cascade Auto-Clamp: `{fpath.name}` has {total_lines:,} lines "
             f"and requested span is {rs.span_lines if rs.has_bounds else 'unbounded'} lines (>80 line clamp threshold; "
             f"recent truncation cascades triggered stricter slice clamping <= 80 lines).\n"
             f"{predict_slice_block}"
             f"{pyi_skeleton_block}"
             f"{log_airlock_block}"
             f"Instant AST / Section Map for `{fpath.name}`:\n{rs.outline}\n"
-            f"👉 Action Required: Re-call `{ctx.tool_name}` with `StartLine` and `EndLine` (<=80 line window) "
+            f"Action Required: Re-call `{ctx.tool_name}` with `StartLine` and `EndLine` (<=80 line window) "
             f"or `offset`/`limit` (limit<=80) targeting the exact symbol above, OR run local on-device scout ($0.00):\n"
             f'   body scout "{rs.raw_path}" -q "<your question>"  (or: uv run python -m whole_body_compute.local.scout "{rs.raw_path}" -q "<your question>")'
         )
@@ -182,10 +182,10 @@ def apply_strict_slice_denial(ctx: PreToolContext, rs: ReadGateState) -> None:
                     reason = f"{reason}\n{_warm_steer}"
         else:
             reason = (
-                f"🛡️ Blood-Brain Barrier Markdown Heading Map (`{fpath.name}`, {total_lines:,} lines, "
+                f"Blood-Brain Barrier Markdown Heading Map (`{fpath.name}`, {total_lines:,} lines, "
                 f"{fsize / 1024:.1f} KB):\n"
                 f"Instant Markdown Heading Map for `{fpath.name}`:\n{rs.outline}\n"
-                f"👉 Re-read only the needed `Lstart-Lend` line range (`StartLine`/`EndLine` or `offset`/`limit`) "
+                f"Re-read only the needed `Lstart-Lend` line range (`StartLine`/`EndLine` or `offset`/`limit`) "
                 f"or query Foveal Memory (`body memory recall`)."
             )
     else:
@@ -206,7 +206,7 @@ def apply_strict_slice_denial(ctx: PreToolContext, rs: ReadGateState) -> None:
             except Exception:
                 _cached_deny_block = ""
         reason = (
-            f"🛡️ Blood-Brain Barrier Context-Tax Gate: {log_tag}`{fpath.name}` is {total_lines:,} lines "
+            f"Blood-Brain Barrier Context-Tax Gate: {log_tag}`{fpath.name}` is {total_lines:,} lines "
             f"({fsize / 1024:.1f} KB / ~{rs.full_tokens_est:,} tokens). Unbounded read blocked "
             f"(saved ~{ctx.direct_tokens_saved:,} direct tokens / ~{ctx.quadratic_tokens_saved:,} quadratic turn-reingestion tokens).\n"
             f"{_cached_deny_block}"
@@ -214,14 +214,14 @@ def apply_strict_slice_denial(ctx: PreToolContext, rs: ReadGateState) -> None:
             f"{pyi_skeleton_block}"
             f"{log_airlock_block}"
             f"Instant AST / Section Map for `{fpath.name}`:\n{rs.outline}\n"
-            f"👉 Action Required: Re-call `{ctx.tool_name}` with `StartLine` and `EndLine` (<=160 line window) "
+            f"Action Required: Re-call `{ctx.tool_name}` with `StartLine` and `EndLine` (<=160 line window) "
             f"or `offset`/`limit` (limit<=160) targeting the exact symbol above, OR run local on-device scout ($0.00):\n"
             f'   body scout "{rs.raw_path}" -q "<your question>"  (or: uv run python -m whole_body_compute.local.scout "{rs.raw_path}" -q "<your question>")'
         )
     if ctx.read_diff_receipt and isinstance(ctx.read_diff_receipt, dict) and ctx.read_diff_receipt.get("diff_text"):
         _dr = ctx.read_diff_receipt
         _diff_block = (
-            f"\n📝 [WBC Read-Diff Receipt: `{fpath.name}` changed since Step {_dr.get('prev_step', 0)} "
+            f"\n[WBC Read-Diff Receipt: `{fpath.name}` changed since Step {_dr.get('prev_step', 0)} "
             f"({_dr.get('line_shift', '')})]:\n```diff\n{_dr['diff_text']}\n```\n"
         )
         reason = f"{reason}\n{_diff_block}"
@@ -292,7 +292,7 @@ def evaluate_read_recon_gate(ctx: PreToolContext, rs: ReadGateState) -> None:
         if _new_recon_tier > _prev_recon_tier:
             ctx.recon_nudge_tier_next = _new_recon_tier
             _recon_msgs.append(
-                f"[🔍 BBB Repeated read_file Recon Gate ({_cur_session_reads} reads)]: "
+                f"[BBB Repeated read_file Recon Gate ({_cur_session_reads} reads)]: "
                 f'Slice symbols (<3ms, $0) via `body scout --slice "{raw_path}:<Sym>"` or `wbc-scout`.'
             )
 
@@ -368,18 +368,18 @@ def evaluate_read_recon_gate(ctx: PreToolContext, rs: ReadGateState) -> None:
                 _rel_slice_path = raw_path
             if _prev_file_reads_safe >= 4 and (_prev_file_reads_safe - 4) % 5 == 0 and rs.read_total_lines > 600 and not _file_has_edits_safe:
                 _recon_msgs.append(
-                    f'[🔍 BBB Repeat-Read Local Scout Gate (`{fpath.name}`, read #{_prev_file_reads_safe + 1}, {rs.read_total_lines:,}L)]: '
+                    f'[BBB Repeat-Read Local Scout Gate (`{fpath.name}`, read #{_prev_file_reads_safe + 1}, {rs.read_total_lines:,}L)]: '
                     f'Slice via `body scout --slice "{_rel_slice_path}:<Sym1>"` or `body scout "{_rel_slice_path}" -q "..."`.'
                 )
             elif _prev_file_reads_safe == 1 and rs.read_total_lines > 500 and not _file_has_edits_safe:
                 _recon_msgs.append(
-                    f'💡 [WBC Batch AST Slice]: `{fpath.name}` ({rs.read_total_lines:,}L) — '
+                    f'[WBC Batch AST Slice]: `{fpath.name}` ({rs.read_total_lines:,}L) — '
                     f'`body scout --slice "{_rel_slice_path}:<Sym1>" "{_rel_slice_path}:<Sym2>"`.'
                 )
 
     if rs.is_reg_file and rs.read_total_lines > 200 and _is_step_output:
         _recon_msgs.append(
-            f'💡 [WBC Step-Output Scout]: Large step output (`{rs.read_total_lines:,}` lines) - digest on-device ($0) via `uv run body scout "{raw_path}" -q "<question>"` (or `body bbb --blob <id>` if an Airlock blob exists).'
+            f'[WBC Step-Output Scout]: Large step output (`{rs.read_total_lines:,}` lines) - digest on-device ($0) via `uv run body scout "{raw_path}" -q "<question>"` (or `body bbb --blob <id>` if an Airlock blob exists).'
         )
 
     if _recon_msgs:

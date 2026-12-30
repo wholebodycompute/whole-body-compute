@@ -225,7 +225,7 @@ def scout_localize(
             "status": "skipped",
             "reason": "WBC_SBFL_ACTIVE=1 recursive guard",
             "report": None,
-            "formatted": "⏭️ SBFL localization skipped (WBC_SBFL_ACTIVE=1 recursive guard).",
+            "formatted": "SBFL localization skipped (WBC_SBFL_ACTIVE=1 recursive guard).",
             "slices": {},
             "raw_full_tokens": 0,
             "emitted_tokens": 0,

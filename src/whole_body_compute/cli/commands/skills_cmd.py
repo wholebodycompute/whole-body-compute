@@ -48,7 +48,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                 if is_json:
                     print(json.dumps({"exported": False, "error": str(exc)}, indent=2))
                 else:
-                    print(f"❌ Skill export failed: {exc}")
+                    print(f"[FAIL] Skill export failed: {exc}")
                 return 1
 
             if is_json:
@@ -56,15 +56,15 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
             elif res.get("exported"):
                 port = res["portability"]
                 print(
-                    f"✅ Exported portable skill `{res['skill_slug']}` "
+                    f"[OK] Exported portable skill `{res['skill_slug']}` "
                     f"({port['cloud_portable_steps']}/{port['total_steps']} cloud-portable steps) -> `{res['skill_dir']}`"
                 )
                 if res.get("zip_bundle_path"):
-                    print(f"📦 Claude Duet / Cloud Bot archive: `{res['zip_bundle_path']}`")
+                    print(f"Claude Duet / Cloud Bot archive: `{res['zip_bundle_path']}`")
             else:
                 port = res["portability"]
                 print(
-                    f"🔍 [Dry-Run Skill Preview: `{res['skill_slug']}` — "
+                    f"[Dry-Run Skill Preview: `{res['skill_slug']}` — "
                     f"{port['cloud_portable_steps']}/{port['total_steps']} cloud-portable steps, "
                     f"~${port['estimated_monthly_usd_saved']:.2f}/mo saved]"
                 )
@@ -82,7 +82,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
             if is_json:
                 print(json.dumps(res, indent=2))
             else:
-                mode = "[DRY-RUN] Would shelve" if res["dry_run"] else "📦 Shelved"
+                mode = "[DRY-RUN] Would shelve" if res["dry_run"] else "Shelved"
                 print(
                     f"\n{mode} {res['shelved_count']} dormant skills -> `{res['archive_dir']}` "
                     f"(reclaiming ~{res['tokens_saved_per_turn']:,} prompt tokens/turn, "
@@ -95,8 +95,8 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                     )
                 if res["skipped_protected"]:
                     prot_names = ", ".join(x["name"] for x in res["skipped_protected"])
-                    print(f"  🔒 Protected core skills kept active: {prot_names}")
-                print("  💡 Restore any skill anytime with: `body skills restore <name>` (or `all`)\n")
+                    print(f"  Protected core skills kept active: {prot_names}")
+                print("  Restore any skill anytime with: `body skills restore <name>` (or `all`)\n")
             return 0
 
         if action == "restore":
@@ -113,13 +113,13 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                 for r in results:
                     if r.get("restored"):
                         if "items" in r:
-                            print(f"✅ Restored {r['restored_count']} archived skills:")
+                            print(f"[OK] Restored {r['restored_count']} archived skills:")
                             for sub in r["items"]:
                                 print(f"  • {sub['skill_name']} -> `{sub['restored_to']}`")
                         else:
-                            print(f"✅ Restored `{r['skill_name']}` -> `{r['restored_to']}`")
+                            print(f"[OK] Restored `{r['skill_name']}` -> `{r['restored_to']}`")
                     else:
-                        print(f"❌ {r.get('error', 'Failed to restore skill')}")
+                        print(f"[FAIL] {r.get('error', 'Failed to restore skill')}")
             return 0 if all(r.get("restored") for r in results) else 1
 
         if action == "prune-mcp":
@@ -131,7 +131,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
             if is_json:
                 print(json.dumps(res, indent=2))
             else:
-                mode = "[DRY-RUN] Would shelve" if res["dry_run"] else "📦 Shelved"
+                mode = "[DRY-RUN] Would shelve" if res["dry_run"] else "Shelved"
                 print(
                     f"\n{mode} {res['shelved_count']} dormant MCP servers -> `{res['archive_dir']}` "
                     f"(reclaiming ~{res['turn0_tokens_saved_per_session']:,} Turn-0 tokens/session, "
@@ -142,7 +142,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                         f"  • {item['name']:<26} [{item['source']}] "
                         f"({item['tokens']:,} Turn-0 tok / ~{item['quota_burn_25_turns']:,} 25t-quota tok)"
                     )
-                print("  💡 Restore any MCP server anytime with: `body skills restore-mcp <name>` (or `all`)\n")
+                print("  Restore any MCP server anytime with: `body skills restore-mcp <name>` (or `all`)\n")
             return 0
 
         if action == "restore-mcp":
@@ -159,13 +159,13 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                 for r in results:
                     if r.get("restored"):
                         if "items" in r:
-                            print(f"✅ Restored {r['restored_count']} archived MCP servers:")
+                            print(f"[OK] Restored {r['restored_count']} archived MCP servers:")
                             for sub in r["items"]:
                                 print(f"  • {sub['server_name']} -> `{sub.get('restored_schema_dir') or 'configs re-enabled'}`")
                         else:
-                            print(f"✅ Restored `{r['server_name']}` -> `{r.get('restored_schema_dir') or 'configs re-enabled'}`")
+                            print(f"[OK] Restored `{r['server_name']}` -> `{r.get('restored_schema_dir') or 'configs re-enabled'}`")
                     else:
-                        print(f"❌ {r.get('error', 'Failed to restore MCP server')}")
+                        print(f"[FAIL] {r.get('error', 'Failed to restore MCP server')}")
             return 0 if all(r.get("restored") for r in results) else 1
 
         if action == "archive":
@@ -173,7 +173,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
             if is_json:
                 print(json.dumps({"archived_skills": archived}, indent=2))
             else:
-                print(f"\n📦 [Cold-Storage Skills Archive (`~/.gemini/config/skills_archive/`) — {len(archived)} skills]")
+                print(f"\n[Cold-Storage Skills Archive (`~/.gemini/config/skills_archive/`) — {len(archived)} skills]")
                 for a in archived:
                     print(
                         f"  • {a['name']:<26} (from {a['source_label']}, saves ~{a['prompt_tokens_saved_per_turn']} tok/turn) "
@@ -203,7 +203,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                     print(json.dumps(res, indent=2))
                 else:
                     print(
-                        f"✅ SkillsVault initialized at `{res['vault_dir']}` "
+                        f"[OK] SkillsVault initialized at `{res['vault_dir']}` "
                         f"(router ~{res['router_tokens']} tok, updated={res['router_updated']})"
                     )
                 return 0
@@ -214,7 +214,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                     print(json.dumps(res, indent=2))
                 else:
                     print(
-                        f"\n🗄️  [SkillsVault] `{res['vault_dir']}` | "
+                        f"\n [SkillsVault] `{res['vault_dir']}` | "
                         f"shelved={res['shelved_count']}, active={res['active_count']}, "
                         f"Turn-0 saved ~{res['turn0_tokens_saved_per_turn']:,} tok/turn\n"
                     )
@@ -271,7 +271,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                             if is_json:
                                 print(json.dumps({"dry_run": True, "error": str(exc)}, indent=2))
                             else:
-                                print(f"❌ {exc}")
+                                print(f"[FAIL] {exc}")
                             return 1
                     res = {
                         "dry_run": True,
@@ -296,7 +296,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                         if is_json:
                             print(json.dumps({"shelved": False, "error": str(exc)}, indent=2))
                         else:
-                            print(f"❌ {exc}")
+                            print(f"[FAIL] {exc}")
                         return 1
                 if is_json:
                     payload: Any = (
@@ -313,7 +313,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                 else:
                     for it in shelved_items:
                         print(
-                            f"📦 Shelved `{it['skill_name']}` ({it['section_count']} sections, "
+                            f"Shelved `{it['skill_name']}` ({it['section_count']} sections, "
                             f"saves ~{it['prompt_tokens']} prompt tok/turn) -> `{it['vault_path']}`"
                         )
                 return 0
@@ -345,7 +345,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                         if is_json:
                             print(json.dumps({"restored": False, "error": str(exc)}, indent=2))
                         else:
-                            print(f"❌ {exc}")
+                            print(f"[FAIL] {exc}")
                         return 1
                 if is_json:
                     payload = (
@@ -360,7 +360,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                     print(json.dumps(payload, indent=2))
                 else:
                     for it in restored_items:
-                        print(f"✅ Restored `{it['skill_name']}` -> `{it['restored_to']}`")
+                        print(f"[OK] Restored `{it['skill_name']}` -> `{it['restored_to']}`")
                 return 0
 
             if sub == "query":
@@ -379,12 +379,12 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                     if is_json:
                         print(json.dumps({"error": str(exc)}, indent=2))
                     else:
-                        print(f"❌ {exc}")
+                        print(f"[FAIL] {exc}")
                     return 1
                 if is_json:
                     print(json.dumps({"query": query_text, "count": len(matches), "matches": matches}, indent=2))
                 else:
-                    print(f"\n🔍 SkillsVault FTS5 query ({len(matches)} match(es)):\n")
+                    print(f"\nSkillsVault FTS5 query ({len(matches)} match(es)):\n")
                     for m in matches:
                         print(
                             f"  • [{m['skill_name']}] {m['heading']} "
@@ -517,14 +517,14 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                 if is_json:
                     print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
                 else:
-                    print(f"❌ {exc}")
+                    print(f"[FAIL] {exc}")
                 return 1
 
             if is_json:
                 print(json.dumps(receipt, indent=2))
             else:
                 print(
-                    f"\n⚡ [{receipt['skill_name']}] mode={receipt['execution_mode']} "
+                    f"\n[{receipt['skill_name']}] mode={receipt['execution_mode']} "
                     f"executor={receipt['executor_used']} "
                     f"(~{receipt['tokens_returned']} tok returned, ~{receipt['tokens_saved']} saved)\n"
                     f"  {receipt['summary']}\n"
@@ -539,7 +539,7 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                     print(json.dumps(status, indent=2))
                 else:
                     print(
-                        f"\n🎛️  [Skill Profile] active={status['active_profile']} | "
+                        f"\n [Skill Profile] active={status['active_profile']} | "
                         f"available={', '.join(status['available_profiles'])}"
                     )
                     print(
@@ -554,21 +554,21 @@ def dispatch_skills(cmd: str, args: argparse.Namespace) -> int | None:
                 if is_json:
                     print(json.dumps(res, indent=2))
                 else:
-                    print(f"❌ {res.get('error', 'Failed to switch skill profile')}")
+                    print(f"[FAIL] {res.get('error', 'Failed to switch skill profile')}")
                 return 1
             if is_json:
                 print(json.dumps(res, indent=2))
             elif res["profile"] == "code":
-                mode = "[DRY-RUN] Would shelve" if res["dry_run"] else "📦 Shelved"
+                mode = "[DRY-RUN] Would shelve" if res["dry_run"] else "Shelved"
                 print(
                     f"\n{mode} {res['shelved_count']} non-coding skill(s) for `code` profile "
                     f"(~{res['tokens_saved_per_turn']:,} tok/turn saved) -> `{res['archive_dir']}`"
                 )
                 for item in res["shelved"]:
                     print(f"  • {item['name']} (~{item['prompt_tokens_per_turn']} tok/turn)")
-                print("  💡 Restore anytime with: `body skills profile studio` or `body skills profile all`\n")
+                print("  Restore anytime with: `body skills profile studio` or `body skills profile all`\n")
             else:
-                mode = "[DRY-RUN] Would restore" if res["dry_run"] else "✅ Restored"
+                mode = "[DRY-RUN] Would restore" if res["dry_run"] else "[OK] Restored"
                 print(f"\n{mode} {res['restored_count']} skill(s) for `{res['profile']}` profile:")
                 for item in res["restored"]:
                     print(f"  • {item['skill_name']} -> `{item.get('restored_to', '')}`")

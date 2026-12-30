@@ -315,13 +315,13 @@ def _canonicalize_model_profile(raw_model: str) -> Optional[Dict[str, Any]]:
             "family": "gemini",
             "high_thinking": True,
         }
-    for codename in ("hydrogen", "neon", "argon", "carbon"):
+    for codename in ("hydrogen", "helium", "neon", "argon", "carbon"):
         if codename in low:
             title_c = codename.capitalize()
             eff_s = _effort_suffix()
             eff_k = _effort_key()
             is_ht = bool(has_high or has_xhigh)
-            if codename == "hydrogen" and not is_ht and not has_med:
+            if codename in ("hydrogen", "helium") and not is_ht and not has_med:
                 tier = "fast_low"
             elif codename == "neon" and has_low:
                 tier = "fast_low"

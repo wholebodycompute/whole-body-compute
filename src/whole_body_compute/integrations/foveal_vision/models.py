@@ -67,11 +67,13 @@ _FOVEAL_DAEMON_LOCAL = threading.local()
 
 _FOVEAL_ACT_BIND_KEYS: tuple[str, ...] = (
     "click",
+    "click_label",
     "click_xy",
     "hover",
     "right_click",
     "double_click",
     "type_text",
+    "type_into",
     "paste_text",
     "hotkey",
     "menu",

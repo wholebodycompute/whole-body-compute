@@ -101,7 +101,7 @@ def _detect_local_venv_hint(
             preferred = next((t for t in avail if re.search(rf"\b{t}\b", cmd_lower)), avail[0])
             tools_preview = ", ".join(f"{venv_name}/bin/{t}" for t in avail[:3])
             return (
-                f"[⚡ Blood-Brain Barrier Local Venv Hint]: Found `{venv_name}/bin` in `{cand_resolved}` "
+                f"[Blood-Brain Barrier Local Venv Hint]: Found `{venv_name}/bin` in `{cand_resolved}` "
                 f"({tools_preview}). Run `{venv_name}/bin/{preferred}` directly instead of probing system Python."
             )
     return None
@@ -693,7 +693,7 @@ def _compact_ls_stdout(
         ls_parts.extend(f"  {ln[:160]}" for ln in entry_lines[-tail_n:])
     outline = "\n".join(ls_parts)[:3200]
     compact_text = (
-        f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest (dir_listing_stdout):\n"
+        f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest (dir_listing_stdout):\n"
         f"{exit_code_line}"
         f"Tool `{tool_name}` directory listing ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
         f"compacted with head/tail + entry summary:\n"
@@ -836,7 +836,7 @@ def _compact_python_inline_stdout(
             outline = f"{outline[:1800]}\n... [digest trimmed for context ceiling] ...\n{outline[-1200:]}"
 
     compact_text = (
-        f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest (python_inline_stdout):\n"
+        f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest (python_inline_stdout):\n"
         f"{exit_code_line}"
         f"Tool `{tool_name}` python -c stdout ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
         f"compacted with traceback/error recall:\n"
@@ -909,7 +909,7 @@ def _compact_rg_stdout(
 
     outline = "\n".join(parts)[:3200]
     compact_text = (
-        f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest (rg_grouped_stdout):\n"
+        f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest (rg_grouped_stdout):\n"
         f"{exit_code_line}"
         f"Tool `{tool_name}` search stdout ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
         f"grouped by file:\n"
@@ -952,7 +952,7 @@ def _compact_pytest_pass_stdout(
     )
     outline = f"[Pytest Exit-0 Digest]: {summary_line}"
     compact_text = (
-        f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest (pytest_pass_stdout):\n"
+        f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest (pytest_pass_stdout):\n"
         f"Command exited with code 0\n"
         f"{outline} ({total_lines:,} lines, {byte_len / 1024:.1f} KB compacted)"
     )
@@ -990,7 +990,7 @@ def _compact_cli_head_tail_stdout(
         parts.extend(ln[:200] for ln in lines[-tail_n:])
     outline = "\n".join(parts)[:3200]
     compact_text = (
-        f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest (cli_head_tail_stdout):\n"
+        f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest (cli_head_tail_stdout):\n"
         f"{outline}"
     )
     return _finalize_noisy_cli_compaction(
@@ -1137,9 +1137,9 @@ def _compact_docker_scientific_table(
         if spill_str:
             quoted_spill = shlex.quote(spill_str)
             summary_parts = [
-                f"🛡️ Blood-Brain Barrier Scientific Table Compactor (docker exec, {shape_summary}):",
+                f"Blood-Brain Barrier Scientific Table Compactor (docker exec, {shape_summary}):",
                 f"Full redacted output saved atomically (0o600) to `{spill_str}`.",
-                f"👉 Inspect deeper with: `body scout {quoted_spill} -q \"Summarize anomalies, schema, and key statistics\"`",
+                f"Inspect deeper with: `body scout {quoted_spill} -q \"Summarize anomalies, schema, and key statistics\"`",
                 "",
                 f"--- Head ({head_n} lines) ---",
                 *[ln[:240] for ln in safe_lines[:head_n]],
@@ -1150,7 +1150,7 @@ def _compact_docker_scientific_table(
                 )
         else:
             summary_parts = [
-                f"🛡️ Blood-Brain Barrier Scientific Table Compactor (docker exec, {shape_summary}):",
+                f"Blood-Brain Barrier Scientific Table Compactor (docker exec, {shape_summary}):",
                 "Private spill file unavailable; showing redacted head/tail preview only.",
                 "",
                 f"--- Head ({head_n} lines) ---",
@@ -1171,7 +1171,7 @@ def _compact_docker_scientific_table(
             f"rows={total_rows:,}, est_cols={est_cols}, chars={total_chars:,}, bytes={byte_len:,}"
         )
         summary_parts = [
-            f"🛡️ Blood-Brain Barrier Scientific Table Compactor (docker exec, {shape_summary}):",
+            f"Blood-Brain Barrier Scientific Table Compactor (docker exec, {shape_summary}):",
             "[REDACTED FALLBACK]: Secret redaction failed; raw unredacted table output and disk spill omitted for safety.",
         ]
 

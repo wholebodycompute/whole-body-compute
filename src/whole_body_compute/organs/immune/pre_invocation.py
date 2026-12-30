@@ -123,7 +123,7 @@ def run_ide_pre_invocation_hook(
     if is_strict_test and subagent_escalation_nudge:
         nudge_emitted = True
         msg_parts.append(
-            f"[⚡ 2-STEP SUBAGENT FIREWALL TRIGGERED: {exploratory_streak} consecutive exploratory "
+            f"[2-STEP SUBAGENT FIREWALL TRIGGERED: {exploratory_streak} consecutive exploratory "
             "tool calls detected without subagent or local scout delegation. Immediately delegate "
             "further multi-step exploration to `invoke_subagent(Model=\"flash\")` or "
             "`uv run python -m whole_body_compute.local.scout <path> -q '...'` (`qwen2.5-coder:1.5b`) "
@@ -133,7 +133,7 @@ def run_ide_pre_invocation_hook(
     if is_strict_test and steps >= 20 and exploratory_streak >= 4 and not is_subagent:
         nudge_emitted = True
         msg_parts.append(
-            f"[🛑 URGENT BBB FIREWALL: Main thread turn {steps} has reached {exploratory_streak} consecutive "
+            f"[URGENT BBB FIREWALL: Main thread turn {steps} has reached {exploratory_streak} consecutive "
             "exploratory/edit tool calls in the current user turn without delegating. "
             "Severe quadratic O(N^2) token tax is occurring in the main thread. "
             "Immediately stop in-thread investigation and delegate remaining steps to `invoke_subagent(Model=\"flash\")` "
@@ -144,12 +144,12 @@ def run_ide_pre_invocation_hook(
         nudge_emitted = True
         if is_subagent:
             msg_parts.append(
-                "[🛡️ Organ 01c/10 Context Shield Reminder: Always pass StartLine/EndLine (<=160 lines) "
+                "[Organ 01c/10 Context Shield Reminder: Always pass StartLine/EndLine (<=160 lines) "
                 "to read_file and use `uv run python -m whole_body_compute.local.scout <path> -q '...'` for logs/receipts.]"
             )
         else:
             msg_parts.append(
-                f"[🛡️ Organ 01c/10 Context Shield Telemetry: step={steps}, "
+                f"[Organ 01c/10 Context Shield Telemetry: step={steps}, "
                 f"transcript={transcript_kb:.1f}KB, est_CSI={csi_est:.2f}. "
                 "Enforce 3-Layer Context Shield: (1) Always pass StartLine/EndLine (<=160 lines) "
                 "to read_file or use `uv run python -m whole_body_compute.local.scout <path> -q '...'`; "
@@ -528,7 +528,7 @@ def run_ide_pre_invocation_hook(
                                 else f"`body flush --auto --spawn{conv_flag}`"
                             )
                             msg_parts.append(
-                                f"[🔴 BBB Context Snowball Tier 2 Alert ({csi_tag}, ctx={cur_ctx_sb:,} tok, turns={cur_turns_sb}, {_cost_tag})]: "
+                                f"[BBB Context Snowball Tier 2 Alert ({csi_tag}, ctx={cur_ctx_sb:,} tok, turns={cur_turns_sb}, {_cost_tag})]: "
                                 f"Pre-cliff / marathon threshold reached{_save_cta}. Finish this step and offer {_flush_cmd} immediately."
                             )
                         else:
@@ -538,7 +538,7 @@ def run_ide_pre_invocation_hook(
                                 else 'Delegate next phase via `invoke_subagent(TypeName="wbc-builder", Model="flash")`'
                             )
                             msg_parts.append(
-                                f"[🟡 BBB Context Snowball Guard ({csi_tag}, ctx={cur_ctx_sb:,} tok, turns={cur_turns_sb}, subagents={cur_subs_sb}, {_cost_tag})]: "
+                                f"[BBB Context Snowball Guard ({csi_tag}, ctx={cur_ctx_sb:,} tok, turns={cur_turns_sb}, subagents={cur_subs_sb}, {_cost_tag})]: "
                                 f'{_delegate_hint} or run `body flush --auto{conv_flag} --goal "..." --milestone "..." --next-step "..."` (or `/compact`){_save_cta}.'
                             )
                 try:
@@ -659,6 +659,70 @@ def run_ide_pre_invocation_hook(
                             "direct_tokens_saved": int(cust_reflex_res.get("tokens_saved") or 0),
                             "latency_ms": float(cust_reflex_res.get("latency_ms") or 0.0),
                             "reason": f"WBC Customer Brief injected ({_cust_slugs})",
+                        },
+                        audit_log_path=audit_log_path,
+                    )
+            except Exception:
+                pass
+
+        if termination_behavior != "terminate":
+            try:
+                from whole_body_compute.organs.today_reflex import (
+                    evaluate_preinvocation_today_reflex,
+                )
+
+                today_reflex_res = evaluate_preinvocation_today_reflex(
+                    payload,
+                    transcript_path_str=transcript_path_str,
+                )
+                if today_reflex_res.get("matched") and today_reflex_res.get("system_message"):
+                    inject_steps.append(
+                        {"systemMessage": {"systemMessage": str(today_reflex_res["system_message"])}}
+                    )
+                    _append_immune_audit_event(
+                        {
+                            "timestamp": time.time(),
+                            "phase": "pre_invocation",
+                            "conversation_id": conv_id,
+                            "step_idx": steps,
+                            "tool": "today_reflex",
+                            "target": "telemetry:today",
+                            "decision": f"today_{today_reflex_res.get('trigger_mode') or 'match'}",
+                            "direct_tokens_saved": int(today_reflex_res.get("tokens_saved") or 0),
+                            "latency_ms": float(today_reflex_res.get("latency_ms") or 0.0),
+                            "reason": f"WBC Live Today Snapshot injected ({today_reflex_res.get('thread_count', 0)} threads)",
+                        },
+                        audit_log_path=audit_log_path,
+                    )
+            except Exception:
+                pass
+
+        if termination_behavior != "terminate":
+            try:
+                from whole_body_compute.organs.roadmap_reflex import (
+                    evaluate_preinvocation_roadmap_reflex,
+                )
+
+                roadmap_reflex_res = evaluate_preinvocation_roadmap_reflex(
+                    payload,
+                    transcript_path_str=transcript_path_str,
+                )
+                if roadmap_reflex_res.get("matched") and roadmap_reflex_res.get("system_message"):
+                    inject_steps.append(
+                        {"systemMessage": {"systemMessage": str(roadmap_reflex_res["system_message"])}}
+                    )
+                    _append_immune_audit_event(
+                        {
+                            "timestamp": time.time(),
+                            "phase": "pre_invocation",
+                            "conversation_id": conv_id,
+                            "step_idx": steps,
+                            "tool": "roadmap_reflex",
+                            "target": "roadmap:state.db",
+                            "decision": f"roadmap_{roadmap_reflex_res.get('trigger_mode') or 'match'}",
+                            "direct_tokens_saved": int(roadmap_reflex_res.get("tokens_saved") or 0),
+                            "latency_ms": float(roadmap_reflex_res.get("latency_ms") or 0.0),
+                            "reason": f"WBC Roadmap Snapshot injected ({roadmap_reflex_res.get('item_count', 0)} items)",
                         },
                         audit_log_path=audit_log_path,
                     )
@@ -821,7 +885,7 @@ def run_ide_pre_invocation_hook(
                         _m9379 = "online" if _is_mlx_implementer_online(port=9379) else "offline"
                         _m8080 = "online" if _is_mlx_implementer_online(port=8080) else "offline"
                         msg_parts.append(
-                            f"[📐 wbc-plan Reflex (CSI={csi_est:.2f})]: "
+                            f"[wbc-plan Reflex (CSI={csi_est:.2f})]: "
                             "Right-size plan: T0 direct, T1 1-3 files, T2 4-8 files, T3 9+ files/3+ phases "
                             "(T2/T3 require Tier, Phase/Subagent/Model/Allowed-Files table, Verification, Flush Policy). "
                             f"Git: {_tree_note}. Metal: :9379={_m9379}, :8080={_m8080}."
@@ -829,6 +893,75 @@ def run_ide_pre_invocation_hook(
                         nudge_emitted = True
         except Exception:
             pass
+
+    _rec_prompt_text = str(
+        payload.get("lastUserInput")
+        or payload.get("prompt")
+        or payload.get("userPrompt")
+        or payload.get("user_prompt")
+        or payload.get("composer_prompt")
+        or ""
+    )
+    if (
+        "[wbc-rec:" not in _rec_prompt_text
+        and not is_subagent
+        and transcript_path_str
+        and Path(transcript_path_str).is_file()
+    ):
+        with contextlib.suppress(Exception):
+            _tp = Path(transcript_path_str)
+            # Check line 0 first (initial prompt of the thread stays tagged at head).
+            with _tp.open("r", encoding="utf-8", errors="ignore") as _fh:
+                _head_line = _fh.readline(32768)
+            if "[wbc-rec:" in _head_line:
+                _ev = json.loads(_head_line)
+                _cand = str(
+                    _ev.get("userInput", {}).get("text")
+                    or _ev.get("text")
+                    or _ev.get("content")
+                    or ""
+                ).strip()
+                if "[wbc-rec:" in _cand:
+                    _rec_prompt_text = _cand
+            if "[wbc-rec:" not in _rec_prompt_text:
+                for _ln in reversed(
+                    _read_tail_lines(_tp, max_lines=20, max_bytes=65536)
+                ):
+                    if "[wbc-rec:" not in _ln:
+                        continue
+                    if '"USER_INPUT"' not in _ln and '"user"' not in _ln:
+                        continue
+                    _ev = json.loads(_ln)
+                    _cand = str(
+                        _ev.get("userInput", {}).get("text")
+                        or _ev.get("text")
+                        or _ev.get("content")
+                        or ""
+                    ).strip()
+                    if "[wbc-rec:" in _cand:
+                        _rec_prompt_text = _cand
+                        break
+    if "[wbc-rec:" in _rec_prompt_text and not is_subagent:
+        with contextlib.suppress(Exception):
+            from whole_body_compute.daily_coach.rec_tracker import (
+                record_rec_prompt_used,
+            )
+
+            _rec_harness = detect_host_harness(payload)
+            _rec_hit = record_rec_prompt_used(
+                _rec_prompt_text,
+                conv_id=conv_id,
+                harness=_rec_harness,
+            )
+            if _rec_hit and _rec_hit.get("found") and not _rec_hit.get("deduped"):
+                _rec_tid = _rec_hit["tracking_id"]
+                _rec_state = _rec_hit["status"]
+                msg_parts.append(
+                    f"[WBC Rec Tracker: Linked to Roadmap item `{_rec_tid}` "
+                    f"(status={_rec_state}, harness={_rec_harness}); "
+                    f"when verified run `body plan done {_rec_tid}`.]"
+                )
+                nudge_emitted = True
 
     combined_ephemeral = "\n".join(msg_parts)
     if combined_ephemeral and termination_behavior != "terminate":
@@ -866,7 +999,7 @@ def run_ide_pre_invocation_hook(
         "estimated_csi": csi_est,
         "latency_ms": elapsed_ms,
         "reason": (
-            "[⚡ 2-STEP SUBAGENT FIREWALL TRIGGERED] Injected subagent escalation nudge"
+            "[2-STEP SUBAGENT FIREWALL TRIGGERED] Injected subagent escalation nudge"
             if subagent_escalation_nudge
             else (
                 "Injected zero-footprint ephemeralMessage routing shield"

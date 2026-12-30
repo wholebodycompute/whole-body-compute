@@ -567,6 +567,15 @@ class ClaudeDesktopBouncerServer:
             )
         except Exception:
             pass
+        from whole_body_compute.finops.shield.events import (
+            maybe_emit_throttled_shield_pulse,
+        )
+
+        maybe_emit_throttled_shield_pulse(
+            trigger="claude_desktop_mcp",
+            event_type="local_metal_scout",
+            db_path=self.db_path,
+        )
 
         safe_q = redact_secrets(question) if question else ""
         header = (

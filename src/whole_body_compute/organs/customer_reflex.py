@@ -539,7 +539,7 @@ def _format_onboarding_line(card: CustomerCard) -> str:
 def format_customer_brief(card: CustomerCard, repo_cwd: Path | None = None) -> str:
     """Format a compact, high-signal Turn-0 Customer Brief (<= ~1,400 chars)."""
     lines: list[str] = [
-        f"📇 WBC Customer Brief (1 Source of Truth - {card.name} [`{card.slug}`]):"
+        f"WBC Customer Brief (1 Source of Truth - {card.name} [`{card.slug}`]):"
     ]
 
     meta_bits: list[str] = []

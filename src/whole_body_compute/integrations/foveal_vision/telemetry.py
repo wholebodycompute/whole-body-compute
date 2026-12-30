@@ -147,6 +147,28 @@ def check_non_gui_cli_skip(
 _LAST_EYES_POLL: dict[int, tuple[float, tuple[Any, ...]]] = {}
 
 
+def estimate_eyes_dom_tokens(elem_count: int) -> tuple[int, int, int]:
+    """Estimate (raw, compressed, saved) tokens for a non-empty Eyes Foveal DOM snapshot.
+
+    Caps compressed tokens so dense windows (74+ elements) do not invert to 0 savings
+    against the screenshot counterfactual.
+    """
+    n = max(0, int(elem_count))
+    if n == 0:
+        return 0, 0, 0
+    raw_tok = min(2600, max(1200, n * 30))
+    comp_tok = min(1200, max(25, n * 12))
+    return raw_tok, comp_tok, max(0, raw_tok - comp_tok)
+
+
+def estimate_hands_ax_tokens(n_acts: int, elem_count: int = 0) -> tuple[int, int, int]:
+    """Shared (raw, compressed, saved) token estimator for all `hands_ax_act` emitters."""
+    acts = max(1, int(n_acts))
+    raw_tok = min(3200, 1600 + 350 * (acts - 1))
+    comp_tok = min(1200, max(25, int(elem_count) * 12)) if int(elem_count) > 0 else 35
+    return raw_tok, comp_tok, max(0, raw_tok - comp_tok)
+
+
 def _record_foveal_shield_telemetry(snap: FovealWindowSnapshot) -> None:
     """Record Organ 07 (The Eyes) Foveal DOM compression and Organ 09 (The Hands) actuation in ShieldTelemetryLedger."""
     if getattr(snap, "_shield_recorded", False):
@@ -196,15 +218,14 @@ def _record_foveal_shield_telemetry(snap: FovealWindowSnapshot) -> None:
                 )
             else:
                 n_acts = max(1, len(act_actions)) if isinstance(act_actions, list) else 1
-                ev_raw_tok = min(3200, 1600 + 350 * (n_acts - 1))
-                ev_comp_tok = max(25, len(elems) * 12)
+                ev_raw_tok, ev_comp_tok, ev_saved_tok = estimate_hands_ax_tokens(n_acts, len(elems))
                 ev_success = True
                 record_shield_event(
                     event_type=ev_type,
                     target=ev_target,
                     raw_tokens_est=ev_raw_tok,
                     compressed_tokens_est=ev_comp_tok,
-                    tokens_saved=max(0, ev_raw_tok - ev_comp_tok),
+                    tokens_saved=ev_saved_tok,
                     secrets_blocked=sec_cnt,
                     latency_ms=float(snap.latency_ms or 0.0),
                     action_mode="ax_actuate",
@@ -253,8 +274,7 @@ def _record_foveal_shield_telemetry(snap: FovealWindowSnapshot) -> None:
                     action_mode="unchanged_poll",
                 )
             else:
-                ev_raw_tok = min(2200, max(1000, len(elems) * 30))
-                ev_comp_tok = max(25, len(elems) * 12)
+                ev_raw_tok, ev_comp_tok, _ev_saved_tok = estimate_eyes_dom_tokens(len(elems))
                 ev_success = True
                 record_shield_event(
                     event_type=ev_type,

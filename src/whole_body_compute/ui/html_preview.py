@@ -3,7 +3,7 @@
 
 Automatically awakened by Organ 05 (`PostToolUse` hook on `.html` files) with zero `.md` rule bloat:
 - Serves `site/`, `docs/`, and workspace HTML/PDF/image assets at 1-click `http://127.0.0.1:8788/...` URLs.
-- Injects a lightweight toggle pill (`✏️ Edit Copy` / `?edit=1`) enabling direct click-to-edit on any text
+- Injects a lightweight toggle pill (`Edit Copy` / `?edit=1`) enabling direct click-to-edit on any text
   element, `<br>`-safe Enter key handling (never breaking `<p>` tags with `<div>`s), and `Cmd+S` surgical
   disk saves across mirrored `docs/` + `site/` files.
 """
@@ -75,7 +75,7 @@ ROUTE_ALIASES = {
 VIEW_PILL_SNIPPET = """
 <!-- WBC_LOCAL_PREVIEW_PILL -->
 <div id="wbc-view-pill" style="position:fixed;right:18px;bottom:18px;z-index:2147483647;font:600 12px/1 -apple-system,BlinkMacSystemFont,'Inter',sans-serif;">
-  <a href="?edit=1" style="display:inline-flex;align-items:center;gap:6px;padding:9px 14px;background:#131312;color:#FAF8F5;border:1px solid rgba(255,42,42,0.7);border-radius:999px;text-decoration:none;box-shadow:0 10px 28px rgba(0,0,0,0.28);">✏️ Click-to-Edit Copy</a>
+  <a href="?edit=1" style="display:inline-flex;align-items:center;gap:6px;padding:9px 14px;background:#131312;color:#FAF8F5;border:1px solid rgba(255,42,42,0.7);border-radius:999px;text-decoration:none;box-shadow:0 10px 28px rgba(0,0,0,0.28);">Click-to-Edit Copy</a>
 </div>
 """
 
@@ -122,9 +122,9 @@ EDIT_OVERLAY_SNIPPET = """
   #wbc-view-btn { background: #292826; color: #FAF8F5; }
 </style>
 <div id="wbc-edit-bar" contenteditable="false">
-  <span id="wbc-edit-status">✏️ Click any text to edit (0 changes)</span>
-  <button id="wbc-save-btn" type="button" disabled>💾 Save to Disk</button>
-  <a id="wbc-view-btn" href="?">👁️ View Clean</a>
+  <span id="wbc-edit-status">Click any text to edit (0 changes)</span>
+  <button id="wbc-save-btn" type="button" disabled>Save to Disk</button>
+  <a id="wbc-view-btn" href="?">View Clean</a>
 </div>
 <script id="wbc-live-edit-script">
 (function() {
@@ -203,7 +203,7 @@ EDIT_OVERLAY_SNIPPET = """
       } else {
         edits.delete(el);
       }
-      statusEl.textContent = `✏️ Editing (${edits.size} unsaved change${edits.size === 1 ? "" : "s"})`;
+      statusEl.textContent = `Editing (${edits.size} unsaved change${edits.size === 1 ? "" : "s"})`;
       saveBtn.disabled = edits.size === 0;
     });
   });
@@ -211,7 +211,7 @@ EDIT_OVERLAY_SNIPPET = """
   async function saveChanges() {
     if (edits.size === 0) return;
     saveBtn.disabled = true;
-    statusEl.textContent = "⏳ Saving to site/ & docs/...";
+    statusEl.textContent = "Saving to site/ & docs/...";
     const changes = Array.from(edits.values());
     try {
       const resp = await fetch("/__wbc_save", {
@@ -228,10 +228,10 @@ EDIT_OVERLAY_SNIPPET = """
       }
       edits.forEach((val, el) => { el.dataset.wbcOrigHtml = val.new_html; });
       edits.clear();
-      statusEl.textContent = `✅ Saved ${data.applied} edit(s) to ${data.updated_files.join(" & ")}`;
+      statusEl.textContent = `[OK] Saved ${data.applied} edit(s) to ${data.updated_files.join(" & ")}`;
     } catch (err) {
       saveBtn.disabled = false;
-      statusEl.textContent = `❌ ${err.message}`;
+      statusEl.textContent = `[FAIL] ${err.message}`;
     }
   }
 

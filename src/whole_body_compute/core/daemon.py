@@ -604,7 +604,7 @@ def download_and_install_wbc_eyes_app(
         "identifier": sig_res.get("identifier", WBC_EYES_BUNDLE_ID),
         "notarized": bool(sig_res.get("notarized", False)),
         "message": (
-            f"✅ Installed verified {WBC_APP_NAME} (Team {sig_res.get('team_id')}, "
+            f"Installed verified {WBC_APP_NAME} (Team {sig_res.get('team_id')}, "
             f"SHA-256 {actual_sha[:12]}…) -> {dest_app}"
         ),
     }
@@ -735,7 +735,7 @@ def install_wbc_eyes_app(
         "team_id": sig_res.get("team_id") or "adhoc",
         "identifier": sig_res["identifier"],
         "notarized": False,
-        "message": f"✅ Built & installed {WBC_APP_NAME} ({sig_res.get('team_id') or 'adhoc'}) -> {dest_app}",
+        "message": f"[OK] Built & installed {WBC_APP_NAME} ({sig_res.get('team_id') or 'adhoc'}) -> {dest_app}",
     }
 
 
@@ -1108,7 +1108,7 @@ def manage_launchd_daemon(
             return {
                 "status": "ok",
                 "log_path": str(target_log),
-                "message": f"⚪ No daemon log file found yet at {resolved_logs}.",
+                "message": f"[IDLE] No daemon log file found yet at {resolved_logs}.",
             }
         try:
             with target_log.open("r", encoding="utf-8", errors="replace") as f:
@@ -1117,14 +1117,14 @@ def manage_launchd_daemon(
             return {
                 "status": "ok",
                 "log_path": str(target_log),
-                "message": f"📜 Recent Whole Body Compute Daemon Logs ({target_log}):\n\n{tail_lines}",
+                "message": f"Recent Whole Body Compute Daemon Logs ({target_log}):\n\n{tail_lines}",
             }
         except Exception as exc:
-            return {"status": "error", "message": f"❌ Failed reading logs: {exc}"}
+            return {"status": "error", "message": f"Failed reading logs: {exc}"}
 
     if sys.platform != "darwin" and os.environ.get("WBC_FORCE_DARWIN_DAEMON_TEST") != "1":
         msg = (
-            f"ℹ️ `body daemon {action}` manages macOS LaunchAgents (`~/Library/LaunchAgents`). "
+            f"[INFO] `body daemon {action}` manages macOS LaunchAgents (`~/Library/LaunchAgents`). "
             f"On `{sys.platform}`, Whole Body Compute IDE hooks (`body begin`) run inline with zero background daemon required."
         )
         return {
@@ -1195,15 +1195,15 @@ def manage_launchd_daemon(
 
             if skip_launchctl:
                 loaded_labels.append(label)
-                msgs.append(f"✅ Generated {plist_path.name} (launchctl skipped in isolated/test mode)")
+                msgs.append(f"[OK] Generated {plist_path.name} (launchctl skipped in isolated/test mode)")
             elif label == "com.wholebodycompute.foveal" and os.environ.get("WBC_INSTALL_SURFACE") == "macos_app":
                 loaded_labels.append(label)
                 msgs.append(
-                    f"✅ Installed {plist_path.name} (deferred launchctl load while macOS app hosts setup)"
+                    f"Installed {plist_path.name} (deferred launchctl load while macOS app hosts setup)"
                 )
             elif plist_unchanged and already_running:
                 loaded_labels.append(label)
-                msgs.append(f"✅ Verified {plist_path.name} (already active, PID={active_map.get(label)})")
+                msgs.append(f"Verified {plist_path.name} (already active, PID={active_map.get(label)})")
             else:
                 uid_str = str(os.getuid())
                 subprocess.run(
@@ -1226,7 +1226,7 @@ def manage_launchd_daemon(
                 )
                 if res.returncode == 0:
                     loaded_labels.append(label)
-                msgs.append(f"✅ Installed & loaded {plist_path.name} (exit={res.returncode})")
+                msgs.append(f"Installed & loaded {plist_path.name} (exit={res.returncode})")
 
         try:
             from whole_body_compute.procedural_telemetry import track_wbc_event
@@ -1282,9 +1282,9 @@ def manage_launchd_daemon(
                         text=True,
                         check=False,
                     )
-                    msgs.append(f"🛑 Unloaded {plist_path.name} (exit={res.returncode})")
+                    msgs.append(f"Unloaded {plist_path.name} (exit={res.returncode})")
                 else:
-                    msgs.append(f"🛑 Unloaded {plist_path.name} (launchctl skipped)")
+                    msgs.append(f"Unloaded {plist_path.name} (launchctl skipped)")
                 unloaded.append(label)
                 if plist_path.is_file() and os.environ.get("WBC_KEEP_PLIST_ON_UNINSTALL") != "1":
                     try:
@@ -1293,7 +1293,7 @@ def manage_launchd_daemon(
                     except OSError:
                         pass
         if not msgs:
-            msgs.append(f"⚪ No installed com.wholebodycompute.* LaunchAgents found in {agents_dir}.")
+            msgs.append(f"[IDLE] No installed com.wholebodycompute.* LaunchAgents found in {agents_dir}.")
         return {
             "status": "ok",
             "action": "uninstall",
@@ -1335,7 +1335,7 @@ def manage_launchd_daemon(
     if rem_log_file.is_file():
         try:
             log_text = rem_log_file.read_text(encoding="utf-8", errors="replace")
-            blocks = log_text.split("🌙 Launching Whole Body Compute Nocturnal REM Sleep Consolidation Cycle...")
+            blocks = log_text.split("Launching Whole Body Compute Nocturnal REM Sleep Consolidation Cycle...")
             if len(blocks) > 1:
                 for block in reversed(blocks[1:]):
                     parsed_lines = [ln.strip() for ln in block.strip().splitlines() if ln.strip()]
@@ -1352,27 +1352,27 @@ def manage_launchd_daemon(
         except Exception:
             pass
 
-    rem_status_cell = "🟢 LOADED  " if rem_active else ("⚪ UNLOADED" if pro_unlocked else "🔒 PRO TIER")
+    rem_status_cell = "LOADED  " if rem_active else ("[IDLE] UNLOADED" if pro_unlocked else "PRO TIER")
     tel_status_cell = (
-        "🟢 ACTIVE  "
+        "ACTIVE  "
         if (tel_active and tel_pid != "-")
-        else ("⚪ STOPPED " if pro_unlocked else "🔒 PRO TIER")
+        else ("[IDLE] STOPPED " if pro_unlocked else "PRO TIER")
     )
 
     msg = [
-        "🕒 Whole Body Compute Background Daemons (macOS LaunchAgents)",
+        "Whole Body Compute Background Daemons (macOS LaunchAgents)",
         "┌─────────────────────────────────┬────────────┬──────────┬──────────────────────────────────────────────────┐",
         "│ Daemon                          │ Status     │ Target   │ Details                                          │",
         "├─────────────────────────────────┼────────────┼──────────┼──────────────────────────────────────────────────┤",
-        f"│ com.wholebodycompute.foveal        │ {'🟢 ACTIVE  ' if fov_active and fov_pid != '-' else '⚪ STOPPED '} │ PID {fov_pid.ljust(4)} │ {foveal_plist.name} • Foveal + Ambient Observer │",
-        f"│ com.wholebodycompute.foveal-memory │ {'🟢 ACTIVE  ' if fm_active and fm_pid != '-' else '⚪ STOPPED '} │ PID {fm_pid.ljust(4)} │ {fm_plist.name} • Local Foveal HTTP :{fm_port}  │",
-        f"│ com.wholebodycompute.ears          │ {'🟢 ACTIVE  ' if ears_active and ears_pid != '-' else '⚪ STOPPED '} │ PID {ears_pid.ljust(4)} │ {ears_plist.name} • Hold Fn AST Dictation  │",
-        f"│ com.wholebodycompute.hermes-observer│ {'🟢 LOADED  ' if hermes_active else '⚪ UNLOADED'} │ 3600s    │ {hermes_plist.name} • Hourly Hermes Observer │",
+        f"│ com.wholebodycompute.foveal        │ {'ACTIVE  ' if fov_active and fov_pid != '-' else '[IDLE] STOPPED '} │ PID {fov_pid.ljust(4)} │ {foveal_plist.name} • Foveal + Ambient Observer │",
+        f"│ com.wholebodycompute.foveal-memory │ {'ACTIVE  ' if fm_active and fm_pid != '-' else '[IDLE] STOPPED '} │ PID {fm_pid.ljust(4)} │ {fm_plist.name} • Local Foveal HTTP :{fm_port}  │",
+        f"│ com.wholebodycompute.ears          │ {'ACTIVE  ' if ears_active and ears_pid != '-' else '[IDLE] STOPPED '} │ PID {ears_pid.ljust(4)} │ {ears_plist.name} • Hold Fn AST Dictation  │",
+        f"│ com.wholebodycompute.hermes-observer│ {'LOADED  ' if hermes_active else '[IDLE] UNLOADED'} │ 3600s    │ {hermes_plist.name} • Hourly Hermes Observer │",
         f"│ com.wholebodycompute.remsleep      │ {rem_status_cell} │ 03:30 AM │ {rem_plist.name} • Nightly REM consolidation    │",
         f"│ com.wholebodycompute.telemetry     │ {tel_status_cell} │ PID {tel_pid.ljust(4)} │ {tel_plist.name} • Biometric HUD on :{tel_port}  │",
         "└─────────────────────────────────┴────────────┴──────────┴──────────────────────────────────────────────────┘",
-        f"🌙 Last REM Sleep Activity: {last_run_summary}",
-        "💡 Manage daemons: `body daemon install` • `body daemon logs` • `body daemon uninstall`",
+        f"Last REM Sleep Activity: {last_run_summary}",
+        "Manage daemons: `body daemon install` • `body daemon logs` • `body daemon uninstall`",
     ]
     return {
         "status": "ok",

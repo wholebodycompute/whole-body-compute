@@ -1076,31 +1076,72 @@ def _extract_planner_tokens_from_entry(entry: Dict[str, Any]) -> Optional[int]:
     return None
 
 
-def _probe_agy_tail_telemetry(logs_dir: str) -> Tuple[Optional[int], int]:
+def _probe_agy_tail_telemetry_ext(
+    logs_dir: str,
+) -> tuple[int | None, int, float | None, int]:
     """
-    Fast (<0.15ms) tail probe on Antigravity `transcript.jsonl` to extract:
-      - `live_context_tokens`: `input_tokens + cache_read_tokens` from most recent PLANNER_RESPONSE
-      - `planner_turns`: count of `"PLANNER_RESPONSE"` lines when file <= 128 KB, else 0
+    Fast (<0.5ms) probe on Antigravity `transcript.jsonl` to extract post-CHECKPOINT metrics:
+      - `live_context_tokens`: `input_tokens + cache_read_tokens` from most recent post-checkpoint PLANNER_RESPONSE
+      - `planner_turns`: count of post-checkpoint `PLANNER_RESPONSE` entries when file <= 2 MB, else 0
+      - `active_kb`: post-checkpoint transcript KB when >=1 verified `CHECKPOINT` exists, else None
+      - `compaction_count`: number of verified `{"type": "CHECKPOINT"}` boundaries
     """
     t_path = os.path.join(logs_dir, "transcript.jsonl")
+    compaction_count = 0
+    active_kb: float | None = None
     try:
         st = os.stat(t_path)
         size = st.st_size
         if size <= 0:
-            return None, 0
+            return None, 0, None, 0
         with open(t_path, "rb") as fh:
-            if size <= 131072:
+            if size <= 2_097_152:
                 raw = fh.read()
-                planner_turns = raw.count(b'"PLANNER_RESPONSE"')
-                tail_bytes = raw[-32768:] if len(raw) > 32768 else raw
+                if b"CHECKPOINT" not in raw:
+                    planner_turns = (
+                        raw.count(b'"type":"PLANNER_RESPONSE"')
+                        + raw.count(b'"type": "PLANNER_RESPONSE"')
+                    )
+                    tail_bytes = raw[-32768:] if len(raw) > 32768 else raw
+                else:
+                    planner_turns = 0
+                    active_bytes = 0
+                    last_ckpt_end = 0
+                    offset = 0
+                    for raw_line in raw.splitlines(keepends=True):
+                        line_len = len(raw_line)
+                        offset += line_len
+                        if b"CHECKPOINT" in raw_line:
+                            try:
+                                obj = json.loads(raw_line)
+                            except (ValueError, TypeError):
+                                obj = None
+                            if isinstance(obj, dict) and obj.get("type") == "CHECKPOINT":
+                                compaction_count += 1
+                                planner_turns = 0
+                                active_bytes = 0
+                                last_ckpt_end = offset
+                                continue
+                        active_bytes += line_len
+                        if (
+                            b'"type":"PLANNER_RESPONSE"' in raw_line
+                            or b'"type": "PLANNER_RESPONSE"' in raw_line
+                        ):
+                            planner_turns += 1
+                    if compaction_count > 0:
+                        active_kb = round(active_bytes / 1024.0, 1)
+                        post_raw = raw[last_ckpt_end:]
+                        tail_bytes = post_raw[-32768:] if len(post_raw) > 32768 else post_raw
+                    else:
+                        tail_bytes = raw[-32768:] if len(raw) > 32768 else raw
             else:
-                fh.seek(max(0, size - 32768))
+                fh.seek(max(0, size - 65536))
                 tail_bytes = fh.read()
                 planner_turns = 0
     except OSError:
-        return None, 0
+        return None, 0, None, 0
 
-    live_context_tokens: Optional[int] = None
+    live_context_tokens: int | None = None
     for raw_line in reversed(tail_bytes.splitlines()):
         has_checkpoint = b"CHECKPOINT" in raw_line
         has_planner = b"PLANNER_RESPONSE" in raw_line
@@ -1108,7 +1149,7 @@ def _probe_agy_tail_telemetry(logs_dir: str) -> Tuple[Optional[int], int]:
             continue
         try:
             entry = json.loads(raw_line)
-        except Exception:
+        except (ValueError, TypeError):
             continue
         if not isinstance(entry, dict):
             continue
@@ -1120,18 +1161,29 @@ def _probe_agy_tail_telemetry(logs_dir: str) -> Tuple[Optional[int], int]:
                 live_context_tokens = toks
                 break
 
-    return live_context_tokens, planner_turns
+    return live_context_tokens, planner_turns, active_kb, compaction_count
+
+
+def _probe_agy_tail_telemetry(logs_dir: str) -> tuple[int | None, int]:
+    """
+    Fast (<0.5ms) tail probe on Antigravity `transcript.jsonl` returning
+    `(live_context_tokens, post_checkpoint_planner_turns)`.
+    """
+    live_toks, planner_turns, _, _ = _probe_agy_tail_telemetry_ext(logs_dir)
+    return live_toks, planner_turns
 
 
 def estimate_subconscious_csi(
     step_idx: int,
     transcript_kb: float = 0.0,
-    explicit_csi: Optional[float] = None,
+    explicit_csi: float | None = None,
     live_context_tokens: int = 0,
 ) -> float:
     """
     Compute cognitive adenosine saturation index (`csi_est` in `[0.0, 1.5]`) in <0.01ms.
-    Calibrated to the 3 Circadian Regimes in `docs/AGENT_PROPRIOCEPTION_MASTER_PLAN.md`:
+    When ground-truth `live_context_tokens > 0` is available, actual token/KB footprint is
+    authoritative so small, surgical tool calls do not artificially inflate CSI via `step_idx`.
+    Falls back to `step_idx / 36.0` when `live_context_tokens <= 0`:
       - Steps 0..10  -> CSI 0.00..0.28 (`GREEN_ELASTIC` < 0.30)
       - Steps 11..25 -> CSI 0.31..0.69 (`YELLOW_BALANCED` in [0.30, 0.70])
       - Steps > 25   -> CSI >= 0.72 (`RED_TIGHT` > 0.70)
@@ -1149,10 +1201,13 @@ def estimate_subconscious_csi(
         except ValueError:
             pass
 
-    step_component = max(0, int(step_idx)) / 36.0
     kb_component = max(0.0, float(transcript_kb)) / 900.0
-    tok_component = max(0.0, float(live_context_tokens)) / 260_000.0
-    return round(max(step_component, kb_component, tok_component), 2)
+    if int(live_context_tokens or 0) > 0:
+        tok_component = max(0.0, float(live_context_tokens)) / 260_000.0
+        return round(max(tok_component, kb_component), 2)
+
+    step_component = max(0, int(step_idx)) / 36.0
+    return round(max(step_component, kb_component), 2)
 
 
 def resolve_homeostatic_regime(
@@ -1160,12 +1215,14 @@ def resolve_homeostatic_regime(
     csi_est: float | str = 0.0,
     thermal_state: str | bool = "NORMAL",
     truncation_cascade_active: bool = False,
+    *,
+    has_live_tokens: bool = False,
 ) -> str:
     """
     Map InteroceptiveState into one of the 3 Homeostatic Regimes:
-      1. `GREEN_ELASTIC`: CSI < 0.30, Steps <= 10, Thermal NORMAL, no truncation cascade.
-      2. `YELLOW_BALANCED`: CSI in [0.30, 0.70] or Steps 11-25 or Thermal FAIR.
-      3. `RED_TIGHT`: CSI >= 0.70 or Steps > 25 or Thermal SERIOUS/CRITICAL or truncation cascade.
+      1. `GREEN_ELASTIC`: CSI < 0.30, Steps <= 10 (when no live token telemetry), Thermal NORMAL, no truncation cascade.
+      2. `YELLOW_BALANCED`: CSI in [0.30, 0.70] or Steps 11-25 (when no live token telemetry) or Thermal FAIR.
+      3. `RED_TIGHT`: CSI >= 0.70 or Steps > 25 (when no live token telemetry) or Thermal SERIOUS/CRITICAL or truncation cascade.
     Supports both `(step_idx, csi_est, thermal_state, truncation_cascade_active)` and
     shorthand `(csi_est, thermal_state, truncation_cascade_active)`.
     """
@@ -1185,20 +1242,20 @@ def resolve_homeostatic_regime(
     if (
         actual_trunc
         or actual_csi >= 0.70
-        or actual_step > 25
+        or (not has_live_tokens and actual_step > 25)
         or t_norm in ("SERIOUS", "CRITICAL")
     ):
         return "RED_TIGHT"
 
-    if actual_csi >= 0.30 or actual_step >= 11 or t_norm == "FAIR":
+    if actual_csi >= 0.30 or (not has_live_tokens and actual_step >= 11) or t_norm == "FAIR":
         return "YELLOW_BALANCED"
 
     return "GREEN_ELASTIC"
 
 
 DEFAULT_FLUSH_KB_THRESHOLD = 500.0
-DEFAULT_FLUSH_TOKEN_THRESHOLD = 100_000
-DEFAULT_FLUSH_TURN_THRESHOLD = 30
+DEFAULT_FLUSH_TOKEN_THRESHOLD = 150_000
+DEFAULT_FLUSH_TURN_THRESHOLD = 50
 
 
 def _resolve_flush_kb_threshold() -> float:
@@ -1227,7 +1284,7 @@ def _resolve_flush_step_threshold() -> int:
 
 
 def _resolve_flush_token_threshold() -> int:
-    """Resolve live context token threshold for `body flush --auto` reflex cue (default 100,000)."""
+    """Resolve live context token threshold for `body flush --auto` reflex cue (default 150,000)."""
     env_val = os.environ.get("WBC_FLUSH_TOKEN_THRESHOLD")
     if env_val:
         try:
@@ -1238,7 +1295,7 @@ def _resolve_flush_token_threshold() -> int:
 
 
 def _resolve_flush_turn_threshold() -> int:
-    """Resolve planner-turn threshold for `body flush --auto` reflex cue (default 30)."""
+    """Resolve planner-turn threshold for `body flush --auto` reflex cue (default 50)."""
     env_val = os.environ.get("WBC_FLUSH_TURN_THRESHOLD")
     if env_val:
         try:
@@ -1259,42 +1316,50 @@ def format_autonomic_reflex_cue(intero: InteroceptiveState) -> Optional[str]:
       - Pure Saturation Gating (Option B - `transcript_kb < WBC_FLUSH_KB_THRESHOLD` under normal thermals):
         tightens auto-slices silently to <=80L + Predictive AST without interrupting coding flow with
         premature `body flush --auto` handoff nags; reserves `body flush --auto` strictly for genuine
-        transcript saturation (`transcript_kb >= 500.0` KB, `live_context_tokens >= 100,000`, `planner_turns >= 30`, or optional `WBC_FLUSH_STEP_THRESHOLD`).
+        transcript saturation (`transcript_kb >= 500.0` KB, `live_context_tokens >= 150,000`, `planner_turns >= 50`, or optional `WBC_FLUSH_STEP_THRESHOLD`).
     """
     if intero.thermal_state in ("SERIOUS", "CRITICAL"):
         return (
-            f"[⚠️ Thermal {intero.thermal_state} (CSI {intero.csi_est:.2f}): "
+            f"[WARN Thermal {intero.thermal_state} (CSI {intero.csi_est:.2f}): "
             "Offload locally or run 'body flush --auto'.]"
         )
     if intero.truncation_cascade_active:
         return (
-            f"[⚠️ Truncation cascade (Step {intero.step_idx}): "
+            f"[WARN Truncation cascade (Step {intero.step_idx}): "
             "Slices clamped <=80L. Use bounded reads or 'body scout'.]"
         )
     if intero.retry_churn_active:
         cnt = max(3, int(intero.retry_churn_count or 3))
         return (
-            f"[⚠️ Vagus Retry-Churn ({cnt}x): "
+            f"[WARN Vagus Retry-Churn ({cnt}x): "
             "Zero AST progress. Inspect AST slice or run 'body scout'.]"
         )
     flush_kb_threshold = _resolve_flush_kb_threshold()
     flush_step_threshold = _resolve_flush_step_threshold()
     flush_token_threshold = _resolve_flush_token_threshold()
     flush_turn_threshold = _resolve_flush_turn_threshold()
+    turns_fallback_saturated = (
+        flush_turn_threshold > 0
+        and intero.live_context_tokens <= 0
+        and intero.planner_turns >= flush_turn_threshold
+    )
     if (
         intero.transcript_kb >= flush_kb_threshold
         or (flush_step_threshold > 0 and intero.step_idx >= flush_step_threshold)
         or (flush_token_threshold > 0 and intero.live_context_tokens >= flush_token_threshold)
-        or (flush_turn_threshold > 0 and intero.planner_turns >= flush_turn_threshold)
+        or turns_fallback_saturated
     ):
+        if flush_token_threshold > 0 and intero.live_context_tokens >= flush_token_threshold:
+            trigger_lbl = f"{intero.live_context_tokens // 1000}K tok"
+        elif intero.transcript_kb >= flush_kb_threshold:
+            trigger_lbl = f"{int(round(intero.transcript_kb))}KB"
+        elif turns_fallback_saturated:
+            trigger_lbl = f"{intero.planner_turns} turns"
+        else:
+            trigger_lbl = f"Step {intero.step_idx}"
         return (
-            f"[⚠️ Step {intero.step_idx} (CSI {intero.csi_est:.2f}): "
+            f"[WARN {trigger_lbl} (CSI {intero.csi_est:.2f}): "
             "Context saturated. Run 'body flush --auto' to hand off.]"
-        )
-    if intero.csi_est >= 0.70 or intero.step_idx >= 26:
-        return (
-            f"[⚠️ Step {intero.step_idx} (CSI {intero.csi_est:.2f}): "
-            "Tight <=80L slices active. Use bounded reads or 'body scout'.]"
         )
     return None
 
@@ -1389,6 +1454,7 @@ def compute_sensory_vector(
         except (ValueError, TypeError):
             planner_turns = 0
 
+    probed_compactions = 0
     if p.get("transcript_kb") is not None:
         try:
             transcript_kb = float(p["transcript_kb"])
@@ -1416,13 +1482,15 @@ def compute_sensory_vector(
                 if harness_name == "antigravity" and (
                     live_context_tokens == 0 or planner_turns == 0
                 ):
-                    probed_toks, probed_turns = _probe_agy_tail_telemetry(
-                        os.path.dirname(t_path_str)
+                    probed_toks, probed_turns, probed_active_kb, probed_compactions = (
+                        _probe_agy_tail_telemetry_ext(os.path.dirname(t_path_str))
                     )
                     if live_context_tokens == 0 and probed_toks:
                         live_context_tokens = probed_toks
                     if planner_turns == 0 and probed_turns > 0:
                         planner_turns = probed_turns
+                    if probed_compactions > 0 and probed_active_kb is not None:
+                        transcript_kb = probed_active_kb
             except OSError:
                 transcript_kb = 0.0
         else:
@@ -1442,14 +1510,18 @@ def compute_sensory_vector(
                     except OSError:
                         continue
                 if live_context_tokens == 0 or planner_turns == 0:
-                    probed_toks, probed_turns = _probe_agy_tail_telemetry(logs_dir)
+                    probed_toks, probed_turns, probed_active_kb, probed_compactions = (
+                        _probe_agy_tail_telemetry_ext(logs_dir)
+                    )
                     if live_context_tokens == 0 and probed_toks:
                         live_context_tokens = probed_toks
                     if planner_turns == 0 and probed_turns > 0:
                         planner_turns = probed_turns
+                    if probed_compactions > 0 and probed_active_kb is not None:
+                        transcript_kb = probed_active_kb
 
     if harness_name == "antigravity":
-        if planner_turns > 0:
+        if planner_turns > 0 or probed_compactions > 0:
             effective_step_idx = planner_turns
         elif step_idx is None:
             effective_step_idx = max(0, resolved_step_idx // 4)
@@ -1499,6 +1571,7 @@ def compute_sensory_vector(
         csi_est=csi_est,
         thermal_state=thermal_state,
         truncation_cascade_active=trunc_active,
+        has_live_tokens=(live_context_tokens > 0),
     )
     intero = InteroceptiveState(
         step_idx=effective_step_idx,

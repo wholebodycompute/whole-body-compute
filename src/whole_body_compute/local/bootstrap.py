@@ -40,8 +40,17 @@ logger = logging.getLogger("whole_body_compute.local.bootstrap")
 
 from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 
+def _resolve_default_foveal_memory_db() -> Path:
+    """Prefer `~/.whole_body_compute/foveal_memory.sqlite`, falling back to legacy `~/.whole_body/` if only it exists."""
+    new_db = get_wbc_data_dir() / "foveal_memory.sqlite"
+    legacy_db = Path.home() / ".whole_body" / "foveal_memory.sqlite"
+    if not new_db.exists() and legacy_db.exists():
+        return legacy_db
+    return new_db
+
+
 FOVEAL_MEMORY_DEFAULT_URL = "http://127.0.0.1:9382"
-FOVEAL_MEMORY_DEFAULT_DB = Path.home() / ".whole_body" / "foveal_memory.sqlite"
+FOVEAL_MEMORY_DEFAULT_DB = _resolve_default_foveal_memory_db()
 _INITIAL_DOT_MEMORY_DEFAULT_DB = get_wbc_data_dir() / "dot_memory.db"
 DOT_MEMORY_DEFAULT_DB = _INITIAL_DOT_MEMORY_DEFAULT_DB
 _INITIAL_LOCAL_COMPUTE_RECEIPT_FILE = get_wbc_data_dir() / ".local_compute_bootstrapped.json"
@@ -987,7 +996,7 @@ def run_sovereign_bootstrap(
 
     if not quiet:
         print("\n" + "=" * 68)
-        print(" 🛰️  VoiceFi & Hey Pal — Sovereign 100% Local Bootstrapper")
+        print("  VoiceFi & Hey Pal — Sovereign 100% Local Bootstrapper")
         print("=" * 68)
         print(f"  Mac Architecture:     {hw.chip_name} ({hw.cpu_cores} cores)")
         print(f"  Unified Memory:       {hw.total_ram_gb:.0f} GB RAM ({hw.free_ram_gb:.1f} GB free)")
@@ -997,15 +1006,15 @@ def run_sovereign_bootstrap(
 
     # Step 1: Storage
     if not quiet:
-        print("📦 [1/4] Initializing Sovereign Episodic & Workflow Storage...")
+        print("[1/4] Initializing Sovereign Episodic & Workflow Storage...")
     dot_db = init_dot_memory_db()
     FOVEAL_MEMORY_DEFAULT_DB.parent.mkdir(parents=True, exist_ok=True)
     workflows_scripts_dir = get_wbc_data_dir() / "workflows" / "scripts"
     workflows_scripts_dir.mkdir(parents=True, exist_ok=True)
     if not quiet:
-        print(f"  ✅ DotMemory WAL SQLite:  {dot_db}")
-        print(f"  ✅ Foveal Memory SQLite:  {FOVEAL_MEMORY_DEFAULT_DB}")
-        print(f"  ✅ Tier-1 API Scripts:    {workflows_scripts_dir}")
+        print(f"  [OK] DotMemory WAL SQLite:  {dot_db}")
+        print(f"  [OK] Foveal Memory SQLite:  {FOVEAL_MEMORY_DEFAULT_DB}")
+        print(f"  [OK] Tier-1 API Scripts:    {workflows_scripts_dir}")
 
     # Step 2: Foveal Memory Daemon
     from whole_body_compute.port_registry import (
@@ -1015,41 +1024,41 @@ def run_sovereign_bootstrap(
 
     fm_port = resolve_service_port("foveal_memory", default=9382)
     if not quiet:
-        print(f"\n👁️  [2/4] Verifying Sovereign Foveal Memory Service (:{fm_port})...")
+        print(f"\n [2/4] Verifying Sovereign Foveal Memory Service (:{fm_port})...")
     if is_foveal_memory_running():
         if not quiet:
-            print(f"  ✅ Foveal Memory HTTP API already active on {resolve_service_url('foveal_memory', default=9382)}")
+            print(f"  [OK] Foveal Memory HTTP API already active on {resolve_service_url('foveal_memory', default=9382)}")
     else:
         if not quiet:
-            print("  🚀 Starting built-in zero-dependency Foveal Memory daemon...")
+            print("  Starting built-in zero-dependency Foveal Memory daemon...")
         started = start_builtin_foveal_memory_daemon()
         if started:
             if not quiet:
-                print(f"  ✅ Built-in Foveal Memory daemon online on {resolve_service_url('foveal_memory', default=9382)}")
+                print(f"  [OK] Built-in Foveal Memory daemon online on {resolve_service_url('foveal_memory', default=9382)}")
             try:
                 install_foveal_memory_launch_agent()
                 if not quiet:
-                    print("  ✅ Registered LaunchAgent for login persistence")
+                    print("  [OK] Registered LaunchAgent for login persistence")
             except Exception as e:
                 logger.debug(f"LaunchAgent registration notice: {e}")
         else:
             if not quiet:
-                print("  ⚠️ Foveal Memory service pending. Direct SQLite fallback active.")
+                print("  [WARN] Foveal Memory service pending. Direct SQLite fallback active.")
 
     # Step 3: Local LLMs
     if not skip_models:
         if not quiet:
-            print(f"\n🧠 [3/4] Provisioning Local Models ({manifest['name']})...")
+            print(f"\n[3/4] Provisioning Local Models ({manifest['name']})...")
         from whole_body_compute.local.engine import ensure_ollama_running
 
         running, msg = ensure_ollama_running(auto_install=True)
         if running:
             if not quiet:
-                print(f"  ✅ {msg}")
+                print(f"  [OK] {msg}")
 
             def _print_prog(model_name: str, pct: float) -> None:
                 if not quiet and pct is not None:
-                    sys.stdout.write(f"\r  ⏳ Downloading {model_name}: {pct:.1f}%")
+                    sys.stdout.write(f"\r  Downloading {model_name}: {pct:.1f}%")
                     sys.stdout.flush()
 
             res = provision_tier_models(selected_tier, progress_callback=_print_prog)
@@ -1058,27 +1067,27 @@ def run_sovereign_bootstrap(
                 for r in res.get("results", []):
                     st = r.get("status")
                     if st == "already_installed":
-                        print(f"  ✅ {r['name']}: installed")
+                        print(f"  [OK] {r['name']}: installed")
                     elif st == "pulled":
-                        print(f"  ✨ {r['name']}: downloaded & ready")
+                        print(f"  {r['name']}: downloaded & ready")
                     else:
-                        print(f"  ⚠️ {r['name']}: {r.get('error')}")
+                        print(f"  [WARN] {r['name']}: {r.get('error')}")
         else:
             if not quiet:
-                print(f"  ⚠️ Could not connect to local LLM backend: {msg}")
+                print(f"  [WARN] Could not connect to local LLM backend: {msg}")
     else:
         if not quiet:
-            print("\n🧠 [3/4] Skipping model downloads (--skip-models).")
+            print("\n[3/4] Skipping model downloads (--skip-models).")
 
     # Step 4: Health Audit
     if not quiet:
-        print("\n🩺 [4/4] Final 5-Organ Sovereign Health Audit:")
+        print("\n[4/4] Final 5-Organ Sovereign Health Audit:")
         organs = check_organ_status()
         for org in organs:
-            icon = "✅" if org.status == "healthy" else ("⚠️ " if org.status == "warning" else "❌")
+            icon = "[OK]" if org.status == "healthy" else ("[WARN] " if org.status == "warning" else "[FAIL]")
             print(f"  {icon} {org.organ:<18} {org.name:<32} {org.details}")
         print("=" * 68)
-        print(" 🎉 Hey Pal Sovereign OS Stack Ready!")
+        print(" Hey Pal Sovereign OS Stack Ready!")
         print("    Run 'vifi listen' or press Ctrl+T to speak directly to local models.")
         print("=" * 68 + "\n")
 
@@ -1140,7 +1149,7 @@ def ensure_dmg_local_compute_bootstrapped_async(
                 from whole_body_compute.ui.notifications import show_notification
 
                 show_notification(
-                    "Whole Body Compute 🧠",
+                    "Whole Body Compute",
                     f"Optimizing for {hw.chip_name} ({hw.total_ram_gb:.0f}GB RAM)",
                     f"Downloading local models ({manifest['name']}) in the background...",
                 )
@@ -1173,7 +1182,7 @@ def ensure_dmg_local_compute_bootstrapped_async(
                     from whole_body_compute.ui.notifications import show_notification
 
                     show_notification(
-                        "Hey Pal Local Compute Ready ✨",
+                        "Hey Pal Local Compute Ready",
                         f"{hw.chip_name} ({hw.total_ram_gb:.0f}GB RAM) Configured",
                         "All on-device voice, vision, and workflow models are ready.",
                     )

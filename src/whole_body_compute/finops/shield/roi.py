@@ -269,7 +269,7 @@ def format_reflex_gate_roi_table(
     rows: list[dict[str, Any]] = list(roi_payload.get("gates") or [])
     shared_organs: list[dict[str, Any]] = list(roi_payload.get("shared_organs") or [])
     win_lbl = str(roi_payload.get("window") or "all").upper()
-    header_title = title or f"🧠 Reflex Gate ROI (Window: {win_lbl}  |  organ totals authoritative):"
+    header_title = title or f"Reflex Gate ROI (Window: {win_lbl}  |  organ totals authoritative):"
 
     lines = [
         f"{indent}{header_title}",
@@ -374,7 +374,7 @@ def format_deterministic_workflows_table(
     if not rows:
         return []
     win_lbl = str(wf_payload.get("window") or "all").upper()
-    header_title = title or f"⚡ Deterministic Workflows (Window: {win_lbl}  |  included in headline totals):"
+    header_title = title or f"Deterministic Workflows (Window: {win_lbl}  |  included in headline totals):"
 
     def _fmt_tok_compact(n: int, prefix: str = "") -> str:
         if n >= 1_000_000:

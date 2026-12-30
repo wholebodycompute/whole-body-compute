@@ -218,7 +218,7 @@ def format_tips_playbook(
         tips = [rng.choice(tips)]
 
     lines: list[str] = [
-        "⚡ WHOLE BODY COMPUTE (`body`) - TOOLS & PRO TIPS PLAYBOOK",
+        "WHOLE BODY COMPUTE (`body`) - TOOLS & PRO TIPS PLAYBOOK",
         f"   Web Guide & Interactive CLI Explorer: {DOCS_URL}",
         "─" * 78,
     ]
@@ -231,8 +231,8 @@ def format_tips_playbook(
         lines.append("")
 
     lines.append("─" * 78)
-    lines.append("💡 Copy rules for CLAUDE.md / .cursorrules : `body tips --rules`")
-    lines.append(f"🌐 Open interactive web guide in browser   : `body tips --open` ({DOCS_URL})")
+    lines.append("Copy rules for CLAUDE.md / .cursorrules : `body tips --rules`")
+    lines.append(f"Open interactive web guide in browser   : `body tips --open` ({DOCS_URL})")
     return "\n".join(lines)
 
 
@@ -241,7 +241,7 @@ def get_contextual_tip_for_savings(summary: dict[str, Any]) -> str:
     total_events = int(summary.get("total_events") or summary.get("interceptions") or 0)
     if total_events <= 0:
         return (
-            f"💡 Pro Tip: Run `body begin` inside your repo to start shielding reads & logs, "
+            f"Pro Tip: Run `body begin` inside your repo to start shielding reads & logs, "
             f"or run `body tips` ({DOCS_URL})."
         )
 
@@ -249,11 +249,11 @@ def get_contextual_tip_for_savings(summary: dict[str, Any]) -> str:
     has_eyes = any("eye" in str(k).lower() or "foveal" in str(k).lower() for k in by_organ)
     if not has_eyes:
         return (
-            f'💡 Pro Tip: Use `body commit` for ~0.8s $0 git commits and `body eyes --app "Google Chrome"` '
+            f'Pro Tip: Use `body commit` for ~0.8s $0 git commits and `body eyes --app "Google Chrome"` '
             f"for <15ms UI snapshots • More: `body tips` | {DOCS_URL}"
         )
     return (
-        f"💡 Pro Tip: Run `body context` on long chats and `body skills audit` to cut Turn-0 MCP/skill tax "
+        f"Pro Tip: Run `body context` on long chats and `body skills audit` to cut Turn-0 MCP/skill tax "
         f"• More: `body tips` | {DOCS_URL}"
     )
 
@@ -263,10 +263,10 @@ def get_contextual_tip_for_audit(audit: dict[str, Any]) -> str:
     preventable_usd = float(audit.get("preventable_waste_usd") or audit.get("estimated_savings_usd") or 0.0)
     if preventable_usd >= 10.0:
         return (
-            f"💡 Pro Tip: Capture these savings fast - run `body begin` in active repos, use `body commit` "
+            f"Pro Tip: Capture these savings fast - run `body begin` in active repos, use `body commit` "
             f"(0 diff bloat), and `body skills prune --dry-run` • Playbook: {DOCS_URL}"
         )
     return (
-        f"💡 Pro Tip: Explore 8 power-user workflows (`body commit`, `body ears`, `body flush --auto`) "
+        f"Pro Tip: Explore 8 power-user workflows (`body commit`, `body ears`, `body flush --auto`) "
         f"via `body tips` or {DOCS_URL}"
     )

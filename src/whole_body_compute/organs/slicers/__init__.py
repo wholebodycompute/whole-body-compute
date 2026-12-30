@@ -383,7 +383,7 @@ def slice_post_tool_output_buffer(
     if fmt_name == "git_diff_status":
         outline = _facade_get("_build_git_diff_status_digest", _build_git_diff_status_digest)(lines, max_bytes=digest_byte_budget)
         compressed_str = (
-            f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
+            f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
             f"Tool `{tool_name}` stdout ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
             f"compacted with 100% modified-file recall:\n{outline}\n"
         )
@@ -392,35 +392,35 @@ def slice_post_tool_output_buffer(
             lines, max_bytes=digest_byte_budget, preserve_fuller_tail=preserve_fuller_tail,
         )
         compressed_str = (
-            f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
+            f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
             f"Tool `{tool_name}` test log ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
             f"compacted with 100% failure & assertion recall:\n{outline}\n"
         )
     elif fmt_name == "linter_diagnostics_stdout":
         outline = _facade_get("_build_linter_diagnostics_digest", _build_linter_diagnostics_digest)(lines, max_bytes=digest_byte_budget)
         compressed_str = (
-            f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
+            f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
             f"Tool `{tool_name}` linter stdout ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
             f"compacted by file & rule:\n{outline}\n"
         )
     elif fmt_name == "swift_build_stdout":
         outline = _facade_get("_build_swift_build_digest", _build_swift_build_digest)(lines, max_bytes=digest_byte_budget)
         compressed_str = (
-            f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
+            f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
             f"Tool `{tool_name}` build log ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
             f"compacted with 100% error/warning recall:\n{outline}\n"
         )
     elif fmt_name == "python_inline_stdout":
         outline = _facade_get("_build_python_inline_digest", _build_python_inline_digest)(lines, raw_text, max_bytes=digest_byte_budget)
         compressed_str = (
-            f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
+            f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
             f"Tool `{tool_name}` python -c stdout ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
             f"compacted with traceback/error recall:\n{outline}\n"
         )
     elif fmt_name == "grep_grouped_stdout":
         outline = _facade_get("_build_grep_grouped_stdout_digest", _build_grep_grouped_stdout_digest)(lines, max_bytes=digest_byte_budget)
         compressed_str = (
-            f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
+            f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
             f"Tool `{tool_name}` search stdout ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
             f"grouped by file:\n{outline}\n"
         )
@@ -442,7 +442,7 @@ def slice_post_tool_output_buffer(
             ls_parts.extend(f"  {ln[:160]}" for ln in entry_lines[-tail_n:])
         outline = "\n".join(ls_parts)[: max(800, digest_byte_budget)]
         compressed_str = (
-            f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
+            f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
             f"Tool `{tool_name}` directory listing ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
             f"compacted with head/tail + entry summary:\n{outline}\n"
         )
@@ -464,7 +464,7 @@ def slice_post_tool_output_buffer(
             fmt_name = f"command_reflex_{_cmd_family}"
             outline = _cmd_trimmed_body[: max(800, digest_byte_budget)]
             compressed_str = (
-                f"🛡️ Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
+                f"Blood-Brain Barrier PostToolOutput Semantic CLI Digest ({fmt_name}):\n{exit_code_line}"
                 f"Tool `{tool_name}` stdout ({total_lines:,} lines, {byte_len / 1024:.1f} KB) "
                 f"compacted via command_reflex ({_cmd_family}):\n{outline}\n"
             )
@@ -490,7 +490,7 @@ def slice_post_tool_output_buffer(
             elif total_lines == 1 and len(raw_text) > 400:
                 tail_preview = "..." + raw_text[-min(200, max_tail_chars // 2) :]
             compressed_str = (
-                f"🛡️ Blood-Brain Barrier PostToolOutput Pre-Ingestion Context Shield ({fmt_name}):\n{exit_code_line}"
+                f"Blood-Brain Barrier PostToolOutput Pre-Ingestion Context Shield ({fmt_name}):\n{exit_code_line}"
                 f"Tool `{tool_name}` output on `{virtual_path.name}` was {total_lines:,} lines "
                 f"({byte_len / 1024:.1f} KB). Replaced prior to LLM context ingestion with "
                 f"Structural Index + Head/Tail Slice:\n"
@@ -500,7 +500,7 @@ def slice_post_tool_output_buffer(
             if tail_preview:
                 compressed_str += f"--- [TAIL SLICE (L{max(1, total_lines - eff_tail_lines + 1)}-L{total_lines})] ---\n{tail_preview}\n"
             if fmt_name == "markdown_outline":
-                compressed_str += "👉 Re-read only the needed `Lstart-Lend` line range or query Foveal Memory (`body memory recall`).\n"
+                compressed_str += "Re-read only the needed `Lstart-Lend` line range or query Foveal Memory (`body memory recall`).\n"
 
     # Strict Monotonicity Guard: never inflate or waste Airlock vault writes on buffers that
     # are already >=92% pure failure tracebacks / dense signal.

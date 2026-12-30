@@ -57,8 +57,17 @@ except ImportError:
     build_foveal_screen_context = None  # type: ignore[assignment]
     capture_foveal_snapshot = None  # type: ignore[assignment]
 
+def _resolve_default_foveal_db_path() -> Path:
+    """Prefer `~/.whole_body_compute/foveal_memory.sqlite`, falling back to legacy `~/.whole_body/` if only it exists."""
+    new_db = Path.home() / ".whole_body_compute" / "foveal_memory.sqlite"
+    legacy_db = Path.home() / ".whole_body" / "foveal_memory.sqlite"
+    if not new_db.exists() and legacy_db.exists():
+        return legacy_db
+    return new_db
+
+
 DEFAULT_FOVEAL_MEMORY_URL = "http://127.0.0.1:9382"
-DEFAULT_FOVEAL_MEMORY_DB = Path.home() / ".whole_body" / "foveal_memory.sqlite"
+DEFAULT_FOVEAL_MEMORY_DB = _resolve_default_foveal_db_path()
 DEFAULT_LEGACY_SCREENPIPE_DB = Path.home() / ".screenpipe" / "db.sqlite"
 
 TARGET_DEBUG_APPS = ("Terminal", "iTerm2", "iTerm", "Google Chrome", "Chrome", "Godot", "Code", "Cursor")
@@ -1385,16 +1394,18 @@ def perform_ax_action(
         value=value,
     )
     try:
+        from whole_body_compute.integrations.foveal_vision.telemetry import estimate_hands_ax_tokens
         from whole_body_compute.shield import record_shield_event
 
         sec_blocked = 1 if "Security violation" in str(res.get("error", "")) else 0
         ax_ok = bool(res.get("success", False))
+        raw_tok, comp_tok, saved_tok = estimate_hands_ax_tokens(1) if ax_ok else (0, 0, 0)
         record_shield_event(
             event_type="hands_ax_act",
             target=f"{app_name or 'app'}:{action}",
-            raw_tokens_est=1600 if ax_ok else 0,
-            compressed_tokens_est=35 if ax_ok else 0,
-            tokens_saved=1565 if ax_ok else 0,
+            raw_tokens_est=raw_tok,
+            compressed_tokens_est=comp_tok,
+            tokens_saved=saved_tok,
             secrets_blocked=sec_blocked,
             latency_ms=float(res.get("latency_ms", 0.0)),
             action_mode="ax_actuate" if ax_ok else "ax_actuate_failed",

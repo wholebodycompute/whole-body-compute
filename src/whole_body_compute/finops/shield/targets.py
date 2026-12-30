@@ -359,15 +359,17 @@ def _estimate_event_time_saved_sec(
     if ev == "eyes_foveal_dom":
         if saved_tok <= 0:
             return -actual_sec
-        # Avoids screencapture PNG + upload + multimodal vision tile encoding (~2.2s)
-        counterfactual_sec = 2.2 + (saved_tok / 75_000.0)
+        # Conservative floor from A/B calibration (1.84x-2.80x actual/ledger wall time).
+        # Avoids screencapture PNG + upload + multimodal vision tile encoding (~3.0s).
+        counterfactual_sec = 3.0 + (saved_tok / 75_000.0)
         return counterfactual_sec - actual_sec
 
     if ev in ("hands_ax_act", "hands_tactile", "hands_apfs_sandbox"):
         if saved_tok <= 0:
             return -actual_sec
-        # Avoids screenshot -> vision coordinate grounding -> click -> verify loop (~4.5s)
-        counterfactual_sec = 4.5 if ev == "hands_ax_act" else 1.5
+        # Conservative floor from A/B calibration (1.84x-2.80x actual/ledger wall time).
+        # Avoids screenshot -> vision coordinate grounding -> click -> verify loop (~5.5s).
+        counterfactual_sec = 5.5 if ev == "hands_ax_act" else 1.5
         return counterfactual_sec - actual_sec
 
     if ev in ("local_metal_scout", "screen_local_digest"):

@@ -62,11 +62,17 @@ def read_target_content_impl(
     """Read target file, glob, or directory content safely up to `max_bytes`."""
     expanded_str = os.path.expanduser(str(target_path))
     path = Path(expanded_str)
+    if path.is_symlink():
+        raise PermissionError(f"Access denied: symbolic link targets are not permitted: {path}")
     if not path.exists():
         import glob as _glob
 
         if _glob.has_magic(expanded_str):
-            matched = sorted(Path(m) for m in _glob.glob(expanded_str) if Path(m).is_file())
+            matched = sorted(
+                Path(m)
+                for m in _glob.glob(expanded_str)
+                if Path(m).is_file() and not Path(m).is_symlink()
+            )
             if matched:
                 parts: list[str] = []
                 total_sz = 0
@@ -102,12 +108,20 @@ def read_target_content_impl(
         file_count = 0
         truncated = False
         scanned_files: list[Path] = []
-        for root, dirs, files in os.walk(path):
-            dirs[:] = sorted(d for d in dirs if d not in _DIR_IGNORE_DIRS and not d.startswith("."))
+        for root, dirs, files in os.walk(path, followlinks=False):
+            dirs[:] = sorted(
+                d
+                for d in dirs
+                if d not in _DIR_IGNORE_DIRS
+                and not d.startswith(".")
+                and not (Path(root) / d).is_symlink()
+            )
             for file in sorted(files):
                 if file.startswith(".") or file.endswith(_DIR_BINARY_SUFFIXES):
                     continue
                 fp = Path(root) / file
+                if fp.is_symlink():
+                    continue
                 try:
                     sz = fp.stat().st_size
                     total_size += sz

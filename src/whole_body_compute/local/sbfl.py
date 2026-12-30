@@ -54,6 +54,49 @@ _MUTATING_METHODS = frozenset(
     {"append", "extend", "insert", "pop", "remove", "clear", "update", "setdefault", "add", "discard"}
 )
 
+_BLOCKED_SBFL_ENV_PREFIXES: tuple[str, ...] = (
+    "DYLD_",
+    "LD_",
+    "BASH_FUNC_",
+)
+
+_BLOCKED_SBFL_ENV_KEYS: frozenset[str] = frozenset(
+    {
+        "PYTHONSTARTUP",
+        "PYTHONINSPECT",
+        "PYTHONHOME",
+        "PYTHONPATH",
+        "PYTHONPLATLIBDIR",
+        "PYTHONEXECUTABLE",
+        "BASH_ENV",
+        "ENV",
+        "PROMPT_COMMAND",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "PS4",
+        "IFS",
+        "CDPATH",
+        "GLOBIGNORE",
+        "PATH",
+        "GIT_SSH_COMMAND",
+        "GIT_EXEC_PATH",
+        "CURL_CA_BUNDLE",
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+        "NODE_OPTIONS",
+        "PERL5OPT",
+        "RUBYOPT",
+    }
+)
+
+
+def _is_blocked_sbfl_env_key(key: str) -> bool:
+    """Return True if ``key`` is an injection-prone environment variable name."""
+    norm = (key or "").strip().upper()
+    if not norm:
+        return False
+    return norm.startswith(_BLOCKED_SBFL_ENV_PREFIXES) or norm in _BLOCKED_SBFL_ENV_KEYS
+
 
 @dataclass
 class SBFLSuspect:
@@ -124,7 +167,7 @@ class SBFLReport:
         )
         lines = [
             (
-                f"🔬 WBC Spectrum Localization "
+                f"WBC Spectrum Localization "
                 f"({self.total_failing} failing, {self.total_passing} passing | "
                 f"{self.elapsed_ms:.0f}ms | $0.00 | mode={self.mode} | {conf_tag})"
             )
@@ -138,7 +181,7 @@ class SBFLReport:
             )
         if self.confidence == "low" and len(self.suspects) > 2:
             lines.append(
-                f"⚠️ Low specificity (broad/tied trace; {len(self.suspects) - 2} lower-ranked plumbing suspect(s) omitted)."
+                f"[WARN] Low specificity (broad/tied trace; {len(self.suspects) - 2} lower-ranked plumbing suspect(s) omitted)."
             )
         return "\n".join(lines)
 
@@ -180,7 +223,9 @@ def _strip_env_and_uv(tokens: list[str]) -> tuple[dict[str, str], list[str]]:
         m = _ENV_ASSIGN_RE.match(tokens[idx])
         if not m or "/" in m.group(1):
             break
-        extra_env[m.group(1)] = m.group(2)
+        key = m.group(1)
+        if not _is_blocked_sbfl_env_key(key):
+            extra_env[key] = m.group(2)
         idx += 1
     rest = tokens[idx:]
     if len(rest) >= 2 and Path(rest[0]).name == "uv" and rest[1] == "run":
@@ -263,7 +308,7 @@ def _build_subprocess_env(
         }
     )
     if extra_env:
-        env.update(extra_env)
+        env.update({k: v for k, v in extra_env.items() if not _is_blocked_sbfl_env_key(k)})
 
     desired_paths = [str(repo_root), str(repo_root / "src"), str(_WBC_SRC_ROOT)]
     existing = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
@@ -2534,7 +2579,7 @@ def run_inline_sbfl_for_pytest_failure(
     top_suspects = report.suspects[: max(1, top_k)]
     slices_text = "\n".join(_format_suspect_ast_slice(root, s) for s in top_suspects)
     block = (
-        f"[⚡ WBC Inline SBFL — Top-{len(top_suspects)} Suspicious AST Slices "
+        f"[WBC Inline SBFL — Top-{len(top_suspects)} Suspicious AST Slices "
         f"({elapsed_ms:.0f}ms, $0.00)]:\n{slices_text}"
     )
     return {

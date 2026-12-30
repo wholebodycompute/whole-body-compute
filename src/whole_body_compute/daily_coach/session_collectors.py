@@ -18,6 +18,15 @@ from typing import Any
 import psutil
 
 from whole_body_compute.core.env import wbc_is_testing
+from whole_body_compute.daily_coach.turn_cost_events import (
+    IncrementalLogCursor,
+    NormalizedStepUsage,
+    TurnCostTracker,
+    extract_anthropic_usage,
+)
+from whole_body_compute.local.reflex_gate.policy_guards import (
+    provider_cache_ttl_sec,
+)
 from whole_body_compute.onboarding.pro_loader import ProUpgradeRequiredError
 from whole_body_compute.organs.active_conversations import (
     get_active_conversations_telemetry,
@@ -39,11 +48,11 @@ from whole_body_compute.proxy.pricing import (
 )
 
 logger = logging.getLogger(__name__)
-_HEAD_BYTES = 4 * 1024
-_TAIL_BYTES, _TAIL_FALLBACK_BYTES, _MAX_FILE_SESSIONS, _JSONL_CACHE_MAX, _GIT_STATUS_TTL_SEC = 32 * 1024, 512 * 1024, 15, 256, 5.0
-_MAX_FULL_JSONL_BYTES, _MAX_FULL_AGY_BYTES = 2 * 1024 * 1024, 4 * 1024 * 1024
+_TAIL_BYTES, _MAX_FILE_SESSIONS, _JSONL_CACHE_MAX, _GIT_STATUS_TTL_SEC = 32 * 1024, 15, 256, 5.0
 _CACHE_LOCK = threading.Lock()
 _JSONL_TAIL_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+_JSONL_CURSOR = IncrementalLogCursor()
+_AGY_CURSOR = IncrementalLogCursor()
 _GIT_STATUS_CACHE: dict[str, tuple[float, int]] = {}
 _SUMMARIES_META_CACHE: tuple[tuple[int, int, int, int], set[str], dict[str, dict[str, str]]] | None = None
 _RECENT_FILES_CACHE: tuple[float, float, list[tuple[float, str, Path]]] | None = None
@@ -135,443 +144,377 @@ def _read_git_dirty_count(ws_root: Path, *, now_ts: float | None = None) -> int:
     return dirty
 
 
+def _attach_tracker_fields(target: dict[str, Any], tracker: TurnCostTracker) -> None:
+    cw_tot = tracker.cache_write_5m_tokens + tracker.cache_write_1h_tokens
+    if cw_tot > 0:
+        target["cache_write_tokens"] = cw_tot
+    if tracker.cache_write_1h_tokens > 0:
+        target["cache_write_1h_tokens"] = tracker.cache_write_1h_tokens
+    if tracker.thinking_tokens_total > 0:
+        target["thinking_tokens"] = tracker.thinking_tokens_total
+    if tracker.observed_cache_ttl_sec > 0:
+        target["observed_cache_ttl_sec"] = tracker.observed_cache_ttl_sec
+    if tracker.models_used:
+        target["models_used"] = list(tracker.models_used)
+    if tracker.compaction_count > 0:
+        target["compaction_count"] = max(int(target.get("compaction_count") or 0), tracker.compaction_count)
+    if tracker.web_search_requests > 0:
+        target["web_search_requests"] = tracker.web_search_requests
+    if tracker.service_tier_max_mult > 1.0:
+        target["service_tier_max_mult"] = round(tracker.service_tier_max_mult, 4)
+    if tracker.turn_cost_sparkline:
+        target["turn_cost_sparkline"] = list(tracker.turn_cost_sparkline)
+    if tracker.cost_inflections:
+        target["cost_inflections"] = [dict(ev) for ev in tracker.cost_inflections]
+
+
+def _init_jsonl_state(stem: str, since_key: float | None) -> dict[str, Any]:
+    return {
+        "since_key": since_key, "truncated": False, "session_id": stem, "title": "", "model": "", "cwd": "",
+        "explicit_ctx_window": None, "ctx_tokens": 0, "saw_compaction": False, "active_tail_bytes": 0,
+        "first_turn_tokens": 0, "last_turn_input_tokens": 0, "last_turn_cache_read_tokens": 0,
+        "cold_cache_misses": 0, "cold_cache_tokens": 0, "cache_ttl_misses": 0, "cache_prefix_misses": 0,
+        "last_cache_drop_cause": "", "prev_cache_ts": None, "prev_cache_cr": 0,
+        "tool_use_names": {}, "tool_bytes_by_name": {},
+        "turns": 0, "planner_turns": 0, "last_user_ts": None, "last_ev_ts": None, "latencies": [],
+        "seen_msg_ids": set(), "seen_usage_by_msg": {}, "anon_msg_idx": 0,
+        "prev_tot_tuple": None, "prev_tot_reason": 0,
+        "metered_in": 0, "metered_cr": 0, "metered_out": 0, "metered_usd": 0.0, "has_metered": False,
+        "tracker": TurnCostTracker(), "parsed": None,
+    }
+
+
+def _clone_jsonl_state(st: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **st,
+        "tool_use_names": dict(st["tool_use_names"]), "tool_bytes_by_name": dict(st["tool_bytes_by_name"]),
+        "latencies": list(st["latencies"]), "seen_msg_ids": set(st["seen_msg_ids"]),
+        "seen_usage_by_msg": dict(st["seen_usage_by_msg"]),
+        "tracker": st["tracker"].clone(), "parsed": dict(st["parsed"]) if st["parsed"] else None,
+    }
+
+
+def _fold_jsonl_line(st: dict[str, Any], line: bytes, harness_id: str, active_since_ts: float | None) -> None:
+    s = line.decode("utf-8", errors="replace").strip()
+    if not s.startswith("{"):
+        return
+    try:
+        obj = json.loads(s)
+    except json.JSONDecodeError:
+        return
+    if not isinstance(obj, dict):
+        return
+    tracker: TurnCostTracker = st["tracker"]
+    st["session_id"] = str(obj.get("sessionId") or obj.get("session_id") or st["session_id"])
+    st["cwd"] = st["cwd"] or str(obj.get("cwd") or "")
+    ev_ts = _parse_ts(obj.get("timestamp") or obj.get("ts"))
+    if ev_ts is not None and (st["last_ev_ts"] is None or ev_ts > st["last_ev_ts"]):
+        st["last_ev_ts"] = ev_ts
+    in_window = active_since_ts is None or ev_ts is None or ev_ts >= active_since_ts
+    etype, subtype = str(obj.get("type") or "").lower(), str(obj.get("subtype") or "").lower()
+    if etype == "checkpoint" or subtype == "compact_boundary":
+        tracker.record_compaction(turn=max(st["turns"], st["planner_turns"]), prev_context_tokens=st["ctx_tokens"])
+        st["ctx_tokens"] = 0
+        st["saw_compaction"] = True
+        st["active_tail_bytes"] = 0
+        if active_since_ts is None:
+            st["turns"] = st["planner_turns"] = 0
+        return
+    st["active_tail_bytes"] += len(line) + 1
+    if etype == "last-prompt" and obj.get("lastPrompt"):
+        st["title"] = str(obj["lastPrompt"])
+        return
+
+    def _track_cache(cur_cr: int, step_ctx: int, m_name: str) -> str:
+        eff_ttl = tracker.observed_cache_ttl_sec or provider_cache_ttl_sec(m_name)
+        cause = _classify_cache_drop(
+            prev_ts=st["prev_cache_ts"], cur_ts=ev_ts, prev_cr=st["prev_cache_cr"],
+            cur_cr=cur_cr, step_ctx=step_ctx, ttl_sec=eff_ttl,
+        )
+        if cause == "ttl_expired":
+            st["cache_ttl_misses"] += 1
+            st["last_cache_drop_cause"] = cause
+        elif cause == "prefix_invalidated":
+            st["cache_prefix_misses"] += 1
+            st["last_cache_drop_cause"] = cause
+        if ev_ts is not None:
+            st["prev_cache_ts"] = ev_ts
+        st["prev_cache_cr"] = cur_cr
+        st["ctx_tokens"] = step_ctx
+        if not st["truncated"] and st["first_turn_tokens"] == 0:
+            st["first_turn_tokens"] = step_ctx
+        st["last_turn_input_tokens"] = step_ctx
+        st["last_turn_cache_read_tokens"] = cur_cr
+        return cause
+
+    if harness_id == "codex":
+        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+        raw_m = str(payload.get("model") or obj.get("model") or "").strip()
+        if raw_m and raw_m != "<synthetic>":
+            st["model"] = raw_m
+        if etype == "session_meta":
+            st["session_id"] = str(payload.get("id") or payload.get("session_id") or st["session_id"])
+            st["cwd"] = str(payload.get("cwd") or st["cwd"])
+            if payload.get("context_window"):
+                st["explicit_ctx_window"] = max(1, int(payload["context_window"]))
+        elif etype == "event_msg":
+            ptype = str(payload.get("type") or "")
+            if ptype == "task_started" and payload.get("model_context_window"):
+                st["explicit_ctx_window"] = max(1, int(payload["model_context_window"]))
+            elif ptype == "token_count":
+                info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
+                tot_u = info.get("total_token_usage") if isinstance(info.get("total_token_usage"), dict) else {}
+                last_u = info.get("last_token_usage") if isinstance(info.get("last_token_usage"), dict) else info
+                ctx_in, ctx_cr = int(last_u.get("input_tokens") or 0), int(last_u.get("cached_input_tokens") or 0)
+                step_ctx = max(ctx_in, ctx_cr)
+                drop_cause = _track_cache(max(0, ctx_cr), step_ctx, st["model"]) if step_ctx > 0 else ""
+                tot_in, tot_cr = int(tot_u.get("input_tokens") or 0), int(tot_u.get("cached_input_tokens") or 0)
+                tot_cc = int(tot_u.get("cache_write_input_tokens") or 0)
+                tot_reason = max(0, int(tot_u.get("reasoning_output_tokens") or 0))
+                tot_out = max(int(tot_u.get("output_tokens") or 0), tot_reason)
+                cur_tot = (tot_in, tot_cr, tot_cc, tot_out)
+                d_in = d_cr = d_cc = d_out = d_reason = 0
+                should_meter = False
+                if (tot_in + tot_cr + tot_cc + tot_out) > 0 and cur_tot != st["prev_tot_tuple"]:
+                    prev = st["prev_tot_tuple"]
+                    if prev is not None and all(c >= p for c, p in zip(cur_tot, prev)):
+                        d_in, d_cr, d_cc, d_out = (c - p for c, p in zip(cur_tot, prev))
+                        d_reason = max(0, tot_reason - st["prev_tot_reason"])
+                    elif last_u and (int(last_u.get("input_tokens") or 0) + int(last_u.get("output_tokens") or 0)) > 0:
+                        d_in, d_cr = int(last_u.get("input_tokens") or 0), int(last_u.get("cached_input_tokens") or 0)
+                        d_cc = int(last_u.get("cache_write_input_tokens") or 0)
+                        d_reason = max(0, int(last_u.get("reasoning_output_tokens") or 0))
+                        d_out = max(int(last_u.get("output_tokens") or 0), d_reason)
+                    else:
+                        d_in, d_cr, d_cc, d_out = cur_tot
+                        d_reason = tot_reason
+                    st["prev_tot_tuple"], st["prev_tot_reason"] = cur_tot, tot_reason
+                    should_meter = True
+                elif isinstance(last_u, dict) and (int(last_u.get("input_tokens") or 0) + int(last_u.get("output_tokens") or 0)) > 0 and not (tot_in + tot_cr + tot_cc + tot_out):
+                    d_in, d_cr = int(last_u.get("input_tokens") or 0), int(last_u.get("cached_input_tokens") or 0)
+                    d_cc = int(last_u.get("cache_write_input_tokens") or 0)
+                    d_reason = max(0, int(last_u.get("reasoning_output_tokens") or 0))
+                    d_out = max(int(last_u.get("output_tokens") or 0), d_reason)
+                    should_meter = True
+                if should_meter and not st["truncated"] and in_window and (d_in + d_cr + d_cc + d_out) > 0:
+                    fresh_in = max(0, d_in - d_cr) if d_in >= d_cr else d_in
+                    sm = st["model"] or "gpt-5"
+                    receipt = compute_proxy_call_cost(sm, uncached_input_tokens=fresh_in, cache_write_tokens=d_cc, cache_read_tokens=d_cr, output_tokens=d_out)
+                    st["metered_in"] += fresh_in + d_cc + d_cr
+                    st["metered_cr"] += d_cr
+                    st["metered_out"] += d_out
+                    st["metered_usd"] += receipt.actual_billed_usd
+                    st["has_metered"] = True
+                    usage_norm = NormalizedStepUsage(input_tokens=fresh_in, output_tokens=d_out, cache_read_tokens=d_cr, cache_write_5m_tokens=d_cc, thinking_tokens=d_reason)
+                    tracker.record_step(
+                        turn=max(st["turns"], st["planner_turns"]), model=sm, usage=usage_norm,
+                        actual_billed_usd=receipt.actual_billed_usd, context_tokens=step_ctx,
+                        cliff_multiplier=receipt.long_context_multiplier, service_tier_multiplier=receipt.service_tier_multiplier,
+                        cold_cache_cause=drop_cause,
+                    )
+            elif ptype == "task_complete" and in_window:
+                if payload.get("duration_ms") and float(payload["duration_ms"]) > 0:
+                    st["latencies"].append(float(payload["duration_ms"]) / 1000.0)
+                st["planner_turns"] += 1
+        elif etype == "response_item":
+            pi = str(payload.get("type") or "").lower()
+            if pi in ("function_call", "custom_tool_call"):
+                cid, tname = str(payload.get("call_id") or payload.get("id") or ""), str(payload.get("name") or pi).strip()
+                if cid and tname:
+                    st["tool_use_names"][cid] = tname
+            elif pi in ("function_call_output", "custom_tool_call_output"):
+                cid = str(payload.get("call_id") or payload.get("id") or "")
+                tname = st["tool_use_names"].get(cid) or str(payload.get("name") or "tool")
+                bsz = _extract_payload_bytes(payload.get("output"))
+                if bsz > 0:
+                    st["tool_bytes_by_name"][tname] = st["tool_bytes_by_name"].get(tname, 0) + bsz
+            r = str(payload.get("role") or "").lower()
+            if r == "user":
+                st["title"] = st["title"] or _extract_text_content(payload.get("content"))
+                if in_window:
+                    st["turns"] += 1
+            elif r == "assistant" and in_window:
+                st["planner_turns"] += 1
+        return
+
+    msg = obj.get("message") if isinstance(obj.get("message"), dict) else None
+    role = str(obj.get("role") or etype or (msg.get("role") if msg else "")).lower()
+    if role == "user":
+        raw_content = (msg or obj).get("content") or obj.get("text")
+        if isinstance(raw_content, list):
+            for blk in raw_content:
+                if isinstance(blk, dict) and str(blk.get("type") or "") == "tool_result":
+                    tname = st["tool_use_names"].get(str(blk.get("tool_use_id") or "")) or "tool"
+                    bsz = _extract_payload_bytes(blk.get("content"))
+                    if bsz > 0:
+                        st["tool_bytes_by_name"][tname] = st["tool_bytes_by_name"].get(tname, 0) + bsz
+        txt = _extract_text_content(raw_content)
+        if txt and not st["title"] and not txt.startswith("<"):
+            st["title"] = txt
+        if in_window:
+            st["turns"] += 1
+            if ev_ts is not None:
+                st["last_user_ts"] = ev_ts
+    elif role == "assistant":
+        src_m = msg or obj
+        if isinstance(src_m.get("content"), list):
+            for blk in src_m["content"]:
+                if isinstance(blk, dict) and str(blk.get("type") or "") == "tool_use":
+                    tid_ref, tname = str(blk.get("id") or ""), str(blk.get("name") or "").strip()
+                    if tid_ref and tname:
+                        st["tool_use_names"][tid_ref] = tname
+        msg_id = str(src_m.get("id") or "")
+        is_new_msg = not msg_id or msg_id not in st["seen_msg_ids"]
+        if is_new_msg:
+            if msg_id:
+                st["seen_msg_ids"].add(msg_id)
+            if in_window:
+                st["planner_turns"] += 1
+                if st["last_user_ts"] is not None and ev_ts is not None and ev_ts >= st["last_user_ts"]:
+                    st["latencies"].append(round(ev_ts - st["last_user_ts"], 3))
+                    st["last_user_ts"] = None
+        step_model = str(src_m.get("model") or "").strip()
+        if step_model:
+            st["model"] = step_model
+        usage = src_m.get("usage") if isinstance(src_m.get("usage"), dict) else None
+        if usage:
+            un = extract_anthropic_usage(usage)
+            if un.step_cache_ttl_sec > 0 and in_window:
+                tracker.observed_cache_ttl_sec = max(tracker.observed_cache_ttl_sec, un.step_cache_ttl_sec)
+            step_ctx = un.total_input_tokens
+            drop_cause = _track_cache(un.cache_read_tokens, step_ctx, step_model or st["model"]) if step_ctx > 0 else ""
+            if not st["truncated"] and in_window and un.input_tokens >= 50_000 and un.cache_read_tokens == 0:
+                st["cold_cache_misses"] += 1
+                st["cold_cache_tokens"] += un.input_tokens
+            if not st["truncated"] and in_window and (step_ctx + un.output_tokens) > 0:
+                sm = step_model or st["model"] or "claude-sonnet-4-5"
+                receipt = compute_proxy_call_cost(
+                    sm, uncached_input_tokens=un.input_tokens, cache_write_tokens=un.cache_write_5m_tokens,
+                    cache_write_1h_tokens=un.cache_write_1h_tokens, cache_read_tokens=un.cache_read_tokens,
+                    output_tokens=un.output_tokens, speed=un.speed or None,
+                    service_tier=un.service_tier or None, web_search_requests=un.web_search_requests,
+                )
+                ukey = msg_id or f"anon:{st['anon_msg_idx']}"
+                if not msg_id:
+                    st["anon_msg_idx"] += 1
+                prev_u = st["seen_usage_by_msg"].get(ukey)
+                if prev_u is not None:
+                    st["metered_in"] -= prev_u[0]
+                    st["metered_cr"] -= prev_u[1]
+                    st["metered_out"] -= prev_u[2]
+                    st["metered_usd"] -= prev_u[3]
+                st["metered_in"] += step_ctx
+                st["metered_cr"] += un.cache_read_tokens
+                st["metered_out"] += un.output_tokens
+                st["metered_usd"] += receipt.actual_billed_usd
+                st["seen_usage_by_msg"][ukey] = (step_ctx, un.cache_read_tokens, un.output_tokens, receipt.actual_billed_usd)
+                st["has_metered"] = True
+                if is_new_msg:
+                    tracker.record_step(
+                        turn=max(st["turns"], st["planner_turns"]), model=sm, usage=un,
+                        actual_billed_usd=receipt.actual_billed_usd, context_tokens=step_ctx,
+                        cliff_multiplier=receipt.long_context_multiplier, service_tier_multiplier=receipt.service_tier_multiplier,
+                        speed=un.speed, service_tier=un.service_tier, cold_cache_cause=drop_cause,
+                    )
+
+
 def _tail_parse_jsonl(
     path: Path,
     harness_id: str,
     *,
     active_since_ts: float | None = None,
 ) -> dict[str, Any]:
-    """Parse session JSONL (full when <=2MB for exact metered spend, tail-parse otherwise) with LRU cache."""
-    st = os.stat(path)
+    """Parse session JSONL incrementally via IncrementalLogCursor (exact up to 16MB)."""
     since_key = round(float(active_since_ts), 1) if active_since_ts is not None else None
-    cache_key = (str(path), st.st_ino, st.st_mtime_ns, st.st_size, since_key)
+    st_os = os.stat(path)
     with _CACHE_LOCK:
-        cached = _JSONL_TAIL_CACHE.get(cache_key)
-        if cached is not None:
-            _JSONL_TAIL_CACHE.move_to_end(cache_key)
-            return dict(cached)
+        lines, inode, new_offset, state, was_reset = _JSONL_CURSOR.read_delta(
+            path, copy_state=_clone_jsonl_state, init_state=lambda: _init_jsonl_state(path.stem, since_key),
+        )
+        if not was_reset and state["since_key"] != since_key:
+            tmp = IncrementalLogCursor(max_cold_bytes=_JSONL_CURSOR.max_cold_bytes)
+            lines, inode, new_offset, state, was_reset = tmp.read_delta(
+                path, copy_state=_clone_jsonl_state, init_state=lambda: _init_jsonl_state(path.stem, since_key),
+            )
+    if not lines and not was_reset and state.get("parsed") is not None:
+        return dict(state["parsed"])
+    if was_reset and st_os.st_size > _JSONL_CURSOR.max_cold_bytes:
+        state["truncated"] = True
+    for line in lines:
+        _fold_jsonl_line(state, line, harness_id, active_since_ts)
 
-    not_truncated = st.st_size <= _MAX_FULL_JSONL_BYTES
-    head_lines: list[str] = []
-    if not_truncated:
-        lines = path.read_bytes().decode("utf-8", errors="replace").splitlines()
-    else:
-        with path.open("rb") as fh:
-            head_lines = fh.read(_HEAD_BYTES).decode("utf-8", errors="replace").splitlines()
-            fh.seek(st.st_size - _TAIL_BYTES)
-            lines = fh.read(_TAIL_BYTES).decode("utf-8", errors="replace").splitlines()
-        if lines:
-            lines = lines[1:]
-
-    session_id, title, model, cwd = path.stem, "", "", ""
-    explicit_ctx_window: int | None = None
-    ctx_tokens = 0
-    saw_compaction_in_tail = False
-    active_tail_bytes = 0
-    if head_lines:
-        for hline in head_lines:
-            hs = hline.strip()
-            if not hs.startswith("{"):
-                continue
-            try:
-                hobj = json.loads(hs)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(hobj, dict):
-                continue
-            session_id = str(hobj.get("sessionId") or hobj.get("session_id") or session_id)
-            cwd = cwd or str(hobj.get("cwd") or "")
-            if harness_id == "codex":
-                hpayload = hobj.get("payload") if isinstance(hobj.get("payload"), dict) else {}
-                hetype = str(hobj.get("type") or "").lower()
-                raw_hm = str(hpayload.get("model") or hobj.get("model") or "").strip()
-                if raw_hm and raw_hm != "<synthetic>":
-                    model = model or raw_hm
-                if hetype == "session_meta":
-                    session_id = str(hpayload.get("id") or hpayload.get("session_id") or session_id)
-                    cwd = str(hpayload.get("cwd") or cwd)
-                    if hpayload.get("context_window"):
-                        explicit_ctx_window = max(1, int(hpayload["context_window"]))
-                elif hetype == "event_msg" and str(hpayload.get("type") or "") == "task_started" and hpayload.get("model_context_window"):
-                    explicit_ctx_window = max(1, int(hpayload["model_context_window"]))
-    first_turn_tokens = 0
-    last_turn_input_tokens = 0
-    last_turn_cache_read_tokens = 0
-    cold_cache_misses = 0
-    cold_cache_tokens = 0
-    cache_ttl_misses = 0
-    cache_prefix_misses = 0
-    last_cache_drop_cause = ""
-    prev_cache_ts: float | None = None
-    prev_cache_cr = 0
-    tool_use_names: dict[str, str] = {}
-    tool_bytes_by_name: dict[str, int] = {}
-    turns = planner_turns = compaction_count = 0
-    last_user_ts: float | None = None
-    last_ev_ts: float | None = None
-    latencies: list[float] = []
-    seen_msg_ids: set[str] = set()
-    seen_usage_by_msg: dict[str, tuple[str, int, int, int, int]] = {}
-    anon_msg_idx = 0
-    prev_tot_tuple: tuple[int, int, int, int] | None = None
-    codex_metered_in = codex_metered_cr = codex_metered_out = 0
-    codex_metered_usd = 0.0
-    codex_has_metered = False
-
-    def _parse_lines(raw_lines: list[str]) -> None:
-        nonlocal session_id, title, model, cwd, ctx_tokens, explicit_ctx_window
-        nonlocal saw_compaction_in_tail, active_tail_bytes
-        nonlocal first_turn_tokens, last_turn_input_tokens, last_turn_cache_read_tokens
-        nonlocal cold_cache_misses, cold_cache_tokens
-        nonlocal cache_ttl_misses, cache_prefix_misses, last_cache_drop_cause, prev_cache_ts, prev_cache_cr
-        nonlocal turns, planner_turns, compaction_count, last_user_ts, last_ev_ts
-        nonlocal anon_msg_idx, prev_tot_tuple
-        nonlocal codex_metered_in, codex_metered_cr, codex_metered_out, codex_metered_usd, codex_has_metered
-        for line in raw_lines:
-            s = line.strip()
-            if not s.startswith("{"):
-                continue
-            try:
-                obj = json.loads(s)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(obj, dict):
-                continue
-            session_id = str(obj.get("sessionId") or obj.get("session_id") or session_id)
-            cwd = cwd or str(obj.get("cwd") or "")
-            ev_ts = _parse_ts(obj.get("timestamp") or obj.get("ts"))
-            if ev_ts is not None and (last_ev_ts is None or ev_ts > last_ev_ts):
-                last_ev_ts = ev_ts
-            in_window = active_since_ts is None or ev_ts is None or ev_ts >= active_since_ts
-            etype, subtype = str(obj.get("type") or "").lower(), str(obj.get("subtype") or "").lower()
-            if etype == "checkpoint" or subtype == "compact_boundary":
-                compaction_count += 1
-                ctx_tokens = 0
-                saw_compaction_in_tail = True
-                active_tail_bytes = 0
-                if active_since_ts is None:
-                    turns = 0
-                    planner_turns = 0
-                continue
-            active_tail_bytes += len(line) + 1
-            if etype == "last-prompt" and obj.get("lastPrompt"):
-                title = str(obj["lastPrompt"])
-                continue
-            if harness_id == "codex":
-                payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
-                raw_codex_model = str(payload.get("model") or obj.get("model") or "").strip()
-                if raw_codex_model and raw_codex_model != "<synthetic>":
-                    model = raw_codex_model
-                if etype == "session_meta":
-                    session_id = str(payload.get("id") or payload.get("session_id") or session_id)
-                    cwd = str(payload.get("cwd") or cwd)
-                    if payload.get("context_window"):
-                        explicit_ctx_window = max(1, int(payload["context_window"]))
-                elif etype == "event_msg":
-                    ptype = str(payload.get("type") or "")
-                    if ptype == "task_started" and payload.get("model_context_window"):
-                        explicit_ctx_window = max(1, int(payload["model_context_window"]))
-                    elif ptype == "token_count":
-                        info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
-                        tot_u = info.get("total_token_usage") if isinstance(info.get("total_token_usage"), dict) else {}
-                        last_u = info.get("last_token_usage") if isinstance(info.get("last_token_usage"), dict) else info
-                        ctx_in = int(last_u.get("input_tokens") or 0)
-                        ctx_cr = int(last_u.get("cached_input_tokens") or 0)
-                        step_ctx = max(ctx_in, ctx_cr)
-                        if step_ctx > 0:
-                            from whole_body_compute.local.reflex_gate.policy_guards import (
-                                provider_cache_ttl_sec,
-                            )
-
-                            drop_cause = _classify_cache_drop(
-                                prev_ts=prev_cache_ts,
-                                cur_ts=ev_ts,
-                                prev_cr=prev_cache_cr,
-                                cur_cr=max(0, ctx_cr),
-                                step_ctx=step_ctx,
-                                ttl_sec=provider_cache_ttl_sec(model),
-                            )
-                            if drop_cause == "ttl_expired":
-                                cache_ttl_misses += 1
-                                last_cache_drop_cause = drop_cause
-                            elif drop_cause == "prefix_invalidated":
-                                cache_prefix_misses += 1
-                                last_cache_drop_cause = drop_cause
-                            prev_cache_ts = ev_ts if ev_ts is not None else prev_cache_ts
-                            prev_cache_cr = max(0, ctx_cr)
-                            ctx_tokens = step_ctx
-                            if not_truncated and first_turn_tokens == 0:
-                                first_turn_tokens = step_ctx
-                            last_turn_input_tokens = step_ctx
-                            last_turn_cache_read_tokens = max(0, ctx_cr)
-                        tot_in = int(tot_u.get("input_tokens") or 0)
-                        tot_cr = int(tot_u.get("cached_input_tokens") or 0)
-                        tot_cc = int(tot_u.get("cache_write_input_tokens") or 0)
-                        tot_out = max(int(tot_u.get("output_tokens") or 0), int(tot_u.get("reasoning_output_tokens") or 0))
-                        cur_tot = (tot_in, tot_cr, tot_cc, tot_out)
-                        if (tot_in + tot_cr + tot_cc + tot_out) > 0:
-                            if cur_tot != prev_tot_tuple:
-                                if prev_tot_tuple is not None and all(c >= p for c, p in zip(cur_tot, prev_tot_tuple)):
-                                    d_in = tot_in - prev_tot_tuple[0]
-                                    d_cr = tot_cr - prev_tot_tuple[1]
-                                    d_cc = tot_cc - prev_tot_tuple[2]
-                                    d_out = tot_out - prev_tot_tuple[3]
-                                elif last_u and (int(last_u.get("input_tokens") or 0) + int(last_u.get("output_tokens") or 0)) > 0:
-                                    d_in = int(last_u.get("input_tokens") or 0)
-                                    d_cr = int(last_u.get("cached_input_tokens") or 0)
-                                    d_cc = int(last_u.get("cache_write_input_tokens") or 0)
-                                    d_out = max(int(last_u.get("output_tokens") or 0), int(last_u.get("reasoning_output_tokens") or 0))
-                                else:
-                                    d_in, d_cr, d_cc, d_out = cur_tot
-                                prev_tot_tuple = cur_tot
-                                if not_truncated and in_window and (d_in + d_cr + d_cc + d_out) > 0:
-                                    fresh_in = max(0, d_in - d_cr) if d_in >= d_cr else d_in
-                                    receipt = compute_proxy_call_cost(
-                                        model or "gpt-5",
-                                        uncached_input_tokens=fresh_in,
-                                        cache_write_tokens=d_cc,
-                                        cache_read_tokens=d_cr,
-                                        output_tokens=d_out,
-                                    )
-                                    codex_metered_in += fresh_in + d_cc + d_cr
-                                    codex_metered_cr += d_cr
-                                    codex_metered_out += d_out
-                                    codex_metered_usd += receipt.actual_billed_usd
-                                    codex_has_metered = True
-                        elif not_truncated and in_window and isinstance(last_u, dict) and (
-                            int(last_u.get("input_tokens") or 0) + int(last_u.get("output_tokens") or 0)
-                        ) > 0:
-                            d_in = int(last_u.get("input_tokens") or 0)
-                            d_cr = int(last_u.get("cached_input_tokens") or 0)
-                            d_cc = int(last_u.get("cache_write_input_tokens") or 0)
-                            d_out = max(int(last_u.get("output_tokens") or 0), int(last_u.get("reasoning_output_tokens") or 0))
-                            fresh_in = max(0, d_in - d_cr) if d_in >= d_cr else d_in
-                            receipt = compute_proxy_call_cost(
-                                model or "gpt-5",
-                                uncached_input_tokens=fresh_in,
-                                cache_write_tokens=d_cc,
-                                cache_read_tokens=d_cr,
-                                output_tokens=d_out,
-                            )
-                            codex_metered_in += fresh_in + d_cc + d_cr
-                            codex_metered_cr += d_cr
-                            codex_metered_out += d_out
-                            codex_metered_usd += receipt.actual_billed_usd
-                            codex_has_metered = True
-                    elif ptype == "task_complete" and in_window:
-                        if payload.get("duration_ms") and float(payload["duration_ms"]) > 0:
-                            latencies.append(float(payload["duration_ms"]) / 1000.0)
-                        planner_turns += 1
-                elif etype == "response_item":
-                    ptype_item = str(payload.get("type") or "").lower()
-                    if ptype_item in ("function_call", "custom_tool_call"):
-                        cid = str(payload.get("call_id") or payload.get("id") or "")
-                        tname = str(payload.get("name") or ptype_item).strip()
-                        if cid and tname:
-                            tool_use_names[cid] = tname
-                    elif ptype_item in ("function_call_output", "custom_tool_call_output"):
-                        cid = str(payload.get("call_id") or payload.get("id") or "")
-                        tname = tool_use_names.get(cid) or str(payload.get("name") or "tool")
-                        bsz = _extract_payload_bytes(payload.get("output"))
-                        if bsz > 0:
-                            tool_bytes_by_name[tname] = tool_bytes_by_name.get(tname, 0) + bsz
-                    r = str(payload.get("role") or "").lower()
-                    if r == "user":
-                        title = title or _extract_text_content(payload.get("content"))
-                        if in_window:
-                            turns += 1
-                    elif r == "assistant" and in_window:
-                        planner_turns += 1
-                continue
-            msg = obj.get("message") if isinstance(obj.get("message"), dict) else None
-            role = str(obj.get("role") or etype or (msg.get("role") if msg else "")).lower()
-            if role == "user":
-                raw_content = (msg or obj).get("content") or obj.get("text")
-                if isinstance(raw_content, list):
-                    for blk in raw_content:
-                        if isinstance(blk, dict) and str(blk.get("type") or "") == "tool_result":
-                            tid_ref = str(blk.get("tool_use_id") or "")
-                            tname = tool_use_names.get(tid_ref) or "tool"
-                            bsz = _extract_payload_bytes(blk.get("content"))
-                            if bsz > 0:
-                                tool_bytes_by_name[tname] = tool_bytes_by_name.get(tname, 0) + bsz
-                txt = _extract_text_content(raw_content)
-                if txt and not title and not txt.startswith("<"):
-                    title = txt
-                if in_window:
-                    turns += 1
-                    last_user_ts = ev_ts if ev_ts is not None else last_user_ts
-            elif role == "assistant":
-                src_m = msg or obj
-                if isinstance(src_m.get("content"), list):
-                    for blk in src_m["content"]:
-                        if isinstance(blk, dict) and str(blk.get("type") or "") == "tool_use":
-                            tid_ref = str(blk.get("id") or "")
-                            tname = str(blk.get("name") or "").strip()
-                            if tid_ref and tname:
-                                tool_use_names[tid_ref] = tname
-                msg_id = str(src_m.get("id") or "")
-                is_new_msg = not msg_id or msg_id not in seen_msg_ids
-                if is_new_msg:
-                    if msg_id:
-                        seen_msg_ids.add(msg_id)
-                    if in_window:
-                        planner_turns += 1
-                        if last_user_ts is not None and ev_ts is not None and ev_ts >= last_user_ts:
-                            latencies.append(round(ev_ts - last_user_ts, 3))
-                            last_user_ts = None
-                step_model = str(src_m.get("model") or "").strip()
-                if step_model:
-                    model = step_model
-                usage = src_m.get("usage") if isinstance(src_m.get("usage"), dict) else None
-                if usage:
-                    u_in = max(0, int(usage.get("input_tokens") or 0))
-                    cw = max(0, int(usage.get("cache_creation_input_tokens") or 0))
-                    cr = max(0, int(usage.get("cache_read_input_tokens") or 0))
-                    out = max(0, int(usage.get("output_tokens") or 0))
-                    step_ctx = u_in + cr + cw
-                    if step_ctx > 0:
-                        from whole_body_compute.local.reflex_gate.policy_guards import (
-                            provider_cache_ttl_sec,
-                        )
-
-                        drop_cause = _classify_cache_drop(
-                            prev_ts=prev_cache_ts,
-                            cur_ts=ev_ts,
-                            prev_cr=prev_cache_cr,
-                            cur_cr=cr,
-                            step_ctx=step_ctx,
-                            ttl_sec=provider_cache_ttl_sec(step_model or model),
-                        )
-                        if drop_cause == "ttl_expired":
-                            cache_ttl_misses += 1
-                            last_cache_drop_cause = drop_cause
-                        elif drop_cause == "prefix_invalidated":
-                            cache_prefix_misses += 1
-                            last_cache_drop_cause = drop_cause
-                        prev_cache_ts = ev_ts if ev_ts is not None else prev_cache_ts
-                        prev_cache_cr = cr
-                        ctx_tokens = step_ctx
-                        if not_truncated and first_turn_tokens == 0:
-                            first_turn_tokens = step_ctx
-                        last_turn_input_tokens = step_ctx
-                        last_turn_cache_read_tokens = cr
-                    if not_truncated and in_window and u_in >= 50_000 and cr == 0:
-                        cold_cache_misses += 1
-                        cold_cache_tokens += u_in
-                    if not_truncated and in_window and (u_in + cw + cr + out) > 0:
-                        ukey = msg_id or f"anon:{anon_msg_idx}"
-                        if not msg_id:
-                            anon_msg_idx += 1
-                        seen_usage_by_msg[ukey] = (step_model or model or "claude-sonnet-4-5", u_in, cw, cr, out)
-
-    _parse_lines(lines)
-    if not not_truncated and (not model or max(turns, planner_turns) == 0):
-        # Expand window when large attachment/metadata blobs push user/assistant lines past 32KB.
-        turns = planner_turns = compaction_count = 0
-        saw_compaction_in_tail = False
-        active_tail_bytes = 0
-        cold_cache_misses = cold_cache_tokens = 0
-        cache_ttl_misses = cache_prefix_misses = 0
-        last_cache_drop_cause = ""
-        prev_cache_ts = None
-        prev_cache_cr = 0
-        tool_use_names.clear()
-        tool_bytes_by_name.clear()
-        last_user_ts = None
-        latencies, seen_msg_ids = [], set()
-        with path.open("rb") as fh:
-            if st.st_size > _TAIL_FALLBACK_BYTES:
-                fh.seek(st.st_size - _TAIL_FALLBACK_BYTES)
-            wide_lines = fh.read(_TAIL_FALLBACK_BYTES).decode("utf-8", errors="replace").splitlines()
-        if st.st_size > _TAIL_FALLBACK_BYTES and wide_lines:
-            wide_lines = wide_lines[1:]
-        _parse_lines(wide_lines)
-
-    metered_in = metered_cr = metered_out = 0
-    metered_usd = 0.0
-    metered_exact = False
-    if not_truncated:
-        if harness_id == "codex":
-            if codex_has_metered and (codex_metered_in + codex_metered_out) > 0:
-                metered_in = codex_metered_in
-                metered_cr = codex_metered_cr
-                metered_out = codex_metered_out
-                metered_usd = codex_metered_usd
-                metered_exact = True
-        elif seen_usage_by_msg:
-            for step_model, u_in, cw, cr, out in seen_usage_by_msg.values():
-                receipt = compute_proxy_call_cost(
-                    step_model,
-                    uncached_input_tokens=u_in,
-                    cache_write_tokens=cw,
-                    cache_read_tokens=cr,
-                    output_tokens=out,
-                )
-                metered_in += u_in + cw + cr
-                metered_cr += cr
-                metered_out += out
-                metered_usd += receipt.actual_billed_usd
-            metered_exact = (metered_in + metered_out) > 0
-
+    tracker: TurnCostTracker = state["tracker"]
+    ctx_tokens = int(state["ctx_tokens"])
+    compaction_count = max(tracker.compaction_count, 0)
     if ctx_tokens > 0:
         ctx_pct_source = "exact"
-    elif compaction_count > 0 and saw_compaction_in_tail and active_tail_bytes > 0:
-        ctx_tokens = int(active_tail_bytes / 4)
-        ctx_pct_source = "estimated"
-    elif compaction_count == 0 and st.st_size > 0:
-        ctx_tokens = int(st.st_size / 4)
-        ctx_pct_source = "estimated"
+    elif compaction_count > 0 and state["saw_compaction"] and state["active_tail_bytes"] > 0:
+        ctx_tokens, ctx_pct_source = int(state["active_tail_bytes"] / 4), "estimated"
+    elif compaction_count == 0 and st_os.st_size > 0:
+        ctx_tokens, ctx_pct_source = int(st_os.st_size / 4), "estimated"
     else:
         ctx_pct_source = "unknown"
-    ctx_window = resolve_model_context_window(
-        model,
-        harness_id=harness_id,
-        explicit_window=explicit_ctx_window,
-    )
-    csi = min(1.0, round(ctx_tokens / max(1, ctx_window), 3))
-    ctx_pct: int | None = (
-        min(100, round(100 * ctx_tokens / max(1, ctx_window)))
-        if ctx_pct_source != "unknown"
-        else None
-    )
+    ctx_window = resolve_model_context_window(state["model"], harness_id=harness_id, explicit_window=state["explicit_ctx_window"])
+    metered_exact = bool(not state["truncated"] and state["has_metered"] and (state["metered_in"] + state["metered_out"]) > 0)
     parsed: dict[str, Any] = {
-        "session_id": session_id, "title": _clean_name(title, fallback=session_id[:10]), "model": model, "cwd": cwd,
-        "live_context_tokens": ctx_tokens, "ctx_window": ctx_window, "ctx_pct": ctx_pct,
-        "ctx_pct_source": ctx_pct_source, "csi": csi,
-        "turns": max(turns, planner_turns), "planner_turns": planner_turns, "compaction_count": compaction_count,
-        "turn_latencies_s": latencies, "last_activity_ts": float(last_ev_ts if last_ev_ts is not None else st.st_mtime),
+        "session_id": state["session_id"], "title": _clean_name(state["title"], fallback=state["session_id"][:10]),
+        "model": state["model"], "cwd": state["cwd"], "live_context_tokens": ctx_tokens, "ctx_window": ctx_window,
+        "ctx_pct": min(100, round(100 * ctx_tokens / max(1, ctx_window))) if ctx_pct_source != "unknown" else None,
+        "ctx_pct_source": ctx_pct_source, "csi": min(1.0, round(ctx_tokens / max(1, ctx_window), 3)),
+        "turns": max(state["turns"], state["planner_turns"]), "planner_turns": state["planner_turns"],
+        "compaction_count": compaction_count, "turn_latencies_s": list(state["latencies"]),
+        "last_activity_ts": float(state["last_ev_ts"] if state["last_ev_ts"] is not None else st_os.st_mtime),
         "metered_exact": metered_exact,
     }
     if metered_exact:
-        parsed["input_tokens"] = metered_in
-        parsed["cache_read_tokens"] = metered_cr
-        parsed["output_tokens"] = metered_out
-        parsed["exact_api_spend_usd"] = round(metered_usd, 6)
-        parsed["spend_usd"] = round(metered_usd, 6)
-    if first_turn_tokens > 0:
-        parsed["first_turn_tokens"] = first_turn_tokens
-    if last_turn_input_tokens > 0:
-        parsed["last_turn_input_tokens"] = last_turn_input_tokens
-        parsed["last_turn_cache_read_tokens"] = last_turn_cache_read_tokens
-    if cold_cache_misses > 0:
-        parsed["cold_cache_misses"] = cold_cache_misses
-        parsed["cold_cache_tokens"] = cold_cache_tokens
-    if cache_ttl_misses > 0:
-        parsed["cache_ttl_misses"] = cache_ttl_misses
-    if cache_prefix_misses > 0:
-        parsed["cache_prefix_misses"] = cache_prefix_misses
-    if last_cache_drop_cause:
-        parsed["last_cache_drop_cause"] = last_cache_drop_cause
-    top_tools = _top_tool_bloat(tool_bytes_by_name)
+        parsed.update({
+            "input_tokens": state["metered_in"], "cache_read_tokens": state["metered_cr"],
+            "output_tokens": state["metered_out"], "exact_api_spend_usd": round(state["metered_usd"], 6),
+            "spend_usd": round(state["metered_usd"], 6),
+        })
+    if state["first_turn_tokens"] > 0:
+        parsed["first_turn_tokens"] = state["first_turn_tokens"]
+    if state["last_turn_input_tokens"] > 0:
+        parsed["last_turn_input_tokens"] = state["last_turn_input_tokens"]
+        parsed["last_turn_cache_read_tokens"] = state["last_turn_cache_read_tokens"]
+    if state["cold_cache_misses"] > 0:
+        parsed["cold_cache_misses"] = state["cold_cache_misses"]
+        parsed["cold_cache_tokens"] = state["cold_cache_tokens"]
+    if state["cache_ttl_misses"] > 0:
+        parsed["cache_ttl_misses"] = state["cache_ttl_misses"]
+    if state["cache_prefix_misses"] > 0:
+        parsed["cache_prefix_misses"] = state["cache_prefix_misses"]
+    if state["last_cache_drop_cause"]:
+        parsed["last_cache_drop_cause"] = state["last_cache_drop_cause"]
+    top_tools = _top_tool_bloat(state["tool_bytes_by_name"])
     if top_tools:
         parsed["top_tool_bloat"] = top_tools
+    _attach_tracker_fields(parsed, tracker)
+    state["parsed"] = parsed
     with _CACHE_LOCK:
-        _JSONL_TAIL_CACHE[cache_key] = parsed
-        _JSONL_TAIL_CACHE.move_to_end(cache_key)
-        while len(_JSONL_TAIL_CACHE) > _JSONL_CACHE_MAX:
-            _JSONL_TAIL_CACHE.popitem(last=False)
+        _JSONL_CURSOR.commit(path, inode=inode, byte_offset=new_offset, state=state)
     return dict(parsed)
+
+
+def _init_agy_state(since_key: float | None) -> dict[str, Any]:
+    return {
+        "since_key": since_key, "truncated": False, "model": "", "latencies": [],
+        "last_user_ts": None, "last_planner_ts": None, "sum_u_in": 0, "sum_cr": 0, "sum_out": 0,
+        "sum_usd": 0.0, "has_metered": False, "first_turn_tokens": 0, "last_turn_input_tokens": 0,
+        "last_turn_cache_read_tokens": 0, "cold_cache_misses": 0, "cold_cache_tokens": 0,
+        "cache_ttl_misses": 0, "cache_prefix_misses": 0, "last_cache_drop_cause": "",
+        "prev_cache_ts": None, "prev_cache_cr": 0, "pending_tool_names": [],
+        "tool_bytes_by_name": {}, "window_user_turns": 0, "window_planner_turns": 0,
+        "tracker": TurnCostTracker(), "parsed": None,
+    }
+
+
+def _clone_agy_state(st: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **st, "latencies": list(st["latencies"]), "pending_tool_names": list(st["pending_tool_names"]),
+        "tool_bytes_by_name": dict(st["tool_bytes_by_name"]), "tracker": st["tracker"].clone(),
+        "parsed": dict(st["parsed"]) if st["parsed"] else None,
+    }
 
 
 def _tail_parse_antigravity_transcript(
@@ -580,7 +523,7 @@ def _tail_parse_antigravity_transcript(
     *,
     active_since_ts: float | None = None,
 ) -> dict[str, Any]:
-    """Parse Antigravity `transcript.jsonl` (full <=4MB for exact metered spend, tail-parse otherwise)."""
+    """Parse Antigravity `transcript.jsonl` incrementally via IncrementalLogCursor (exact up to 16MB)."""
     empty: dict[str, Any] = {"model": "", "turn_latencies_s": []}
     if not conv_id:
         return empty
@@ -589,55 +532,28 @@ def _tail_parse_antigravity_transcript(
     if path.is_symlink() or not path.is_file():
         return empty
     try:
-        st = os.stat(path)
+        st_os = os.stat(path)
     except OSError:
         return empty
     since_key = round(float(active_since_ts), 1) if active_since_ts is not None else None
-    cache_key = (f"agy:{path}", st.st_ino, st.st_mtime_ns, st.st_size, since_key)
     with _CACHE_LOCK:
-        cached = _JSONL_TAIL_CACHE.get(cache_key)
-        if cached is not None:
-            _JSONL_TAIL_CACHE.move_to_end(cache_key)
-            out_cached = dict(cached)
-            out_cached["turn_latencies_s"] = list(cached.get("turn_latencies_s") or [])
-            return out_cached
-
-    not_truncated = st.st_size <= _MAX_FULL_AGY_BYTES
-    try:
-        if not_truncated:
-            lines = path.read_bytes().decode("utf-8", errors="replace").splitlines()
-        else:
-            with path.open("rb") as fh:
-                if st.st_size > _TAIL_FALLBACK_BYTES:
-                    fh.seek(st.st_size - _TAIL_FALLBACK_BYTES)
-                lines = fh.read(_TAIL_FALLBACK_BYTES).decode("utf-8", errors="replace").splitlines()
-            if st.st_size > _TAIL_FALLBACK_BYTES and lines:
-                lines = lines[1:]
-    except OSError:
-        return empty
-
-    model = ""
-    latencies: list[float] = []
-    last_user_ts: float | None = None
-    last_planner_ts: float | None = None
-    sum_u_in = sum_cr = sum_out = 0
-    sum_usd = 0.0
-    has_metered = False
-    first_turn_tokens = 0
-    last_turn_input_tokens = 0
-    last_turn_cache_read_tokens = 0
-    cold_cache_misses = 0
-    cold_cache_tokens = 0
-    cache_ttl_misses = 0
-    cache_prefix_misses = 0
-    last_cache_drop_cause = ""
-    prev_cache_ts: float | None = None
-    prev_cache_cr = 0
-    pending_tool_names: list[str] = []
-    tool_bytes_by_name: dict[str, int] = {}
-    window_user_turns = window_planner_turns = 0
-    for line in lines:
-        s = line.strip()
+        lines, inode, new_offset, st, was_reset = _AGY_CURSOR.read_delta(
+            path, copy_state=_clone_agy_state, init_state=lambda: _init_agy_state(since_key),
+        )
+        if not was_reset and st["since_key"] != since_key:
+            tmp = IncrementalLogCursor(max_cold_bytes=_AGY_CURSOR.max_cold_bytes)
+            lines, inode, new_offset, st, was_reset = tmp.read_delta(
+                path, copy_state=_clone_agy_state, init_state=lambda: _init_agy_state(since_key),
+            )
+    if not lines and not was_reset and st.get("parsed") is not None:
+        out_cached = dict(st["parsed"])
+        out_cached["turn_latencies_s"] = list(out_cached.get("turn_latencies_s") or [])
+        return out_cached
+    if was_reset and st_os.st_size > _AGY_CURSOR.max_cold_bytes:
+        st["truncated"] = True
+    tracker: TurnCostTracker = st["tracker"]
+    for raw_line in lines:
+        s = raw_line.decode("utf-8", errors="replace").strip()
         if not s.startswith("{"):
             continue
         try:
@@ -650,130 +566,109 @@ def _tail_parse_antigravity_transcript(
         ev_ts = _parse_ts(obj.get("created_at") or obj.get("timestamp") or obj.get("ts"))
         in_window = active_since_ts is None or ev_ts is None or ev_ts >= active_since_ts
         if etype == "CHECKPOINT":
-            last_user_ts = None
-            last_planner_ts = None
-            last_turn_input_tokens = 0
-            last_turn_cache_read_tokens = 0
+            tracker.record_compaction(turn=max(st["window_user_turns"], st["window_planner_turns"]), prev_context_tokens=st["last_turn_input_tokens"])
+            st["last_user_ts"] = st["last_planner_ts"] = None
+            st["last_turn_input_tokens"] = st["last_turn_cache_read_tokens"] = 0
             continue
         if etype == "USER_INPUT":
             if in_window:
-                window_user_turns += 1
-            if last_user_ts is not None and last_planner_ts is not None and last_planner_ts >= last_user_ts:
-                latencies.append(round(last_planner_ts - last_user_ts, 3))
-            last_user_ts = ev_ts
-            last_planner_ts = None
+                st["window_user_turns"] += 1
+            if st["last_user_ts"] is not None and st["last_planner_ts"] is not None and st["last_planner_ts"] >= st["last_user_ts"]:
+                st["latencies"].append(round(st["last_planner_ts"] - st["last_user_ts"], 3))
+            st["last_user_ts"], st["last_planner_ts"] = ev_ts, None
         elif etype == "PLANNER_RESPONSE":
             raw_model = str(obj.get("model") or "").strip()
             if raw_model:
-                model = raw_model
+                st["model"] = raw_model
             if ev_ts is not None:
-                last_planner_ts = ev_ts
+                st["last_planner_ts"] = ev_ts
             if not obj.get("tool_calls"):
-                if last_user_ts is not None and ev_ts is not None and ev_ts >= last_user_ts:
-                    latencies.append(round(ev_ts - last_user_ts, 3))
-                last_user_ts = None
-                last_planner_ts = None
+                if st["last_user_ts"] is not None and ev_ts is not None and ev_ts >= st["last_user_ts"]:
+                    st["latencies"].append(round(ev_ts - st["last_user_ts"], 3))
+                st["last_user_ts"] = st["last_planner_ts"] = None
             else:
                 for tc in obj.get("tool_calls") or []:
                     if isinstance(tc, dict):
                         tname = str(tc.get("name") or tc.get("tool_name") or tc.get("tool") or "").strip()
                         if tname:
-                            pending_tool_names.append(tname)
-            u_in_step = max(0, int(obj.get("input_tokens") or 0))
-            cr_step = max(0, int(obj.get("cache_read_tokens") or 0))
+                            st["pending_tool_names"].append(tname)
+            u_in_step, cr_step = max(0, int(obj.get("input_tokens") or 0)), max(0, int(obj.get("cache_read_tokens") or 0))
             extracted_tot = _extract_planner_tokens_from_entry(obj)
             step_tot = extracted_tot if (extracted_tot is not None and extracted_tot > 0) else (u_in_step + cr_step)
+            drop_cause = ""
             if step_tot > 0:
-                from whole_body_compute.local.reflex_gate.policy_guards import (
-                    provider_cache_ttl_sec,
-                )
-
+                eff_ttl = tracker.observed_cache_ttl_sec or provider_cache_ttl_sec(raw_model or st["model"])
                 drop_cause = _classify_cache_drop(
-                    prev_ts=prev_cache_ts,
-                    cur_ts=ev_ts,
-                    prev_cr=prev_cache_cr,
-                    cur_cr=cr_step,
-                    step_ctx=step_tot,
-                    ttl_sec=provider_cache_ttl_sec(raw_model or model),
+                    prev_ts=st["prev_cache_ts"], cur_ts=ev_ts, prev_cr=st["prev_cache_cr"],
+                    cur_cr=cr_step, step_ctx=step_tot, ttl_sec=eff_ttl,
                 )
                 if drop_cause == "ttl_expired":
-                    cache_ttl_misses += 1
-                    last_cache_drop_cause = drop_cause
+                    st["cache_ttl_misses"] += 1
+                    st["last_cache_drop_cause"] = drop_cause
                 elif drop_cause == "prefix_invalidated":
-                    cache_prefix_misses += 1
-                    last_cache_drop_cause = drop_cause
-                prev_cache_ts = ev_ts if ev_ts is not None else prev_cache_ts
-                prev_cache_cr = cr_step
-                if not_truncated and first_turn_tokens == 0:
-                    first_turn_tokens = step_tot
-                last_turn_input_tokens = step_tot
-                last_turn_cache_read_tokens = cr_step
+                    st["cache_prefix_misses"] += 1
+                    st["last_cache_drop_cause"] = drop_cause
+                if ev_ts is not None:
+                    st["prev_cache_ts"] = ev_ts
+                st["prev_cache_cr"] = cr_step
+                if not st["truncated"] and st["first_turn_tokens"] == 0:
+                    st["first_turn_tokens"] = step_tot
+                st["last_turn_input_tokens"], st["last_turn_cache_read_tokens"] = step_tot, cr_step
             if in_window:
-                window_planner_turns += 1
-                if not_truncated:
-                    u_in = u_in_step
-                    cr = cr_step
+                st["window_planner_turns"] += 1
+                if not st["truncated"]:
                     out = max(0, int(obj.get("output_tokens") or 0))
-                    if (u_in + cr + out) > 0:
-                        step_model = raw_model or model or "gemini-4-carbon"
-                        receipt = compute_proxy_call_cost(
-                            step_model,
-                            uncached_input_tokens=u_in,
-                            cache_read_tokens=cr,
-                            output_tokens=out,
+                    raw_think = str(obj.get("thinking") or "")
+                    est_think = (len(raw_think) // 4) if raw_think else 0
+                    if out > 0 and est_think > out:
+                        est_think = out
+                    if (u_in_step + cr_step + out) > 0:
+                        step_model = raw_model or st["model"] or "gemini-4-carbon"
+                        receipt = compute_proxy_call_cost(step_model, uncached_input_tokens=u_in_step, cache_read_tokens=cr_step, output_tokens=out)
+                        st["sum_u_in"] += u_in_step
+                        st["sum_cr"] += cr_step
+                        st["sum_out"] += out
+                        st["sum_usd"] += receipt.actual_billed_usd
+                        st["has_metered"] = True
+                        if u_in_step >= 50_000 and cr_step == 0:
+                            st["cold_cache_misses"] += 1
+                            st["cold_cache_tokens"] += u_in_step
+                        usage_norm = NormalizedStepUsage(input_tokens=u_in_step, output_tokens=out, cache_read_tokens=cr_step, thinking_tokens=est_think)
+                        tracker.record_step(
+                            turn=max(st["window_user_turns"], st["window_planner_turns"]), model=step_model,
+                            usage=usage_norm, actual_billed_usd=receipt.actual_billed_usd, context_tokens=step_tot,
+                            cliff_multiplier=receipt.long_context_multiplier, service_tier_multiplier=receipt.service_tier_multiplier,
+                            cold_cache_cause=drop_cause,
                         )
-                        sum_u_in += u_in
-                        sum_cr += cr
-                        sum_out += out
-                        sum_usd += receipt.actual_billed_usd
-                        has_metered = True
-                        if u_in >= 50_000 and cr == 0:
-                            cold_cache_misses += 1
-                            cold_cache_tokens += u_in
         elif etype in ("TOOL_RESPONSE", "TOOL_RESULT", "GENERIC", "FUNCTION_RESPONSE") or obj.get("tool_name"):
-            tname = str(obj.get("tool_name") or obj.get("name") or (pending_tool_names.pop(0) if pending_tool_names else "")).strip()
+            tname = str(obj.get("tool_name") or obj.get("name") or (st["pending_tool_names"].pop(0) if st["pending_tool_names"] else "")).strip()
             if tname:
                 bsz = _extract_payload_bytes(obj.get("output") or obj.get("result") or obj.get("content"))
                 if bsz > 0:
-                    tool_bytes_by_name[tname] = tool_bytes_by_name.get(tname, 0) + bsz
+                    st["tool_bytes_by_name"][tname] = st["tool_bytes_by_name"].get(tname, 0) + bsz
 
-    metered_exact = bool(not_truncated and has_metered)
-    window_turns = (
-        (window_user_turns if window_user_turns > 0 else (1 if window_planner_turns > 0 else 0))
-        if active_since_ts is not None
-        else 0
-    )
+    metered_exact = bool(not st["truncated"] and st["has_metered"])
+    window_turns = ((st["window_user_turns"] if st["window_user_turns"] > 0 else (1 if st["window_planner_turns"] > 0 else 0)) if active_since_ts is not None else 0)
     parsed: dict[str, Any] = {
-        "model": model,
-        "transcript_path": str(path),
-        "turn_latencies_s": latencies,
-        "metered_exact": metered_exact,
-        "input_tokens": sum_u_in + sum_cr,
-        "uncached_input_tokens": sum_u_in,
-        "cache_read_tokens": sum_cr,
-        "output_tokens": sum_out,
-        "spend_usd": round(sum_usd, 6) if metered_exact else 0.0,
-        "window_turns": window_turns,
-        "window_planner_turns": window_planner_turns if active_since_ts is not None else 0,
-        "first_turn_tokens": first_turn_tokens,
-        "last_turn_input_tokens": last_turn_input_tokens,
-        "last_turn_cache_read_tokens": last_turn_cache_read_tokens,
-        "cold_cache_misses": cold_cache_misses,
-        "cold_cache_tokens": cold_cache_tokens,
-        "cache_ttl_misses": cache_ttl_misses,
-        "cache_prefix_misses": cache_prefix_misses,
-        "last_cache_drop_cause": last_cache_drop_cause,
-        "top_tool_bloat": _top_tool_bloat(tool_bytes_by_name),
+        "model": st["model"], "transcript_path": str(path), "turn_latencies_s": list(st["latencies"]),
+        "metered_exact": metered_exact, "input_tokens": st["sum_u_in"] + st["sum_cr"],
+        "uncached_input_tokens": st["sum_u_in"], "cache_read_tokens": st["sum_cr"], "output_tokens": st["sum_out"],
+        "spend_usd": round(st["sum_usd"], 6) if metered_exact else 0.0,
+        "window_turns": window_turns, "window_planner_turns": st["window_planner_turns"] if active_since_ts is not None else 0,
+        "first_turn_tokens": st["first_turn_tokens"], "last_turn_input_tokens": st["last_turn_input_tokens"],
+        "last_turn_cache_read_tokens": st["last_turn_cache_read_tokens"], "cold_cache_misses": st["cold_cache_misses"],
+        "cold_cache_tokens": st["cold_cache_tokens"], "cache_ttl_misses": st["cache_ttl_misses"],
+        "cache_prefix_misses": st["cache_prefix_misses"], "last_cache_drop_cause": st["last_cache_drop_cause"],
+        "top_tool_bloat": _top_tool_bloat(st["tool_bytes_by_name"]),
     }
     if metered_exact:
-        parsed["exact_api_spend_usd"] = round(sum_usd, 6)
+        parsed["exact_api_spend_usd"] = round(st["sum_usd"], 6)
+    _attach_tracker_fields(parsed, tracker)
+    st["parsed"] = parsed
     with _CACHE_LOCK:
-        _JSONL_TAIL_CACHE[cache_key] = parsed
-        _JSONL_TAIL_CACHE.move_to_end(cache_key)
-        while len(_JSONL_TAIL_CACHE) > _JSONL_CACHE_MAX:
-            _JSONL_TAIL_CACHE.popitem(last=False)
+        _AGY_CURSOR.commit(path, inode=inode, byte_offset=new_offset, state=st)
     out_res = dict(parsed)
-    out_res["turn_latencies_s"] = list(latencies)
+    out_res["turn_latencies_s"] = list(st["latencies"])
     return out_res
 
 
@@ -1053,12 +948,19 @@ def _format_antigravity_name(
     meta = meta_by_id.get(cid) or {}
     agent_name = str(meta.get("agent_name") or "").strip()
     parent_id = str(meta.get("parent_id") or "").strip()
+    is_side_q = bool(meta.get("is_side_question")) and not agent_name
     if agent_name or parent_id:
-        role = agent_name or "subagent"
         parent_title = str((meta_by_id.get(parent_id) or {}).get("title") or "").strip() if parent_id else ""
+        own_title = conv_title.strip() or str(meta.get("title") or "").strip()
+        if is_side_q:
+            has_own_title = bool(own_title and own_title != short_id and own_title != parent_title)
+            role = own_title if has_own_title else "Side question"
+            if parent_title:
+                return _clean_name(f"{role} · {parent_title}", short_id or role)
+            return _clean_name(role, short_id)
+        role = agent_name or "subagent"
         if parent_title:
             return _clean_name(f"{role} · {parent_title}", short_id or role)
-        own_title = conv_title.strip() or str(meta.get("title") or "").strip()
         if own_title and own_title != short_id:
             return _clean_name(f"{role} · {own_title}", short_id or role)
         return _clean_name(role, short_id)
@@ -1446,6 +1348,9 @@ def collect_active_harness_threads(
             sess_dict["last_cache_drop_cause"] = str(agy_tail["last_cache_drop_cause"])
         if agy_tail.get("top_tool_bloat"):
             sess_dict["top_tool_bloat"] = list(agy_tail["top_tool_bloat"])
+        for tkey in ("cache_write_tokens", "cache_write_1h_tokens", "thinking_tokens", "observed_cache_ttl_sec", "models_used", "compaction_count", "web_search_requests", "service_tier_max_mult", "turn_cost_sparkline", "cost_inflections"):
+            if agy_tail.get(tkey):
+                sess_dict[tkey] = max(int(sess_dict.get("compaction_count") or 0), int(agy_tail[tkey])) if tkey == "compaction_count" else agy_tail[tkey]
         if agy_since is not None and int(agy_tail.get("window_turns") or 0) > 0:
             sess_dict["turns"] = int(agy_tail["window_turns"])
             sess_dict["planner_turns"] = int(agy_tail.get("window_planner_turns") or agy_tail["window_turns"])

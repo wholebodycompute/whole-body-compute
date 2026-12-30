@@ -221,7 +221,7 @@ def test_immune_scorecard_time_window_filtering(tmp_path: Path, monkeypatch: pyt
             "direct_tokens_saved": 12000,
             "quadratic_tokens_saved": 240000,
             "latency_ms": 2.1,
-            "reason": "🛡️ Organ 10 Context-Tax Gate: `giant_log.txt` is 1,200 lines",
+            "reason": "Organ 10 Context-Tax Gate: `giant_log.txt` is 1,200 lines",
         },
         # Event 3: 30 minutes ago (run_command, allowed)
         {
@@ -248,7 +248,7 @@ def test_immune_scorecard_time_window_filtering(tmp_path: Path, monkeypatch: pyt
             "direct_tokens_saved": 5000,
             "quadratic_tokens_saved": 100000,
             "latency_ms": 1.0,
-            "reason": "🛡️ Organ 10 Context-Tax Gate: Verbose test execution without quiet flag blocked.",
+            "reason": "Organ 10 Context-Tax Gate: Verbose test execution without quiet flag blocked.",
         },
     ]
 
@@ -607,7 +607,7 @@ def test_pre_invocation_two_step_subagent_firewall_escalation(tmp_path: Path) ->
     )
     assert pre_inv_res["subagent_escalation_nudge"] is True
     assert pre_inv_res["exploratory_streak"] >= 3
-    assert "[⚡ 2-STEP SUBAGENT FIREWALL TRIGGERED" in pre_inv_res["ephemeralMessage"]
+    assert "[2-STEP SUBAGENT FIREWALL TRIGGERED" in pre_inv_res["ephemeralMessage"]
     assert "invoke_subagent" in pre_inv_res["ephemeralMessage"]
     assert "whole_body_compute.local.scout" in pre_inv_res["ephemeralMessage"]
 

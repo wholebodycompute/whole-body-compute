@@ -134,11 +134,16 @@ def _collect_unified_memory_stats() -> dict[str, Any]:
 def _print_hippocampus_scorecard(imp: dict[str, Any]) -> None:
     """Print the Hippocampus Recall & Outcome Scorecard."""
     hr = f"{imp['helpful_rate_pct']:.1f}%" if imp["helpful_rate_pct"] is not None else "calibrating (0 resolved)"
-    print("📊 [Hippocampus Recall & Outcome Scorecard]")
+    print("[Hippocampus Recall & Outcome Scorecard]")
     print("─" * 84)
+    art_suffix = (
+        f" • {imp['structural_artifacts']} structural"
+        if imp.get("structural_artifacts")
+        else ""
+    )
     print(
         f"  • Active Facts:      {imp['active_facts']} active "
-        f"({imp['archived_facts']} archived/superseded)"
+        f"({imp['archived_facts']} archived/superseded{art_suffix})"
     )
     print(
         f"  • Embedded Coverage: {imp['embedded_active']}/{imp['active_facts']} "
@@ -173,9 +178,15 @@ def _print_roi_scorecard(roi_7d: dict[str, Any], roi_24h: dict[str, Any] | None 
         s24 = roi_24h["savings"]
         u24_suffix = f"  [24h: {u24['sessions_with_memory']}/{u24['sessions_observed']} sessions • ${s24['net_cost_saved_usd']:.2f} net]"
 
-    print(f"📈 [Memory & Prompt ROI Scorecard — Last 7 Days]{u24_suffix}")
+    print(f"[Memory & Prompt ROI Scorecard — Last 7 Days]{u24_suffix}")
     print("─" * 84)
-    print(f"  • Memories:          {m['active']} active ({m['used_active']} used, {m['unused_active']} unused) • {m['archived']} archived")
+    extras = []
+    if m.get("structural_artifacts"):
+        extras.append(f"{m['structural_artifacts']} structural")
+    if m.get("meeting_notes"):
+        extras.append(f"{m['meeting_notes']} meeting")
+    extra_str = f" • {' • '.join(extras)}" if extras else ""
+    print(f"  • Memories:          {m['active']} coding active ({m['used_active']} used, {m['unused_active']} unused) • {m['archived']} archived{extra_str}")
     print(f"  • Usage Rate:        {u['sessions_with_memory']}/{u['sessions_observed']} sessions ({u['usage_rate_pct']:.1f}%) • {u['total_recalls']} recalls")
     print(f"  • Accuracy:          {acc_str} • {a['pending']} ungraded ({a['ungraded_pct']:.0f}%)")
     print(f"  • Failures:          {f['memory_failures']} bad recalls • {f['rule_violation_retries']} rule-violation retries")
@@ -213,7 +224,7 @@ def _print_unified_memory_stats(stats: dict[str, Any]) -> None:
     ref_c = ref["counts"]
     ref_24 = ref.get("last_24h", {})
 
-    print("🗄️  [Daily-Active Memory & Reflex Stores]")
+    print(" [Daily-Active Memory & Reflex Stores]")
     print("─" * 84)
     if dot["exists"]:
         print(

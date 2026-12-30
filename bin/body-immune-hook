@@ -434,7 +434,7 @@ if [ "$PHASE" = "pre-invocation" ] || [ "$PHASE" = "pre_invocation" ]; then
       esac
       PREINV_URL_MATCH=0
       case "$PAYLOAD" in
-        *https://* | *[cC][oO][mM][mM][iI][tT]* | *[cC][hH][eE][cC][kK][pP][oO][iI][nN][tT]* | *[fF][lL][uU][sS][hH]* | *[hH][aA][nN][dD][oO][fF][fF]* | *[hH][aA][nN][dD]' '[oO][fF][fF]* | *[wW][iI][pP]* | *[sS][cC][rR][eE][eE][nN]* | *[cC][hH][rR][oO][mM][eE]* | *'body '* | *'wbc '* | *[rR][eE][mM][eE][mM][bB][eE][rR]* | *[sS][aA][vV][iI][nN][gG][sS]* | *[sS][cC][oO][rR][eE][cC][aA][rR][dD]* | *[sS][aA][tT][uU][rR][aA][tT][iI][oO][nN]* | *'fresh thread'* | *'new convo'* | *'new thread'*)
+        *https://* | *[cC][oO][mM][mM][iI][tT]* | *[cC][hH][eE][cC][kK][pP][oO][iI][nN][tT]* | *[fF][lL][uU][sS][hH]* | *[hH][aA][nN][dD][oO][fF][fF]* | *[hH][aA][nN][dD]' '[oO][fF][fF]* | *[wW][iI][pP]* | *[sS][cC][rR][eE][eE][nN]* | *[cC][hH][rR][oO][mM][eE]* | *'body '* | *'wbc '* | *[rR][eE][mM][eE][mM][bB][eE][rR]* | *[sS][aA][vV][iI][nN][gG][sS]* | *[sS][cC][oO][rR][eE][cC][aA][rR][dD]* | *[sS][aA][tT][uU][rR][aA][tT][iI][oO][nN]* | *'fresh thread'* | *'new convo'* | *'new thread'* | *[tT][oO][dD][aA][yY]* | *[aA][gG][eE][nN][tT]' '[tT][hH][rR][eE][aA][dD][sS]*)
           PREINV_URL_MATCH=1
           ;;
       esac
@@ -444,7 +444,7 @@ if [ "$PHASE" = "pre-invocation" ] || [ "$PHASE" = "pre_invocation" ]; then
         case "$LAST_TP" in
           *'"type":"USER_INPUT"'* | *'"type": "USER_INPUT"'*)
             case "$LAST_TP" in
-              *https://* | *[cC][oO][mM][mM][iI][tT]* | *[cC][hH][eE][cC][kK][pP][oO][iI][nN][tT]* | *[fF][lL][uU][sS][hH]* | *[hH][aA][nN][dD][oO][fF][fF]* | *[hH][aA][nN][dD]' '[oO][fF][fF]* | *[wW][iI][pP]* | *[sS][cC][rR][eE][eE][nN]* | *[cC][hH][rR][oO][mM][eE]* | *'body '* | *'wbc '* | *[rR][eE][mM][eE][mM][bB][eE][rR]* | *[sS][aA][vV][iI][nN][gG][sS]* | *[sS][cC][oO][rR][eE][cC][aA][rR][dD]* | *[sS][aA][tT][uU][rR][aA][tT][iI][oO][nN]* | *'fresh thread'* | *'new convo'* | *'new thread'*)
+              *https://* | *[cC][oO][mM][mM][iI][tT]* | *[cC][hH][eE][cC][kK][pP][oO][iI][nN][tT]* | *[fF][lL][uU][sS][hH]* | *[hH][aA][nN][dD][oO][fF][fF]* | *[hH][aA][nN][dD]' '[oO][fF][fF]* | *[wW][iI][pP]* | *[sS][cC][rR][eE][eE][nN]* | *[cC][hH][rR][oO][mM][eE]* | *'body '* | *'wbc '* | *[rR][eE][mM][eE][mM][bB][eE][rR]* | *[sS][aA][vV][iI][nN][gG][sS]* | *[sS][cC][oO][rR][eE][cC][aA][rR][dD]* | *[sS][aA][tT][uU][rR][aA][tT][iI][oO][nN]* | *'fresh thread'* | *'new convo'* | *'new thread'* | *[tT][oO][dD][aA][yY]* | *[aA][gG][eE][nN][tT]' '[tT][hH][rR][eE][aA][dD][sS]*)
                 PREINV_URL_MATCH=1
                 ;;
             esac
@@ -477,25 +477,30 @@ if [ "$PHASE" = "pre-invocation" ] || [ "$PHASE" = "pre_invocation" ]; then
 fi
 
 # Strict A/B benchmark isolation: NEVER inspect raw $PAYLOAD for "/wbc_vanilla_arm/" (prevents universal payload bypass).
-# 1. Explicit external harness opt-in when canonical process CWD resolves inside an ephemeral /tmp wbc_vanilla_arm sandbox.
-if [ "${WBC_BENCHMARK_VANILLA_PASSTHROUGH:-0}" = "1" ]; then
-  REAL_CWD="$(pwd -P 2>/dev/null || pwd)"
-  case "$REAL_CWD" in
-    /tmp/*/wbc_vanilla_arm/*|/private/tmp/*/wbc_vanilla_arm/*)
-      if [ "$PHASE" = "stop" ] || [ "$PHASE" = "subagent-stop" ] || [ "$PHASE" = "subagent_stop" ]; then
-        printf '{}\n'
-      elif [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ]; then
-        if [ "$IS_HERMES" = "1" ] || [ "$IS_CLAUDE" = "1" ]; then
-          printf '{}\n'
-        else
-          printf '{"injectSteps": []}\n'
-        fi
-      else
-        printf '%s\n' "$ALLOW_JSON"
-      fi
-      exit 0
-      ;;
-  esac
+# 1. Explicit external harness opt-in or non-symlink `.wbc_vanilla_passthrough` marker when canonical process CWD
+#    resolves inside an ephemeral /tmp wbc_vanilla_arm sandbox.
+REAL_CWD="$(pwd -P 2>/dev/null || pwd)"
+VANILLA_MARKER_OK=0
+case "$REAL_CWD" in
+  /tmp/*/wbc_vanilla_arm/*|/private/tmp/*/wbc_vanilla_arm/*)
+    if [ "${WBC_BENCHMARK_VANILLA_PASSTHROUGH:-0}" = "1" ] || { [ -f "$REAL_CWD/.wbc_vanilla_passthrough" ] && [ ! -L "$REAL_CWD/.wbc_vanilla_passthrough" ]; }; then
+      VANILLA_MARKER_OK=1
+    fi
+    ;;
+esac
+if [ "$VANILLA_MARKER_OK" = "1" ]; then
+  if [ "$PHASE" = "stop" ] || [ "$PHASE" = "subagent-stop" ] || [ "$PHASE" = "subagent_stop" ]; then
+    printf '{}\n'
+  elif [ "$PHASE" = "post" ] || [ "$PHASE" = "pre-invocation" ]; then
+    if [ "$IS_HERMES" = "1" ] || [ "$IS_CLAUDE" = "1" ]; then
+      printf '{}\n'
+    else
+      printf '{"injectSteps": []}\n'
+    fi
+  else
+    printf '%s\n' "$ALLOW_JSON"
+  fi
+  exit 0
 fi
 
 # 2. Unforgeable swarm A/B isolation: harness-registered vanilla worker conversation_ids in 0700 $WBC_RUN_DIR.
@@ -945,10 +950,10 @@ case "$WBC_AIRLOCK_MODE" in
                             fi
                             AUDIT_LOG="${WBC_IMMUNE_AUDIT_PATH:-${VOICEFI_IMMUNE_AUDIT_PATH:-${WBC_DIR:-$HOME/.whole_body_compute}/immune_audit.jsonl}}"
                             if [ "$SH_ACTION" = "slice_claude" ]; then
-                              SLICE_OUT="{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"allow\", \"updatedInput\": {\"file_path\": \"${FPATH_JSON}\", \"offset\": 1, \"limit\": 160}, \"additionalContext\": \"Blood-Brain Barrier Auto-Slice (\`${FBASE}\`, ${TOTAL_LINES} lines -> L1-160):\\nInstant AST / Section Map for \`${FBASE}\`:\\n${OUTLINE_ESC}\\n💡 Multi-symbol slice (<3ms): uv run body scout --slice \\\"${FPATH_JSON}:<Symbol>\\\"\"}, \"reason\": \"Blood-Brain Barrier Auto-Slice (\`${FBASE}\`, ${TOTAL_LINES} lines -> L1-160)\"}"
+                              SLICE_OUT="{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\", \"permissionDecision\": \"allow\", \"updatedInput\": {\"file_path\": \"${FPATH_JSON}\", \"offset\": 1, \"limit\": 160}, \"additionalContext\": \"Blood-Brain Barrier Auto-Slice (\`${FBASE}\`, ${TOTAL_LINES} lines -> L1-160):\\nInstant AST / Section Map for \`${FBASE}\`:\\n${OUTLINE_ESC}\\nMulti-symbol slice (<3ms): uv run body scout --slice \\\"${FPATH_JSON}:<Symbol>\\\"\"}, \"reason\": \"Blood-Brain Barrier Auto-Slice (\`${FBASE}\`, ${TOTAL_LINES} lines -> L1-160)\"}"
                               printf '{"timestamp":%s.0,"phase":"pre","fast_path":true,"conversation_id":"%s","step_idx":0,"tool":"Read","target":"%s","decision":"allow","read_auto_sliced":true,"direct_tokens_saved":%s,"quadratic_tokens_saved":%s,"stage":0,"assert_delta":0,"latency_ms":4.2,"reason":"Blood-Brain Barrier sh AST auto-slice L1-160"}\n' "$TS" "${CID_VAL:-global}" "$TARGET" "$SAVED_TOK" "$QUAD_TOK" >> "$AUDIT_LOG" 2>/dev/null || true
                             else
-                              SLICE_OUT="{\"decision\": \"allow\", \"overwrite\": {\"StartLine\": 1, \"EndLine\": 160}, \"reason\": \"Blood-Brain Barrier Auto-Slice (\`${FBASE}\`, ${TOTAL_LINES} lines -> L1-160):\\nInstant AST / Section Map for \`${FBASE}\`:\\n${OUTLINE_ESC}\\n💡 Multi-symbol slice (<3ms): uv run body scout --slice \\\"${FPATH_JSON}:<Symbol>\\\"\"}"
+                              SLICE_OUT="{\"decision\": \"allow\", \"overwrite\": {\"StartLine\": 1, \"EndLine\": 160}, \"reason\": \"Blood-Brain Barrier Auto-Slice (\`${FBASE}\`, ${TOTAL_LINES} lines -> L1-160):\\nInstant AST / Section Map for \`${FBASE}\`:\\n${OUTLINE_ESC}\\nMulti-symbol slice (<3ms): uv run body scout --slice \\\"${FPATH_JSON}:<Symbol>\\\"\"}"
                               printf '{"timestamp":%s.0,"phase":"pre","fast_path":true,"conversation_id":"%s","step_idx":0,"tool":"read_file","target":"%s","decision":"allow","read_auto_sliced":true,"direct_tokens_saved":%s,"quadratic_tokens_saved":%s,"stage":0,"assert_delta":0,"latency_ms":4.2,"reason":"Blood-Brain Barrier sh AST auto-slice L1-160"}\n' "$TS" "${CID_VAL:-global}" "$TARGET" "$SAVED_TOK" "$QUAD_TOK" >> "$AUDIT_LOG" 2>/dev/null || true
                             fi
                             write_dedup_cache "$SLICE_OUT"
@@ -1104,7 +1109,7 @@ else
       case "$W_PATH_LOW" in
         *.md|*.txt)
           case "$W_PATH_LOW" in
-            .*|*"/."*|*".."*|*"benchmark_report.md"*|*"skill.md"*|*"hooks"*|*"claude.md"*|*"agents.md"*|*".goosehints"*|*"mcp_config"*|*"secret"*|*"credential"*)
+            .*|*"/."*|*".."*|*"implementation_plan.md"*|*"_plan.md"*|*"benchmark_report.md"*|*"skill.md"*|*"hooks"*|*"claude.md"*|*"agents.md"*|*".goosehints"*|*"mcp_config"*|*"secret"*|*"credential"*)
               IS_SLOW=1
               ;;
           esac

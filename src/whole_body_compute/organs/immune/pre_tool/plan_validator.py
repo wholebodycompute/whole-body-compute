@@ -35,22 +35,25 @@ _TEMPLATE_SNIPPET = (
 
 
 def is_plan_artifact_path(raw_path: str, args: dict[str, Any] | None = None) -> bool:
-    """Return True if *raw_path* targets an executable plan artifact in `/brain/` or `.agents/`."""
+    """Return True if *raw_path* targets an executable plan artifact (`implementation_plan.md`, `/brain/*_plan.md`, or `.agents/*_PLAN.md`)."""
     norm = str(raw_path or "").replace("\\", "/").strip()
     if not norm:
         return False
 
     basename = norm.rsplit("/", 1)[-1]
     low_name = basename.lower()
+    meta = args.get("ArtifactMetadata") if isinstance(args, dict) else None
+    req_feedback = meta.get("RequestFeedback") if isinstance(meta, dict) else None
+    if req_feedback is False:
+        return False
+
+    if low_name == "implementation_plan.md":
+        return True
 
     if "/brain/" in norm:
-        meta = args.get("ArtifactMetadata") if isinstance(args, dict) else None
-        req_feedback = meta.get("RequestFeedback") if isinstance(meta, dict) else None
-        if req_feedback is False:
-            return False
         if req_feedback is True and low_name.endswith(".md"):
             return True
-        return low_name.endswith("_plan.md") or low_name == "implementation_plan.md"
+        return low_name.endswith("_plan.md")
 
     if "/.agents/" in norm or norm.startswith(".agents/"):
         return basename.endswith("_PLAN.md")
@@ -116,9 +119,9 @@ def validate_plan_markdown(content: str, *, file_path: str = "") -> dict[str, An
     if missing:
         target_label = file_path.rsplit("/", 1)[-1] if file_path else "plan"
         reason = (
-            f"🛑 Blood-Brain Barrier Plan Standard Gate ({detected_tier} plan `{target_label}`: "
+            f"Blood-Brain Barrier Plan Standard Gate ({detected_tier} plan `{target_label}`: "
             f"{len(sorted_refs)} files, {phase_count} phases): missing {', '.join(missing)}.\n"
-            f"👉 Add the required WBC Right-Sized Planning Standard sections:\n"
+            f"Add the required WBC Right-Sized Planning Standard sections:\n"
             f"{_TEMPLATE_SNIPPET}"
         )
 

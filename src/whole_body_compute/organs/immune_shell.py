@@ -865,7 +865,7 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                 "target": raw_cmd[:120],
                 "direct_tokens_saved": 2000,
                 "reason": (
-                    "🛡️ Blood-Brain Barrier Anti-Polling Gate: Active shell polling ('sleep N') is blocked to prevent O(N^2) context re-ingestion. "
+                    "Blood-Brain Barrier Anti-Polling Gate: Active shell polling ('sleep N') is blocked to prevent O(N^2) context re-ingestion. "
                     "Use WaitMsBeforeAsync: 10000 for fast commands, or let long-running commands background automatically and wait for reactive wakeup (do not poll)."
                 ),
                 "remedy": "Use WaitMsBeforeAsync: 10000 or background task reactive wakeup",
@@ -1025,9 +1025,22 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     break
                 elif d_base in ("head", "tail"):
                     limit_n = 10
+                    limit_bytes: int | None = None
                     for idx, tok in enumerate(d_tokens[1:], start=1):
                         clean_tok = tok.strip("\"'")
-                        if clean_tok == "-n" and idx < len(d_tokens) - 1:
+                        if clean_tok in ("-c", "--bytes") and idx < len(d_tokens) - 1:
+                            try:
+                                limit_bytes = int(d_tokens[idx + 1].strip("\"'").lstrip("+"))
+                            except ValueError:
+                                pass
+                            break
+                        elif clean_tok.startswith("--bytes="):
+                            try:
+                                limit_bytes = int(clean_tok.split("=", 1)[1].lstrip("+"))
+                            except ValueError:
+                                pass
+                            break
+                        elif clean_tok == "-n" and idx < len(d_tokens) - 1:
                             try:
                                 limit_n = int(d_tokens[idx + 1].strip("\"'"))
                             except ValueError:
@@ -1036,9 +1049,19 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                         elif clean_tok.startswith("-") and clean_tok[1:].isdigit():
                             limit_n = int(clean_tok[1:])
                             break
-                    if limit_n <= (180 if is_strict_test else 800):
-                        has_bounding_filter = True
-                        break
+                    if limit_bytes is not None:
+                        if limit_bytes <= 65_536:
+                            has_bounding_filter = True
+                            break
+                    else:
+                        _sav051_line_cap = (
+                            180
+                            if is_strict_test
+                            else (200 if os.environ.get("WBC_PILOT_SAV051", "").lower() in ("1", "true", "yes") else 800)
+                        )
+                        if limit_n <= _sav051_line_cap:
+                            has_bounding_filter = True
+                            break
 
         try:
             tokens = shlex.split(first_stage)
@@ -1140,9 +1163,9 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     target=first_stage,
                     tokens=5000,
                     reason=(
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Verbose test execution without quiet flag blocked.\n"
+                        "Blood-Brain Barrier Context-Tax Gate: Verbose test execution without quiet flag blocked.\n"
                         "Running pytest without `-q` floods cloud context with verbose test progress and stack traces.\n"
-                        "👉 Action Required: Pass `-q --tb=short` to protect context (e.g. `pytest -q --tb=short` or `uv run pytest -q --tb=short`)."
+                        "Action Required: Pass `-q --tb=short` to protect context (e.g. `pytest -q --tb=short` or `uv run pytest -q --tb=short`)."
                     ),
                     remedy="pytest -q --tb=short",
                     first_healed=healed_pytest,
@@ -1159,9 +1182,9 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     "target": first_stage[:120],
                     "direct_tokens_saved": 4000,
                     "reason": (
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded directory crawl (`find` without `-maxdepth`) blocked.\n"
+                        "Blood-Brain Barrier Context-Tax Gate: Unbounded directory crawl (`find` without `-maxdepth`) blocked.\n"
                         "Crawling unrestricted directory trees floods context with thousands of file paths.\n"
-                        "👉 Action Required: Bound directory search depth with `-maxdepth 2` or pipe to `head -n 50`, e.g.:\n"
+                        "Action Required: Bound directory search depth with `-maxdepth 2` or pipe to `head -n 50`, e.g.:\n"
                         "   find . -maxdepth 2 -type f"
                     ),
                     "remedy": "find . -maxdepth 2 -type f",
@@ -1177,8 +1200,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     "target": first_stage[:120],
                     "direct_tokens_saved": 3000,
                     "reason": (
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded directory tree crawl (`tree` without `-L`) blocked.\n"
-                        "👉 Action Required: Bound directory depth with `-L 2` or `-L 3` (e.g. `tree -L 2`)."
+                        "Blood-Brain Barrier Context-Tax Gate: Unbounded directory tree crawl (`tree` without `-L`) blocked.\n"
+                        "Action Required: Bound directory depth with `-L 2` or `-L 3` (e.g. `tree -L 2`)."
                     ),
                     "remedy": "tree -L 2",
                 }
@@ -1192,8 +1215,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     "target": first_stage[:120],
                     "direct_tokens_saved": 3000,
                     "reason": (
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded recursive directory listing (`ls -R`) blocked.\n"
-                        "👉 Action Required: Inspect specific subdirectories directly or use `find . -maxdepth 2`."
+                        "Blood-Brain Barrier Context-Tax Gate: Unbounded recursive directory listing (`ls -R`) blocked.\n"
+                        "Action Required: Inspect specific subdirectories directly or use `find . -maxdepth 2`."
                     ),
                     "remedy": "find . -maxdepth 2",
                 }
@@ -1216,8 +1239,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                         target=first_stage,
                         tokens=2500,
                         reason=(
-                            "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `ls` listing auto-healed with `| head -n 80`.\n"
-                            f"👉 Action Required: Bound directory listings (`{healed_ls}`)."
+                            "Blood-Brain Barrier Context-Tax Gate: Unbounded `ls` listing auto-healed with `| head -n 80`.\n"
+                            f"Action Required: Bound directory listings (`{healed_ls}`)."
                         ),
                         remedy=healed_ls,
                         first_healed=healed_ls,
@@ -1249,9 +1272,9 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                         "target": clean_path[:120],
                         "direct_tokens_saved": 4000,
                         "reason": (
-                            f"🛡️ Blood-Brain Barrier Context-Tax Gate: Raw log/receipt dump (`{clean_path}`) via `{base_cmd}` blocked.\n"
+                            f"Blood-Brain Barrier Context-Tax Gate: Raw log/receipt dump (`{clean_path}`) via `{base_cmd}` blocked.\n"
                             f"Inspecting raw logs or receipts directly with shell dumps floods context with high-entropy text.\n"
-                            f"👉 Action Required: Run on-device Recon Scout ($0.00 local metal):\n"
+                            f"Action Required: Run on-device Recon Scout ($0.00 local metal):\n"
                             f'   body scout "{clean_path}" -q "<question>"  (or: uv run python -m whole_body_compute.local.scout "{clean_path}" -q "<question>")'
                         ),
                         "remedy": f'body scout "{clean_path}" -q "<question>"',
@@ -1345,10 +1368,10 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                                     "target": clean_path,
                                     "direct_tokens_saved": full_tokens_est,
                                     "reason": (
-                                        f"🛡️ Blood-Brain Barrier Context-Tax Gate: Shell dump (`{fpath.name}`){n_info} blocked "
+                                        f"Blood-Brain Barrier Context-Tax Gate: Shell dump (`{fpath.name}`){n_info} blocked "
                                         f"({total_lines:,} lines / ~{full_tokens_est:,} tokens).\n"
                                         f"Running raw `{base_cmd}` on files >250 lines bypasses the slice-first context shield.\n"
-                                        f"👉 Action Required: Use targeted `head -n 100 <file>` / `sed -n 'X,Yp' <file>`, "
+                                        f"Action Required: Use targeted `head -n 100 <file>` / `sed -n 'X,Yp' <file>`, "
                                         f"or run local on-device scout ($0.00):\n"
                                         f'   body scout "{clean_path}" -q "<your question>"  (or: uv run python -m whole_body_compute.local.scout "{clean_path}" -q "<your question>")'
                                     ),
@@ -1470,8 +1493,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                         target=first_stage,
                         tokens=3500,
                         reason=(
-                            "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `git grep` search auto-healed.\n"
-                            f"👉 Action Required: Bound `git grep` with `--max-count=20` or `| head -n 80` (`{healed_git_grep}`)."
+                            "Blood-Brain Barrier Context-Tax Gate: Unbounded `git grep` search auto-healed.\n"
+                            f"Action Required: Bound `git grep` with `--max-count=20` or `| head -n 80` (`{healed_git_grep}`)."
                         ),
                         remedy=healed_git_grep,
                         first_healed=healed_git_grep,
@@ -1484,9 +1507,9 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     target=first_stage,
                     tokens=4500,
                     reason=(
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `git log` without commit limit or `--oneline` blocked.\n"
+                        "Blood-Brain Barrier Context-Tax Gate: Unbounded `git log` without commit limit or `--oneline` blocked.\n"
                         "Running raw `git log` without `-n` or `--oneline` floods cloud context with commit history.\n"
-                        f"👉 Action Required: Pass `--oneline -n 20` or `--stat` (e.g. `{remedy_cmd}`)."
+                        f"Action Required: Pass `--oneline -n 20` or `--stat` (e.g. `{remedy_cmd}`)."
                     ),
                     remedy=remedy_cmd,
                     first_healed=remedy_cmd,
@@ -1516,9 +1539,9 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     target=first_stage,
                     tokens=4500,
                     reason=(
-                        f"🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `git {git_sub}` patch flood blocked.\n"
+                        f"Blood-Brain Barrier Context-Tax Gate: Unbounded `git {git_sub}` patch flood blocked.\n"
                         f"Running raw `git {git_sub}` without `--stat` or line bounds dumps multi-file patches into cloud context.\n"
-                        f"👉 Action Required: Pass `--stat`, `--name-only`, or pipe to `head -n 120` (e.g. `{remedy_cmd}`)."
+                        f"Action Required: Pass `--stat`, `--name-only`, or pipe to `head -n 120` (e.g. `{remedy_cmd}`)."
                     ),
                     remedy=remedy_cmd,
                     first_healed=auto_heal_git,
@@ -1551,8 +1574,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                         target=first_stage,
                         tokens=3500,
                         reason=(
-                            "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `rg` search without `--max-count` blocked.\n"
-                            "👉 Action Required: Bound ripgrep with `--max-count=50 --max-columns=200`."
+                            "Blood-Brain Barrier Context-Tax Gate: Unbounded `rg` search without `--max-count` blocked.\n"
+                            "Action Required: Bound ripgrep with `--max-count=50 --max-columns=200`."
                         ),
                         remedy=healed_rg,
                         first_healed=healed_rg,
@@ -1584,8 +1607,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                         target=first_stage,
                         tokens=3500,
                         reason=(
-                            "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `rg` search auto-healed.\n"
-                            f"👉 Action Required: Bound ripgrep with `{rg_flags_str}`."
+                            "Blood-Brain Barrier Context-Tax Gate: Unbounded `rg` search auto-healed.\n"
+                            f"Action Required: Bound ripgrep with `{rg_flags_str}`."
                         ),
                         remedy=healed_rg,
                         first_healed=healed_rg,
@@ -1612,9 +1635,9 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                         "target": first_stage[:120],
                         "direct_tokens_saved": 4000,
                         "reason": (
-                            "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded recursive `grep -r` / `grep -R` blocked.\n"
+                            "Blood-Brain Barrier Context-Tax Gate: Unbounded recursive `grep -r` / `grep -R` blocked.\n"
                             "Recursive grep crawls `.git`, `.venv`, and `node_modules` without line or match bounds.\n"
-                            "👉 Action Required: Use bounded `rg -n --max-count=50 <pattern>` or local on-device scout ($0.00)."
+                            "Action Required: Use bounded `rg -n --max-count=50 <pattern>` or local on-device scout ($0.00)."
                         ),
                         "remedy": "rg -n --max-count=50 <pattern>",
                     }
@@ -1635,8 +1658,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     target=first_stage,
                     tokens=4000,
                     reason=(
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded recursive `grep -r` auto-healed.\n"
-                        "👉 Action Required: Exclude vendor dirs and bound output."
+                        "Blood-Brain Barrier Context-Tax Gate: Unbounded recursive `grep -r` auto-healed.\n"
+                        "Action Required: Exclude vendor dirs and bound output."
                     ),
                     remedy=healed_grep,
                     first_healed=healed_grep,
@@ -1653,8 +1676,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     target=first_stage,
                     tokens=2500,
                     reason=(
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `grep` auto-healed with `-m 60`.\n"
-                        "👉 Action Required: Bound grep matches with `-m 60`."
+                        "Blood-Brain Barrier Context-Tax Gate: Unbounded `grep` auto-healed with `-m 60`.\n"
+                        "Action Required: Bound grep matches with `-m 60`."
                     ),
                     remedy=healed_grep,
                     first_healed=healed_grep,
@@ -1678,8 +1701,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     target=first_stage,
                     tokens=5000,
                     reason=(
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded container log dump (`docker logs` / `kubectl logs`) blocked.\n"
-                        "👉 Action Required: Pass `--tail 100` or `--since 10m`."
+                        "Blood-Brain Barrier Context-Tax Gate: Unbounded container log dump (`docker logs` / `kubectl logs`) blocked.\n"
+                        "Action Required: Pass `--tail 100` or `--since 10m`."
                     ),
                     remedy=healed_logs,
                     first_healed=healed_logs,
@@ -1696,8 +1719,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     target=first_stage,
                     tokens=4500,
                     reason=(
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `cargo test` without `-q` blocked.\n"
-                        "👉 Action Required: Pass `-q` / `--quiet` (`cargo test -q`)."
+                        "Blood-Brain Barrier Context-Tax Gate: Unbounded `cargo test` without `-q` blocked.\n"
+                        "Action Required: Pass `-q` / `--quiet` (`cargo test -q`)."
                     ),
                     remedy=healed_cargo,
                     first_healed=healed_cargo,
@@ -1719,8 +1742,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     target=first_stage,
                     tokens=4500,
                     reason=(
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `jest` execution without `--silent` blocked.\n"
-                        "👉 Action Required: Pass `--silent` or `--bail`."
+                        "Blood-Brain Barrier Context-Tax Gate: Unbounded `jest` execution without `--silent` blocked.\n"
+                        "Action Required: Pass `--silent` or `--bail`."
                     ),
                     remedy=healed_jest,
                     first_healed=healed_jest,
@@ -1745,8 +1768,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     target=first_stage,
                     tokens=4500,
                     reason=(
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `vitest` execution without `run --silent` blocked.\n"
-                        "👉 Action Required: Run `vitest run --silent`."
+                        "Blood-Brain Barrier Context-Tax Gate: Unbounded `vitest` execution without `run --silent` blocked.\n"
+                        "Action Required: Run `vitest run --silent`."
                     ),
                     remedy=healed_vitest,
                     first_healed=healed_vitest,
@@ -1763,8 +1786,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     target=first_stage,
                     tokens=4000,
                     reason=(
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Verbose `go test -v` without bounds blocked.\n"
-                        "👉 Action Required: Omit `-v` or pass `-failfast`."
+                        "Blood-Brain Barrier Context-Tax Gate: Verbose `go test -v` without bounds blocked.\n"
+                        "Action Required: Omit `-v` or pass `-failfast`."
                     ),
                     remedy=healed_go,
                     first_healed=healed_go,
@@ -1800,8 +1823,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     target=first_stage,
                     tokens=3000,
                     reason=(
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Verbose `ruff check` auto-healed with `--output-format=concise`.\n"
-                        f"👉 Action Required: Use concise ruff output (`{healed_ruff}`)."
+                        "Blood-Brain Barrier Context-Tax Gate: Verbose `ruff check` auto-healed with `--output-format=concise`.\n"
+                        f"Action Required: Use concise ruff output (`{healed_ruff}`)."
                     ),
                     remedy=healed_ruff,
                     first_healed=healed_ruff,
@@ -1827,8 +1850,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     "target": first_stage[:120],
                     "direct_tokens_saved": 6000,
                     "reason": (
-                        f"🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded system log dump (`{base_cmd}`) blocked.\n"
-                        f"👉 Action Required: Bound time/lines via `{remedy_syslog}`."
+                        f"Blood-Brain Barrier Context-Tax Gate: Unbounded system log dump (`{base_cmd}`) blocked.\n"
+                        f"Action Required: Bound time/lines via `{remedy_syslog}`."
                     ),
                     "remedy": remedy_syslog,
                 }
@@ -1850,8 +1873,8 @@ def inspect_shell_command_bloat(cmd_line: str, *, _depth: int = 0) -> dict[str, 
                     "target": first_stage[:120],
                     "direct_tokens_saved": 4000,
                     "reason": (
-                        "🛡️ Blood-Brain Barrier Context-Tax Gate: Unbounded `sqlite3` dump or `SELECT` without `LIMIT` blocked.\n"
-                        "👉 Action Required: Append `LIMIT 100` to your SQL query or pipe to `head -n 100`."
+                        "Blood-Brain Barrier Context-Tax Gate: Unbounded `sqlite3` dump or `SELECT` without `LIMIT` blocked.\n"
+                        "Action Required: Append `LIMIT 100` to your SQL query or pipe to `head -n 100`."
                     ),
                     "remedy": 'sqlite3 <db> "SELECT ... LIMIT 100"',
                 }

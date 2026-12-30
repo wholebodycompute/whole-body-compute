@@ -29,6 +29,7 @@ from whole_body_compute.onboarding.work_state_store import (
     list_items,
     mark_done,
     render_generated_views,
+    set_item_features,
     state_db_path,
     upsert_item,
 )
@@ -99,15 +100,17 @@ def _extract_title_and_phases(content: str, fallback_name: str) -> tuple[str, li
     phases: list[str] = []
 
     for match in _PHASE_HEADER_RE.finditer(content):
-        label = re.sub(r"\*+", "", match.group(1)).strip()
+        label = re.sub(r"\*+|`+", "", match.group(1)).strip()
         key = label.lower()
+        if key == "phase" or key.startswith(("phase /", "phase/")):
+            continue
         if label and key not in seen:
             seen.add(key)
             phases.append(label)
 
     if not phases:
         for match in _PHASE_TABLE_RE.finditer(content):
-            label = re.sub(r"\*+", "", match.group(1)).strip()
+            label = re.sub(r"\*+|`+", "", match.group(1)).strip()
             key = label.lower()
             if key == "phase" or key.startswith(("phase /", "phase/")):
                 continue
@@ -131,7 +134,7 @@ def _build_milestone_section(
     """Format a milestone section for `.agents/ACTIVE_PIPELINES.md`."""
     tag = f" [roadmap: {', '.join(roadmap_ids)}]" if roadmap_ids else ""
     lines = [
-        f"### 📐 {title} (`{today_str}`){tag}",
+        f"### {title} (`{today_str}`){tag}",
         f"- **Plan**: `{plan_path_str}`",
         "- **Milestones (1-Phase-Per-Flush)**:",
     ]
@@ -157,7 +160,7 @@ def _upsert_milestone_section(
         if f"`{plan_path_str}`" in block or title in block.splitlines()[0]:
             return doc[: match.start()] + section_text + doc[match.end() :]
 
-    anchor = "## ⚡ Active Pipelines"
+    anchor = "## Active Pipelines"
     idx = doc.find(anchor)
     if idx != -1:
         insert_at = idx + len(anchor)
@@ -468,7 +471,7 @@ def _handle_register(args: argparse.Namespace, is_json: bool) -> int:
         doc = (
             pipelines_path.read_text(encoding="utf-8")
             if pipelines_path.is_file()
-            else "# 🚦 Active Workspace Pipelines\n\n---\n\n## ⚡ Active Pipelines\n"
+            else "# Active Workspace Pipelines\n\n---\n\n## Active Pipelines\n"
         )
         updated = _upsert_milestone_section(
             doc, title=title, plan_path_str=plan_path_str, section_text=section_text
@@ -515,6 +518,20 @@ def _handle_register(args: argparse.Namespace, is_json: bool) -> int:
     return 0
 
 
+def _parse_feature_flags(args: argparse.Namespace) -> list[str]:
+    raw = getattr(args, "features", None)
+    single_feat = getattr(args, "feature", None)
+    if raw is None and single_feat:
+        raw = [single_feat]
+    out: list[str] = []
+    for entry in raw or []:
+        for tok in str(entry).split(","):
+            clean = tok.strip()
+            if clean and clean not in out:
+                out.append(clean)
+    return out
+
+
 def _handle_next(args: argparse.Namespace, is_json: bool) -> int:
     t0 = time.perf_counter()
     repo_root = _resolve_repo_root(args)
@@ -522,7 +539,16 @@ def _handle_next(args: argparse.Namespace, is_json: bool) -> int:
     limit = max(1, int(getattr(args, "limit", 5) or 5))
     mode = str(getattr(args, "mode", "momentum") or "momentum")
     touched_paths = getattr(args, "touched_paths", None)
+    show_costs = bool(getattr(args, "costs", False))
     items = get_next_items(repo_root, limit=limit, mode=mode, touched_paths=touched_paths)
+    cost_data: dict[str, Any] | None = None
+    if show_costs:
+        with contextlib.suppress(ImportError, OSError, RuntimeError, ValueError, TypeError):
+            from whole_body_compute.telemetry.roadmap_costs import (
+                attribute_roadmap_costs,
+            )
+
+            cost_data = attribute_roadmap_costs(repo_root)
     compact: list[dict[str, Any]] = []
     for it in items:
         open_phases = [p["title"] for p in it.get("phases", []) if not p.get("done")]
@@ -530,21 +556,29 @@ def _handle_next(args: argparse.Namespace, is_json: bool) -> int:
         resume = it.get("resume_prompt") or (
             f"Execute {it['id']}: {active_phase}" if active_phase else it["title"]
         )
-        compact.append(
-            {
-                "id": it["id"],
-                "priority": it["priority"],
-                "status": it["status"],
-                "title": it["title"],
-                "active_phase": active_phase,
-                "resume_prompt": resume,
-                "spec_path": it.get("spec_path", ""),
-                "pinned": bool(it.get("pinned", False)),
-                "last_touched_at": it.get("last_touched_at", ""),
+        row_obj: dict[str, Any] = {
+            "id": it["id"],
+            "priority": it["priority"],
+            "status": it["status"],
+            "title": it["title"],
+            "active_phase": active_phase,
+            "resume_prompt": resume,
+            "spec_path": it.get("spec_path", ""),
+            "pinned": bool(it.get("pinned", False)),
+            "last_touched_at": it.get("last_touched_at", ""),
+        }
+        if show_costs and cost_data is not None:
+            row_cost = ((cost_data.get("items") or {}).get(it["id"]) or {}).get("cost") or {}
+            row_obj["cost"] = {
+                "api_equiv_usd": float(row_cost.get("api_equiv_usd", 0.0)),
+                "saved_usd": float(row_cost.get("saved_usd", 0.0)),
+                "has_spend": bool(row_cost.get("has_spend", False)),
             }
-        )
+        compact.append(row_obj)
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    payload = {"items": compact, "count": len(compact), "mode": mode, "elapsed_ms": elapsed_ms}
+    payload: dict[str, Any] = {"items": compact, "count": len(compact), "mode": mode, "elapsed_ms": elapsed_ms}
+    if show_costs and cost_data is not None:
+        payload["portfolio_costs"] = cost_data.get("portfolio_costs") or {}
     out_str = json.dumps(payload, separators=(",", ":"))
     if items:
         _emit_structured_next_event(repo_root, len(out_str.encode("utf-8")), elapsed_ms, items=items)
@@ -555,7 +589,13 @@ def _handle_next(args: argparse.Namespace, is_json: bool) -> int:
     else:
         for row in compact:
             ph = f" | phase: {row['active_phase']}" if row["active_phase"] else ""
-            print(f"[{row['priority']}] {row['id']} ({row['status']}): {row['title']}{ph} | next: {row['resume_prompt']}")
+            cs = ""
+            if show_costs and "cost" in row:
+                cs = f" | ${row['cost']['api_equiv_usd']:.2f} eq / ${row['cost']['saved_usd']:.2f} saved"
+            print(f"[{row['priority']}] {row['id']} ({row['status']}): {row['title']}{ph}{cs} | next: {row['resume_prompt']}")
+        if show_costs and cost_data and isinstance(cost_data.get("portfolio_costs"), dict):
+            pc = cost_data["portfolio_costs"]
+            print(f"Portfolio: ${pc.get('attributed_api_equiv_usd', 0.0):.2f} attr / ${pc.get('attributed_saved_usd', 0.0):.2f} saved ({pc.get('basis', 'equiv_only')})")
     return 0
 
 
@@ -563,6 +603,7 @@ def _handle_spark(args: argparse.Namespace, is_json: bool) -> int:
     repo_root = _resolve_repo_root(args)
     ensure_bootstrapped(repo_root)
     title_or_id = str(getattr(args, "title_or_id", "") or "").strip()
+    feats = _parse_feature_flags(args)
     try:
         item = spark_item(
             repo_root,
@@ -571,6 +612,7 @@ def _handle_spark(args: argparse.Namespace, is_json: bool) -> int:
             priority=str(getattr(args, "priority", "P1") or "P1"),
             pin=bool(getattr(args, "pin", False)),
             resume_prompt=str(getattr(args, "resume_prompt", "") or ""),
+            feature_keys=feats or None,
         )
     except ValueError as exc:
         msg = str(exc).strip("\"'")
@@ -616,11 +658,15 @@ def _handle_set(args: argparse.Namespace, is_json: bool) -> int:
         for k in ("status", "priority", "due_at", "spec_path", "resume_prompt", "pinned")
         if getattr(args, k, None) is not None
     }
-    if not updates:
-        msg = "Specify at least one field to update (--status, --priority, --due, --spec, --resume-prompt, --pin/--unpin)"
+    feats = _parse_feature_flags(args)
+    if not updates and not feats:
+        msg = "Specify at least one field to update (--status, --priority, --due, --spec, --resume-prompt, --pin/--unpin, --feature)"
         print(json.dumps({"updated": False, "error": msg}, indent=2) if is_json else msg)
         return 1
-    updated = upsert_item(repo_root, existing, source="plan_cli", **updates)
+    updated = upsert_item(repo_root, existing, source="plan_cli", **updates) if updates else existing
+    if feats:
+        merged_feats = list(dict.fromkeys([*(updated.get("feature_keys") or []), *feats]))
+        updated = set_item_features(repo_root, item_id, merged_feats, source="plan_cli")
     written = render_generated_views(repo_root)
     if is_json:
         print(json.dumps({"updated": True, "item": updated, "files_written": written}, indent=2))

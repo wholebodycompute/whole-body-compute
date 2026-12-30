@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Whole Body Compute Local Agents MCP App Server launcher
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CANDIDATE_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+TARGET_REL="src/whole_body_compute/mcp/local_agents_server.py"
+
+REPO_ROOT=""
+if [ -n "${WBC_REPO_ROOT:-}" ] && [ -f "${WBC_REPO_ROOT}/${TARGET_REL}" ]; then
+  REPO_ROOT="${WBC_REPO_ROOT}"
+elif [ -f "${CANDIDATE_ROOT}/${TARGET_REL}" ]; then
+  REPO_ROOT="${CANDIDATE_ROOT}"
+elif [ -f "${PWD}/${TARGET_REL}" ]; then
+  REPO_ROOT="${PWD}"
+elif [ -f "${HOME}/Projects/Whole Body Compute/${TARGET_REL}" ]; then
+  REPO_ROOT="${HOME}/Projects/Whole Body Compute"
+fi
+
+if [ -n "${REPO_ROOT}" ]; then
+  export PYTHONPATH="${REPO_ROOT}/src:${PYTHONPATH:-}"
+  export WBC_REPO_ROOT="${REPO_ROOT}"
+  if [ -x "${REPO_ROOT}/.venv/bin/python3" ]; then
+    exec "${REPO_ROOT}/.venv/bin/python3" -m whole_body_compute.mcp.local_agents_server "$@"
+  elif command -v uv >/dev/null 2>&1; then
+    exec uv run --directory "${REPO_ROOT}" python -m whole_body_compute.mcp.local_agents_server "$@"
+  fi
+  exec python3 -m whole_body_compute.mcp.local_agents_server "$@"
+fi
+
+if command -v body >/dev/null 2>&1; then
+  BODY_PY="$(head -n 1 "$(command -v body)" | sed -n 's/^#!//p')"
+  if [ -n "${BODY_PY}" ] && [ -x "${BODY_PY}" ]; then
+    exec "${BODY_PY}" -m whole_body_compute.mcp.local_agents_server "$@"
+  fi
+fi
+
+if [ -x "${HOME}/.whole_body_compute/venv/bin/python3" ]; then
+  exec "${HOME}/.whole_body_compute/venv/bin/python3" -m whole_body_compute.mcp.local_agents_server "$@"
+fi
+
+if command -v uv >/dev/null 2>&1; then
+  exec uv run python -m whole_body_compute.mcp.local_agents_server "$@"
+fi
+
+exec python3 -m whole_body_compute.mcp.local_agents_server "$@"

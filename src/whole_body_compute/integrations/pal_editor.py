@@ -690,7 +690,7 @@ class PalEditSession:
                                 if cand.is_file() and cand.resolve() != resolved_target:
                                     cand.write_text(new_content, encoding="utf-8")
                                     written.append(cand)
-                                    pal_log(f"🔄 Synced build mirror: {cand}")
+                                    pal_log(f"Synced build mirror: {cand}")
                         elif top_dir in ("dist_cloudflare", "dist", "build"):
                             mirror_dirs = ["site", "src", "public"]
                             for md in mirror_dirs:
@@ -698,7 +698,7 @@ class PalEditSession:
                                 if cand.is_file() and cand.resolve() != resolved_target:
                                     cand.write_text(new_content, encoding="utf-8")
                                     written.append(cand)
-                                    pal_log(f"🔄 Synced source file from mirror: {cand}")
+                                    pal_log(f"Synced source file from mirror: {cand}")
         except Exception as e:
             pal_log(f"Mirror sync notice: {e}", level="warning")
 
@@ -717,7 +717,7 @@ class PalEditSession:
         """Execute a spoken edit instruction against the active selection and patch the local file."""
         t0 = time.perf_counter()
         clean_inst = (instruction or "").strip()
-        pal_log(f"🎙️ apply_voice_edit called with instruction='{clean_inst}'")
+        pal_log(f"apply_voice_edit called with instruction='{clean_inst}'")
 
         snap = selection_override
         if snap is None:
@@ -740,7 +740,7 @@ class PalEditSession:
         app_name = snap.app_name if snap else ""
 
         if not sel_text and not surr_text:
-            pal_log("❌ apply_voice_edit: No text selected on screen.", level="warning")
+            pal_log("[FAIL] apply_voice_edit: No text selected on screen.", level="warning")
             rec = PalEditRecord(
                 step_number=len(self.records) + 1,
                 action="edit_failed",
@@ -768,7 +768,7 @@ class PalEditSession:
         )
         if located is None:
             pal_log(
-                f"❌ apply_voice_edit: No local file matched '{sel_text[:35]}'", level="warning"
+                f"[FAIL] apply_voice_edit: No local file matched '{sel_text[:35]}'", level="warning"
             )
             rec = PalEditRecord(
                 step_number=len(self.records) + 1,
@@ -804,7 +804,7 @@ class PalEditSession:
 
         if new_chunk is None or (new_chunk == old_slice and engine_used == "none"):
             pal_log(
-                f"❌ apply_voice_edit: Could not apply '{clean_inst}' to lines in {target_path.name}",
+                f"[FAIL] apply_voice_edit: Could not apply '{clean_inst}' to lines in {target_path.name}",
                 level="warning",
             )
             rec = PalEditRecord(
@@ -831,7 +831,7 @@ class PalEditSession:
 
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         pal_log(
-            f"✅ apply_voice_edit: Successfully applied in {elapsed_ms:.1f}ms to {target_path.name}:{start_idx+1}-{end_idx}"
+            f"[OK] apply_voice_edit: Successfully applied in {elapsed_ms:.1f}ms to {target_path.name}:{start_idx+1}-{end_idx}"
         )
 
         if self.last_selection is not None and new_chunk:
@@ -1148,7 +1148,7 @@ class PalEditSession:
     def _apply_record_edit(
         self, rec: PalEditRecord, auto_reload_browser: bool = True
     ) -> PalEditRecord:
-        """Execute the local file edit for a specific `PalEditRecord` and switch its state to `edit_applied` (✅)."""
+        """Execute the local file edit for a specific `PalEditRecord` and switch its state to `edit_applied` ([OK])."""
         t0 = time.perf_counter()
         clean_inst = (rec.instruction or "").strip()
         parsed = parse_fast_path_edit_instruction(clean_inst, rec.selected_text)
@@ -1168,12 +1168,12 @@ class PalEditSession:
             app_name = app_name or self.last_selection.app_name
 
         pal_log(
-            f"🛠️ [Step #{rec.step_number}] Starting apply: instruction='{clean_inst}', selected='{sel_text[:35]}', app='{app_name}', win='{win_title[:30]}'"
+            f"[Step #{rec.step_number}] Starting apply: instruction='{clean_inst}', selected='{sel_text[:35]}', app='{app_name}', win='{win_title[:30]}'"
         )
 
         if not sel_text and not surr_text:
             pal_log(
-                f"❌ [Step #{rec.step_number}] Failed: No text selected on screen.",
+                f"[FAIL] [Step #{rec.step_number}] Failed: No text selected on screen.",
                 level="warning",
             )
             with self._lock:
@@ -1197,7 +1197,7 @@ class PalEditSession:
         )
         if located is None:
             pal_log(
-                f"❌ [Step #{rec.step_number}] Failed: No local file matched '{sel_text[:35]}'.",
+                f"[FAIL] [Step #{rec.step_number}] Failed: No local file matched '{sel_text[:35]}'.",
                 level="warning",
             )
             with self._lock:
@@ -1216,7 +1216,7 @@ class PalEditSession:
         old_content = target_path.read_text(encoding="utf-8")
         lines = old_content.splitlines()
         old_line = lines[line_idx]
-        pal_log(f"📍 [Step #{rec.step_number}] Located match in {target_path}:{line_idx+1}")
+        pal_log(f"[Step #{rec.step_number}] Located match in {target_path}:{line_idx+1}")
         pal_log(f"  Old line: {old_line.strip()[:100]}")
 
         new_chunk, start_idx, end_idx, engine_used = LocalEditEngine.apply_edit(
@@ -1230,7 +1230,7 @@ class PalEditSession:
 
         if new_chunk is None or (new_chunk == old_slice and engine_used == "none"):
             pal_log(
-                f"❌ [Step #{rec.step_number}] Failed: Could not apply '{clean_inst}' to lines in {target_path.name}",
+                f"[FAIL] [Step #{rec.step_number}] Failed: Could not apply '{clean_inst}' to lines in {target_path.name}",
                 level="warning",
             )
             with self._lock:
@@ -1254,13 +1254,13 @@ class PalEditSession:
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
 
         pal_log(
-            f"✅ [Step #{rec.step_number}] Successfully applied via {engine_used} in {elapsed_ms:.1f}ms!"
+            f"[OK] [Step #{rec.step_number}] Successfully applied via {engine_used} in {elapsed_ms:.1f}ms!"
         )
 
         if auto_reload_browser:
             reloaded = self.reload_active_browser_tab(app_name)
             pal_log(
-                f"🔄 Browser reload for app '{app_name}': {'success' if reloaded else 'fallback'}"
+                f"Browser reload for app '{app_name}': {'success' if reloaded else 'fallback'}"
             )
 
         short_sel = sel_text.strip()

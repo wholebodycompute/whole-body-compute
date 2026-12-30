@@ -324,7 +324,7 @@ def _check_community_cache_allowance(
     license_mgr: LicenseManager,
 ) -> tuple[bool, int]:
     """
-    Fail-open Community 250/day metering.
+    Fail-open Community metering (`$60/mo` value cap, or optional legacy `community_daily_cache_cap`).
     Returns `(cache_injection_allowed, cached_calls_today)`. Never raises or blocks.
     """
     try:
@@ -341,7 +341,33 @@ def _check_community_cache_allowance(
     if tier in ("pro", "team", "enterprise"):
         return True, cached_today
 
-    return cached_today < config.community_daily_cache_cap, cached_today
+    if config.community_daily_cache_cap is not None:
+        return cached_today < config.community_daily_cache_cap, cached_today
+
+    try:
+        from whole_body_compute.onboarding.community_value_cap import (
+            evaluate_community_value_gate,
+        )
+        from whole_body_compute.organs.immune.streak_state import (
+            get_cached_monthly_value_state,
+            record_monthly_value_delta,
+        )
+
+        monthly_st = get_cached_monthly_value_state()
+        gate = evaluate_community_value_gate(
+            "proxy_cache",
+            float(monthly_st.get("usd_saved", 0.0)),
+            nudge_80_already_shown=bool(monthly_st.get("nudge_80_shown", False)),
+            active_tier=tier,
+        )
+        if gate.get("should_mark_nudge_80_shown") and gate.get("soft_nudge"):
+            import sys
+
+            print(gate["soft_nudge"], file=sys.stderr, flush=True)
+            record_monthly_value_delta(usd_delta=0.0, mark_nudge_80_shown=True)
+        return bool(gate.get("allowed", True)), cached_today
+    except Exception:
+        return True, cached_today
 
 
 def _fallback_anthropic_to_openai_payload(body: dict[str, Any], model: str) -> dict[str, Any]:
@@ -814,6 +840,21 @@ def create_proxy_app(
                         status=status_code,
                     )
 
+                tok_ok, auth_reason = _claude_cli_mod.verify_claude_cli_token_auth(request.headers)
+                if not tok_ok:
+                    status_code = 401
+                    ttfb_ms = round((time.perf_counter() - start_perf) * 1000.0, 3)
+                    return web.json_response(
+                        {
+                            "type": "error",
+                            "error": {
+                                "type": "authentication_error",
+                                "message": auth_reason,
+                            },
+                        },
+                        status=status_code,
+                    )
+
                 if not bool(payload.get("stream")):
                     cli_res = await claude_runner.run_messages(payload)
                     status_code = cli_res.status_code
@@ -1131,6 +1172,15 @@ def create_proxy_app(
                 status_code=status_code,
                 equivalent_input_tokens_saved=receipt.equivalent_input_tokens_saved,
             )
+            if float(receipt.net_usd_saved or 0.0) > 0.0 and bp_injected > 0:
+                try:
+                    from whole_body_compute.organs.immune.streak_state import (
+                        record_monthly_value_delta,
+                    )
+
+                    record_monthly_value_delta(usd_delta=float(receipt.net_usd_saved))
+                except Exception:
+                    pass
             try:
                 proxy_already_mirrored = bool(
                     proxy_recorded
@@ -1265,7 +1315,7 @@ def run_proxy_server(config: ProxyConfig | None = None) -> None:
     bind_port, status = select_or_step_bind_port("proxy", preferred_port=cfg.port, host=cfg.host)
     if status == "already_running_same_uid":
         print(
-            f"💰 Whole Body Compute FinOps Proxy already active on http://{cfg.host}:{bind_port} "
+            f"Whole Body Compute FinOps Proxy already active on http://{cfg.host}:{bind_port} "
             f"(same UID {os.getuid()}) — exiting cleanly."
         )
         return
@@ -1284,7 +1334,7 @@ def run_proxy_server(config: ProxyConfig | None = None) -> None:
         retry_port, retry_status = select_or_step_bind_port("proxy", preferred_port=bind_port, host=cfg.host)
         if retry_status == "already_running_same_uid":
             print(
-                f"💰 Whole Body Compute FinOps Proxy already active on http://{cfg.host}:{retry_port} "
+                f"Whole Body Compute FinOps Proxy already active on http://{cfg.host}:{retry_port} "
                 f"(same UID {os.getuid()}) — exiting cleanly."
             )
             return

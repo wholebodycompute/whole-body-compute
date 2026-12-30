@@ -1918,7 +1918,7 @@ def format_hub_search_table(report: dict[str, Any]) -> str:
     results = report.get("results") or []
     q = report.get("query") or "*"
     lines = [
-        f"🌐 [Procedural DNA Hub — {report.get('count', 0)}/{report.get('total_catalog_recipes', 0)} Signed $0.00 Recipes matching '{q}']",
+        f"[Procedural DNA Hub — {report.get('count', 0)}/{report.get('total_catalog_recipes', 0)} Signed $0.00 Recipes matching '{q}']",
         "=" * 102,
         f"  {'RECIPE REF':<30} {'VER':<8} {'TIER':<20} {'SAVED/RUN':<12} {'HOARE':<7} {'SUMMARY'}",
         "-" * 102,
@@ -1942,7 +1942,7 @@ def format_hub_search_table(report: dict[str, Any]) -> str:
 def format_hub_pull_receipt(result: dict[str, Any]) -> str:
     ver = result.get("verification") or {}
     status = result.get("status", "installed")
-    icon = "✅" if status in ("installed", "already_up_to_date", "dry_run_verified") else "❌"
+    icon = "[OK]" if status in ("installed", "already_up_to_date", "dry_run_verified") else "[FAIL]"
     return "\n".join(
         [
             f"{icon} [{status.upper()}] `{result.get('ref')}@{result.get('version')}`",
@@ -1957,7 +1957,7 @@ def format_hub_pull_receipt(result: dict[str, Any]) -> str:
 def format_hub_publish_receipt(result: dict[str, Any]) -> str:
     return "\n".join(
         [
-            f"🔏 [{str(result.get('status', '')).upper()}] Signed `{result.get('ref')}@{result.get('version')}` (PalWorkflow + ProceduralDNA v1)",
+            f"[{str(result.get('status', '')).upper()}] Signed `{result.get('ref')}@{result.get('version')}` (PalWorkflow + ProceduralDNA v1)",
             f"   • Publisher Key ID:       `{result.get('key_id')}`",
             f"   • Public Key (Ed25519):   `{result.get('public_key')}`",
             f"   • Payload SHA-256:        `{str(result.get('canonical_payload_sha256', ''))[:24]}...`",
@@ -2013,8 +2013,8 @@ def run_hub_cli_command(cmd: str, args: Any) -> int:
                 if cmd == "hub" and action == "list":
                     installed_count = len(client.list_installed())
                     table_out += (
-                        f"\n  📦 Installed Locally: {installed_count} verified recipe(s) (`body hub installed`)\n"
-                        "  🧭 Hub Actions:       `body hub <list|search|pull|publish|verify|installed|keygen|trust>`"
+                        f"\n  Installed Locally: {installed_count} verified recipe(s) (`body hub installed`)\n"
+                        "  Hub Actions:       `body hub <list|search|pull|publish|verify|installed|keygen|trust>`"
                     )
                 print("\n" + table_out + "\n")
             return 0
@@ -2080,7 +2080,7 @@ def run_hub_cli_command(cmd: str, args: Any) -> int:
                 print(json.dumps(ver, indent=2))
             else:
                 print(
-                    f"✅ Verified `{ver['ref']}@{ver['version']}` "
+                    f"Verified `{ver['ref']}@{ver['version']}` "
                     f"(Key: `{ver['key_id']}`, Payload SHA-256: `{ver['canonical_payload_sha256'][:20]}...`)"
                 )
             return 0
@@ -2091,7 +2091,7 @@ def run_hub_cli_command(cmd: str, args: Any) -> int:
             if is_json:
                 print(json.dumps(payload, indent=2))
             else:
-                print(f"\n📦 [Installed Procedural DNA Hub Recipes — {len(items)} verified]")
+                print(f"\n[Installed Procedural DNA Hub Recipes — {len(items)} verified]")
                 for it in items:
                     print(f"  • {it['ref']}@{it['version']} ({it['key_id']}) -> `{it['installed_path']}`")
                 print()
@@ -2114,7 +2114,7 @@ def run_hub_cli_command(cmd: str, args: Any) -> int:
                 print(json.dumps(pub_out, indent=2))
             else:
                 print(
-                    f"🔑 Publisher Ed25519 Key Ready:\n"
+                    f"Publisher Ed25519 Key Ready:\n"
                     f"   • Key ID:     `{kp['key_id']}`\n"
                     f"   • Public Key: `{kp['public_key_b64']}`\n"
                     f"   • Stored At:  `{kp['key_path']}` (0600)"
@@ -2134,7 +2134,7 @@ def run_hub_cli_command(cmd: str, args: Any) -> int:
             if is_json:
                 print(json.dumps(out, indent=2))
             else:
-                print(f"✅ Trusted publisher key `{kid.strip()}` pinned in `{ring_path}`")
+                print(f"[OK] Trusted publisher key `{kid.strip()}` pinned in `{ring_path}`")
             return 0
 
         raise ValueError(f"Unsupported hub action: {action}")
@@ -2150,5 +2150,5 @@ def run_hub_cli_command(cmd: str, args: Any) -> int:
         if is_json:
             print(json.dumps(err_payload, indent=2))
         else:
-            print(f"❌ [Hub Error] {exc}", file=sys.stderr)
+            print(f"[FAIL] [Hub Error] {exc}", file=sys.stderr)
         return 1

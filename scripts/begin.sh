@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# Whole Body Compute - 60-Second Sovereign Agent Runtime Installer
+# Whole Body Compute - 60-Second Local Agent Manager Installer
 #
 # What this script does (zero sudo, 100% inspectable):
 #   1. Installs the `body` CLI into your user environment (uv / brew / pipx / venv)

@@ -1,4 +1,4 @@
-# ruff: noqa: BLE001, S110, SIM102
+# ruff: noqa: BLE001, S110
 """
 PLG Tier & License Manager (`body license` / `tier` / `pricing` / `upgrade` / `plan`). [direct-edit]
 Covered by four (4) pending U.S. & international patent applications (see PATENTS.md and https://wholebodycompute.com/patents).
@@ -40,7 +40,7 @@ DEFAULT_POLAR_BENEFIT_IDS: dict[str, str] = {
 POLAR_CHECKOUT_URLS: dict[str, str] = {
     "pro": os.environ.get(
         "WBC_POLAR_PRO_URL",
-        "https://buy.polar.sh/polar_cl_W4re7lSF6revpXa1huLqAMbecKgnMUzT4P5xK21eobp",
+        "https://buy.polar.sh/polar_cl_97NApSWDAhyNh8vz1ULgcwdiYHZ9msQAVEcsH2OIgj1",
     ),
     "team": os.environ.get(
         "WBC_POLAR_TEAM_URL",
@@ -468,20 +468,21 @@ TIER_CATALOG: dict[str, dict[str, Any]] = {
         "name": "Community (Open-Core Lead Magnet)",
         "price_display": "$0 / mo",
         "monthly_usd": 0.0,
-        "daily_interception_limit": 100,
+        "monthly_value_cap_usd": 60.0,
+        "daily_interception_limit": None,
+        "daily_flush_limit": None,
         "daily_silicon_offload_limit": None,
         "daily_anti_cheat_limit": None,
-        "free_skill_export_limit": 1,
+        "free_skill_export_limit": None,
         "em_dash_auto_heal_limit": None,
         "features": [
             "Unlimited `body audit-spend` 30-day FinOps receipts (`https://wholebodycompute.com/audit.py`)",
             "Unlimited `body begin` & `body doctor` 5-organ vitals",
             "Unlimited The Eyes (`body eyes` <5ms Foveal AXUIElement DOM Vision) & The Hands (`body hands` deterministic `ax_act` & <50ms Tactile sensor) (100% Free Forever)",
-            "1 Free Teach-by-Showing Portable Skill Export (`body skills export` + unlimited free Dry-Run Previews)",
-            "100 daily Blood-Brain Barrier (BBB) AST interceptions",
             "Unlimited Local Silicon Offloads (`ReconScout` & `vifi implement` on your Apple Silicon Metal GPU) (100% Free Forever)",
             "Unlimited Blood-Brain Barrier Em-Dash & Typography Auto-Healing (100% Free Forever)",
             "Unlimited Anti-Reward-Hacking Guard (AST Test-Integrity & Protected-File Guard) (100% Free Forever)",
+            "$60/mo free verified savings allowance across BBB AST shielding, Glymphatic context flushes, FinOps proxy cache & Hey Pal / `body lower` compiler exports (soft nudge at $48/mo, resets monthly)",
             "Interactive ROI Calculator (`https://wholebodycompute.com/roi` / `https://wholebodycompute.com/pricing`)",
         ],
     },
@@ -490,7 +491,9 @@ TIER_CATALOG: dict[str, dict[str, Any]] = {
         "name": "Pro",
         "price_display": "$29 / mo",
         "monthly_usd": 29.0,
+        "monthly_value_cap_usd": None,
         "daily_interception_limit": None,
+        "daily_flush_limit": None,
         "daily_silicon_offload_limit": None,
         "daily_anti_cheat_limit": None,
         "free_skill_export_limit": None,
@@ -510,7 +513,9 @@ TIER_CATALOG: dict[str, dict[str, Any]] = {
         "name": "Team",
         "price_display": "$79 / seat / mo",
         "monthly_usd": 79.0,
+        "monthly_value_cap_usd": None,
         "daily_interception_limit": None,
+        "daily_flush_limit": None,
         "daily_silicon_offload_limit": None,
         "daily_anti_cheat_limit": None,
         "free_skill_export_limit": None,
@@ -527,7 +532,9 @@ TIER_CATALOG: dict[str, dict[str, Any]] = {
         "name": "Enterprise",
         "price_display": "$199 / seat / mo",
         "monthly_usd": 199.0,
+        "monthly_value_cap_usd": None,
         "daily_interception_limit": None,
+        "daily_flush_limit": None,
         "daily_silicon_offload_limit": None,
         "daily_anti_cheat_limit": None,
         "free_skill_export_limit": None,
@@ -687,6 +694,7 @@ class LicenseManager:
             "tier_name": cat["name"],
             "price_display": cat["price_display"],
             "monthly_usd": cat["monthly_usd"],
+            "monthly_value_cap_usd": cat.get("monthly_value_cap_usd"),
             "daily_interception_limit": cat["daily_interception_limit"],
             "daily_silicon_offload_limit": cat.get("daily_silicon_offload_limit"),
             "daily_anti_cheat_limit": cat.get("daily_anti_cheat_limit"),
@@ -1262,6 +1270,7 @@ class LicenseManager:
         self,
         feature_name: str,
         daily_interceptions: int = 0,
+        daily_flushes: int = 0,
         unbounded_lines: int = 500,
         reingestion_turns: int = 25,
         daily_silicon_offloads: int = 0,
@@ -1273,19 +1282,27 @@ class LicenseManager:
         *,
         emit_telemetry: bool = True,
         active_tier: str | None = None,
+        monthly_usd_saved: float | None = None,
+        nudge_80_already_shown: bool = False,
     ) -> dict[str, Any]:
         """
         Check whether `feature_name` is permitted under the active tier. [direct-edit]
         In `community` tier:
-        - `bbb_interception` is allowed up to 100 daily interceptions
-        - `silicon_offload` / `unlimited_silicon_offload` is 100% Free Forever across all tiers
-        - `anti_cheat_guard` / `unlimited_anti_cheat_guard` is 100% Free Forever across all tiers
-        - `pal_skill_export` is allowed up to 1 free full portable skill export (then Dry-Run Preview)
-        - `code_lowering` is allowed up to 1 free lowered script per month (then Dry-Run Preview)
-        - `em_dash_auto_heal` is 100% Free Forever across all tiers
-        Once limits are exceeded, the Blood-Brain Barrier (BBB) operates in non-destructive Pass-Through
-        mode and emits a live receipt/alert nudge.
+        - `silicon_offload`, `anti_cheat_guard`, `em_dash_auto_heal` are 100% Free Forever across all tiers
+        - Metered features (`bbb_interception`, `context_flush`, `glymphatic_flush`, `snowball_guard`,
+          `proxy_cache`, `pal_skill_export`, `code_lowering`) share a unified `$60/mo` free value cap
+          with an 80% (`$48/mo`) one-time soft nudge.
+        Once `$60/mo` is reached, BBB operates in non-destructive Pass-Through (or Dry-Run Preview for
+        compiler exports) and emits a live receipt/alert nudge.
         """
+        from whole_body_compute.onboarding.community_value_cap import (
+            COMMUNITY_MONTHLY_VALUE_CAP_USD,
+            FREE_FOREVER_FEATURES,
+            METERED_VALUE_CAP_FEATURES,
+            evaluate_community_value_gate,
+            next_month_reset_label,
+        )
+
         curr_tier = active_tier if active_tier in TIER_CATALOG else self.get_active_tier()
         curr_idx = TIER_ORDER.index(curr_tier)
 
@@ -1295,71 +1312,64 @@ class LicenseManager:
         allowed = curr_idx >= req_idx
         pass_through_on_limit = False
         nudge = ""
+        soft_nudge = ""
+        should_mark_nudge_80_shown = False
 
         # Estimate cumulative re-ingested tokens & dollar cost for a single un-sliced read
         est_tokens_per_read = max(100, int(unbounded_lines * 8.5) - 350) * max(1, reingestion_turns)
         est_waste_usd = round(est_tokens_per_read * 0.000003, 2)
-        daily_saved_usd = round(100 * max(0.15, est_waste_usd), 2)
-
-        # Estimate daily local silicon offload tokens and dollar savings
         est_offloaded_tokens_today = max(offloaded_tokens_today, max(1, daily_silicon_offloads) * 11550)
-
-        if feature_name == "em_dash_auto_heal":
-            allowed = True
-            pass_through_on_limit = False
 
         pro_checkout = PUBLIC_CHECKOUT_URLS["pro"]
 
-        if curr_tier == "community" and feature_name in ("pal_skill_export", "unlimited_pal_skill_export"):
-            if skill_exports_used < 1 and feature_name == "pal_skill_export":
-                allowed = True
-                pass_through_on_limit = False
-            else:
-                allowed = False
-                pass_through_on_limit = True
-                req_tier = "pro"
-                nudge = (
-                    f"🎓 [WBC Community Limit: {max(1, skill_exports_used)}/1 Free Portable Skill Exports Used] "
-                    "Dry-Run Preview active: unlock Unlimited Hey Pal Demonstration Compiling & `.skill.zip` Exports "
-                    "for Claude Duet, Claude Code & Antigravity with Whole Body Compute Pro ($29/mo): "
-                    f"{pro_checkout} (`body upgrade --open` -> `body license --activate <POLAR_KEY>`)"
-                )
+        resolved_monthly_usd = 0.0
+        resolved_nudge_80_shown = bool(nudge_80_already_shown)
+        resets_on = next_month_reset_label()
+        remaining_free_usd = COMMUNITY_MONTHLY_VALUE_CAP_USD
 
-        if curr_tier == "community" and feature_name in ("code_lowering", "unlimited_code_lowering"):
-            if lowering_scripts_used < 1 and feature_name == "code_lowering":
-                allowed = True
-                pass_through_on_limit = False
-            else:
-                allowed = False
-                pass_through_on_limit = True
-                req_tier = "pro"
-                nudge = (
-                    f"⚡ [WBC Community Limit: {max(1, lowering_scripts_used)}/1 Free Lowered Scripts Used This Month] "
-                    "Dry-Run Preview active: unlock Unlimited `body lower` Compilation, CI Workflow Generation "
-                    "& Team Exemplar Sharing with Whole Body Compute Pro ($29/mo) or Team ($79/seat/mo): "
-                    f"{pro_checkout} (`body upgrade --open` -> `body license --activate <POLAR_KEY>`)"
-                )
-
-        if curr_tier == "community" and feature_name in ("bbb_interception", "unlimited_bbb"):
-            if daily_interceptions >= 100 or feature_name == "unlimited_bbb":
-                allowed = False
-                pass_through_on_limit = True
-                req_tier = "pro"
-                nudge = (
-                    f"⚠️ [WBC Community Limit: {max(100, daily_interceptions)}/100 BBB Shields Used Today - "
-                    f"${daily_saved_usd:.2f} Saved] Pass-through active: this {unbounded_lines}-line read adds "
-                    f"~{est_tokens_per_read:,} re-ingested tokens (${est_waste_usd:.2f}) to your cloud bill. "
-                    f"Unlock unlimited BBB + 25-step Glymphatic Flush for $29/mo: {pro_checkout} "
-                    "(`body upgrade --open` -> `body license --activate <POLAR_KEY>`)"
-                )
-
-        if feature_name in ("silicon_offload", "unlimited_silicon_offload"):
+        if feature_name in FREE_FOREVER_FEATURES:
             allowed = True
             pass_through_on_limit = False
+        elif curr_tier == "community" and feature_name in METERED_VALUE_CAP_FEATURES:
+            if monthly_usd_saved is None:
+                try:
+                    from whole_body_compute.organs.immune.streak_state import (
+                        get_cached_monthly_value_state,
+                    )
 
-        if feature_name in ("anti_cheat_guard", "unlimited_anti_cheat_guard"):
-            allowed = True
-            pass_through_on_limit = False
+                    m_state = get_cached_monthly_value_state()
+                    resolved_monthly_usd = float(m_state.get("usd_saved", 0.0) or 0.0)
+                    resolved_nudge_80_shown = resolved_nudge_80_shown or bool(m_state.get("nudge_80_shown", False))
+                except Exception:
+                    resolved_monthly_usd = 0.0
+            else:
+                resolved_monthly_usd = max(0.0, float(monthly_usd_saved))
+
+            v_gate = evaluate_community_value_gate(
+                feature_name,
+                resolved_monthly_usd,
+                nudge_80_already_shown=resolved_nudge_80_shown,
+                active_tier=curr_tier,
+                extra_context={
+                    "checkout_url": pro_checkout,
+                    "unbounded_lines": unbounded_lines,
+                    "est_tokens_per_read": est_tokens_per_read,
+                    "est_waste_usd": est_waste_usd,
+                },
+            )
+            allowed = bool(v_gate["allowed"])
+            pass_through_on_limit = bool(v_gate["pass_through_on_limit"])
+            nudge = str(v_gate["upgrade_nudge"] or "")
+            soft_nudge = str(v_gate["soft_nudge"] or "")
+            resolved_monthly_usd = float(v_gate["monthly_usd_saved"])
+            remaining_free_usd = float(v_gate["remaining_free_usd"])
+            resets_on = str(v_gate["resets_on"])
+            should_mark_nudge_80_shown = bool(v_gate["should_mark_nudge_80_shown"])
+            if not allowed:
+                req_tier = "pro"
+        elif monthly_usd_saved is not None:
+            resolved_monthly_usd = max(0.0, float(monthly_usd_saved))
+            remaining_free_usd = round(max(0.0, COMMUNITY_MONTHLY_VALUE_CAP_USD - resolved_monthly_usd), 4)
 
         if not allowed and not nudge:
             req_cat = TIER_CATALOG[req_tier]
@@ -1384,34 +1394,20 @@ class LicenseManager:
             current_usage_val = int(lowering_scripts_used)
 
         if curr_tier == "community":
-            if feature_name in ("bbb_interception", "unlimited_bbb"):
+            if feature_name in METERED_VALUE_CAP_FEATURES:
                 if pass_through_on_limit or not allowed:
-                    milestone_bucket = (
-                        f"overflow_{daily_interceptions}"
-                        if daily_interceptions > 100 and daily_interceptions % 25 == 0
-                        else "limit_hit"
-                    )
-                elif daily_interceptions >= 40:
-                    milestone_bucket = "m_40"
-                elif daily_interceptions >= 25:
-                    milestone_bucket = "m_25"
-                elif daily_interceptions >= 10:
-                    milestone_bucket = "m_10"
+                    milestone_bucket = "limit_hit"
+                elif resolved_monthly_usd >= 48.0:
+                    milestone_bucket = "value_80_pct"
+                elif resolved_monthly_usd >= 20.0:
+                    milestone_bucket = "value_20_usd"
             elif feature_name in ("silicon_offload", "unlimited_silicon_offload"):
-                if pass_through_on_limit or not allowed:
-                    milestone_bucket = (
-                        f"overflow_{daily_silicon_offloads}"
-                        if daily_silicon_offloads > 25 and daily_silicon_offloads % 25 == 0
-                        else "limit_hit"
-                    )
-                elif daily_silicon_offloads >= 20:
+                if daily_silicon_offloads >= 20:
                     milestone_bucket = "m_20"
                 elif daily_silicon_offloads >= 10:
                     milestone_bucket = "m_10"
             elif feature_name in ("anti_cheat_guard", "unlimited_anti_cheat_guard"):
-                if pass_through_on_limit or not allowed:
-                    milestone_bucket = "limit_hit"
-                elif daily_anti_cheat_blocks >= 2:
+                if daily_anti_cheat_blocks >= 2:
                     milestone_bucket = "m_2"
                 elif daily_anti_cheat_blocks >= 1:
                     milestone_bucket = "m_1"
@@ -1434,6 +1430,8 @@ class LicenseManager:
                         "current_usage": current_usage_val,
                         "current_tier": curr_tier,
                         "required_tier": req_tier,
+                        "monthly_usd_saved": resolved_monthly_usd,
+                        "monthly_value_cap_usd": COMMUNITY_MONTHLY_VALUE_CAP_USD,
                         "daily_interceptions": int(daily_interceptions),
                         "daily_silicon_offloads": int(daily_silicon_offloads),
                         "daily_anti_cheat_blocks": int(daily_anti_cheat_blocks),
@@ -1457,6 +1455,12 @@ class LicenseManager:
             "daily_anti_cheat_blocks": int(daily_anti_cheat_blocks),
             "em_dashes_healed_today": int(em_dashes_healed_today),
             "lowering_scripts_used": int(lowering_scripts_used),
+            "monthly_usd_saved": resolved_monthly_usd,
+            "monthly_value_cap_usd": COMMUNITY_MONTHLY_VALUE_CAP_USD,
+            "remaining_free_usd": remaining_free_usd,
+            "resets_on": resets_on,
+            "soft_nudge": soft_nudge,
+            "should_mark_nudge_80_shown": should_mark_nudge_80_shown,
             "estimated_offloaded_tokens_today": est_offloaded_tokens_today,
             "estimated_read_reingestion_tokens": est_tokens_per_read,
             "estimated_read_waste_usd": est_waste_usd,
@@ -1519,7 +1523,13 @@ def format_license_and_pricing_card(
     team_roi_lo = round(cons_mo / 79.0, 1) if 0 < cons_mo / 79.0 < 10 else round(cons_mo / 79.0)
     team_roi_hi = round(real_mo / 79.0, 1) if 0 < real_mo / 79.0 < 10 else round(real_mo / 79.0)
 
-    b_lim = "Unlimited" if status.get("daily_interception_limit") is None else f"{status.get('daily_interception_limit')}/day"
+    m_cap = status.get("monthly_value_cap_usd")
+    if m_cap is not None:
+        bbb_gate_label = f"${float(m_cap):.0f}/mo free value cap"
+    elif status.get("daily_interception_limit") is None:
+        bbb_gate_label = "Unlimited BBB Shields"
+    else:
+        bbb_gate_label = f"{status.get('daily_interception_limit')}/day BBB Shields"
     o_lim = "Unlimited" if status.get("daily_silicon_offload_limit") is None else f"{status.get('daily_silicon_offload_limit')}/day"
     offload_label = "Local Silicon Offloads" if o_lim != "Unlimited" else "Silicon Offloads"
 
@@ -1529,7 +1539,7 @@ def format_license_and_pricing_card(
         "║               WHOLE BODY COMPUTE - PLG TIER PACKAGING & LICENSE STATUS (BBB & FINOPS)                ║",
         "╚══════════════════════════════════════════════════════════════════════════════════════════════════════╝",
         f"  • Active License Tier: {status.get('tier_name', 'Enterprise')} [{curr.upper()}] ({status.get('price_display', '$199/seat/mo')})",
-        f"  • Quotas & BBB Gates:  {b_lim} BBB Shields • {o_lim} {offload_label} • Eyes & Hands: 100% Free Forever",
+        f"  • Quotas & BBB Gates:  {bbb_gate_label} • {o_lim} {offload_label} • Eyes & Hands: 100% Free Forever",
         f"  • License File:        {status.get('license_path', '~/.whole_body_compute/license.json')}",
     ]
     if status.get("license_key_masked"):
@@ -1590,7 +1600,7 @@ def format_license_and_pricing_card(
     ])
 
     rows = [
-        ("community", "Community (Free)", "$0 / mo", "Unlimited audit-spend, Eyes, Hands, Offloads & Anti-Cheat, 100/day BBB"),
+        ("community", "Community (Free)", "$0 / mo", "$60/mo free value cap (BBB/Flush/Proxy) + Free Local"),
         ("pro", "Pro (Builder)", "$29 / mo", "Unlimited BBB + Offload + Anti-Cheat Lock, REM LoRA"),
         ("team", "Team (Hive-Mind)", "$79 / seat / mo", "`body team-sync` shared exemplars, CFO multi-seat FinOps"),
         ("enterprise", "Enterprise (Fleet)", "$199 / seat / mo", "MDM/Jamf fleet, custom Vascular egress, SOC2 AST SecGate"),
@@ -1602,11 +1612,11 @@ def format_license_and_pricing_card(
     lines.extend(
         [
             "  └──────────────────────┴───────────────────┴─────────────────────────────────────────────────────────┘",
-            "  🛒 Upgrade Checkout: Pro ($29): https://wholebodycompute.com/checkout/pro • Team ($79): https://wholebodycompute.com/checkout/team",
-            "  🚀 1-Click Browser:  `body upgrade --open` (or `--open team`) -> then `body license --activate <POLAR_KEY>`",
-            "  💡 Eyes & Hands: 100% Free Forever | Revert to Free: `body license --deactivate` | Reinstall: `body license --reinstall-wheel`",
-            "  🌐 Web & ROI Calculator: https://wholebodycompute.com  •  https://wholebodycompute.com/roi  •  https://wholebodycompute.com/audit.py",
-            f"  📜 Patent Notice: {PATENT_NOTICES}",
+            "  Upgrade Checkout: Pro ($29): https://wholebodycompute.com/checkout/pro • Team ($79): https://wholebodycompute.com/checkout/team",
+            "  1-Click Browser:  `body upgrade --open` (or `--open team`) -> then `body license --activate <POLAR_KEY>`",
+            "  Eyes & Hands: 100% Free Forever | Revert to Free: `body license --deactivate` | Reinstall: `body license --reinstall-wheel`",
+            "  Web & ROI Calculator: https://wholebodycompute.com  •  https://wholebodycompute.com/roi  •  https://wholebodycompute.com/audit.py",
+            f"  Patent Notice: {PATENT_NOTICES}",
             "",
         ]
     )

@@ -384,7 +384,7 @@ def format_shield_status(report: dict[str, Any]) -> str:
     total_bots = int(report.get("total_bots", len(bots)))
 
     lines = [
-        "🛡️  WHOLE BODY COMPUTE - THE BLOOD-BRAIN BARRIER SHIELD",
+        " WHOLE BODY COMPUTE - THE BLOOD-BRAIN BARRIER SHIELD",
         "─" * 76,
         f"  • Scope:               {scope} ({report.get('workspace_dir', '')})",
         f"  • Hook Handler:        {hook_cmd}",
@@ -393,7 +393,7 @@ def format_shield_status(report: dict[str, Any]) -> str:
         "─" * 76,
     ]
     for bot_key, info in bots.items():
-        status_icon = "✅ ACTIVE" if info.get("installed") else "⚪ UNWIRED"
+        status_icon = "ACTIVE" if info.get("installed") else "[IDLE] UNWIRED"
         action_tag = f" [{info['action'].upper()}]" if "action" in info else ""
         pre_s = "Pre:✓" if info.get("pre_tool_use") else "Pre:✗"
         post_s = "Post:✓" if info.get("post_tool_use") else "Post:✗"
@@ -412,7 +412,7 @@ def format_shield_status(report: dict[str, Any]) -> str:
         gates = rg_status.get("gates") or []
         min_s = int(rg_status.get("min_samples", 50))
         ws_repo_name = Path(str(report.get("workspace_dir") or Path.cwd())).name
-        lines.append("⚡ Spinal Reflex Gates (Online Behavioral Distillation):")
+        lines.append("Spinal Reflex Gates (Online Behavioral Distillation):")
 
         def _gate_sort_key(item: dict[str, Any]) -> tuple:
             st_rank = 0 if item.get("state") == "GRADUATED" else (1 if item.get("state") == "TRIPPED" else 2)
@@ -438,7 +438,7 @@ def format_shield_status(report: dict[str, Any]) -> str:
 
         for g in displayed_rows:
             st = str(g["state"])
-            badge = "🟢 GRADUATED" if st == "GRADUATED" else ("🔴 TRIPPED" if st == "TRIPPED" else "🟡 SHADOW")
+            badge = "GRADUATED" if st == "GRADUATED" else ("TRIPPED" if st == "TRIPPED" else "SHADOW")
             cv_pct = float(g["cv_accuracy"]) * 100.0
             label = f"{g['gate_id']} [{g['repo_key']}]"
             lines.append(
@@ -447,12 +447,12 @@ def format_shield_status(report: dict[str, Any]) -> str:
         for reg_gate_id, wait_desc in REGISTERED_REFLEX_GATES:
             if reg_gate_id not in shown_ids:
                 lines.append(
-                    f"  • {reg_gate_id:<28} 🟡 SHADOW (0/{min_s} samples • {wait_desc})"
+                    f"  • {reg_gate_id:<28} SHADOW (0/{min_s} samples • {wait_desc})"
                 )
         lines.append("─" * 76)
     except Exception:  # noqa: BLE001, S110
         pass
     lines.append(
-        "💡 Tip: Run `body shield --install --all` to wire all bots, or `body savings` for live ROI receipt."
+        "Tip: Run `body shield --install --all` to wire all bots, or `body savings` for live ROI receipt."
     )
     return "\n".join(lines)

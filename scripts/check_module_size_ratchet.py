@@ -18,6 +18,8 @@ SPLIT_DIRS: tuple[str, ...] = (
     "src/whole_body_compute/local/reflex_gate",
     "src/whole_body_compute/local/scout",
     "src/whole_body_compute/integrations/foveal_vision",
+    "src/whole_body_compute/onboarding/begin_flow",
+    "scripts/export_open_core_lib",
 )
 
 

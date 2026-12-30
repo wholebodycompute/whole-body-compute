@@ -83,8 +83,8 @@ MODEL_FULL_PRICING_PER_M: dict[str, tuple[float, float, float, float]] = {
     "gemini-4-carbon": (4.00, 4.00, 0.40, 20.00),
     "gemini-4-neon": (3.00, 3.00, 0.30, 15.00),
     "gemini-4-hydrogen": (1.50, 1.50, 0.15, 7.50),
-    "gemini-helium": (1.50, 1.50, 0.15, 7.50),
-    "gemini-4-helium": (1.50, 1.50, 0.15, 7.50),
+    "gemini-helium": (1.50, 1.50, 0.075, 7.50),
+    "gemini-4-helium": (1.50, 1.50, 0.075, 7.50),
     "gemini-3.8-flash": (0.75, 0.75, 0.075, 3.75),
     "gemini-3-8-flash": (0.75, 0.75, 0.075, 3.75),
     "gemini-3.5-flash-lite": (0.20, 0.20, 0.02, 0.80),
@@ -302,6 +302,9 @@ class ProxyCostReceipt:
     equivalent_input_tokens_saved: int
     long_context_cliff_applied: bool = False
     long_context_multiplier: float = 1.0
+    cache_write_1h_tokens: int = 0
+    service_tier_multiplier: float = 1.0
+    tool_surcharge_usd: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -519,17 +522,48 @@ def lookup_proxy_model_pricing(
     return rates
 
 
+def _model_encodes_fast_tier(model: str) -> bool:
+    """Return True if `model` already encodes a `-fast` tier multiplier in its base rates."""
+    key = _strip_provider_namespaces(strip_xai_model_prefix(model).lower())
+    return "-fast" in key or "_fast" in key
+
+
+def _resolve_service_tier_multiplier(
+    model: str,
+    *,
+    speed: str | None = None,
+    service_tier: str | None = None,
+    is_cli_route: bool = False,
+) -> float:
+    """Resolve speed / service-tier billing multiplier without double-applying `-fast` slugs."""
+    if is_cli_route or is_local_model_slug(model) or _model_encodes_fast_tier(model):
+        return 1.0
+    speed_norm = (speed or "").strip().lower()
+    tier_norm = (service_tier or "").strip().lower()
+    if speed_norm == "fast":
+        return 6.0 if is_anthropic_model_slug(model) else 2.0
+    if tier_norm == "priority":
+        return 2.0
+    if tier_norm in ("flex", "batch"):
+        return 0.5
+    return 1.0
+
+
 def compute_proxy_call_cost(
     model: str,
     *,
     uncached_input_tokens: int = 0,
     cache_write_tokens: int = 0,
+    cache_write_1h_tokens: int = 0,
     cache_read_tokens: int = 0,
     output_tokens: int = 0,
     baseline_model: str | None = None,
     route_mode: str | None = None,
     apply_long_context_cliff: bool = True,
     context_tokens: int | None = None,
+    speed: str | None = None,
+    service_tier: str | None = None,
+    web_search_requests: int = 0,
 ) -> ProxyCostReceipt:
     """
     Compute baseline uncached USD vs. actual cache-adjusted (or downshifted / CLI) USD.
@@ -541,10 +575,11 @@ def compute_proxy_call_cost(
     for an Anthropic/Claude model, applies `2x` input/cache rates and `1.5x` output rate.
     """
     u_in = max(0, int(uncached_input_tokens or 0))
-    cw = max(0, int(cache_write_tokens or 0))
+    cw_5m = max(0, int(cache_write_tokens or 0))
+    cw_1h = max(0, int(cache_write_1h_tokens or 0))
     cr = max(0, int(cache_read_tokens or 0))
     out = max(0, int(output_tokens or 0))
-    total_in = u_in + cw + cr
+    total_in = u_in + cw_5m + cw_1h + cr
     eff_ctx_tokens = max(0, int(context_tokens)) if context_tokens is not None else total_in
 
     norm_route = (route_mode or "").strip().lower()
@@ -569,22 +604,45 @@ def compute_proxy_call_cost(
             prompt_tokens=eff_ctx_tokens,
             apply_long_context_cliff=apply_long_context_cliff,
         )
+    a_cw_1h_p = 2.0 * a_in_p
+    tier_mult = _resolve_service_tier_multiplier(
+        model,
+        speed=speed,
+        service_tier=service_tier,
+        is_cli_route=is_cli_route,
+    )
+    tool_usd = (
+        0.0
+        if (is_cli_route or is_local_model_slug(model))
+        else (max(0, int(web_search_requests or 0)) * 0.01)
+    )
 
-    baseline_usd = ((total_in / 1_000_000.0) * b_in_p) + ((out / 1_000_000.0) * b_out_p)
-    actual_usd = (
+    baseline_usd = (
+        ((total_in / 1_000_000.0) * b_in_p)
+        + ((out / 1_000_000.0) * b_out_p)
+        + tool_usd
+    )
+    actual_token_usd = (
         ((u_in / 1_000_000.0) * a_in_p)
-        + ((cw / 1_000_000.0) * a_cw_p)
+        + ((cw_5m / 1_000_000.0) * a_cw_p)
+        + ((cw_1h / 1_000_000.0) * a_cw_1h_p)
         + ((cr / 1_000_000.0) * a_cr_p)
         + ((out / 1_000_000.0) * a_out_p)
     )
+    actual_usd = (actual_token_usd * tier_mult) + tool_usd
     net_saved = baseline_usd - actual_usd
 
     if b_in_p > 0.0 and (is_cli_route or (baseline_model and baseline_model != model)):
         eq_tok = round(max(0.0, net_saved) / (b_in_p / 1_000_000.0))
     elif a_in_p > 0.0 and cr > 0:
-        # 0.10x cache read saves 90% of read tokens minus 25% write premium
+        # 0.10x cache read saves 90% of read tokens minus 5m/1h write premiums
         eq_tok = max(
-            0, round(cr * (1.0 - (a_cr_p / a_in_p)) - cw * ((a_cw_p / a_in_p) - 1.0))
+            0,
+            round(
+                cr * (1.0 - (a_cr_p / a_in_p))
+                - cw_5m * ((a_cw_p / a_in_p) - 1.0)
+                - cw_1h * 1.0
+            ),
         )
     else:
         eq_tok = 0
@@ -602,7 +660,7 @@ def compute_proxy_call_cost(
     return ProxyCostReceipt(
         model=model,
         uncached_input_tokens=u_in,
-        cache_write_tokens=cw,
+        cache_write_tokens=cw_5m,
         cache_read_tokens=cr,
         output_tokens=out,
         baseline_uncached_usd=round(baseline_usd, 6),
@@ -611,6 +669,9 @@ def compute_proxy_call_cost(
         equivalent_input_tokens_saved=eq_tok,
         long_context_cliff_applied=cliff_applied,
         long_context_multiplier=cliff_mult,
+        cache_write_1h_tokens=cw_1h,
+        service_tier_multiplier=tier_mult,
+        tool_surcharge_usd=round(tool_usd, 6),
     )
 
 

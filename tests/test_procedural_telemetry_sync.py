@@ -946,6 +946,7 @@ def test_pro_conversion_friction_fixes_doctor_paywall_and_free_csi(
     assert f"cohort_id={cohort_id}" in card_txt
 
     # 3. Read-only `body context` runs free on Community with synthetic transcript
+    #    once the $60/mo free value cap is exhausted (action mode `--auto` stays Pro-gated).
     brain_dir = tmp_path / "brain"
     conv_logs = brain_dir / "conv-free-csi-001" / ".system_generated" / "logs"
     conv_logs.mkdir(parents=True, exist_ok=True)
@@ -958,6 +959,10 @@ def test_pro_conversion_friction_fixes_doctor_paywall_and_free_csi(
         encoding="utf-8",
     )
     monkeypatch.setenv("AGY_BRAIN_DIR", str(brain_dir))
+    monkeypatch.setattr(
+        "whole_body_compute.organs.immune.streak_state.get_cached_monthly_value_state",
+        lambda *_a, **_kw: {"usd_saved": 60.0, "nudge_80_shown": True},
+    )
 
     rc_ctx = cli_main(["context", "--json"])
     assert rc_ctx == 0
@@ -1012,6 +1017,7 @@ def test_pro_conversion_friction_fixes_doctor_paywall_and_free_csi(
     assert claude_ctx["pro_flush_locked"] is True
 
     # 5. Outbound telemetry defaults to zero-IP Cloudflare edge relay (`/v1/telemetry`) when POSTHOG_HOST unset
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)
     monkeypatch.delenv("BODY_TELEMETRY", raising=False)
     monkeypatch.delenv("WBC_TELEMETRY_INGEST_URL", raising=False)
     monkeypatch.delenv("POSTHOG_HOST", raising=False)

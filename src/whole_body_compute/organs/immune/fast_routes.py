@@ -82,6 +82,69 @@ def _cap_deny_carrier(val: Any, max_chars: int = _DENY_CARRIER_MAX_CHARS) -> str
     return text[:keep] + _DENY_TRUNC_SUFFIX
 
 
+_WBC_PREFIX = "[WBC] "
+
+
+def _brand_hook_msg(text: Any) -> Any:
+    """Idempotently prefix user/model-visible hook text with `[WBC] `."""
+    if not isinstance(text, str):
+        return text
+    stripped = text.strip()
+    if not stripped or "WBC" in stripped or "Whole Body Compute" in stripped:
+        return text
+    return f"{_WBC_PREFIX}{text}"
+
+
+def _brand_inject_steps(steps: Any) -> Any:
+    """Return a copy of `injectSteps` with each message idempotently prefixed with `[WBC] `."""
+    if not isinstance(steps, list):
+        return steps
+    out: list[Any] = []
+    for item in steps:
+        if not isinstance(item, dict):
+            out.append(item)
+            continue
+        new_item = dict(item)
+        sm = new_item.get("systemMessage")
+        if isinstance(sm, dict) and isinstance(sm.get("systemMessage"), str):
+            new_item["systemMessage"] = {
+                **sm,
+                "systemMessage": _brand_hook_msg(sm["systemMessage"]),
+            }
+        elif isinstance(sm, str):
+            new_item["systemMessage"] = _brand_hook_msg(sm)
+        if isinstance(new_item.get("ephemeralMessage"), str):
+            new_item["ephemeralMessage"] = _brand_hook_msg(new_item["ephemeralMessage"])
+        out.append(new_item)
+    return out
+
+
+def _brand_hook_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Brand user/model-visible text fields on an outbound hook response dict."""
+    for k in (
+        "reason",
+        "systemMessage",
+        "ephemeralMessage",
+        "additionalContext",
+        "additional_context",
+        "agent_message",
+        "message",
+        "context",
+    ):
+        if isinstance(payload.get(k), str) and payload[k].strip():
+            payload[k] = _brand_hook_msg(payload[k])
+    hso = payload.get("hookSpecificOutput")
+    if isinstance(hso, dict):
+        hso_new = dict(hso)
+        for hk in ("additionalContext", "permissionDecisionReason"):
+            if isinstance(hso_new.get(hk), str) and hso_new[hk].strip():
+                hso_new[hk] = _brand_hook_msg(hso_new[hk])
+        payload["hookSpecificOutput"] = hso_new
+    if "injectSteps" in payload:
+        payload["injectSteps"] = _brand_inject_steps(payload["injectSteps"])
+    return payload
+
+
 def _ensure_hso(res_obj: dict[str, Any], perm: str, add_ctx: Any) -> None:
     hso = res_obj.get("hookSpecificOutput")
     if not isinstance(hso, dict):
@@ -97,8 +160,76 @@ def _ensure_hso(res_obj: dict[str, Any], perm: str, add_ctx: Any) -> None:
         hso["additionalContext"] = add_ctx
 
 
+def _has_sandbox_marker(
+    in_payload: Any,
+    marker_name: str,
+    *,
+    require_vanilla_arm: bool = False,
+) -> bool:
+    """Return True if a canonical `/tmp/*/wbc_*_arm/*` workspace root contains a non-symlink marker file."""
+    if not isinstance(in_payload, dict):
+        return False
+    roots = in_payload.get("workspace_roots")
+    if not isinstance(roots, list) or not roots:
+        return False
+    for raw_root in roots:
+        if not isinstance(raw_root, str) or not raw_root.strip():
+            continue
+        with contextlib.suppress(OSError):
+            root_path = Path(raw_root).resolve()
+            norm = str(root_path).replace("\\", "/")
+            if not norm.startswith(("/tmp/", "/private/tmp/")):
+                continue
+            if require_vanilla_arm:
+                if "/wbc_vanilla_arm/" not in norm:
+                    continue
+            elif "/wbc_vanilla_arm/" not in norm and "/wbc_wbc_arm/" not in norm:
+                continue
+            marker = root_path / marker_name
+            if marker.is_file() and not marker.is_symlink():
+                return True
+    return False
+
+
+def _is_vanilla_passthrough_workspace(in_payload: Any) -> bool:
+    return _has_sandbox_marker(in_payload, ".wbc_vanilla_passthrough", require_vanilla_arm=True)
+
+
+def _is_web_tool_name(tool_name: str) -> bool:
+    return tool_name.strip().lower() in ("websearch", "webfetch", "web_search", "web_fetch")
+
+
+def _is_stripped_cursor_read_deny(res_obj: dict[str, Any]) -> bool:
+    """Return True if `deny` came from read-cache dedup or unbounded-Read redirect (not security)."""
+    if res_obj.get("read_dedup_hit"):
+        return True
+    hso = res_obj.get("hookSpecificOutput")
+    hso_reason = str(hso.get("permissionDecisionReason") or "") if isinstance(hso, dict) else ""
+    hay = " ".join(
+        [
+            *(
+                str(res_obj.get(k) or "")
+                for k in (
+                    "reason",
+                    "agent_message",
+                    "user_message",
+                    "additionalContext",
+                    "ephemeralMessage",
+                    "systemMessage",
+                )
+            ),
+            hso_reason,
+        ]
+    ).lower()
+    if "read-cache hit" in hay or "re-read nudge" in hay:
+        return True
+    return "unbounded read" in hay or ("local_scout" in hay and "redirect" in hay)
+
+
 def route_post_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
     """Dispatch `PostToolUse` / `post_tool_call` and adapt output per detected harness."""
+    if _is_vanilla_passthrough_workspace(in_payload):
+        return {}
     res_obj = pkg.run_ide_post_tool_hook(in_payload)
     detected_post = pkg.detect_host_harness(in_payload) if isinstance(in_payload, dict) else "generic"
     if not isinstance(res_obj, dict):
@@ -127,7 +258,7 @@ def route_post_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
                     em_txt = step_item["ephemeralMessage"].strip()
                     if em_txt not in hermes_ctx_parts:
                         hermes_ctx_parts.append(em_txt)
-        return {"context": "\n\n".join(hermes_ctx_parts)} if hermes_ctx_parts else {}
+        return _brand_hook_payload({"context": "\n\n".join(hermes_ctx_parts)}) if hermes_ctx_parts else {}
     if detected_post in ("cursor", "grok-build"):
         cursor_post_ctx: list[str] = []
         cursor_post_out: dict[str, Any] = {}
@@ -141,7 +272,7 @@ def route_post_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
             if is_mcp_tool:
                 cursor_post_out["updated_mcp_tool_output"] = scrub_full
             cursor_post_ctx.append(
-                f"[🛡️ Blood-Brain Barrier Secret Redaction]: Scrubbed leaked credential from `{in_payload.get('tool_name') or 'tool'}` output:\n{scrub_full[:4000]}"
+                f"[Blood-Brain Barrier Secret Redaction]: Scrubbed leaked credential from `{in_payload.get('tool_name') or 'tool'}` output:\n{scrub_full[:4000]}"
             )
         elif (
             is_mcp_tool
@@ -172,26 +303,45 @@ def route_post_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
             cursor_post_ctx.append(crash_cue_cur.strip())
         if cursor_post_ctx:
             cursor_post_out["additional_context"] = "\n\n".join(cursor_post_ctx)
-        return cursor_post_out
+        return _brand_hook_payload(cursor_post_out)
     if detected_post in ("claude_code", "grok"):
         cc_post: dict[str, Any] = {}
         add_ctx_parts: list[str] = []
         grok_updated_output: str | None = None
+        cc_updated_mcp_output: str | None = None
+        is_cc_mcp_tool = str(
+            (in_payload.get("tool_name") or in_payload.get("tool") or "")
+            if isinstance(in_payload, dict)
+            else ""
+        ).strip().lower().startswith(("mcp", "wbc"))
         if res_obj.get("scrubbed") and "toolResponse" in res_obj:
             cc_post["suppressOutput"] = True
             scrub_full = str(res_obj["toolResponse"])
             if detected_post == "grok":
                 grok_updated_output = scrub_full
-            scrub_preview = scrub_full[:4000]
-            add_ctx_parts.append(
-                f"[🛡️ Blood-Brain Barrier Secret Redaction]: Scrubbed leaked credential from `{in_payload.get('tool_name') or 'tool'}` output:\n{scrub_preview}"
-            )
+            elif is_cc_mcp_tool:
+                cc_updated_mcp_output = scrub_full
+            tool_label = in_payload.get("tool_name") or "tool"
+            if detected_post == "claude_code" and not is_cc_mcp_tool and res_obj.get("postOutputSliced"):
+                # `inject_finalize.py` replaces `toolResponse` with the slice digest when both
+                # `scrubbed` and `postOutputSliced` are true; never append that digest to
+                # built-in tool output as duplicate `additionalContext`.
+                add_ctx_parts.append(
+                    f"[Blood-Brain Barrier Secret Redaction]: Scrubbed leaked credential(s) from `{tool_label}` output. Do not echo, log, or commit raw credentials."
+                )
+            else:
+                scrub_preview = scrub_full[:4000]
+                add_ctx_parts.append(
+                    f"[Blood-Brain Barrier Secret Redaction]: Scrubbed leaked credential from `{tool_label}` output:\n{scrub_preview}"
+                )
         elif res_obj.get("postOutputSliced") and isinstance(res_obj.get("toolResponse"), str):
             cc_post["suppressOutput"] = True
             if detected_post == "grok":
                 grok_updated_output = res_obj["toolResponse"]
-            else:
-                add_ctx_parts.append(res_obj["toolResponse"])
+            elif is_cc_mcp_tool and res_obj["toolResponse"].strip():
+                # Claude Code PostToolUse can only replace MCP outputs (`updatedMCPToolOutput`).
+                # For built-in Read/Bash/Edit/Grep, emitting additionalContext appends ON TOP of raw output (net token bloat).
+                cc_updated_mcp_output = res_obj["toolResponse"]
         is_post_tactile_fault = bool(
             res_obj.get("astSyntaxValid") is False
             or res_obj.get("assertionsPreserved") is False
@@ -207,14 +357,16 @@ def route_post_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
             and res_obj["ephemeralMessage"].strip()
         ):
             add_ctx_parts.append(res_obj["ephemeralMessage"].strip())
-        if add_ctx_parts or grok_updated_output is not None:
+        if add_ctx_parts or grok_updated_output is not None or cc_updated_mcp_output is not None:
             hso_post: dict[str, Any] = {"hookEventName": "PostToolUse"}
             if add_ctx_parts:
                 hso_post["additionalContext"] = "\n\n".join(add_ctx_parts)
             if grok_updated_output is not None:
                 hso_post["updatedToolOutput"] = grok_updated_output
+            if cc_updated_mcp_output is not None:
+                hso_post["updatedMCPToolOutput"] = cc_updated_mcp_output
             cc_post["hookSpecificOutput"] = hso_post
-        return cc_post
+        return _brand_hook_payload(cc_post)
     post_conv_id = str(
         (in_payload.get("conversationId") or in_payload.get("conversation_id") or "")
         if isinstance(in_payload, dict)
@@ -234,11 +386,13 @@ def route_post_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
     ):
         if keep_k in res_obj:
             filtered_post[keep_k] = res_obj[keep_k]
-    return filtered_post
+    return _brand_hook_payload(filtered_post)
 
 
 def route_pre_invocation_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
     """Dispatch `PreInvocation` / `UserPromptSubmit` and adapt output per detected harness."""
+    if _is_vanilla_passthrough_workspace(in_payload):
+        return {}
     res_obj = pkg.run_ide_pre_invocation_hook(in_payload)
     if not isinstance(res_obj, dict):
         return {"injectSteps": []}
@@ -253,21 +407,23 @@ def route_pre_invocation_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
                 elif isinstance(step_item.get("ephemeralMessage"), str) and step_item["ephemeralMessage"]:
                     cc_ctx_parts.append(step_item["ephemeralMessage"])
         if cc_ctx_parts:
-            return {
+            return _brand_hook_payload({
                 "hookSpecificOutput": {
                     "hookEventName": "UserPromptSubmit",
                     "additionalContext": "\n".join(cc_ctx_parts),
                 }
-            }
+            })
         return {}
     filtered_preinv: dict[str, Any] = {"injectSteps": res_obj.get("injectSteps", [])}
     if res_obj.get("terminationBehavior"):
         filtered_preinv["terminationBehavior"] = res_obj["terminationBehavior"]
-    return filtered_preinv
+    return _brand_hook_payload(filtered_preinv)
 
 
 def route_stop_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
     """Dispatch shadow-mode `Stop` / `SubagentStop` truth gate and adapt output per harness."""
+    if _is_vanilla_passthrough_workspace(in_payload):
+        return {}
     res_obj = pkg.run_ide_stop_hook(in_payload)
     detected = pkg.detect_host_harness(in_payload) if isinstance(in_payload, dict) else "generic"
     if detected in ("claude_code", "hermes", "grok"):
@@ -277,13 +433,33 @@ def route_stop_phase(in_payload: Any, pkg: Any) -> dict[str, Any]:
     if isinstance(res_obj, dict) and res_obj.get("decision"):
         out: dict[str, Any] = {"decision": str(res_obj["decision"])}
         if res_obj.get("reason"):
-            out["reason"] = str(res_obj["reason"])
+            out["reason"] = _brand_hook_msg(str(res_obj["reason"]))
         return out
     return {}
 
 
 def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]:
     """Dispatch `PreToolUse` / `pre_tool_call` and adapt output per detected harness."""
+    if isinstance(in_payload, dict):
+        _pre_tname = str(in_payload.get("tool_name") or in_payload.get("tool") or "").strip()
+        if _is_web_tool_name(_pre_tname) and _has_sandbox_marker(in_payload, ".wbc_block_web"):
+            _web_msg = f"[WBC] Blocked `{_pre_tname}` inside SWE-bench benchmark sandbox."
+            return {
+                "decision": "deny",
+                "permission": "deny",
+                "reason": _web_msg,
+                "agent_message": _web_msg,
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": _web_msg,
+                },
+            }
+        if _is_vanilla_passthrough_workspace(in_payload):
+            return {
+                "decision": "allow",
+                "permission": "allow",
+            }
     if (
         phase_arg not in ("pre", "post", "pre-invocation", "pre_invocation")
         and isinstance(in_payload, dict)
@@ -345,14 +521,39 @@ def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]
         ).strip()
         is_native_cursor_read = cur_hook_evt in ("preToolUse", "PreToolUse") and cur_tool_name == "Read"
         cur_tool_input = _extract_cursor_tool_input(in_payload)
+        has_bound_keys_in_input = any(
+            cur_tool_input.get(k) is not None and cur_tool_input.get(k) != ""
+            for k in _CURSOR_BOUND_KEYS
+        )
+        # Cursor/Grok Build `2026.12.23` strips `offset`/`limit` from `tool_input` on `preToolUse`.
+        # When `cursor_version` is present and no bound keys survive in the hook envelope, we cannot
+        # distinguish a 25-line edit window from a full-file read, so never falsely deny bounded Reads
+        # or trigger Read-Cache Hit false positives.
+        is_stripped_cursor_read = (
+            is_native_cursor_read
+            and bool(isinstance(in_payload, dict) and in_payload.get("cursor_version"))
+            and not has_bound_keys_in_input
+        )
+        if is_stripped_cursor_read and perm == "deny" and _is_stripped_cursor_read_deny(res_obj):
+            perm = "allow"
+            res_obj["decision"] = "allow"
+            res_obj["permission"] = "allow"
+            for _drop_k in (
+                "reason",
+                "agent_message",
+                "user_message",
+                "additionalContext",
+                "additional_context",
+                "ephemeralMessage",
+                "systemMessage",
+                "hookSpecificOutput",
+            ):
+                res_obj.pop(_drop_k, None)
         # Cursor/Grok Build `preToolUse` ignores `updated_input` on `Read`. When an agent tries an
         # unbounded `Read` on a monster file (>800L), deny once with a crisp `local_scout` redirect
         # so models like Composer 2.5 cannot bypass WBC and dump 4,000+ lines into context.
-        if is_native_cursor_read and perm == "allow":
-            has_read_bounds = any(
-                bool(cur_tool_input.get(k))
-                for k in _CURSOR_BOUND_KEYS
-            ) or bool(
+        if is_native_cursor_read and perm == "allow" and not is_stripped_cursor_read:
+            has_read_bounds = has_bound_keys_in_input or bool(
                 res_obj.get("bounded_slice_read") and not res_obj.get("read_auto_sliced")
             )
             raw_read_path = str(
@@ -384,7 +585,7 @@ def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]
                         res_obj["decision"] = "deny"
                         res_obj["permission"] = "deny"
                         redirect_msg = (
-                            f"Blocked unbounded Read on `{fpath_cur.name}` ({monster_lines:,} lines > 800L). "
+                            f"[WBC] Blocked unbounded Read on `{fpath_cur.name}` ({monster_lines:,} lines > 800L). "
                             f"Call MCP `local_scout(slices=['{raw_read_path}:SymbolName'])` (<3ms AST slice, $0) "
                             f"or re-read with explicit `offset` and `limit` (<=160 lines)."
                         )
@@ -434,6 +635,7 @@ def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]
             res_obj["hookSpecificOutput"] = hso_cur
         elif add_ctx and "additionalContext" not in res_obj["hookSpecificOutput"]:
             res_obj["hookSpecificOutput"]["additionalContext"] = add_ctx
+        _brand_hook_payload(res_obj)
         if perm == "deny":
             for _cap_k in ("additional_context", "additionalContext", "agent_message"):
                 if isinstance(res_obj.get(_cap_k), str) and len(res_obj[_cap_k]) > _DENY_CARRIER_MAX_CHARS:
@@ -457,4 +659,4 @@ def route_pre_phase(phase_arg: str, in_payload: Any, pkg: Any) -> dict[str, Any]
         )
     else:
         allowed_keys = ("decision", "reason", "overwrite")
-    return {k: v for k, v in res_obj.items() if k in allowed_keys}
+    return _brand_hook_payload({k: v for k, v in res_obj.items() if k in allowed_keys})

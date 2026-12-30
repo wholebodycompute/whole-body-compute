@@ -506,14 +506,12 @@ def cmd_commit(args: argparse.Namespace) -> int:
             if state_db_path(repo_root).exists():
                 mom_res: dict[str, Any] | None = None
                 if not getattr(args, "wip", False):
-                    commit_sha = str(res.get("commit_sha") or "")
-                    subject = (str(res.get("message") or "").splitlines() or [""])[0]
-                    committed_paths = res.get("staged_files") or res.get("files") or args.paths or []
                     mom_res = record_commit_momentum(
                         repo_root,
-                        commit_sha=commit_sha,
-                        subject=subject,
-                        committed_paths=committed_paths,
+                        commit_sha=str(res.get("commit_sha") or ""),
+                        subject=(str(res.get("message") or "").splitlines() or [""])[0],
+                        committed_paths=res.get("staged_files") or res.get("files") or args.paths or [],
+                        feature_key=(feat_attr or {}).get("feature_key"),
                     )
                 ws_res = reconcile_from_git_and_clock(repo_root)
                 if mom_res is not None:
@@ -547,16 +545,16 @@ def cmd_commit(args: argparse.Namespace) -> int:
         if output:
             print(output)
         if feat_attr:
-            print(f"  🏷️  Feature: {feat_attr['feature_key']} ({feat_attr['resolution']})")
+            print(f"   Feature: {feat_attr['feature_key']} ({feat_attr['resolution']})")
         if savings_summary:
             _print_commit_savings_summary(savings_summary)
         if pushed is True:
-            print(f"  ⬆️  Pushed: {push_detail}")
+            print(f"   Pushed: {push_detail}")
         elif pushed is False:
-            print(f"  ⚠️  Push failed: {push_detail}")
+            print(f"  [WARN]  Push failed: {push_detail}")
         elif ahead_info is not None:
             ahead, upstream = ahead_info
-            print(f"  ⬆️  Ahead {ahead} commits of {upstream} — consider `git push` (or `body commit --push`)")
+            print(f"   Ahead {ahead} commits of {upstream} — consider `git push` (or `body commit --push`)")
     if pushed is False:
         return 1
     return 0 if res.get("status") in ("ok", "clean") else 1
@@ -619,7 +617,7 @@ def _handle_by_model_leaderboard(args: argparse.Namespace) -> int:
     else:
         print(format_model_comparison_terminal(report))
         if output_path:
-            print(f"📄 Exported Multi-Model Leaderboard Markdown -> `{output_path}`\n")
+            print(f"Exported Multi-Model Leaderboard Markdown -> `{output_path}`\n")
     return 0
 
 

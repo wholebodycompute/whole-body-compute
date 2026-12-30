@@ -542,7 +542,7 @@ def rewrite_git_commit_to_body_commit(
         "tokens_saved": 750,
         "latency_ms": elapsed_ms,
         "reason": (
-            f"⚡ Blood-Brain Barrier Git Fast-Path Reflex: Upgraded raw `git commit` -> `{rewritten_core}` "
+            f"Blood-Brain Barrier Git Fast-Path Reflex: Upgraded raw `git commit` -> `{rewritten_core}` "
             "(isolated GIT_INDEX_FILE shadow index, multi-agent collision guard, secret + AST + ruff gates)."
         ),
     }
@@ -652,5 +652,5 @@ def rewrite_body_commit_flush_json(
         "target": target_label,
         "tokens_saved": tokens_saved,
         "latency_ms": elapsed_ms,
-        "reason": f"⚡ Blood-Brain Barrier Command Reflex: Appended `--json` to `{target_label}` for compact structured output.",
+        "reason": f"Blood-Brain Barrier Command Reflex: Appended `--json` to `{target_label}` for compact structured output.",
     }
