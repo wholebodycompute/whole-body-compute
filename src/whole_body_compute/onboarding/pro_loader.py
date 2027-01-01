@@ -501,6 +501,28 @@ def load_pro_module(
     return _import_pro_backend_module(target_key)
 
 
+def load_pro_features_module(
+    license_path: Path | None = None,
+) -> ModuleType | None:
+    """Resolve the Features attribution module from source or the licensed Pro wheel.
+
+    Tries `whole_body_compute.features` first so maintainer checkouts and test
+    monkeypatches work unchanged; in open-core installs it loads
+    `whole_body_compute_pro.features` only when an active Pro+ license is present.
+    """
+    try:
+        return importlib.import_module("whole_body_compute.features")
+    except ModuleNotFoundError:
+        pass
+    if not is_pro_license_active(license_path=license_path):
+        return None
+    _ensure_pro_install_paths()
+    try:
+        return importlib.import_module(f"{PRO_NAMESPACE}.features")
+    except (ModuleNotFoundError, ImportError, OSError, ValueError, RuntimeError):
+        return None
+
+
 def verify_pro_wheel_archive(wheel_path: Path) -> dict[str, Any]:
     """Audit a `whole-body-compute-pro` `.whl` archive (lazy forward to `onboarding.pro_wheel`)."""
     from whole_body_compute.onboarding.pro_wheel import (

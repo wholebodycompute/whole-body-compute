@@ -49,11 +49,11 @@ When interacting with the Whole Body Compute runtime from Antigravity:
 
 ### 👁️✋ `body eyes` & `body hands` Quick Cookbook
 Use `body eyes` / `body hands` instead of `screencapture`, `osascript` (`System Events`), `cliclick`, or spawning an unauthenticated `browser` subagent for live macOS apps or logged-in Chrome tabs:
-- **Inspect live app or Chrome tab (`<350ms`)**: `uv run body eyes --app "Google Chrome" --max-elements 60` (add `--title "<tab>"` or `--filter "<text>"` or `--json`)
-- **Click element by ID or label**: `uv run body hands --app "Google Chrome" --click e12` (or `--click-title "Sign in"`)
-- **Type / paste / hotkey**: `uv run body hands --app "Slack" --paste "Hello" --hotkey enter` (or pipe secrets via stdin with `--paste-stdin --allow-focus-steal --json` for zero-argv, zero-clipboard `AXValue` injection)
-- **Compound macro**: `uv run body hands --app "Google Chrome" --chain "click:e5,paste:Hello,hotkey:enter,wait-reply:3"`
-- **Compile & replay zero-token desktop flow**: `uv run body train compile <trace> --name my-flow` → `uv run body train run my-flow --activate --heal-capsule --json` (or `--host <ssh_host>`, `body train export my-flow -o scripts/flow.py`)
+- **Inspect live app or Chrome tab (`<350ms`)**: `body eyes --app "Google Chrome" --max-elements 60` (add `--title "<tab>"` or `--filter "<text>"` or `--json`)
+- **Click element by ID or label**: `body hands --app "Google Chrome" --click e12` (or `--click-title "Sign in"`)
+- **Type / paste / hotkey**: `body hands --app "Slack" --paste "Hello" --hotkey enter` (or pipe secrets via stdin with `--paste-stdin --allow-focus-steal --json` for zero-argv, zero-clipboard `AXValue` injection)
+- **Compound macro**: `body hands --app "Google Chrome" --chain "click:e5,paste:Hello,hotkey:enter,wait-reply:3"`
+- **Compile & replay zero-token desktop flow**: `body train compile <trace> --name my-flow` → `body train run my-flow --activate --heal-capsule --json` (or `--host <ssh_host>`, `body train export my-flow -o scripts/flow.py`)
 
 ---
 

@@ -209,7 +209,9 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
 
 def _event_key(episode_id: str, seq: int, tool_name: str, ts: float, extra: str) -> str:
     raw = f"{episode_id}|{seq}|{tool_name}|{ts:.4f}|{extra[:160]}"
-    return hashlib.sha1(raw.encode("utf-8", errors="ignore")).hexdigest()[:24]
+    return hashlib.sha1(
+        raw.encode("utf-8", errors="ignore"), usedforsecurity=False
+    ).hexdigest()[:24]
 
 
 def _read_new_jsonl_lines(

@@ -9818,6 +9818,13 @@ def run_multi_harness_finops_audit(
     )
     if unshielded_only:
         wbc_shield_telemetry["wbc_active_on_machine"] = False
+    hb_saved_sum = round(
+        sum(float(h_d.get("hal_saved_usd", 0.0)) for h_d in harness_breakdown.values()),
+        2,
+    )
+    if hb_saved_sum > 0:
+        hal_saved_total = hb_saved_sum
+        hal_wbc_spend_total = round(max(0.0, exact_api_spend_total - hal_saved_total), 2)
     if wbc_shield_telemetry.get("wbc_active_on_machine") and wbc_shield_telemetry.get("shielded_sessions", 0) > 0:
         eff_saved_total = unshielded_projected_saved
         eff_wbc_spend = round(max(0.0, exact_api_spend_total - eff_saved_total), 2)
@@ -10117,10 +10124,26 @@ def format_standalone_receipt(
     ]
 
     if show_wbc_active_header:
-        wired_lbl = ", ".join(h.replace("_", "-") for h in sorted(wired_set))[:32] or "local hooks"
+        hb_map = audit.get("harness_breakdown") or {}
+        active_wired = [
+            h for h in sorted(wired_set)
+            if int((hb_map.get(h) or {}).get("threads", 0)) > 0
+        ] or sorted(wired_set)
+        wired_parts: List[str] = []
+        for h_name in active_wired:
+            h_disp = h_name.replace("_", "-")
+            cand = ", ".join(wired_parts + [h_disp])
+            if len(cand) <= 38:
+                wired_parts.append(h_disp)
+            else:
+                rem_w = len(active_wired) - len(wired_parts)
+                if rem_w > 0 and len(", ".join(wired_parts) + f" +{rem_w}") <= 38:
+                    wired_parts.append(f"+{rem_w}")
+                break
+        wired_lbl = ", ".join(wired_parts) or "local hooks"
         tot_lbl = f"Total {days}d API-Equiv"
         lines.append(
-            f"  {BOLD}{tot_lbl:<26}{RESET}{BOLD}${exact_usd:,.2f}{RESET}  {GREEN}(WBC active: {wired_lbl}){RESET}"
+            f"  {BOLD}{tot_lbl:<26}{RESET}{BOLD}${exact_usd:,.2f}{RESET}  {GREEN}(WBC: {wired_lbl}){RESET}"
         )
         if convs > 0 and sh_n > 0:
             cov_ratio = max(0.0, min(1.0, sh_n / float(max(1, convs))))
@@ -10161,11 +10184,11 @@ def format_standalone_receipt(
             uw_plain = f"Save ${unwired_save:,.2f} / {days}d by wiring {uw_lbl}"
             if 28 + len(uw_plain) <= 78:
                 lines.append(
-                    f"  {BOLD}{'Remaining Opportunity':<26}{RESET}{BOLD}{GREEN}Save ${unwired_save:,.2f} / {days}d{RESET} by wiring {uw_lbl}"
+                    f"  {BOLD}{'Unwired Harnesses':<26}{RESET}{BOLD}{GREEN}Save ${unwired_save:,.2f} / {days}d{RESET} by wiring {uw_lbl}"
                 )
             else:
                 lines.append(
-                    f"  {BOLD}{'Remaining Opportunity':<26}{RESET}{BOLD}{GREEN}Save ${unwired_save:,.2f} / {days}d{RESET} (run body begin)"
+                    f"  {BOLD}{'Unwired Harnesses':<26}{RESET}{BOLD}{GREEN}Save ${unwired_save:,.2f} / {days}d{RESET} (run body begin)"
                 )
         if cli_mode and top_opp_usd >= 0.05:
             up_plain = f"~{_fmt_usd(top_opp_usd)} / {days}d (~${top_opp_yr:,.0f}/yr • flush + model fit)"
@@ -10408,24 +10431,39 @@ def format_standalone_receipt(
                 lines.append(f"  • {BOLD}Top tool drivers:{RESET}  {tool_names}")
 
         if t0_tot > 0 or t0_msrv > 0 or t0_ifiles > 0:
-            if t0_mcp > 0:
+            non_wbc_mcps = [
+                s for s in mcp_servers
+                if int(s.get("tokens", 0)) > 0
+                and not str(s.get("name", "")).lower().startswith(("wbc-", "wbc_", "whole-body-compute", "whole_body_compute"))
+            ]
+            other_mcp_tok = sum(int(s.get("tokens", 0)) for s in non_wbc_mcps)
+            if t0_mcp > 0 and (other_mcp_tok > 0 or not mcp_servers):
+                bloat_mcp_tok = other_mcp_tok if other_mcp_tok > 0 else t0_mcp
                 lines.append(
-                    f"  • {BOLD}Startup overhead:{RESET}  {YELLOW if t0_mcp >= 3000 else ''}{t0_tot:,} tok/sess{RESET} "
-                    f"before prompt 1 ({GREEN}{_fmt_tok(t0_mcp)} MCP -> 0 w/ body{RESET})"
+                    f"  • {BOLD}Startup overhead:{RESET}  {YELLOW if bloat_mcp_tok >= 3000 else ''}{t0_tot:,} tok/sess{RESET} "
+                    f"before prompt 1 ({GREEN}{_fmt_tok(bloat_mcp_tok)} MCP -> 0 w/ body{RESET})"
+                )
+            elif t0_mcp > 0:
+                lines.append(
+                    f"  • {BOLD}Startup overhead:{RESET}  {t0_tot:,} tok/sess before prompt 1 "
+                    f"({DIM}{_fmt_tok(t0_mcp)} wbc MCPs + rules{RESET})"
                 )
             else:
                 lines.append(
                     f"  • {BOLD}Startup overhead:{RESET}  {t0_tot:,} tok/sess before prompt 1 "
                     f"({DIM}rules files; 0 MCP{RESET})"
                 )
-            named_mcps = [
-                f"{str(s.get('name', ''))[:18]} ({_fmt_tok(int(s.get('tokens', 0)))})"
-                for s in mcp_servers
-                if int(s.get("tokens", 0)) > 0
-            ][:3]
-            if named_mcps:
-                mcp_line = "                       MCPs: " + ", ".join(named_mcps)
-                lines.append(f"{DIM}{mcp_line[:78]}{RESET}")
+            mcp_prefix = "                       MCPs: "
+            kept_mcps: List[str] = []
+            for s in non_wbc_mcps[:5]:
+                entry = f"{str(s.get('name', ''))[:20]} ({_fmt_tok(int(s.get('tokens', 0)))})"
+                cand = mcp_prefix + ", ".join(kept_mcps + [entry])
+                if len(cand) <= 78:
+                    kept_mcps.append(entry)
+                else:
+                    break
+            if kept_mcps:
+                lines.append(f"{DIM}{mcp_prefix}{', '.join(kept_mcps)}{RESET}")
 
     mo = audit.get("model_opportunities", {}) or {}
     mo_models = mo.get("models", []) or []
@@ -10483,7 +10521,7 @@ def format_standalone_receipt(
         if tot_opp_u >= 1.0:
             lines.append(
                 f"  • {BOLD}Model-fit upside:{RESET}  {BOLD}{GREEN}~{_fmt_usd(tot_opp_u)} / {days}d{RESET} "
-                f"({GREEN}~${yr_opp_u:,.0f}/yr{RESET} • read-only)"
+                f"({GREEN}~${yr_opp_u:,.0f}/yr{RESET} • deduped, routing)"
             )
 
     la = audit.get("lowering_analysis")
@@ -10506,13 +10544,15 @@ def format_standalone_receipt(
         s_tot = float(la.get("combined_monthly_usd", 0.0))
         p_pct = _fmt_pct(float(la.get("combined_net_pct", 0.0)))
         p_unit = str(la.get("period_unit") or "/mo")
+        base_mo_usd = float(la.get("baseline_monthly_usd", 0.0))
+        tot_row_lbl = f"Total (Claude · {_fmt_mo(base_mo_usd)}):" if base_mo_usd > 0 else "Total (Claude Code):"
         lines.extend(
             [
                 "",
-                f"{BOLD}SAVINGS BREAKDOWN{RESET}",
-                f"  1. Automate {n_pat} repeatable loops:  {_fmt_mo(s_code)}{p_unit}  ({y_pct} of turns)",
-                f"  2. Cut log, file & MCP bloat:      {_fmt_mo(s_wbc)}{p_unit}  ({z_pct} on remaining turns)",
-                f"  Total:                             {_fmt_mo(s_tot)}{p_unit}  ({p_pct} less spend)",
+                f"{BOLD}SAVINGS BREAKDOWN (CLAUDE BASH + BLOAT){RESET}",
+                f"  1. Automate {n_pat} repeatable loops:  {_fmt_mo(s_code)}{p_unit}  ({y_pct} of Claude turns)",
+                f"  2. Cut log, file & MCP bloat:      {_fmt_mo(s_wbc)}{p_unit}  ({z_pct} on remaining)",
+                f"  {tot_row_lbl:<35}{_fmt_mo(s_tot)}{p_unit}  ({p_pct} less spend)",
             ]
         )
 
@@ -10546,14 +10586,17 @@ def format_standalone_receipt(
             turns_n = int(c.get("planner_turns", 0))
             t_str = f"{turns_n:,}t"
             cid_full = str(c.get("conv_id", ""))
-            raw_title = str(titles_map.get(cid_full) or _clean_session_title(str(c.get("first_prompt", "")), max_len=26))
-            if raw_title:
-                clipped = raw_title[:26] if len(raw_title) <= 26 else (raw_title[:23].rstrip() + "...")
-                desc_plain = f'"{clipped}"'
-                desc_str = f"{desc_plain:<28}"
+            if audit.get("_redact_prompts"):
+                desc_str = f"{DIM}{'[redacted]':<28}{RESET}"
             else:
-                reason = _humanize_bloat_trigger(str(c.get("bloat_trigger", "")))[:28]
-                desc_str = f"{YELLOW}{reason:<28}{RESET}"
+                raw_title = str(titles_map.get(cid_full) or _clean_session_title(str(c.get("first_prompt", "")), max_len=26))
+                if raw_title:
+                    clipped = raw_title[:26] if len(raw_title) <= 26 else (raw_title[:23].rstrip() + "...")
+                    desc_plain = f'"{clipped}"'
+                    desc_str = f"{desc_plain:<28}"
+                else:
+                    reason = _humanize_bloat_trigger(str(c.get("bloat_trigger", "")))[:28]
+                    desc_str = f"{YELLOW}{reason:<28}{RESET}"
             spend_s = f"${c_cur:,.2f}"
             sid_s = f"[{str(c.get('short_id', ''))[:8]}]"
             idx_s = f"  {idx}." if idx < 10 else f" {idx}."
@@ -10613,25 +10656,19 @@ def _format_cloud_discovery_footer(color: Optional[bool] = None) -> str:
     lines = [
         f"{BOLD}MISSING CLAUDE CHAT OR API SPEND?{RESET}",
         f"  {DIM}This audit only scanned local coding tools.{RESET}",
-        f"  • {BOLD}Claude.ai chat / Console CSV:{RESET}",
-        f"    1. Export at {DIM}claude.ai/settings/data-privacy-controls{RESET}",
-        f"       or {DIM}console.anthropic.com/settings/usage{RESET}",
-        f"    2. {CYAN}curl -sSL https://wholebodycompute.com/audit | python3 - --auto-downloads{RESET}",
-        f"  • {BOLD}Anthropic Console API:{RESET}",
     ]
     if has_admin_key:
         lines.extend(
             [
-                f"    1. {DIM}Detected ANTHROPIC_ADMIN_API_KEY - ready to run:{RESET}",
-                f"    2. {CYAN}curl -sSL https://wholebodycompute.com/audit | python3 - --cloud{RESET}",
+                f"  • {DIM}Detected ANTHROPIC_ADMIN_API_KEY -> add {CYAN}--cloud{RESET}{DIM} or {CYAN}--auto-downloads{RESET}",
+                f"    {CYAN}curl -sSL https://wholebodycompute.com/audit.py | python3 - --cloud{RESET}",
             ]
         )
     else:
         lines.extend(
             [
-                f"    1. Get an Admin key at {DIM}console.anthropic.com/settings/admin-keys{RESET}",
-                f"    2. {CYAN}curl -sSL https://wholebodycompute.com/audit | \\{RESET}",
-                f"       {CYAN}ANTHROPIC_ADMIN_API_KEY=<ADMIN_KEY> python3 - --cloud{RESET}",
+                f"  • {BOLD}Claude.ai CSV / Console API:{RESET} {DIM}https://wholebodycompute.com/docs/cloud-audit{RESET}",
+                f"    {DIM}(pass {CYAN}--auto-downloads{RESET}{DIM} or {CYAN}--cloud{RESET}{DIM} to audit.py){RESET}",
             ]
         )
     lines.append("")
@@ -11606,6 +11643,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("--json", action="store_true", help="Output structured JSON")
     parser.add_argument("--unshielded-only", action="store_true", help="Analyze only unshielded sessions as if WBC were not yet installed")
+    parser.add_argument("--redact", "--redact-prompts", action="store_true", dest="redact_prompts", help="Redact personal session prompt snippets from Costliest Sessions")
+    parser.add_argument("--demo", action="store_true", help="Preview unshielded before/after upside with redacted prompts (for demos/screenshots)")
     parser.add_argument(
         "--include-benchmarks",
         action="store_true",
@@ -11675,7 +11714,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         workspace_dir=Path(args.workspace_dir) if args.workspace_dir else None,
         home_dir=Path(args.home_dir) if args.home_dir else None,
         explicit_price_override=explicit_price,
-        unshielded_only=bool(args.unshielded_only),
+        unshielded_only=bool(args.unshielded_only or getattr(args, "demo", False)),
         import_paths=import_paths,
         ci_dir=Path(args.ci_dir) if args.ci_dir else None,
         lowering=enable_lowering,
@@ -11793,6 +11832,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     dl_hint = "No ~/Downloads file: console.anthropic.com/settings/cost or claude.ai export"
     if auto_dl_missing:
         audit["cloud_download_hint"] = dl_hint
+
+    if bool(getattr(args, "redact_prompts", False) or getattr(args, "demo", False)):
+        audit["_redact_prompts"] = True
 
     if args.json:
         json_audit = dict(audit)

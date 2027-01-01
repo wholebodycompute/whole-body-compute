@@ -172,8 +172,8 @@ def handle_mcp_call(ctx: PreToolContext) -> None:
         foveal_guidance = (
             f"[Foveal Eyes & Hands Shortcut for `{mcp_tool}`]: Instead of ~15,000-token screenshots or debug-port sessions, "
             "inspect and drive your live logged-in Chrome window in <350ms (~995 tokens) via:\n"
-            '  • `uv run body eyes --app "Google Chrome" --max-elements 120`\n'
-            '  • `uv run body hands --click-title "<label>" --app "Google Chrome"`'
+            '  • `body eyes --app "Google Chrome" --max-elements 120`\n'
+            '  • `body hands --click-title "<label>" --app "Google Chrome"`'
         )
         ctx.ephemeral_message = (
             f"{ctx.ephemeral_message}\n{foveal_guidance}" if ctx.ephemeral_message else foveal_guidance
@@ -506,14 +506,14 @@ def handle_subagent_call(ctx: PreToolContext) -> None:
                             f"{_ephemeral_hint}"
                             "  • Query PostHog REST/HogQL first via `whole_body_compute.procedural_telemetry.get_posthog_personal_api_key()` "
                             "against `https://us.posthog.com/api/projects/730830/`.\n"
-                            f'  • For live UI checks, inspect your logged-in Chrome tab via `uv run body eyes --app "Google Chrome" --title "{safe_title}" --max-elements 120`.\n'
+                            f'  • For live UI checks, inspect your logged-in Chrome tab via `body eyes --app "Google Chrome" --title "{safe_title}" --max-elements 120`.\n'
                             "  (Include `[allow-browser]` in the subagent Prompt only if an isolated webview session is explicitly needed.)"
                         )
                     else:
                         ctx.reason = (
                             f'[WBC Live Chrome Reflex]: Matched live/authenticated Chrome tab `{matched_title}`. '
                             "The `browser` subagent spawns an unauthenticated isolated webview and burns ~25K tokens.\n"
-                            f'  • Inspect live Chrome DOM (<350ms, ~995 tok): `uv run body eyes --app "Google Chrome" --title "{safe_title}" --max-elements 120`\n'
+                            f'  • Inspect live Chrome DOM (<350ms, ~995 tok): `body eyes --app "Google Chrome" --title "{safe_title}" --max-elements 120`\n'
                             "  (Include `[allow-browser]` in the subagent Prompt only if an isolated webview session is explicitly needed.)"
                         )
 

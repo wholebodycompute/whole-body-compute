@@ -526,6 +526,7 @@ def _build_thread_detail(
             quota_est = estimate_thread_subscription_quota(
                 plan_id=spec.plan_id,
                 harness=hid or None,
+                model=model or None,
                 profile=prof,
                 uncached_input_tokens=u_in,
                 cache_write_tokens=cw_tok,
@@ -593,9 +594,12 @@ def _load_thread_shield_savings_map(
     try:
         import sqlite3
 
-        from whole_body_compute._maintainer.features import (
-            _query_shield_savings_for_session,
-        )
+        from whole_body_compute.onboarding.pro_loader import load_pro_features_module
+
+        feat_mod = load_pro_features_module()
+        if feat_mod is None:
+            return {}
+        _query_shield_savings_for_session = feat_mod._query_shield_savings_for_session
 
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=0.5)
         conn.row_factory = sqlite3.Row

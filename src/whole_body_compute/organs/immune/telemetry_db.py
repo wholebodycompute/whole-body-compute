@@ -248,6 +248,7 @@ def _fast_record_reflex_gate_ledger_hit(
     model_name: str = "",
     action_mode: str = "promoted_offload",
     latency_ms: float = 0.5,
+    secrets_blocked: int = 0,
 ) -> bool:
     """
     Ultra-lightweight stdlib SQLite writer for `shield_savings_ledger` hits emitted by
@@ -261,9 +262,18 @@ def _fast_record_reflex_gate_ledger_hit(
         from whole_body_compute.core.sqlite_db import connect_sqlite
 
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        raw_tok = max(0, int(raw_tokens_est or 0))
-        comp_tok = max(0, int(compressed_tokens_est or 0))
+        def _safe_nonneg_int(val: Any) -> int:
+            if isinstance(val, bool) or val is None:
+                return 0
+            try:
+                return max(0, int(val))
+            except (TypeError, ValueError):
+                return 0
+
+        raw_tok = _safe_nonneg_int(raw_tokens_est)
+        comp_tok = _safe_nonneg_int(compressed_tokens_est)
         saved_tok = max(0, raw_tok - comp_tok)
+        sec_blocked = _safe_nonneg_int(secrets_blocked)
         with connect_sqlite(db_path, busy_timeout_ms=1000) as conn:
             conn.execute(
                 """
@@ -290,7 +300,7 @@ def _fast_record_reflex_gate_ledger_hit(
                     timestamp, bot_name, session_id, model_name, event_type, action_mode,
                     target, raw_tokens_est, compressed_tokens_est, tokens_saved,
                     secrets_blocked, latency_ms
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     time.time(),
@@ -303,6 +313,7 @@ def _fast_record_reflex_gate_ledger_hit(
                     raw_tok,
                     comp_tok,
                     saved_tok,
+                    sec_blocked,
                     round(max(0.0, float(latency_ms or 0.0)), 3),
                 ),
             )

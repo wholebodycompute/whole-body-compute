@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from pathlib import Path
@@ -27,6 +28,82 @@ from ..churn_retry import (
 from ..streak_state import _warm_silicon_scout_steer
 from ..telemetry_db import _fast_upsert_session_context_telemetry
 from .context import PreToolContext, ReadGateState, stash_preinv_context
+
+_MODULARIZED_HTML_BUNDLES: dict[str, dict[str, str]] = {
+    "index.html": {
+        "src_dir_name": "index_src",
+        "src_rel": "site/index_src/",
+        "build_cmd": "uv run python scripts/build_index_ui.py",
+        "check_cmd": "uv run python scripts/build_index_ui.py --check",
+    },
+    "body_telemetry.html": {
+        "src_dir_name": "telemetry_src",
+        "src_rel": "site/telemetry_src/",
+        "build_cmd": "uv run python scripts/build_telemetry_ui.py",
+        "check_cmd": "uv run python scripts/smoke_telemetry_ui.py",
+    },
+}
+
+
+def _match_modularized_bundle(
+    fpath: Path, resolved_path: str | None
+) -> tuple[Path, dict[str, str]] | None:
+    cfg = _MODULARIZED_HTML_BUNDLES.get(fpath.name)
+    if cfg is None:
+        return None
+    for cand in (fpath, Path(resolved_path) if resolved_path else None):
+        if cand is None or cand.parent.name != "site":
+            continue
+        src_dir = cand.parent / cfg["src_dir_name"]
+        if src_dir.is_dir():
+            return src_dir, cfg
+    return None
+
+
+def handle_modularized_bundle_redirect(
+    ctx: PreToolContext, rs: ReadGateState, *, force_read: bool = False
+) -> bool:
+    """Block reads/slices of compiled `site/*.html` bundles and redirect to `site/*_src/` partials."""
+    if force_read or not wbc_bool_env("WBC_STRICT_SLICE_GATE", default=True):
+        return False
+    matched = _match_modularized_bundle(rs.fpath, ctx.resolved_read_path)
+    if matched is None:
+        return False
+    src_dir, cfg = matched
+    src_rel = cfg["src_rel"]
+    partials: list[str] = []
+    manifest_path = src_dir / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            raw_partials = manifest.get("partials") if isinstance(manifest, dict) else None
+            if isinstance(raw_partials, list):
+                partials = [f"{src_rel}{p}" for p in raw_partials if isinstance(p, str)]
+        except Exception:
+            partials = []
+
+    partial_preview = (
+        ", ".join(partials[:10]) + (f", +{len(partials) - 10} more" if len(partials) > 10 else "")
+        if partials
+        else f"{src_rel}*"
+    )
+    ctx.context_gate_triggered = True
+    ctx.stage_triggered = 1
+    ctx.decision = "deny"
+    ctx.direct_tokens_saved = max(0, rs.full_tokens_est)
+    ctx.quadratic_tokens_saved = ctx.direct_tokens_saved * rs.remaining_turns
+    reason = (
+        f"Blood-Brain Barrier Modularized Bundle Guard: `{rs.fpath.name}` ({rs.total_lines:,} lines, "
+        f"{rs.fsize / 1024:.1f} KB) is a generated build artifact modularized under `{src_rel}`.\n"
+        f"Read or edit the source partials under `{src_rel}` instead of slicing `{rs.fpath.name}`:\n"
+        f"  • Manifest: `{src_rel}manifest.json`\n"
+        f"  • Partials: {partial_preview}\n"
+        f"  • Rebuild & verify: `{cfg['build_cmd']}` && `{cfg['check_cmd']}`\n"
+        f"(Pass `[force-read]` in query/hint only when inspecting the compiled bundle directly.)"
+    )
+    ctx.reason = reason
+    ctx.ephemeral_message = reason
+    return True
 
 
 def apply_strict_slice_denial(ctx: PreToolContext, rs: ReadGateState) -> None:

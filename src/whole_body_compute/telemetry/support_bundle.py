@@ -2503,7 +2503,7 @@ def fetch_diagnostic_bundle(
     out_path: Path | str | None = None,
     endpoint: str | None = None,
     posthog_query_url: str | None = None,
-    timeout_sec: float = 10.0,
+    timeout_sec: float = 30.0,
 ) -> dict[str, Any]:
     """Fetch a submitted diagnostic bundle by `RECEIPT_ID` (`WBC-DIAG-XXXXXX`).
 

@@ -1300,8 +1300,15 @@ def serve_local_foveal_http(
 
             def _run_bg_feature_tagger() -> None:
                 try:
-                    from whole_body_compute.features import (
-                        maybe_run_periodic_feature_tagger,
+                    from whole_body_compute.onboarding.pro_loader import (
+                        load_pro_features_module,
+                    )
+
+                    feat_mod = load_pro_features_module()
+                    if feat_mod is None:
+                        return
+                    maybe_run_periodic_feature_tagger = (
+                        feat_mod.maybe_run_periodic_feature_tagger
                     )
                 except ImportError:
                     return

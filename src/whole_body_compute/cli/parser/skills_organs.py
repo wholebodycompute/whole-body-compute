@@ -290,6 +290,25 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
     p_plan_audit.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
     p_plan_audit.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
+    p_plan_review = plan_sub.add_parser(
+        "review",
+        help="Build a Roadmap Review & Hormozi Limiting-Factor dossier for your agent",
+    )
+    p_plan_review.add_argument(
+        "--days",
+        type=int,
+        default=30,
+        help="Lookback window in days for git/effort analysis (default: 30)",
+    )
+    p_plan_review.add_argument(
+        "--copy",
+        action="store_true",
+        default=False,
+        help="Copy the formatted agent review prompt directly to clipboard",
+    )
+    p_plan_review.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
+    p_plan_review.add_argument("--json", action="store_true", help="Emit structured JSON dossier + prompt")
+
     # Individual organ subcommands (canonical 5-Organ surface visible; legacy 10-organ aliases suppressed in --help)
     visible_organ_help = {
         "heart": "[Organ 01] Thermal pressure, Unified RAM, swap & hardware vitals",

@@ -91,6 +91,15 @@ def run_body_begin(
             force_rules=force_rules,
             create_if_missing=False,
         )
+        antigravity_plugin: dict[str, Any] = {"status": "skipped", "reason": "not_run"}
+        try:
+            from whole_body_compute.integrations.antigravity_connect import (
+                connect_antigravity,
+            )
+
+            antigravity_plugin = connect_antigravity(dry_run=dry_run, create_missing=False)
+        except Exception as exc:
+            antigravity_plugin = {"ok": False, "status": "error", "error": type(exc).__name__}
         if not dry_run:
             try:
                 from whole_body_compute.updater import record_hooks_version
@@ -104,6 +113,7 @@ def run_body_begin(
             "global_claude_hook": global_claude_hook,
             "global_claude_mcp": global_claude_mcp,
             "global_antigravity_hook": global_antigravity_hook,
+            "antigravity_plugin": antigravity_plugin,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
@@ -169,6 +179,15 @@ def run_body_begin(
         force_rules=force_rules,
         create_if_missing=cwd_is_home,
     )
+    antigravity_plugin: dict[str, Any] = {"status": "skipped", "reason": "not_run"}
+    try:
+        from whole_body_compute.integrations.antigravity_connect import (
+            connect_antigravity,
+        )
+
+        antigravity_plugin = connect_antigravity(dry_run=dry_run, create_missing=False)
+    except Exception as exc:
+        antigravity_plugin = {"ok": False, "status": "error", "error": type(exc).__name__}
     wiring = _fg('wire_workspace_hooks', wire_workspace_hooks)(
         workspace=workspace,
         dry_run=dry_run,
@@ -598,6 +617,7 @@ def run_body_begin(
         "grok_build_native": grok_build_native,
         "grok_bot_settings": grok_bot_settings,
         "global_antigravity_hook": global_antigravity_hook,
+        "antigravity_plugin": antigravity_plugin,
         "claude_desktop": claude_desktop_res,
         "hermes": hermes_res,
         "git_precommit_secgate": git_precommit_secgate,

@@ -4265,14 +4265,16 @@ def format_unified_audit_markdown_receipt(audit: dict[str, Any], show_team: bool
         p_pct = _fmt_pct_md(float(la.get("combined_net_pct", 0.0)))
         p_unit = str(la.get("period_unit") or "/mo")
 
+        base_mo_md = float(la.get("baseline_monthly_usd", 0.0))
+        tot_lbl_md = f"Total (Claude Code · {_fmt_mo_md(base_mo_md)})" if base_mo_md > 0 else "Total (Claude Code)"
         md.extend(
             [
                 "",
-                "## Savings Breakdown",
+                "## Savings Breakdown (Claude Bash + Bloat)",
                 "",
-                f"1. Automate {n_pat} repeatable loops: {_fmt_mo_md(s_code)}{p_unit} ({y_pct} of turns)",
-                f"2. Cut log, file & MCP bloat: {_fmt_mo_md(s_wbc)}{p_unit} ({z_pct} on remaining turns)",
-                f"3. Total: {_fmt_mo_md(s_tot)}{p_unit} ({p_pct} less spend)",
+                f"1. Automate {n_pat} repeatable loops: {_fmt_mo_md(s_code)}{p_unit} ({y_pct} of Claude turns)",
+                f"2. Cut log, file & MCP bloat: {_fmt_mo_md(s_wbc)}{p_unit} ({z_pct} on remaining)",
+                f"3. {tot_lbl_md}: {_fmt_mo_md(s_tot)}{p_unit} ({p_pct} less spend)",
             ]
         )
 

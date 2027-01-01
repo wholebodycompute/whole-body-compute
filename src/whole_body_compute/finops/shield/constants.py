@@ -159,6 +159,7 @@ _ORGAN_PULSE_EVENT_TYPES = frozenset(
         "local_draft_offload",
         "local_smoke_offload",
         "local_bench_supervision",
+        "gemini_app_offload",
     }
 )
 SHIELD_LEDGER_SCHEMA_VERSION = 2

@@ -1019,6 +1019,9 @@ def test_pro_conversion_friction_fixes_doctor_paywall_and_free_csi(
     # 5. Outbound telemetry defaults to zero-IP Cloudflare edge relay (`/v1/telemetry`) when POSTHOG_HOST unset
     monkeypatch.delenv("DO_NOT_TRACK", raising=False)
     monkeypatch.delenv("BODY_TELEMETRY", raising=False)
+    monkeypatch.delenv("WBC_TELEMETRY_DISABLED", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.delenv("WBC_TELEMETRY_INGEST_URL", raising=False)
     monkeypatch.delenv("POSTHOG_HOST", raising=False)
     sent_urls: list[str] = []

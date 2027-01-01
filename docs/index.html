@@ -2091,7 +2091,7 @@
           <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
           <span>GitHub</span>
         </a>
-        <a id="navPrimaryCta" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.29/Whole-Body-Compute-0.1.29.dmg" class="btn-cta-sm" onclick="return handleNavPrimaryCta(event)">
+        <a id="navPrimaryCta" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.30/Whole-Body-Compute-0.1.30.dmg" class="btn-cta-sm" onclick="return handleNavPrimaryCta(event)">
           <span id="navPrimaryCtaLabel">Download .dmg</span>
         </a>
       </div>
@@ -2114,7 +2114,7 @@
 
           <!-- wbc:section:hero-cta:start -->
           <div class="hero-actions">
-            <a id="heroPrimaryCta" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.29/Whole-Body-Compute-0.1.29.dmg" title="Download Whole-Body-Compute.dmg for macOS (Apple Silicon)" class="btn-primary" onclick="return handleHeroPrimaryCta(event)">
+            <a id="heroPrimaryCta" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.30/Whole-Body-Compute-0.1.30.dmg" title="Download Whole-Body-Compute.dmg for macOS (Apple Silicon)" class="btn-primary" onclick="return handleHeroPrimaryCta(event)">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
               <span id="heroPrimaryCtaLabel">Download for macOS (.dmg)</span>
             </a>
@@ -2224,8 +2224,8 @@
             <span class="tl tl-g"></span>
           </div>
           <div class="term-tabs">
-            <button type="button" class="term-tab active" id="tab-begin" onclick="setTab('begin')">install</button>
-            <button type="button" class="term-tab" id="tab-audit" onclick="setTab('audit')">audit spend</button>
+            <button type="button" class="term-tab active" id="tab-begin" onclick="setTab('begin', true)">install</button>
+            <button type="button" class="term-tab" id="tab-audit" onclick="setTab('audit', true)">audit spend</button>
           </div>
         </div>
         <div class="os-routing-hint" id="osRoutingHint"></div>
@@ -2719,7 +2719,7 @@
               </ul>
             </div>
             <div>
-              <a id="communityTierBtn" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.29/Whole-Body-Compute-0.1.29.dmg" class="tier-btn" onclick="return handleCommunityTierClick(event)">Download Free (.dmg)</a>
+              <a id="communityTierBtn" href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.30/Whole-Body-Compute-0.1.30.dmg" class="tier-btn" onclick="return handleCommunityTierClick(event)">Download Free (.dmg)</a>
               <div class="tier-cta-meta">
                 <a href="#heroCliFallback" style="text-decoration:underline;">Or install via CLI &rarr;</a>
               </div>
@@ -2823,6 +2823,13 @@
         startCtxAnim(true);
       } else {
         stopCtxAnim();
+      }
+      if (typeof emitWebFunnelEvent === "function") {
+        emitWebFunnelEvent("wbc_cap_tab_clicked", {
+          tab: String(key || ""),
+          surface: "web_capabilities_showcase",
+          acquisition_source: typeof resolveWebChannelSlug === "function" ? resolveWebChannelSlug("web") : "web"
+        });
       }
     }
 
@@ -2980,6 +2987,13 @@
       if (btn) btn.textContent = ctxPaused ? "Play" : "Pause";
       if (ctxPaused) stopCtxAnim();
       else startCtxAnim(false);
+      if (typeof emitWebFunnelEvent === "function") {
+        emitWebFunnelEvent("wbc_ctx_anim_interacted", {
+          action: ctxPaused ? "pause" : "play",
+          turn: ctxTurn,
+          surface: "web_capabilities_showcase"
+        });
+      }
     }
 
     function replayCtxAnim() {
@@ -2987,6 +3001,13 @@
       const btn = document.getElementById("ctxToggleBtn");
       if (btn) btn.textContent = "Pause";
       startCtxAnim(true);
+      if (typeof emitWebFunnelEvent === "function") {
+        emitWebFunnelEvent("wbc_ctx_anim_interacted", {
+          action: "replay",
+          turn: ctxTurn,
+          surface: "web_capabilities_showcase"
+        });
+      }
     }
 
     if (document.readyState === "loading") {
@@ -2997,6 +3018,7 @@
 
     let heroCliMode = "install";
     function setHeroCliMode(mode) {
+      const prevMode = heroCliMode;
       heroCliMode = mode;
       const cliPill = document.getElementById("heroCliPill");
       const auditPill = document.getElementById("zeroAuditPill");
@@ -3015,6 +3037,13 @@
         if (tabAudit) tabAudit.classList.remove("active");
         if (tabInstall) tabInstall.classList.add("active");
         if (label) label.textContent = "Or run in terminal";
+      }
+      if (mode !== prevMode && typeof emitWebFunnelEvent === "function") {
+        emitWebFunnelEvent("wbc_hero_cli_mode_switched", {
+          mode: String(mode || ""),
+          surface: "web_hero_cli_strip",
+          acquisition_source: typeof resolveWebChannelSlug === "function" ? resolveWebChannelSlug("web") : "web"
+        });
       }
     }
 
@@ -3056,7 +3085,7 @@
           '<div class="term-line"><span class="terminal-prompt">$</span><span class="term-code">brew tap <span class="cmd-hl">wholebodycompute/tap</span> <span class="cmd-op">&amp;&amp;</span> brew trust wholebodycompute/tap</span></div>' +
           '<div class="term-line"><span class="terminal-prompt">$</span><span class="term-code">brew install --cask <span class="cmd-hl">wholebodycompute/tap/whole-body-compute</span></span></div>',
         sub:
-          '<span>Or <a href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.29/Whole-Body-Compute-0.1.29.dmg" style="color:var(--term-cyan);text-decoration:underline;" onclick="trackDmgDownload(\'web_terminal_cask\')">download Whole-Body-Compute.dmg directly &darr;</a> &bull; CLI: <code class="alt-cmd-chip" onclick="copyAltCmd(event, \'body eyes --install-app\')" title="Click to copy">body eyes --install-app</code></span><span class="term-sub-badge">Notarized .app</span>'
+          '<span>Or <a href="https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.30/Whole-Body-Compute-0.1.30.dmg" style="color:var(--term-cyan);text-decoration:underline;" onclick="trackDmgDownload(\'web_terminal_cask\')">download Whole-Body-Compute.dmg directly &darr;</a> &bull; CLI: <code class="alt-cmd-chip" onclick="copyAltCmd(event, \'body eyes --install-app\')" title="Click to copy">body eyes --install-app</code></span><span class="term-sub-badge">Notarized .app</span>'
       },
       uv: {
         raw: "uv tool install whole-body-compute && body begin",
@@ -3075,8 +3104,9 @@
     };
     let activeKey = "begin";
 
-    function setTab(key) {
+    function setTab(key, isUserAction) {
       if (!TERM_CMDS[key]) return;
+      const prevKey = activeKey;
       activeKey = key;
       document.querySelectorAll(".term-tab").forEach(btn => btn.classList.remove("active"));
       const btn = document.getElementById("tab-" + key);
@@ -3085,6 +3115,13 @@
       if (display) display.innerHTML = TERM_CMDS[key].html;
       const subDisplay = document.getElementById("termSubDisplay");
       if (subDisplay) subDisplay.innerHTML = TERM_CMDS[key].sub || "";
+      if (isUserAction === true && key !== prevKey && typeof emitWebFunnelEvent === "function") {
+        emitWebFunnelEvent("wbc_install_tab_switched", {
+          tab: String(key || ""),
+          surface: "web_hero_terminal",
+          acquisition_source: typeof resolveWebChannelSlug === "function" ? resolveWebChannelSlug("web") : "web"
+        });
+      }
     }
 
     function flashCopyBtn() {
@@ -3132,7 +3169,11 @@
           visitorId = "web_" + Math.random().toString(16).slice(2, 10) + Date.now().toString(16).slice(-6);
           localStorage.setItem("wbc_anon_vid", visitorId);
         }
-        const osKey = (typeof detectedOs === "string" && detectedOs) ? detectedOs : "macos";
+        let osKey = "macos";
+        try {
+          if (typeof detectedOs === "string" && detectedOs) osKey = detectedOs;
+        } catch (_) {}
+        const cohortId = typeof resolveCohortIdParam === "function" ? resolveCohortIdParam() : "";
         const body = JSON.stringify({
           api_key: "phc_D3TxQWXwnd9Z6wBBK3DpnsdKQAHdLpSSMxup4qL8djc2",
           event: eventName,
@@ -3142,6 +3183,7 @@
             source: "web_landing",
             host: window.location.hostname,
             pathname: window.location.pathname,
+            cohort_id: cohortId || undefined,
             $current_url: window.location.href,
             $referrer: document.referrer || undefined,
             $os: canonicalPosthogOsLabel(osKey),
@@ -3307,7 +3349,7 @@
     function trackDmgDownload(surface) {
       const payload = {
         surface: surface || "web_hero",
-        artifact: "Whole-Body-Compute-0.1.29.dmg",
+        artifact: "Whole-Body-Compute-0.1.30.dmg",
         acquisition_source: resolveWebChannelSlug("web")
       };
       const cid = resolveCohortIdParam();
@@ -3542,6 +3584,11 @@
     function handleCommunityTierClick(evt) {
       if (detectedOs === "windows" || detectedOs === "linux") {
         if (evt) evt.preventDefault();
+        emitWebFunnelEvent("wbc_os_cta_clicked", {
+          detected_os: detectedOs,
+          surface: "web_pricing_community",
+          action: "scroll_to_install"
+        });
         const box = document.getElementById("installBox");
         if (box) box.scrollIntoView({ behavior: "smooth", block: "center" });
         return false;
@@ -3660,12 +3707,12 @@
             sub: '<span>100% Python 3 stdlib &bull; Zero disk writes &bull; <a href="audit.py" target="_blank" rel="noopener" style="color:var(--term-cyan);text-decoration:underline;" onclick="emitWebFunnelEvent(\'wbc_audit_source_inspected\',{surface:\'hero_terminal_sub\'})">Inspect source &nearr;</a></span><span class="term-sub-badge">Read-Only &bull; &lt;1s</span>'
           };
           if (hint) hint.classList.remove("visible");
-          if (navCta) navCta.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.29/Whole-Body-Compute-0.1.29.dmg";
+          if (navCta) navCta.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.30/Whole-Body-Compute-0.1.30.dmg";
           if (navCtaLabel) navCtaLabel.textContent = "Download .dmg";
-          if (heroCta) heroCta.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.29/Whole-Body-Compute-0.1.29.dmg";
+          if (heroCta) heroCta.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.30/Whole-Body-Compute-0.1.30.dmg";
           if (heroCtaLabel) heroCtaLabel.textContent = "Download for macOS (.dmg)";
           if (commBtn) {
-            commBtn.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.29/Whole-Body-Compute-0.1.29.dmg";
+            commBtn.href = "https://github.com/wholebodycompute/whole-body-compute/releases/download/v0.1.30/Whole-Body-Compute-0.1.30.dmg";
             commBtn.textContent = "Download Free (.dmg)";
           }
           if (auditCmdText) auditCmdText.innerHTML = '$ curl -sSL <span class="pill-cmd">https://wholebodycompute.com/audit.py</span> | python3';
@@ -3676,10 +3723,18 @@
         if (mobileBar) mobileBar.classList.remove("visible");
       }
 
-      if (!isManualSwitch && os !== "macos") {
+      if (!isManualSwitch) {
         emitWebFunnelEvent("wbc_os_routed", {
           detected_os: os,
+          route_mode: os === "macos" ? "macos_default" : "non_macos_routed",
+          is_non_macos: os !== "macos",
           surface: "web_hero",
+          acquisition_source: resolveWebChannelSlug("web")
+        });
+      } else {
+        emitWebFunnelEvent("wbc_os_override_clicked", {
+          target_os: os,
+          surface: "web_hero_os_hint",
           acquisition_source: resolveWebChannelSlug("web")
         });
       }
@@ -3710,19 +3765,65 @@
     (function wireTodayTourCallouts() {
       const root = document.getElementById("today-dashboard");
       if (!root) return;
+      if (typeof IntersectionObserver !== "undefined") {
+        let tourViewed = false;
+        const tourObs = new IntersectionObserver((entries) => {
+          if (tourViewed) return;
+          for (const entry of entries) {
+            if (entry.isIntersecting) {
+              tourViewed = true;
+              emitWebFunnelEvent("wbc_today_tour_viewed", {
+                surface: "web_today_tour",
+                detected_os: detectedOs,
+                acquisition_source: resolveWebChannelSlug("web")
+              });
+              tourObs.disconnect();
+              break;
+            }
+          }
+        }, { threshold: 0.25 });
+        tourObs.observe(root);
+      }
       const pins = root.querySelectorAll("[data-td-pin]");
       const cards = root.querySelectorAll("[data-td-callout]");
       const targets = root.querySelectorAll("[data-td-target]");
+      const seenInspect = new Set();
       function setActive(id) {
         pins.forEach((el) => el.classList.toggle("is-active", id && el.dataset.tdPin === id));
         cards.forEach((el) => el.classList.toggle("is-active", id && el.dataset.tdCallout === id));
         targets.forEach((el) => el.classList.toggle("is-highlighted", id && el.dataset.tdTarget === id));
       }
+      function trackTour(id, interaction, elementType) {
+        if (!id) return;
+        if (interaction !== "click") {
+          if (seenInspect.has(id)) return;
+          seenInspect.add(id);
+        }
+        emitWebFunnelEvent("wbc_today_tour_interacted", {
+          callout_id: id,
+          interaction: interaction,
+          element_type: elementType,
+          surface: "web_today_tour",
+          detected_os: detectedOs,
+          acquisition_source: resolveWebChannelSlug("web")
+        });
+      }
       function bind(el, attr) {
         const id = el.dataset[attr];
-        el.addEventListener("mouseenter", () => setActive(id));
-        el.addEventListener("focus", () => setActive(id));
-        el.addEventListener("click", () => setActive(el.classList.contains("is-active") ? "" : id));
+        const elementType = attr === "tdPin" ? "pin" : "callout";
+        el.addEventListener("mouseenter", () => {
+          setActive(id);
+          trackTour(id, "hover", elementType);
+        });
+        el.addEventListener("focus", () => {
+          setActive(id);
+          trackTour(id, "focus", elementType);
+        });
+        el.addEventListener("click", () => {
+          const nextActive = el.classList.contains("is-active") ? "" : id;
+          setActive(nextActive);
+          trackTour(id, "click", elementType);
+        });
       }
       pins.forEach((el) => bind(el, "tdPin"));
       cards.forEach((el) => bind(el, "tdCallout"));

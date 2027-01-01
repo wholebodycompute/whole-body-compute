@@ -255,12 +255,20 @@ def _fold_jsonl_line(st: dict[str, Any], line: bytes, harness_id: str, active_si
         if etype == "session_meta":
             st["session_id"] = str(payload.get("id") or payload.get("session_id") or st["session_id"])
             st["cwd"] = str(payload.get("cwd") or st["cwd"])
-            if payload.get("context_window"):
-                st["explicit_ctx_window"] = max(1, int(payload["context_window"]))
+            raw_cw = payload.get("context_window")
+            if isinstance(raw_cw, (int, float, str)) and not isinstance(raw_cw, bool):
+                try:
+                    st["explicit_ctx_window"] = max(1, int(raw_cw))
+                except (TypeError, ValueError):
+                    pass
         elif etype == "event_msg":
             ptype = str(payload.get("type") or "")
-            if ptype == "task_started" and payload.get("model_context_window"):
-                st["explicit_ctx_window"] = max(1, int(payload["model_context_window"]))
+            raw_mcw = payload.get("model_context_window")
+            if ptype == "task_started" and isinstance(raw_mcw, (int, float, str)) and not isinstance(raw_mcw, bool):
+                try:
+                    st["explicit_ctx_window"] = max(1, int(raw_mcw))
+                except (TypeError, ValueError):
+                    pass
             elif ptype == "token_count":
                 info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
                 tot_u = info.get("total_token_usage") if isinstance(info.get("total_token_usage"), dict) else {}

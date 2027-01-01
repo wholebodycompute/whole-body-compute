@@ -234,11 +234,16 @@ def evaluate_preinvocation_command_reflex(
                         saved_usd = saved_tok * (3.00 / 1_000_000.0)
                         feat_key = None
                         with contextlib.suppress(Exception):
-                            from whole_body_compute.features import (
-                                record_commit_for_active_feature,
+                            from whole_body_compute.onboarding.pro_loader import (
+                                load_pro_features_module,
                             )
 
-                            feat_res = record_commit_for_active_feature(res)
+                            feat_mod = load_pro_features_module()
+                            feat_res = (
+                                feat_mod.record_commit_for_active_feature(res)
+                                if feat_mod is not None
+                                else None
+                            )
                             if feat_res and feat_res.get("feature_key"):
                                 feat_key = str(feat_res["feature_key"])
                         today_tok = saved_tok
@@ -327,11 +332,16 @@ def evaluate_preinvocation_command_reflex(
                         )
                         feat_rows: list[dict[str, object]] = []
                         with contextlib.suppress(Exception):
-                            from whole_body_compute.features import (
-                                get_all_feature_savings_today,
+                            from whole_body_compute.onboarding.pro_loader import (
+                                load_pro_features_module,
                             )
 
-                            feat_rows = list(get_all_feature_savings_today(limit=10))
+                            feat_mod = load_pro_features_module()
+                            feat_rows = (
+                                list(feat_mod.get_all_feature_savings_today(limit=10))
+                                if feat_mod is not None
+                                else []
+                            )
                         by_key: dict[str, dict[str, object]] = {
                             str(r["feature_key"]): {
                                 "feature_key": str(r["feature_key"]),
@@ -554,9 +564,13 @@ def evaluate_preinvocation_command_reflex(
                 spawn_conversation=True,
             )
             try:
-                from whole_body_compute.features import record_flush_for_active_feature
+                from whole_body_compute.onboarding.pro_loader import (
+                    load_pro_features_module,
+                )
 
-                record_flush_for_active_feature(res, allow_local_llm=False)
+                feat_mod = load_pro_features_module()
+                if feat_mod is not None:
+                    feat_mod.record_flush_for_active_feature(res, allow_local_llm=False)
             except Exception:  # noqa: BLE001, S110
                 pass
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -668,8 +682,8 @@ def evaluate_preinvocation_command_reflex(
         target_cmd = "body eyes"
         raw_est = 2_500 if user_named_body else 6_000
         directive = (
-            "[WBC Foveal Eyes & Hands Reflex]: Use `uv run body eyes --app \"<App>\" --max-elements 60` "
-            "and `uv run body hands --app \"<App>\" --click <e_id>` (`<350ms` AXUIElement/Chrome DOM) "
+            "[WBC Foveal Eyes & Hands Reflex]: Use `body eyes --app \"<App>\" --max-elements 60` "
+            "and `body hands --app \"<App>\" --click <e_id>` (`<350ms` AXUIElement/Chrome DOM) "
             "instead of spawning an isolated `browser` subagent, `osascript`, or `screencapture`."
         )
     elif not is_question and _MEMORY_INTENT_RE.search(stripped):

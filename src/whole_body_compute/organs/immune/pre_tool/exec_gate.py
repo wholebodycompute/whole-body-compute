@@ -492,8 +492,8 @@ def handle_shell_gate(ctx: PreToolContext) -> None:
         foveal_guidance = (
             "[Foveal Eyes & Hands Shortcut]: For inspecting or clicking live macOS apps or logged-in Chrome windows "
             "without `--remote-debugging-port`, `osascript`, or ~15,000-token screenshots, use:\n"
-            '  • Inspect DOM (<350ms, ~995 tok): `uv run body eyes --app "Google Chrome" --max-elements 120`\n'
-            '  • Click element/button:           `uv run body hands --click-title "<label>" --app "Google Chrome"` (or `--act <e_id>`)\n'
+            '  • Inspect DOM (<350ms, ~995 tok): `body eyes --app "Google Chrome" --max-elements 120`\n'
+            '  • Click element/button:           `body hands --click-title "<label>" --app "Google Chrome"` (or `--act <e_id>`)\n'
             "  (Keep `chrome-devtools-mcp` for network waterfall, console, and Lighthouse audits.)"
         )
         ctx.ephemeral_message = (

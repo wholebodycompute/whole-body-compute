@@ -221,9 +221,11 @@ def _build_commit_savings_summary(res: dict[str, Any], feat_attr: dict[str, Any]
     fkey = str((feat_attr or {}).get("feature_key") or "").strip()
     by_feat: dict[str, dict[str, Any]] = {}
     try:
-        from whole_body_compute.features import get_all_feature_savings_today
+        from whole_body_compute.onboarding.pro_loader import load_pro_features_module
 
-        for row in get_all_feature_savings_today(limit=10):
+        feat_mod = load_pro_features_module()
+        rows = feat_mod.get_all_feature_savings_today(limit=10) if feat_mod is not None else []
+        for row in rows:
             rk = str(row.get("feature_key") or "").strip()
             if not rk:
                 continue
@@ -474,12 +476,19 @@ def cmd_commit(args: argparse.Namespace) -> int:
     ahead_info: tuple[int, str] | None = None
     if res.get("status") == "ok":
         try:
-            from whole_body_compute.features import record_commit_for_active_feature
+            from whole_body_compute.onboarding.pro_loader import (
+                load_pro_features_module,
+            )
 
-            feat_res = record_commit_for_active_feature(
-                res,
-                explicit_feature=getattr(args, "feature", None),
-                disabled=bool(getattr(args, "no_feature", False)),
+            feat_mod = load_pro_features_module()
+            feat_res = (
+                feat_mod.record_commit_for_active_feature(
+                    res,
+                    explicit_feature=getattr(args, "feature", None),
+                    disabled=bool(getattr(args, "no_feature", False)),
+                )
+                if feat_mod is not None
+                else None
             )
             if feat_res:
                 feat_attr = {

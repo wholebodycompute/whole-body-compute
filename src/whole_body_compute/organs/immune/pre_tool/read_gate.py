@@ -47,7 +47,11 @@ from .read_dedup import (
     build_read_options_signature,
     build_read_window_key,
 )
-from .read_deny_recon import apply_strict_slice_denial, evaluate_read_recon_gate
+from .read_deny_recon import (
+    apply_strict_slice_denial,
+    evaluate_read_recon_gate,
+    handle_modularized_bundle_redirect,
+)
 from .read_slice import _is_agent_terminal_log, handle_large_file_read
 
 _CODE_AND_TEXT_SUFFIXES = (
@@ -71,31 +75,13 @@ __all__ = [
 
 def _parse_read_bounds(ctx: PreToolContext, is_read_trunc_offender: bool) -> tuple[Any, Any, bool, int, int]:
     args = ctx.args
-    start_line = (
-        args.get("StartLine")
-        if args.get("StartLine") is not None
-        else (
-            args.get("start_line")
-            if args.get("start_line") is not None
-            else (
-                args.get("startLine")
-                if args.get("startLine") is not None
-                else args.get("start_line_one_indexed")
-            )
-        )
+    start_line = next(
+        (args.get(k) for k in ("StartLine", "start_line", "startLine", "start_line_one_indexed") if args.get(k) is not None),
+        None,
     )
-    end_line = (
-        args.get("EndLine")
-        if args.get("EndLine") is not None
-        else (
-            args.get("end_line")
-            if args.get("end_line") is not None
-            else (
-                args.get("endLine")
-                if args.get("endLine") is not None
-                else args.get("end_line_one_indexed_inclusive")
-            )
-        )
+    end_line = next(
+        (args.get(k) for k in ("EndLine", "end_line", "endLine", "end_line_one_indexed_inclusive") if args.get(k) is not None),
+        None,
     )
     view_range = args.get("view_range")
     if view_range is None:
@@ -182,8 +168,8 @@ def _check_exempt_meta(ctx: PreToolContext, fpath: Path, norm_raw_path: str) -> 
         foveal_guidance = (
             "[Foveal Eyes & Hands Shortcut]: For inspecting or clicking live logged-in Chrome windows "
             "without `--remote-debugging-port` or ~15,000-token screenshots, use:\n"
-            '  • Inspect DOM (<350ms, ~995 tok): `uv run body eyes --app "Google Chrome" --max-elements 120`\n'
-            '  • Click element/button:           `uv run body hands --click-title "<label>" --app "Google Chrome"` (or `--act <e_id>`)\n'
+            '  • Inspect DOM (<350ms, ~995 tok): `body eyes --app "Google Chrome" --max-elements 120`\n'
+            '  • Click element/button:           `body hands --click-title "<label>" --app "Google Chrome"` (or `--act <e_id>`)\n'
             "  (Keep `chrome-devtools-mcp` for network waterfall, console, and Lighthouse audits.)"
         )
         ctx.ephemeral_message = (
@@ -677,15 +663,20 @@ def handle_read_gate(ctx: PreToolContext) -> None:
                         raw_text = fpath.read_text(encoding="utf-8", errors="replace")
                     rs.raw_text = raw_text
 
-                    _record_log_poll_nudge(ctx, rs)
-                    _dedup_hit = _evaluate_sha256_read_dedup(ctx, rs, _raw_bytes, raw_text)
+                    _bundle_redirected = handle_modularized_bundle_redirect(
+                        ctx, rs, force_read=_has_force_read_flag(ctx)
+                    )
+                    _dedup_hit = False
+                    if not _bundle_redirected:
+                        _record_log_poll_nudge(ctx, rs)
+                        _dedup_hit = _evaluate_sha256_read_dedup(ctx, rs, _raw_bytes, raw_text)
 
                     _already_sliced_log = (
                         is_raw_log
                         and has_bounds
                         and span_lines <= (40 if is_jsonl_path(fpath) else 120)
                     )
-                    if _dedup_hit:
+                    if _bundle_redirected or _dedup_hit:
                         pass
                     elif has_bounds and (
                         (span_lines <= max_allowed_span and not is_raw_log)

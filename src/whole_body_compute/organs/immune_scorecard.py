@@ -4,13 +4,14 @@ Blood-Brain Barrier (Organ 05): Pre/Post Immune Gate Scorecard, Bicameral Comput
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from whole_body_compute._lazy_regex import lazy_compile
 from whole_body_compute.organs.immune_shell import (
@@ -27,6 +28,11 @@ from whole_body_compute.organs.immune_slicers import (
     rotate_immune_audit_log,
     slice_post_tool_output_buffer,
 )
+from whole_body_compute.organs.immune_slim_loader import (
+    _load_windowed_audit_events,
+    peek_scorecard_mem_cache,
+    store_scorecard_mem_cache,
+)
 from whole_body_compute.organs.immune_vascular import (
     AntibodyRegistry,
     _wbc_hermetic_path_env,
@@ -40,7 +46,7 @@ def _has_explicit_audit_env() -> bool:
 
 def compute_percentage_split(
     local_ops: int, subagent_ops: int, cloud_ops: int
-) -> Tuple[int, int, int]:
+) -> tuple[int, int, int]:
     """
     Compute integer percentages for Bicameral Compute Split that always sum to exactly 100%
     using the Largest Remainder Method (Hare-Niemeyer method).
@@ -55,7 +61,7 @@ def compute_percentage_split(
         (subagent_ops / total) * 100.0,
         (cloud_ops / total) * 100.0,
     ]
-    floors = [int(math.floor(x)) for x in raw]
+    floors = [math.floor(x) for x in raw]
     remainder = 100 - sum(floors)
 
     diffs = [(raw[i] - floors[i], i) for i in range(3)]
@@ -67,7 +73,7 @@ def compute_percentage_split(
     return floors[0], floors[1], floors[2]
 
 
-def _classify_bicameral_event(e: Dict[str, Any]) -> Optional[str]:
+def _classify_bicameral_event(e: dict[str, Any]) -> str | None:
     """
     Classify a single audit pre-event into `"local"`, `"subagent"`, `"cloud"`, or `None` (no-op heartbeat).
     Normalizes multi-harness tool aliases across Antigravity and Claude Code.
@@ -143,7 +149,7 @@ def _classify_bicameral_event(e: Dict[str, Any]) -> Optional[str]:
     return "cloud"
 
 
-_SUBAGENT_IDS_CACHE: Dict[str, Any] = {"ts": 0.0, "sync_ts": 0.0, "ids": set()}
+_SUBAGENT_IDS_CACHE: dict[str, Any] = {"ts": 0.0, "sync_ts": 0.0, "ids": set()}
 
 
 def _get_known_subagent_conv_ids(ttl_sec: float = 30.0, sync_ttl_sec: float = 120.0) -> set[str]:
@@ -152,34 +158,33 @@ def _get_known_subagent_conv_ids(ttl_sec: float = 30.0, sync_ttl_sec: float = 12
     if (now - float(_SUBAGENT_IDS_CACHE.get("ts", 0.0))) < ttl_sec:
         return set(_SUBAGENT_IDS_CACHE.get("ids") or set())
     ids: set[str] = set()
-    try:
+    with contextlib.suppress(ImportError, OSError, RuntimeError, ValueError):
         from whole_body_compute.core.sqlite_db import connect_sqlite
-        from whole_body_compute.subagent_stats import get_analytics_db_path, sync_subagent_runs
+        from whole_body_compute.subagent_stats import (
+            get_analytics_db_path,
+            sync_subagent_runs,
+        )
 
         if (now - float(_SUBAGENT_IDS_CACHE.get("sync_ts", 0.0))) >= sync_ttl_sec:
-            try:
+            with contextlib.suppress(ImportError, OSError, RuntimeError, ValueError):
                 sync_subagent_runs()
                 _SUBAGENT_IDS_CACHE["sync_ts"] = now
-            except Exception:
-                pass
         db_path = get_analytics_db_path()
         if db_path.exists():
             with connect_sqlite(db_path, readonly=True, busy_timeout_ms=2000) as conn:
                 rows = conn.execute("SELECT subagent_conv_id FROM subagent_runs").fetchall()
                 ids = {str(r[0]) for r in rows if r and r[0]}
-    except Exception:
-        pass
     _SUBAGENT_IDS_CACHE["ts"] = now
     _SUBAGENT_IDS_CACHE["ids"] = ids
     return set(ids)
 
 
 def compute_bicameral_split_metrics(
-    pre_events: List[Dict[str, Any]],
-    window_sec: Optional[float] = None,
+    pre_events: list[dict[str, Any]],
+    window_sec: float | None = None,
     include_transcript_subagents: bool = True,
-    subagent_conv_ids: Optional[set[str]] = None,
-) -> Dict[str, Any]:
+    subagent_conv_ids: set[str] | None = None,
+) -> dict[str, Any]:
     """
     Compute Bicameral Compute Split metrics (Layer 1 Local $0 vs Layer 2 Subagent vs Layer 3 Cloud).
     Also tracks `local_model_shield_ops` vs `local_cli_ops` so callers can distinguish active
@@ -267,10 +272,7 @@ def compute_bicameral_split_metrics(
         if t_name in subagent_tool_names or "subagent" in t_name:
             subagent_ops += 1
             audit_subagent_ops += 1
-        elif is_slice or is_blocked or is_healed:
-            local_ops += 1
-            local_model_shield_ops += 1
-        elif t_name in ("whole_body_compute", "local_scout", "local_implementer", "vifi", "body", "supervisor"):
+        elif is_slice or is_blocked or is_healed or t_name in ("whole_body_compute", "local_scout", "local_implementer", "vifi", "body", "supervisor"):
             local_ops += 1
             local_model_shield_ops += 1
         elif t_name in ("run_command", "bash", "execute_command", "developer__shell"):
@@ -292,9 +294,7 @@ def compute_bicameral_split_metrics(
         elif is_subagent_conv:
             subagent_ops += 1
             audit_subagent_ops += 1
-        elif t_name in cloud_tool_names:
-            cloud_ops += 1
-        elif t_name in ("read_file", "view_file"):
+        elif t_name in cloud_tool_names or t_name in ("read_file", "view_file"):
             cloud_ops += 1
         elif t_name in ("tool", "unknown", ""):
             continue
@@ -329,11 +329,11 @@ def compute_bicameral_split_metrics(
                                     tc_name = str(tc.get("name") or tc.get("tool") or "").lower()
                                     if tc_name in ("invoke_subagent", "send_message"):
                                         transcript_sub_ops += 1
-                    except Exception:
+                    except (OSError, TypeError, ValueError):
                         continue
                 subagent_ops = max(subagent_ops, transcript_sub_ops)
-        except Exception:
-            pass
+        except (OSError, TypeError, ValueError):
+            subagent_ops = max(subagent_ops, 0)
 
     total_ops = local_ops + subagent_ops + cloud_ops
     is_live = total_ops > 0
@@ -366,47 +366,6 @@ def compute_bicameral_split_metrics(
     }
 
 
-_SLIM_KEEP_KEYS = (
-    "timestamp",
-    "phase",
-    "conversation_id",
-    "step_idx",
-    "stage",
-    "tool",
-    "target",
-    "decision",
-    "event",
-    "gate_stage",
-    "latency_ms",
-    "fast_path",
-    "auto_healed",
-    "em_dash_healed",
-    "machine_marks_scrubbed",
-    "truncation_cascade_clamp",
-    "git_commit_rewritten",
-    "wait_ms_healed",
-    "shell_auto_healed",
-    "token_heal",
-    "hygiene_heal",
-    "assert_delta",
-    "secret_in_output",
-    "context_gate_triggered",
-    "bounded_slice_read",
-    "read_auto_sliced",
-    "post_output_sliced",
-    "direct_tokens_saved",
-    "quadratic_tokens_saved",
-    "model_name",
-    "model",
-    "is_subagent",
-    "files_count",
-    "commit_sha",
-    "branch",
-    "capsule_id",
-    "csi_est",
-    "transcript_kb",
-    "reclaimed_sec_per_step",
-)
 _LEGACY_SHELL_TOOLS = {"run_command", "Bash", "bash", "execute_command", "run_shell_command"}
 _BODY_COMMIT_CMD_RE = lazy_compile(r"(?:^|[\s;&|])(?:uv\s+run\s+)?body\s+commit\b")
 _BODY_FLUSH_CMD_RE = lazy_compile(r"(?:^|[\s;&|])(?:uv\s+run\s+)?body\s+flush\b")
@@ -435,205 +394,9 @@ def _is_legacy_body_cmd(target: str, cmd_re: re.Pattern[str]) -> bool:
         if cmd_re.search(s):
             return True
     return False
-_MEM_SLIM_CACHE: Dict[str, Any] = {}
 
 
-def _to_slim_event(d: Dict[str, Any]) -> Dict[str, Any]:
-    slim = {
-        k: d[k]
-        for k in _SLIM_KEEP_KEYS
-        if k in d and d[k] not in (False, 0, 0.0, None, "")
-    }
-    if "timestamp" in d:
-        slim["timestamp"] = float(d.get("timestamp") or 0.0)
-    if d.get("decision") not in ("allow", None) and d.get("reason"):
-        slim["reason"] = d["reason"]
-    return slim
-
-
-def _load_windowed_audit_events(
-    log_path: Path, cutoff: Optional[float]
-) -> List[Dict[str, Any]]:
-    if not log_path.is_file():
-        return []
-    try:
-        file_size = log_path.stat().st_size
-    except Exception:
-        return []
-
-    if cutoff is None or file_size < 1_000_000:
-        out: List[Dict[str, Any]] = []
-        try:
-            for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    ev = json.loads(line)
-                    if cutoff is not None and float(ev.get("timestamp", 0.0)) < cutoff:
-                        continue
-                    out.append(ev)
-                except Exception:
-                    continue
-        except Exception:
-            pass
-        return out
-
-    path_key = str(log_path.resolve())
-    cache_file = (
-        log_path.with_suffix(".slim_cache.json")
-        if log_path.suffix
-        else log_path.with_name(f"{log_path.name}.slim_cache.json")
-    )
-    cache_stem = log_path.stem if log_path.suffix else log_path.name
-    now_ts = time.time()
-    target_min_cutoff = min(cutoff, now_ts - 8 * 86400.0)
-    max_cache_bytes = 64 * 1024 * 1024
-
-    def _write_slim_cache_json(data: Dict[str, Any]) -> None:
-        if os.path.islink(cache_file):
-            return
-        try:
-            for stale in log_path.parent.glob(f"{cache_stem}.slim_cache.*.tmp"):
-                try:
-                    if not stale.is_symlink() and stale.is_file() and (now_ts - stale.stat().st_mtime) > 300.0:
-                        stale.unlink(missing_ok=True)
-                except Exception:
-                    pass
-        except Exception:
-            pass
-        tmp_cache = log_path.with_name(f"{cache_stem}.slim_cache.{os.getpid()}.tmp")
-        if os.path.islink(tmp_cache):
-            return
-        o_nofollow = getattr(os, "O_NOFOLLOW", 0)
-        try:
-            fd = os.open(
-                str(tmp_cache),
-                os.O_WRONLY | os.O_CREAT | os.O_TRUNC | o_nofollow,
-                0o600,
-            )
-            with os.fdopen(fd, "w", encoding="utf-8") as fp:
-                json.dump(data, fp, separators=(",", ":"))
-            if not os.path.islink(cache_file):
-                os.replace(str(tmp_cache), str(cache_file))
-            else:
-                tmp_cache.unlink(missing_ok=True)
-        except Exception:
-            try:
-                tmp_cache.unlink(missing_ok=True)
-            except Exception:
-                pass
-
-    try:
-        with open(log_path, "rb") as f:
-            head_sig_hex = f.read(256).hex()
-
-            mem = _MEM_SLIM_CACHE.get(path_key)
-            if (
-                mem
-                and mem.get("head_sig") == head_sig_hex
-                and file_size >= int(mem.get("size", 0))
-                and cutoff >= float(mem.get("min_cutoff", now_ts)) - 60.0
-            ):
-                cached_size = int(mem["size"])
-                events: List[Dict[str, Any]] = mem["events"]
-                if file_size > cached_size:
-                    f.seek(cached_size)
-                    for raw_ln in f.read().splitlines():
-                        if not raw_ln.strip():
-                            continue
-                        try:
-                            events.append(_to_slim_event(json.loads(raw_ln)))
-                        except Exception:
-                            continue
-                    mem["size"] = file_size
-                return [e for e in events if float(e.get("timestamp", 0.0)) >= cutoff]
-
-            if cache_file.is_file() and not cache_file.is_symlink():
-                try:
-                    st = os.lstat(cache_file)
-                    owner_ok = not hasattr(os, "getuid") or st.st_uid == os.getuid()
-                    if owner_ok and 0 < st.st_size <= max_cache_bytes:
-                        disk = json.loads(cache_file.read_text(encoding="utf-8"))
-                    else:
-                        disk = None
-                    if (
-                        isinstance(disk, dict)
-                        and disk.get("head_sig") == head_sig_hex
-                        and file_size >= int(disk.get("size", 0))
-                        and isinstance(disk.get("events"), list)
-                        and cutoff >= float(disk.get("min_cutoff", now_ts)) - 60.0
-                    ):
-                        cached_size = int(disk["size"])
-                        events = disk["events"]
-                        delta_bytes = file_size - cached_size
-                        if delta_bytes > 0:
-                            f.seek(cached_size)
-                            for raw_ln in f.read().splitlines():
-                                if not raw_ln.strip():
-                                    continue
-                                try:
-                                    events.append(_to_slim_event(json.loads(raw_ln)))
-                                except Exception:
-                                    continue
-                            disk["size"] = file_size
-                            if delta_bytes > 65536:
-                                prune_ts = now_ts - 8 * 86400.0
-                                events = [
-                                    e for e in events if float(e.get("timestamp", 0.0)) >= prune_ts
-                                ]
-                                disk["events"] = events
-                                disk["min_cutoff"] = prune_ts
-                                _write_slim_cache_json(disk)
-                        _MEM_SLIM_CACHE[path_key] = disk
-                        return [e for e in events if float(e.get("timestamp", 0.0)) >= cutoff]
-                except Exception:
-                    pass
-
-            # Cold cache: binary-seek to target_min_cutoff
-            lo, hi = 0, file_size
-            while hi - lo > 65536:
-                mid = (lo + hi) // 2
-                f.seek(mid)
-                f.readline()
-                probe = f.readline()
-                if not probe:
-                    hi = mid
-                    continue
-                m = re.search(rb'"timestamp":\s*([0-9.]+)', probe)
-                if m and float(m.group(1)) < target_min_cutoff:
-                    lo = mid
-                else:
-                    hi = mid
-            f.seek(lo)
-            if lo > 0:
-                f.readline()
-            tail_bytes = f.read()
-
-        events = []
-        for raw_ln in tail_bytes.splitlines():
-            if not raw_ln.strip():
-                continue
-            try:
-                ev = json.loads(raw_ln)
-                if float(ev.get("timestamp", 0.0)) >= target_min_cutoff:
-                    events.append(_to_slim_event(ev))
-            except Exception:
-                continue
-
-        payload = {
-            "head_sig": head_sig_hex,
-            "size": file_size,
-            "min_cutoff": target_min_cutoff,
-            "events": events,
-        }
-        _MEM_SLIM_CACHE[path_key] = payload
-        _write_slim_cache_json(payload)
-        return [e for e in events if float(e.get("timestamp", 0.0)) >= cutoff]
-    except Exception:
-        return []
-
-
-_BOT_FILTER_ALIASES: Dict[str, Optional[str]] = {
+_BOT_FILTER_ALIASES: dict[str, str | None] = {
     "": None,
     "all": None,
     "agy": "antigravity",
@@ -656,7 +419,7 @@ _BOT_FILTER_ALIASES: Dict[str, Optional[str]] = {
 }
 
 
-def _normalize_bot_filter(bot: Optional[str]) -> Optional[str]:
+def _normalize_bot_filter(bot: str | None) -> str | None:
     """Normalize a CLI bot filter string to canonical harness name, or None for all traffic."""
     if not bot:
         return None
@@ -703,7 +466,7 @@ _CLAUDE_CODE_TOOL_NAMES = {
 }
 
 
-def _extract_event_bot(ev: Dict[str, Any], conv_bot_map: Optional[Dict[str, str]] = None) -> str:
+def _extract_event_bot(ev: dict[str, Any], conv_bot_map: dict[str, str] | None = None) -> str:
     """Extract canonical bot/harness name from an immune_audit.jsonl event, with legacy inference."""
     raw = ev.get("harness_name")
     if not raw and isinstance(ev.get("sensory_vector"), dict):
@@ -734,7 +497,7 @@ def _extract_event_bot(ev: Dict[str, Any], conv_bot_map: Optional[Dict[str, str]
     return "unknown"
 
 
-def _is_token_heal_event(e: Dict[str, Any]) -> bool:
+def _is_token_heal_event(e: dict[str, Any]) -> bool:
     """Return True when a pre-tool auto-heal event avoided token/turn waste (not pure typography hygiene)."""
     if e.get("token_heal") is True:
         return True
@@ -753,7 +516,7 @@ def _is_token_heal_event(e: Dict[str, Any]) -> bool:
     return False
 
 
-def _is_hygiene_heal_event(e: Dict[str, Any]) -> bool:
+def _is_hygiene_heal_event(e: dict[str, Any]) -> bool:
     """Return True when a pre-tool auto-heal performed typography/unicode hygiene (0 token credit)."""
     return bool(
         e.get("hygiene_heal")
@@ -767,24 +530,36 @@ def get_immune_pre_post_scorecard(
     window: str = "all",
     show_tools: bool = False,
     show_blocked: bool = False,
-    conv_id: Optional[str] = None,
-    bot: Optional[str] = None,
-) -> Dict[str, Any]:
+    conv_id: str | None = None,
+    bot: str | None = None,
+) -> dict[str, Any]:
     """
     Compute empirical Pre/Post Immune Gate & Context-Shield metrics from `~/.whole_body_compute/immune_audit.jsonl`.
     """
     log_path = _get_audit_log_path()
-    pre_events: List[Dict[str, Any]] = []
-    post_events: List[Dict[str, Any]] = []
-    pre_inv_events: List[Dict[str, Any]] = []
-    commit_events: List[Dict[str, Any]] = []
-    flush_events: List[Dict[str, Any]] = []
-    recent_events: List[Dict[str, Any]] = []
-    session_pre_events: List[Dict[str, Any]] = []
-    bot_counts: Dict[str, int] = {}
-    conv_bot_map: Dict[str, str] = {}
     cid_prefix = str(conv_id).strip()[:8] if conv_id else ""
     bot_norm = _normalize_bot_filter(bot)
+    sc_cache_key, sc_hit = peek_scorecard_mem_cache(
+        log_path,
+        limit=limit,
+        window=window,
+        show_tools=show_tools,
+        show_blocked=show_blocked,
+        cid_prefix=cid_prefix,
+        bot_norm=bot_norm,
+    )
+    if sc_hit is not None:
+        return sc_hit
+
+    pre_events: list[dict[str, Any]] = []
+    post_events: list[dict[str, Any]] = []
+    pre_inv_events: list[dict[str, Any]] = []
+    commit_events: list[dict[str, Any]] = []
+    flush_events: list[dict[str, Any]] = []
+    recent_events: list[dict[str, Any]] = []
+    session_pre_events: list[dict[str, Any]] = []
+    bot_counts: dict[str, int] = {}
+    conv_bot_map: dict[str, str] = {}
 
     window_sec = parse_window_to_seconds(window)
     cutoff = (time.time() - window_sec) if window_sec is not None else None
@@ -857,7 +632,7 @@ def get_immune_pre_post_scorecard(
 
     _, active_rate_per_m = detect_active_model_and_rate()
 
-    def _tool_read_ceiling(tool_raw: str) -> Optional[int]:
+    def _tool_read_ceiling(tool_raw: str) -> int | None:
         tl = str(tool_raw or "").strip().lower()
         if tl in ("read_file", "view_file"):
             return get_harness_file_token_ceiling(bot_name="antigravity")
@@ -870,9 +645,9 @@ def get_immune_pre_post_scorecard(
         return None
 
     def _coalesce_session_cumulative(
-        ev_rows: List[Tuple[float, int, float, bool]],
-        all_session_ts: Optional[List[float]] = None,
-    ) -> Tuple[int, float]:
+        ev_rows: list[tuple[float, int, float, bool]],
+        all_session_ts: list[float] | None = None,
+    ) -> tuple[int, float]:
         if not ev_rows:
             return 0, 0.0
         ordered = sorted(ev_rows, key=lambda item: item[0])
@@ -882,7 +657,7 @@ def get_immune_pre_post_scorecard(
         # Non-compounding transient turn-avoidance events (e.g. git_commit_rewritten)
         # contribute 1x and $0.00 re-ingestion, matching shield.py.
         ts_source = sorted(all_session_ts) if all_session_ts else [item[0] for item in ordered]
-        turn_starts: List[float] = []
+        turn_starts: list[float] = []
         for ts_v in ts_source:
             if not turn_starts or (ts_v - turn_starts[-1]) >= 25.0:
                 turn_starts.append(ts_v)
@@ -905,19 +680,19 @@ def get_immune_pre_post_scorecard(
     # Chronological, ceiling-capped, per-(session, canonical_target) deduplicated savings
     # Exclude voluntary bounded_slice_read (without read_auto_sliced / active interception).
     sorted_pre = sorted(pre_events, key=lambda e: float(e.get("timestamp") or 0.0))
-    dedup_credits: Dict[Tuple[str, str], int] = {}
-    bare_seen_credits: Dict[Tuple[str, str], int] = {}
-    reflex_last_ts: Dict[Tuple[str, str], float] = {}
-    reflex_bucket_hwm: Dict[Tuple[str, str], int] = {}
-    catchall_last_ts: Dict[str, float] = {}
-    catchall_epoch: Dict[str, int] = {}
-    session_all_ts: Dict[Tuple[str, int], List[float]] = {}
-    session_ev_groups: Dict[Tuple[str, int], List[Tuple[float, int, float, bool]]] = {}
-    tool_session_ev_groups: Dict[Tuple[str, str, int], List[Tuple[float, int, float, bool]]] = {}
+    dedup_credits: dict[tuple[str, str], int] = {}
+    bare_seen_credits: dict[tuple[str, str], int] = {}
+    reflex_last_ts: dict[tuple[str, str], float] = {}
+    reflex_bucket_hwm: dict[tuple[str, str], int] = {}
+    catchall_last_ts: dict[str, float] = {}
+    catchall_epoch: dict[str, int] = {}
+    session_all_ts: dict[tuple[str, int], list[float]] = {}
+    session_ev_groups: dict[tuple[str, int], list[tuple[float, int, float, bool]]] = {}
+    tool_session_ev_groups: dict[tuple[str, str, int], list[tuple[float, int, float, bool]]] = {}
 
     direct_tokens_saved = 0
     total_direct_usd = 0.0
-    tools_stats: Dict[str, Dict[str, Any]] = {}
+    tools_stats: dict[str, dict[str, Any]] = {}
 
     for e in sorted_pre:
         t_name = str(e.get("tool") or "unknown").strip() or "unknown"
@@ -1093,7 +868,7 @@ def get_immune_pre_post_scorecard(
         quadratic_tokens_saved += c_tok
         total_reingest_usd += r_usd
 
-    tool_cum_map: Dict[str, Tuple[int, float]] = {}
+    tool_cum_map: dict[str, tuple[int, float]] = {}
     for (t_name, _cid, _ep), ev_rows in tool_session_ev_groups.items():
         c_tok, r_usd = _coalesce_session_cumulative(ev_rows, session_all_ts.get((_cid, _ep)))
         prev_ct, prev_ru = tool_cum_map.get(t_name, (0, 0.0))
@@ -1114,8 +889,8 @@ def get_immune_pre_post_scorecard(
 
     explicit_commit_ts = [float(e.get("timestamp") or 0.0) for e in commit_events]
     explicit_flush_ts = [float(e.get("timestamp") or 0.0) for e in flush_events]
-    legacy_commit_events: List[Dict[str, Any]] = []
-    legacy_flush_events: List[Dict[str, Any]] = []
+    legacy_commit_events: list[dict[str, Any]] = []
+    legacy_flush_events: list[dict[str, Any]] = []
     for e in pre_events:
         if str(e.get("decision") or "allow").lower() != "allow":
             continue
@@ -1178,7 +953,7 @@ def get_immune_pre_post_scorecard(
         )
     )
 
-    blocked_dict: Dict[str, Dict[str, Any]] = {}
+    blocked_dict: dict[str, dict[str, Any]] = {}
     for e in pre_events:
         dec = str(e.get("decision", "allow")).lower()
         if dec in ("ask", "force_ask", "deny"):
@@ -1223,7 +998,7 @@ def get_immune_pre_post_scorecard(
                 "target": entry["target"],
                 "category": entry["category"],
                 "count": entry["count"],
-                "reasons": sorted(list(entry["reasons"])),
+                "reasons": sorted(entry["reasons"]),
                 "last_timestamp": entry["last_timestamp"],
             }
         )
@@ -1231,7 +1006,7 @@ def get_immune_pre_post_scorecard(
     per_heal_tokens_saved = round(direct_tokens_saved / token_heals_count, 1) if token_heals_count > 0 else 0.0
     per_heal_usd_saved = round(estimated_usd_saved / token_heals_count, 4) if token_heals_count > 0 else 0.0
 
-    return {
+    result = {
         "audit_log_path": str(log_path),
         "window": window,
         "window_seconds": window_sec,
@@ -1293,6 +1068,8 @@ def get_immune_pre_post_scorecard(
         "bot_counts": bot_counts,
         "compute_split": compute_bicameral_split_metrics(pre_events, window_sec=window_sec),
     }
+    store_scorecard_mem_cache(sc_cache_key, result)
+    return result
 
 
 def get_context_shield_summary(
@@ -1300,7 +1077,7 @@ def get_context_shield_summary(
     window: str = "all",
     show_tools: bool = False,
     show_blocked: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Expose empirical Pre/Post Immune Gate & Context-Shield metrics including Bicameral Compute Split.
     """
@@ -1312,7 +1089,7 @@ def get_context_shield_summary(
     )
 
 
-def format_tools_breakdown_table(sc: Dict[str, Any]) -> str:
+def format_tools_breakdown_table(sc: dict[str, Any]) -> str:
     """Format tool invocation breakdown table ranked by estimated USD & token savings."""
     tools_bd = sc.get("tools_breakdown") or {}
     win = sc.get("window", "all")
@@ -1373,7 +1150,7 @@ def _normalize_legacy_reason(reason: str) -> str:
     return s
 
 
-def format_top_blocked_table(sc: Dict[str, Any]) -> str:
+def format_top_blocked_table(sc: dict[str, Any]) -> str:
     """Format top blocked files/commands table."""
     top_blkd = sc.get("top_blocked") or []
     win = sc.get("window", "all")
@@ -1405,7 +1182,7 @@ def format_immune_scorecard_table(
     window: str = "all",
     show_tools: bool = False,
     show_blocked: bool = False,
-    bot: Optional[str] = None,
+    bot: str | None = None,
     show_hooks: bool = False,
 ) -> str:
     """Format the Pre/Post Immune Audit & Context Shield Scorecard for terminal display."""
@@ -1502,7 +1279,7 @@ def format_immune_scorecard_table(
 # Nudge Compliance & Self-Tax Transcript Replay Scorer
 # ---------------------------------------------------------------------------
 
-GROSS_SAVED_PER_NUDGE: Dict[str, int] = {
+GROSS_SAVED_PER_NUDGE: dict[str, int] = {
     "body_eyes": 25_000,
     "body_scout": 4_500,
     "body_scout_context_tax": 4_500,
@@ -1511,7 +1288,7 @@ GROSS_SAVED_PER_NUDGE: Dict[str, int] = {
     "context_snowball_guard": 50_000,
 }
 
-_NUDGE_META: Tuple[Tuple[str, str, int, int], ...] = (
+_NUDGE_META: tuple[tuple[str, str, int, int], ...] = (
     ("body_eyes", "WBC Live Chrome Reflex", 25_000, 128),
     ("body_scout_context_tax", "WBC Context-Tax Nudge", 4_500, 140),
     ("bbb_scout_grep", "BBB Scout Nudge", 4_500, 150),
@@ -1519,7 +1296,7 @@ _NUDGE_META: Tuple[Tuple[str, str, int, int], ...] = (
     ("context_snowball_guard", "BBB Context Snowball Guard", 50_000, 120),
 )
 
-_NUDGE_ID_TO_SPEC: Dict[str, Tuple[str, int, int]] = {
+_NUDGE_ID_TO_SPEC: dict[str, tuple[str, int, int]] = {
     nid: (label, gross, default_tok) for nid, label, gross, default_tok in _NUDGE_META
 }
 
@@ -1541,7 +1318,7 @@ def _strip_outer_quotes(val: Any) -> str:
     return s
 
 
-def _parse_iso_epoch(ts_val: Any) -> Optional[float]:
+def _parse_iso_epoch(ts_val: Any) -> float | None:
     if ts_val is None or isinstance(ts_val, bool):
         return None
     if isinstance(ts_val, (int, float)):
@@ -1560,12 +1337,12 @@ def _parse_iso_epoch(ts_val: Any) -> Optional[float]:
 
 
 def _resolve_full_transcript_entry(
-    obj: Dict[str, Any],
+    obj: dict[str, Any],
     line_idx: int,
-    full_path: Optional[Path],
-    full_lines_cache: Dict[str, List[str]],
-    needed_fields: Tuple[str, ...],
-) -> Dict[str, Any]:
+    full_path: Path | None,
+    full_lines_cache: dict[str, list[str]],
+    needed_fields: tuple[str, ...],
+) -> dict[str, Any]:
     """Hydrate truncated fields from sibling `transcript_full.jsonl` only for matched lines."""
     trunc = obj.get("truncated_fields")
     if not isinstance(trunc, list) or not trunc or full_path is None or not full_path.is_file():
@@ -1611,11 +1388,11 @@ def _extract_nudge_matches(
     text: str,
     *,
     is_deny: bool,
-) -> List[Tuple[str, str, Optional[str]]]:
+) -> list[tuple[str, str, str | None]]:
     """Return list of `(nudge_id, matched_segment, target_hint)` found in a hook/deny message."""
     if not text:
         return []
-    matches: List[Tuple[str, str, Optional[str]]] = []
+    matches: list[tuple[str, str, str | None]] = []
 
     if is_deny:
         low = text.lower()
@@ -1637,8 +1414,8 @@ def _extract_nudge_matches(
         blk_s = blk.strip()
         if not blk_s:
             continue
-        nid: Optional[str] = None
-        hint: Optional[str] = None
+        nid: str | None = None
+        hint: str | None = None
         if (
             "[WBC Live Chrome Reflex]" in blk_s
             or "[WBC PostHog & Live Chrome Reflex]" in blk_s
@@ -1667,9 +1444,9 @@ def _extract_nudge_matches(
     return matches
 
 
-def _normalize_tool_calls(obj: Dict[str, Any]) -> List[Dict[str, Any]]:
+def _normalize_tool_calls(obj: dict[str, Any]) -> list[dict[str, Any]]:
     """Extract normalized `(name, args)` tool calls from Antigravity or Claude-style entries."""
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     raw_tcs = obj.get("tool_calls")
     if isinstance(raw_tcs, list):
         for tc in raw_tcs:
@@ -1700,7 +1477,7 @@ def _normalize_tool_calls(obj: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
-def _tool_matches_nudge_follow(nudge_id: str, tc: Dict[str, Any]) -> bool:
+def _tool_matches_nudge_follow(nudge_id: str, tc: dict[str, Any]) -> bool:
     name = str(tc.get("name") or "").lower()
     args = tc.get("args") or {}
     cmd = str(args.get("CommandLine") or args.get("command") or args.get("cmd") or "").lower()
@@ -1748,8 +1525,8 @@ def _tool_matches_nudge_follow(nudge_id: str, tc: Dict[str, Any]) -> bool:
 
 def _detect_turn_bounce(
     nudge_id: str,
-    target_hint: Optional[str],
-    post_follow_tcs: List[Dict[str, Any]],
+    target_hint: str | None,
+    post_follow_tcs: list[dict[str, Any]],
 ) -> bool:
     """Return True if the session fell back to cloud tools after running the expected local tool."""
     if not post_follow_tcs:
@@ -1825,7 +1602,7 @@ def _compute_nudge_verdict(fired: int, net_efficacy_pct: float, bounce_rate_pct:
     return "TUNE"
 
 
-def _empty_nudge_bucket(nudge_id: str) -> Dict[str, Any]:
+def _empty_nudge_bucket(nudge_id: str) -> dict[str, Any]:
     label, gross_const, _ = _NUDGE_ID_TO_SPEC[nudge_id]
     return {
         "nudge_id": nudge_id,
@@ -1855,8 +1632,8 @@ def _empty_nudge_bucket(nudge_id: str) -> Dict[str, Any]:
     }
 
 
-def _finalize_nudge_buckets(buckets: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    rows: Dict[str, Dict[str, Any]] = {}
+def _finalize_nudge_buckets(buckets: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    rows: dict[str, dict[str, Any]] = {}
     tot_fired = 0
     tot_no_op = 0
     tot_actionable = 0
@@ -1951,9 +1728,9 @@ def _finalize_nudge_buckets(buckets: Dict[str, Dict[str, Any]]) -> Dict[str, Any
 def _extract_conv_id_and_subagent_flag(
     tpath: Path,
     root_dir: Path,
-    first_obj: Optional[Dict[str, Any]],
+    first_obj: dict[str, Any] | None,
     known_subagent_ids: set[str],
-) -> Tuple[str, bool]:
+) -> tuple[str, bool]:
     try:
         rel_parts = tpath.relative_to(root_dir).parts
     except ValueError:
@@ -1973,22 +1750,26 @@ def _extract_conv_id_and_subagent_flag(
     is_sub = "subagents" in low_parts or any("subagent" in p for p in low_parts[:-1])
     if not is_sub and conv_id in known_subagent_ids:
         is_sub = True
-    if not is_sub and isinstance(first_obj, dict):
-        if first_obj.get("is_subagent") is True:
-            is_sub = True
-        elif (
-            first_obj.get("type") == "SYSTEM_MESSAGE"
-            and _INTER_AGENT_MSG_RE.match(str(first_obj.get("content") or ""))
-        ):
-            is_sub = True
+    if (
+        not is_sub
+        and isinstance(first_obj, dict)
+        and (
+            first_obj.get("is_subagent") is True
+            or (
+                first_obj.get("type") == "SYSTEM_MESSAGE"
+                and _INTER_AGENT_MSG_RE.match(str(first_obj.get("content") or ""))
+            )
+        )
+    ):
+        is_sub = True
     return conv_id, is_sub
 
 
 def compute_nudge_compliance(
-    brain_dir: Optional[Path | str] = None,
+    brain_dir: Path | str | None = None,
     since_days: float = 7.0,
     include_subagents: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Replay Antigravity `transcript.jsonl` files to measure 3-stage nudge compliance,
     cloud bounce rate, and explicit self-tax vs. gross savings token math.
@@ -2002,7 +1783,7 @@ def compute_nudge_compliance(
         if brain_dir is not None
         else (Path.home() / ".gemini" / "antigravity" / "brain")
     )
-    cutoff_ts: Optional[float] = (
+    cutoff_ts: float | None = (
         time.time() - (float(since_days) * 86400.0)
         if since_days is not None and float(since_days) > 0
         else None
@@ -2013,7 +1794,7 @@ def compute_nudge_compliance(
 
     if not resolved_brain.is_dir():
         root_fin = _finalize_nudge_buckets(root_buckets)
-        res: Dict[str, Any] = {
+        res: dict[str, Any] = {
             "brain_dir": str(resolved_brain),
             "since_days": float(since_days),
             "transcripts_scanned": 0,
@@ -2031,8 +1812,8 @@ def compute_nudge_compliance(
 
     root_scanned = 0
     sub_scanned = 0
-    seen_dedup: set[Tuple[str, str, str]] = set()
-    full_lines_cache: Dict[str, List[str]] = {}
+    seen_dedup: set[tuple[str, str, str]] = set()
+    full_lines_cache: dict[str, list[str]] = {}
 
     for tpath in transcript_paths:
         try:
@@ -2046,7 +1827,7 @@ def compute_nudge_compliance(
         if not raw_lines:
             continue
 
-        parsed_entries: List[Tuple[int, Dict[str, Any]]] = []
+        parsed_entries: list[tuple[int, dict[str, Any]]] = []
         for idx, raw_ln in enumerate(raw_lines):
             if not raw_ln.strip():
                 continue
@@ -2077,7 +1858,7 @@ def compute_nudge_compliance(
         full_path = sibling_full if sibling_full.is_file() else None
 
         # Split transcript chronologically into turns bounded by USER_INPUT / <USER_REQUEST>
-        turns: List[List[Tuple[str, int, Any]]] = [[]]
+        turns: list[list[tuple[str, int, Any]]] = [[]]
         global_tc_seq = 0
 
         for line_idx, obj in parsed_entries:
@@ -2252,7 +2033,7 @@ def compute_nudge_compliance(
                     continue
 
                 b["actionable_firings"] += 1
-                matched_pos: Optional[int] = None
+                matched_pos: int | None = None
                 for t_pos, tc in after_tools[:2]:
                     t_seq = int(tc["seq"])
                     if t_seq in consumed_tool_seqs:
@@ -2273,7 +2054,7 @@ def compute_nudge_compliance(
                     b["nudge_self_tax_tokens"]["billed_10turn_cached_equiv"] += int(nd["direct_tok"]) * 10
 
     root_fin = _finalize_nudge_buckets(root_buckets)
-    result: Dict[str, Any] = {
+    result: dict[str, Any] = {
         "brain_dir": str(resolved_brain),
         "since_days": float(since_days),
         "transcripts_scanned": root_scanned + (sub_scanned if include_subagents else 0),
@@ -2295,7 +2076,7 @@ class OrganImmuneSystem:
     """
 
     @classmethod
-    def inspect_shell_command_bloat(cls, cmd_line: str) -> Dict[str, Any]:
+    def inspect_shell_command_bloat(cls, cmd_line: str) -> dict[str, Any]:
         """
         Context-Shield Pre-Gate: Intercept shell commands that attempt to bypass
         the read_file slice gate with unbounded dumps, directory crawls, or test floods.
@@ -2308,8 +2089,8 @@ class OrganImmuneSystem:
         task_query: str = "",
         file_count_est: int = 1,
         retry_strikes: int = 0,
-        target_files: Optional[List[str]] = None,
-    ) -> Dict[str, Any]:
+        target_files: list[str] | None = None,
+    ) -> dict[str, Any]:
         """Classify a task into STRICT_AIRLOCK, SELECTIVE_PERFUSION, or FULL_PERFUSION."""
         from whole_body_compute.organs.immune import classify_airlock_permeability
 
@@ -2321,14 +2102,14 @@ class OrganImmuneSystem:
         )
 
     @classmethod
-    def evaluate_pre_tool(cls, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def evaluate_pre_tool(cls, payload: dict[str, Any]) -> dict[str, Any]:
         """Evaluate pre-tool invocation through BBB gates."""
         from whole_body_compute.organs.immune import run_ide_pre_tool_hook
 
         return run_ide_pre_tool_hook(payload)
 
     @classmethod
-    def evaluate_post_tool(cls, payload: Dict[str, Any]) -> Dict[str, Any]:
+    def evaluate_post_tool(cls, payload: dict[str, Any]) -> dict[str, Any]:
         """Evaluate post-tool execution through BBB verification."""
         from whole_body_compute.organs.immune import run_ide_post_tool_hook
 
@@ -2339,13 +2120,13 @@ class OrganImmuneSystem:
         cls,
         raw_output: Any,
         tool_name: str = "tool_output",
-        target_path: Optional[str | Path] = None,
+        target_path: str | Path | None = None,
         max_lines: int = 250,
         max_bytes: int = 8000,
         step_idx: int = 0,
         head_lines: int = 30,
         tail_lines: int = 15,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Slice oversized post-tool output buffers prior to LLM context ingestion."""
         return slice_post_tool_output_buffer(
             raw_output=raw_output,
@@ -2365,7 +2146,7 @@ class OrganImmuneSystem:
         window: str = "all",
         show_tools: bool = False,
         show_blocked: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Retrieve the empirical Pre/Post Immune Gate & Context-Shield metrics."""
         return get_immune_pre_post_scorecard(
             limit=limit,
@@ -2381,7 +2162,7 @@ class OrganImmuneSystem:
         window: str = "all",
         show_tools: bool = False,
         show_blocked: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Retrieve the empirical Context-Shield Scorecard & Bicameral Compute Split."""
         return get_context_shield_summary(
             limit=limit,
@@ -2393,12 +2174,12 @@ class OrganImmuneSystem:
     @classmethod
     def rotate_audit_log(
         cls,
-        audit_log_path: Optional[Path | str] = None,
+        audit_log_path: Path | str | None = None,
         *,
-        max_bytes: Optional[int] = None,
-        keep_bytes: Optional[int] = None,
+        max_bytes: int | None = None,
+        keep_bytes: int | None = None,
         force: bool = False,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Rotate oversized `immune_audit.jsonl` atomically with zero missing-file window."""
         return rotate_immune_audit_log(
             audit_log_path=audit_log_path,
@@ -2424,11 +2205,9 @@ class OrganImmuneSystem:
         )
 
 
-try:
+with contextlib.suppress(AttributeError, ImportError, TypeError):
     import sys as _sys_mod
 
     _immune_mod = _sys_mod.modules.get("whole_body_compute.organs.immune")
     if _immune_mod is not None and not hasattr(_immune_mod, "rotate_immune_audit_log"):
-        setattr(_immune_mod, "rotate_immune_audit_log", rotate_immune_audit_log)
-except Exception:
-    pass
+        _immune_mod.rotate_immune_audit_log = rotate_immune_audit_log  # type: ignore[attr-defined]

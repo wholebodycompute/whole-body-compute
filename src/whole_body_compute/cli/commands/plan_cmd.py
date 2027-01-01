@@ -723,8 +723,63 @@ def _handle_audit(args: argparse.Namespace, is_json: bool) -> int:
     return 0 if health.get("ok") else 1
 
 
+def _copy_to_clipboard(text: str) -> bool:
+    """Copy text to system clipboard (macOS pbcopy, Wayland/X11 fallback)."""
+    import shutil
+    import subprocess
+
+    for cmd in (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"]):
+        if shutil.which(cmd[0]):
+            try:
+                proc = subprocess.run(cmd, input=text, text=True, timeout=3.0, check=False)
+                if proc.returncode == 0:
+                    return True
+            except (OSError, subprocess.SubprocessError):
+                continue
+    return False
+
+
+def _handle_review(args: argparse.Namespace, is_json: bool) -> int:
+    from whole_body_compute.telemetry.roadmap_review import (
+        build_roadmap_review_dossier,
+        render_roadmap_review_prompt,
+    )
+
+    repo_root = _resolve_repo_root(args)
+    days = int(getattr(args, "days", 30) or 30)
+    dossier = build_roadmap_review_dossier(repo_root, days=days)
+    prompt = render_roadmap_review_prompt(dossier)
+    copied = False
+    if bool(getattr(args, "copy", False)):
+        copied = _copy_to_clipboard(prompt)
+
+    if is_json:
+        out = {
+            "ok": bool(dossier.get("ok", True)),
+            "has_state_db": bool(dossier.get("has_state_db", False)),
+            "copied": copied,
+            "dossier": dossier,
+            "prompt": prompt,
+        }
+        print(json.dumps(out, indent=2))
+        return 0
+
+    if bool(getattr(args, "copy", False)):
+        lf = dossier.get("limiting_factor") or {}
+        if copied:
+            label = lf.get("label") or "unknown"
+            align = lf.get("constraint_alignment_pct", 0.0)
+            print(f"Copied Roadmap Review prompt to clipboard ({len(prompt)} chars).")
+            if dossier.get("has_state_db"):
+                print(f"Likely #1 Limiting Factor: {label} (Constraint Alignment: {align}%)")
+            return 0
+        print("Clipboard copy unavailable — printing prompt instead:\n")
+    print(prompt)
+    return 0
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
-    """Handle `body plan {check,register,next,spark,park,set,advance,done,audit}` subcommands."""
+    """Handle `body plan {check,register,next,spark,park,set,advance,done,audit,review}` subcommands."""
     action = getattr(args, "plan_action", None) or getattr(args, "action", None) or ""
     is_json = bool(getattr(args, "json", False))
     handlers = {
@@ -737,12 +792,13 @@ def cmd_plan(args: argparse.Namespace) -> int:
         "advance": _handle_advance,
         "done": _handle_done,
         "audit": _handle_audit,
+        "review": _handle_review,
     }
     handler = handlers.get(action)
     if handler is not None:
         return handler(args, is_json)
     if is_json:
-        print(json.dumps({"error": "Specify subcommand: check, register, next, spark, park, set, advance, done, or audit"}, indent=2))
+        print(json.dumps({"error": "Specify subcommand: check, register, next, spark, park, set, advance, done, audit, or review"}, indent=2))
     else:
-        print("Usage: body plan {check,register,next,spark,park,set,advance,done,audit} ...")
+        print("Usage: body plan {check,register,next,spark,park,set,advance,done,audit,review} ...")
     return 1

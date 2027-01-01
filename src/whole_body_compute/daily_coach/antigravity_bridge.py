@@ -376,6 +376,55 @@ def create_coach_conversation(
         return {"ok": False, "error": f"{type(exc).__name__}:{str(exc)[:60]}", "fallback": "copy"}
 
 
+def get_conversation_state(
+    conversation_id: str,
+    *,
+    timeout: float = 2.0,
+) -> dict[str, Any]:
+    """Read an Antigravity conversation's live `runState` via `GetConversation` without raising."""
+    cid = str(conversation_id or "").strip()
+    if not cid:
+        return {"ok": False, "error": "missing_conversation_id"}
+    try:
+        ls_addr, csrf, _ = _discover_credentials()
+        if not ls_addr or not csrf:
+            return {"ok": False, "error": "missing_credentials"}
+        req = urllib.request.Request(
+            f"http://{ls_addr}/product.v1.ConversationService/GetConversation",
+            data=json.dumps({"conversationId": cid}).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Connect-Protocol-Version": "1",
+                "x-antigravity-csrf-token": csrf,
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=max(0.2, float(timeout))) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "invalid_response"}
+        conv = payload.get("conversation") if isinstance(payload.get("conversation"), dict) else payload
+        state = conv.get("state") if isinstance(conv, dict) and isinstance(conv.get("state"), dict) else {}
+        run_state = str(state.get("runState") or "").strip()
+        is_running = run_state == "RUN_STATE_RUNNING"
+        return {
+            "ok": True,
+            "conversation_id": cid,
+            "run_state": run_state,
+            "is_running": is_running,
+            "is_idle": run_state == "RUN_STATE_IDLE",
+        }
+    except urllib.error.HTTPError as exc:
+        return {"ok": False, "error": f"http_{exc.code}"}
+    except urllib.error.URLError as exc:
+        reason = str(exc.reason or "url_error")[:60]
+        return {"ok": False, "error": f"url_error:{reason}"}
+    except TimeoutError:
+        return {"ok": False, "error": "timeout"}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}:{str(exc)[:60]}"}
+
+
 def archive_conversation(
     conversation_id: str,
     *,

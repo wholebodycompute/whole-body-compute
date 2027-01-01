@@ -690,9 +690,12 @@ def _estimate_shield_tokens_usd(tokens: int, model_name: str = "") -> float:
     if tok == 0:
         return 0.0
     try:
-        from whole_body_compute._maintainer.features import _estimate_token_cost_usd
+        from whole_body_compute.onboarding.pro_loader import load_pro_features_module
 
-        return float(_estimate_token_cost_usd(tok, model_name))
+        feat_mod = load_pro_features_module()
+        if feat_mod is None:
+            return round((tok / 1_000_000.0) * 3.0, 6)
+        return float(feat_mod._estimate_token_cost_usd(tok, model_name))
     except Exception:  # noqa: BLE001
         return round((tok / 1_000_000.0) * 3.0, 6)
 

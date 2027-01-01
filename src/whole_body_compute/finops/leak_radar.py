@@ -424,7 +424,9 @@ def _detect_unused_mcp(servers: list[dict[str, Any]], now: float) -> list[dict[s
                 fix_prompt=(
                     f"Whole Body Compute flagged an unused MCP token leak for `{name}` ({tokens:,} Turn-0 tokens, {total_calls} calls in 7d). "
                     f"Decide if this is worth doing before making changes. Check whether `{name}` is still needed; if not, "
-                    f"run `body skills prune-mcp {name}` to remove its Turn-0 schema injection and confirm the savings."
+                    f"run `body skills prune-mcp {name}` or directly edit the MCP settings/config file to disable `{name}` "
+                    f"(preserving the entry so it can be re-enabled later) instead of instructing the user to open Settings manually, "
+                    "then confirm the Turn-0 token savings."
                 ),
             ))
     return leaks

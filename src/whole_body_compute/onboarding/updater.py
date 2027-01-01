@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from whole_body_compute import __version__
+from whole_body_compute.onboarding import updater_hooks as _updater_hooks
 from whole_body_compute.procedural_telemetry import get_wbc_data_dir
 
 logger = logging.getLogger(__name__)
@@ -24,6 +25,7 @@ PYPI_JSON_URL = "https://pypi.org/pypi/whole-body-compute/json"
 UPDATE_CHECK_TTL_SEC = 86400  # 24 hours
 AUTO_UPDATE_INTERVAL_SEC = 21600  # 6 hours
 AUTO_UPDATE_LOCK_STALE_SEC = 600  # 10 minutes
+MAX_PENDING_RESTART_RETRIES = 2
 MAX_PYPI_JSON_BYTES = 2 * 1024 * 1024  # 2 MiB safety cap
 _SAFE_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)+(?:[A-Za-z0-9._+-]{0,32})?$")
 _TRUTHY_ENV_VALUES = frozenset({"1", "true", "yes", "on"})
@@ -88,7 +90,7 @@ def detect_install_method(executable: str | None = None) -> tuple[str, list[str]
     exe = raw_exe.replace("\\", "/")
     if "uv/tools/whole-body-compute" in exe:
         uv_bin = shutil.which("uv") or "uv"
-        return "uv_tool", [uv_bin, "tool", "upgrade", "whole-body-compute"]
+        return "uv_tool", [uv_bin, "tool", "upgrade", "--no-cache", "whole-body-compute"]
     if "pipx/venvs/whole-body-compute" in exe:
         pipx_bin = shutil.which("pipx") or "pipx"
         return "pipx", [pipx_bin, "upgrade", "whole-body-compute"]
@@ -328,153 +330,52 @@ def _refresh_global_hooks_after_update(
     timeout: float = 15.0,
     target_version: str = __version__,
 ) -> bool:
-    """Run `body begin --global-only --skip-audit --no-daemon` to wire newly added hooks."""
-    body_cmd = _resolve_body_cmd()
-    try:
-        hook_proc = subprocess.run(
-            [*body_cmd, "begin", "--global-only", "--skip-audit", "--no-daemon"],
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-        ok = hook_proc.returncode == 0
-        if ok:
-            record_hooks_version(target_version)
-        return ok
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.debug("Auto-update hook refresh skipped: %s", exc)
-        return False
+    return _updater_hooks.refresh_global_hooks_after_update(
+        body_cmd=_resolve_body_cmd(),
+        record_hooks_version=record_hooks_version,
+        timeout=timeout,
+        target_version=target_version,
+        subprocess_mod=subprocess,
+    )
+
+
+def _read_installed_disk_version(*, timeout: float = 5.0) -> str | None:
+    return _updater_hooks.read_installed_disk_version(
+        body_cmd=_resolve_body_cmd(),
+        is_safe_version=_is_safe_version_string,
+        timeout=timeout,
+        subprocess_mod=subprocess,
+    )
 
 
 def _reinstall_pro_wheel_after_update(*, timeout: float = 60.0) -> bool:
-    """Reinstall `whole-body-compute-pro` after upgrading the core package.
-
-    `uv tool upgrade whole-body-compute` rebuilds the tool venv around core PyPI
-    dependencies and removes sidecar Pro wheels; without this step, paying Pro
-    users silently lose `whole_body_compute_pro` (including the live dashboard).
-    """
-    license_path = get_wbc_data_dir() / "license.json"
-    if not license_path.is_file():
-        return False
-    try:
-        doc = json.loads(license_path.read_text(encoding="utf-8"))
-        if not isinstance(doc, dict) or not str(doc.get("license_key") or "").strip():
-            return False
-    except (OSError, json.JSONDecodeError, ValueError):
-        return False
-
-    body_cmd = _resolve_body_cmd()
-    try:
-        proc = subprocess.run(
-            [*body_cmd, "license", "--reinstall-wheel"],
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-        return proc.returncode == 0
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.debug("Auto-update Pro wheel reinstall skipped: %s", exc)
-        return False
+    return _updater_hooks.reinstall_pro_wheel_after_update(
+        data_dir=get_wbc_data_dir(),
+        body_cmd=_resolve_body_cmd(),
+        timeout=timeout,
+        subprocess_mod=subprocess,
+    )
 
 
 def _restart_detached_hud_if_running() -> bool:
-    """Restart orphaned `body hud` processes when LaunchAgents aren't installed.
-
-    When users run `body hud` without LaunchAgent plists, an upgrade leaves the
-    old in-memory process holding port 9383 and serving broken fallback HTML.
-    """
-    try:
-        pgrep = subprocess.run(
-            ["pgrep", "-f", "body hud"],
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=5.0,
-            check=False,
-        )
-        pids: list[int] = []
-        my_pid = os.getpid()
-        for raw in pgrep.stdout.splitlines():
-            raw = raw.strip()
-            if not raw.isdigit():
-                continue
-            pid = int(raw)
-            if pid != my_pid and pid > 1:
-                pids.append(pid)
-        if not pids:
-            return False
-
-        import signal
-
-        for pid in pids:
-            try:
-                os.kill(pid, signal.SIGTERM)
-            except OSError:
-                pass
-        time.sleep(0.5)
-
-        log_dir = get_wbc_data_dir() / "logs"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = log_dir / "hud_launch.log"
-        body_cmd = _resolve_body_cmd()
-        with log_path.open("ab") as log_f:
-            subprocess.Popen(
-                [*body_cmd, "hud", "--host", "127.0.0.1", "--port", "9383"],
-                shell=False,
-                stdin=subprocess.DEVNULL,
-                stdout=log_f,
-                stderr=log_f,
-                start_new_session=True,
-                close_fds=True,
-            )
-        return True
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.debug("Detached HUD restart skipped: %s", exc)
-        return False
+    return _updater_hooks.restart_detached_hud_if_running(
+        data_dir=get_wbc_data_dir(),
+        body_cmd=_resolve_body_cmd(),
+        subprocess_mod=subprocess,
+        os_mod=os,
+        time_mod=time,
+    )
 
 
 def _restart_daemons_after_update(*, ignore_test_env: bool = False) -> bool:
-    """Spawn detached `body daemon install` on macOS if WBC LaunchAgents are installed,
-    or restart detached `body hud` processes otherwise.
-
-    Prevents long-running daemons (e.g. `telemetry_server`) from staying pinned on an
-    older in-memory `__version__` and looping `maybe_auto_update_cli()` every 6 hours.
-    """
-    try:
-        if sys.platform != "darwin":
-            return False
-        for env_var in ("WBC_SKIP_LAUNCHCTL", "CI", "GITHUB_ACTIONS"):
-            if _is_env_var_truthy(env_var):
-                return False
-        if not ignore_test_env:
-            for env_var in _AUTO_UPDATE_TEST_ENV_VARS:
-                if _is_env_var_truthy(env_var):
-                    return False
-
-        agents_dir = Path.home() / "Library" / "LaunchAgents"
-        if not agents_dir.is_dir() or not any(agents_dir.glob("com.wholebodycompute.*.plist")):
-            return _restart_detached_hud_if_running()
-
-        body_cmd = _resolve_body_cmd()
-        subprocess.Popen(
-            [*body_cmd, "daemon", "install"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            close_fds=True,
-        )
-        return True
-    except (OSError, subprocess.SubprocessError) as exc:
-        logger.debug("Auto-update daemon restart skipped: %s", exc)
-        return False
+    return _updater_hooks.restart_daemons_after_update(
+        body_cmd=_resolve_body_cmd(),
+        ignore_test_env=ignore_test_env,
+        is_env_var_truthy=_is_env_var_truthy,
+        test_env_vars=_AUTO_UPDATE_TEST_ENV_VARS,
+        restart_detached_hud=_restart_detached_hud_if_running,
+        subprocess_mod=subprocess,
+    )
 
 
 def _get_auto_update_config_path() -> Path:
@@ -686,26 +587,37 @@ def maybe_auto_update_cli(
             and prev_to_ver
             and not is_newer_version(latest_ver, prev_to_ver)
         ):
-            _save_auto_update_state(
-                state_path,
-                {
-                    "last_auto_update_check_ts": check_ts,
-                    "last_check_status": "already_upgraded_pending_restart",
-                },
-            )
-            daemons_restarted = _restart_daemons_after_update(ignore_test_env=ignore_test_env)
-            return {
-                "attempted": False,
-                "updated": False,
-                "reason": "already_upgraded_pending_restart",
-                "current_version": current_ver,
-                "latest_version": latest_ver,
-                "to_version": prev_to_ver,
-                "install_method": install_method,
-                "daemons_restarted": daemons_restarted,
-            }
+            disk_ver = _read_installed_disk_version()
+            retries = int(state.get("pending_restart_retries", 0) or 0)
+            disk_matches_latest = disk_ver is not None and not is_newer_version(latest_ver, disk_ver)
+            if disk_matches_latest or (disk_ver is None and retries < MAX_PENDING_RESTART_RETRIES):
+                next_retries = 0 if disk_matches_latest else retries + 1
+                _save_auto_update_state(
+                    state_path,
+                    {
+                        "last_auto_update_check_ts": check_ts,
+                        "last_check_status": "already_upgraded_pending_restart",
+                        "pending_restart_retries": next_retries,
+                    },
+                )
+                daemons_restarted = _restart_daemons_after_update(ignore_test_env=ignore_test_env)
+                return {
+                    "attempted": False,
+                    "updated": False,
+                    "reason": "already_upgraded_pending_restart",
+                    "current_version": current_ver,
+                    "latest_version": latest_ver,
+                    "to_version": prev_to_ver,
+                    "disk_version": disk_ver,
+                    "pending_restart_retries": next_retries,
+                    "install_method": install_method,
+                    "daemons_restarted": daemons_restarted,
+                }
 
-        _save_auto_update_state(state_path, {"last_auto_update_check_ts": check_ts})
+        _save_auto_update_state(
+            state_path,
+            {"last_auto_update_check_ts": check_ts, "pending_restart_retries": 0},
+        )
 
         upgrade = run_self_update(timeout=90)
         returncode = upgrade.get("returncode")
@@ -732,6 +644,7 @@ def maybe_auto_update_cli(
                 "last_upgrade_success": bool(success),
                 "from_version": current_ver,
                 "to_version": to_ver,
+                "pending_restart_retries": 0,
             },
         )
 

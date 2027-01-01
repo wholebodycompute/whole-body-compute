@@ -30,6 +30,7 @@ ORGAN_DISPLAY_NAMES: dict[str, str] = {
     "local_edit_offload": "Local 1-File Edit Offload",
     "local_metal_implement": "Local Metal Implement",
     "local_dev_offload": "Local Dev Offload",
+    "gemini_app_offload": "Gemini.app Offload",
     "pal_workflow_replay": "PAL Workflow Replay",
     "proxy_subscription_quota_shift": "Proxy Quota Router",
     "proxy_prompt_cache": "Proxy Prompt Cache",

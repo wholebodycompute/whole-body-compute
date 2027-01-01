@@ -5012,11 +5012,67 @@
       white-space: nowrap;
     }
 
+    #panel-tab-today .today-leaks-pill.hidden {
+      display: none;
+    }
+
     #panel-tab-today .today-leaks-card {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 6px;
       overflow: hidden;
+    }
+
+    #panel-tab-today .today-leaks-clear {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      padding: 14px 16px;
+      animation: today-leaks-clear-in 200ms ease-out;
+    }
+
+    @keyframes today-leaks-clear-in {
+      from {
+        opacity: 0;
+        transform: translateY(3px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    #panel-tab-today .today-leaks-clear-icon {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      background: var(--green-tint);
+      border: 1px solid rgba(21, 128, 61, 0.28);
+      color: var(--green);
+    }
+
+    #panel-tab-today .today-leaks-clear-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+
+    #panel-tab-today .today-leaks-clear-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.3;
+    }
+
+    #panel-tab-today .today-leaks-clear-sub {
+      font-size: 11.5px;
+      color: var(--text-secondary);
+      line-height: 1.35;
     }
 
     #panel-tab-today .today-leak-row {
@@ -5170,6 +5226,52 @@
       background: var(--green-tint);
     }
 
+    #panel-tab-today .today-leak-btn.is-send {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border-color: var(--accent, var(--blue-bar));
+      background: var(--accent, var(--blue-bar));
+      color: #fff;
+    }
+
+    #panel-tab-today .today-leak-btn.is-send:hover:not(:disabled) {
+      filter: brightness(0.95);
+      border-color: var(--accent, var(--blue-bar));
+      background: var(--accent, var(--blue-bar));
+      color: #fff;
+    }
+
+    #panel-tab-today .today-leak-btn.is-send.is-loading,
+    #panel-tab-today .today-leak-btn.is-send.is-thinking {
+      opacity: 0.9;
+      cursor: progress;
+    }
+
+    #panel-tab-today .today-leak-btn.is-send.is-sent {
+      border-color: rgba(21, 128, 61, 0.45);
+      background: var(--green-tint);
+      color: var(--green);
+      opacity: 1;
+      cursor: default;
+    }
+
+    #panel-tab-today .today-leak-spinner {
+      width: 11px;
+      height: 11px;
+      border: 1.5px solid rgba(255, 255, 255, 0.4);
+      border-top-color: #fff;
+      border-radius: 999px;
+      display: inline-block;
+      animation: today-leak-spin 0.65s linear infinite;
+    }
+
+    @keyframes today-leak-spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+
     #panel-tab-today .today-leak-btn.is-copied {
       border-color: rgba(21, 128, 61, 0.35);
       color: var(--green);
@@ -5179,6 +5281,89 @@
     #panel-tab-today .today-leak-btn:disabled {
       opacity: 0.55;
       cursor: default;
+    }
+
+    #panel-tab-today .today-leak-prompt.hidden {
+      display: none;
+    }
+
+    #panel-tab-today .today-leak-btn.is-copy-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px 6px;
+      line-height: 1;
+    }
+
+    #panel-tab-today .today-leak-split {
+      position: relative;
+      display: inline-flex;
+      align-items: stretch;
+    }
+
+    #panel-tab-today .today-leak-btn.today-leak-split-main {
+      border-top-right-radius: 0;
+      border-bottom-right-radius: 0;
+      border-right: 1px solid rgba(255, 255, 255, 0.28);
+    }
+
+    #panel-tab-today .today-leak-btn.today-leak-split-caret {
+      border-top-left-radius: 0;
+      border-bottom-left-radius: 0;
+      padding: 3px 6px;
+      gap: 0;
+    }
+
+    #panel-tab-today .today-leak-client-menu {
+      position: absolute;
+      top: calc(100% + 4px);
+      right: 0;
+      min-width: 132px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong, var(--border));
+      border-radius: 6px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.14);
+      padding: 4px;
+      z-index: 40;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    #panel-tab-today .today-leak-client-menu.hidden {
+      display: none;
+    }
+
+    #panel-tab-today .today-leak-client-opt {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      text-align: left;
+      padding: 5px 8px;
+      border-radius: 4px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    #panel-tab-today .today-leak-client-opt:hover {
+      background: var(--surface-subtle);
+    }
+
+    #panel-tab-today .today-leak-client-opt.is-active {
+      font-weight: 700;
+      color: var(--accent, var(--blue-bar));
+      background: var(--surface-subtle);
+    }
+
+    #panel-tab-today .today-leak-client-opt.is-active::after {
+      content: '✓';
+      font-size: 10.5px;
     }
     /* ==================== TODAY LOCAL PM REVIEWER ($0.00) ==================== */
     #panel-tab-today .today-pm-card {
@@ -5720,13 +5905,25 @@
 
     .roadmap-header {
       display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .roadmap-header-top {
+      display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
+      gap: 10px 16px;
     }
-    .roadmap-title { font-size: 19px; font-weight: 700; color: var(--text); letter-spacing: -0.02em; }
-    .roadmap-subtitle { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+    .roadmap-header-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 12px;
+    }
+    .roadmap-title { font-size: 20px; font-weight: 700; color: var(--text); letter-spacing: -0.02em; margin: 0; }
+    .roadmap-subtitle { font-size: 12px; color: var(--text-muted); margin: 0; }
     .roadmap-subtitle code {
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 11px;
@@ -5736,7 +5933,54 @@
       padding: 1px 5px;
       color: var(--text-secondary);
     }
-    .roadmap-header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .roadmap-header-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-left: auto;
+    }
+    .roadmap-header-pills {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .roadmap-configure-btn {
+      color: #ffffff;
+      background: var(--blue);
+      border-color: var(--blue);
+      font-weight: 600;
+      padding: 5px 12px;
+      font-size: 12px;
+      box-shadow: 0 1px 2px rgba(2, 132, 199, 0.18);
+    }
+    .roadmap-configure-btn:hover:not(:disabled) {
+      filter: brightness(0.94);
+    }
+    .roadmap-configure-btn.is-copied,
+    .roadmap-review-btn.is-copied {
+      color: #ffffff;
+      background: var(--green);
+      border-color: var(--green);
+    }
+    .roadmap-review-btn {
+      color: #ffffff;
+      background: var(--blue);
+      border-color: var(--blue);
+      font-weight: 600;
+      padding: 5px 12px;
+      font-size: 12px;
+      box-shadow: 0 1px 2px rgba(2, 132, 199, 0.18);
+    }
+    .roadmap-review-btn:hover:not(:disabled) {
+      filter: brightness(0.94);
+    }
+    .roadmap-refresh-btn {
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 600;
+    }
 
     .roadmap-pill {
       font-size: 11.5px;
@@ -5773,7 +6017,13 @@
       padding: 20px;
       color: var(--text-muted);
       font-size: 13px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
     }
+    .roadmap-empty-copy { flex: 1 1 280px; min-width: 0; line-height: 1.45; }
 
     /* Option A: Compact Horizontal Momentum Strip */
     .roadmap-momentum-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
@@ -7130,12 +7380,22 @@
       <!-- Lower Section: Full-width 2-Column Split (7 cols Recommended Actions + Earlier today, 5 cols Features & Spend) -->
       <div class="today-lower-grid" style="margin-top: 20px;">
             <div class="today-col" style="gap: 20px;">
-              <section id="today-active-leaks-section" class="today-col hidden" aria-label="Active token leaks">
+              <section id="today-active-leaks-section" class="today-col" aria-label="Active token leaks">
                 <div class="today-col-head">
                   <h2 class="today-col-title">Active Leaks</h2>
-                  <span id="today-active-leaks-count" class="today-leaks-pill mono">0 active</span>
+                  <span id="today-active-leaks-count" class="today-leaks-pill mono hidden"></span>
                 </div>
-                <div id="today-active-leaks-list" class="today-leaks-card"></div>
+                <div id="today-active-leaks-list" class="today-leaks-card">
+                  <div class="today-leaks-clear" role="status">
+                    <span class="today-leaks-clear-icon" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4l3.1 3.1 6.5-6.8"/></svg>
+                    </span>
+                    <div class="today-leaks-clear-copy">
+                      <div class="today-leaks-clear-title">All clear.</div>
+                      <div class="today-leaks-clear-sub">No active token leaks detected right now.</div>
+                    </div>
+                  </div>
+                </div>
               </section>
 
               <section id="today-recommended-section" class="today-col hidden" aria-label="Actionable reset cards">
@@ -7599,7 +7859,7 @@
 
         <nav class="mint-subnav" role="tablist" aria-label="Spend ledger views">
           <button id="mint-tab-overview" type="button" class="mint-view-tab active" data-mint-view="overview" onclick="switchMintView('overview')">
-            1. Overview &amp; Pace
+            1. Overview
           </button>
           <button id="mint-tab-transactions" type="button" class="mint-view-tab" data-mint-view="transactions" onclick="switchMintView('transactions')">
             2. Transactions Feed <span id="mint-tx-badge" class="pill mono" style="padding:0 6px; font-size:10px;">0</span>
@@ -7637,109 +7897,36 @@
         </div>
       </section>
 
-      <!-- ==================== MINT VIEW 1: OVERVIEW & PACE ==================== -->
+      <!-- ==================== MINT VIEW 1: OVERVIEW ==================== -->
       <div id="mint-view-overview" class="mint-view-panel">
-        <!-- Monthly Pace vs. Budget + Value Stack -->
+        <!-- Where Compute Went (100%) -->
         <section class="card">
           <div class="card-header">
             <div>
-              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                <h2 id="mint-pace-title" class="card-title">Monthly Spend Pace vs. Budget</h2>
-                <span id="mint-pace-status-pill" class="pill good mono">On track</span>
-              </div>
-              <div id="mint-pace-subtitle" class="metric-sub mono">Projected -- vs -- budget · Hover points for daily pace</div>
+              <h2 class="card-title">Where Compute Went - 100%</h2>
+              <div class="metric-sub">Click any category to filter Transactions - Solid = clean, striped = cuttable</div>
             </div>
-            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-              <div style="display:inline-flex; align-items:center; gap:6px;">
-                <label for="mint-budget-slider" class="mono" style="font-size:11px; color:var(--text-muted);">Budget $</label>
-                <input id="mint-budget-slider" type="range" min="50" max="2000" step="25" value="400" style="width:96px; accent-color:var(--blue-bar);" oninput="onMintBudgetInput(this.value)">
-                <input id="mint-budget-input" class="input-sm mono" type="number" min="0" step="10" value="400" style="width:74px;" onchange="onMintBudgetInput(this.value)">
-                <button id="mint-budget-save-btn" type="button" class="btn btn-xs btn-primary" onclick="saveMonthlyBudget()">Save</button>
-              </div>
-              <div class="view-toggle" role="group" aria-label="Pace or Value Stack">
-                <button id="mint-btn-chart-pace" type="button" class="active" onclick="setMintChartMode('pace')">Pace ($)</button>
-                <button id="mint-btn-chart-stack" type="button" onclick="setMintChartMode('stack')">Value Stack</button>
-              </div>
-            </div>
+            <button id="mint-btn-add-custom-tag" type="button" class="btn btn-xs" onclick="toggleMintCustomTagForm()">+ Custom Tag</button>
           </div>
 
-          <div id="mint-pace-svg-wrap" class="chart-wrap">
-            <svg id="mint-pace-svg" class="chart-svg" viewBox="0 0 680 185" preserveAspectRatio="xMidYMid meet"></svg>
+          <div id="mint-custom-tag-form" class="mint-inline-form hidden" style="margin-bottom:10px;">
+            <input id="mint-custom-tag-icon" class="input-sm" type="text" value="" style="width:42px; text-align:center;" aria-label="Category icon">
+            <input id="mint-custom-tag-label" class="input-sm" type="text" placeholder="Label (e.g. Client: Acme)" style="flex:1; min-width:130px;">
+            <select id="mint-custom-tag-scope" class="input-sm">
+              <option value="dev">Dev &amp; IDEs</option>
+              <option value="prod">Prod Apps</option>
+            </select>
+            <input id="mint-custom-tag-budget" class="input-sm mono" type="number" min="0" step="10" placeholder="Budget $" style="width:82px;">
+            <button type="button" class="btn btn-xs btn-primary" onclick="submitMintCustomTag()">Create</button>
           </div>
 
-          <div id="mint-stack-wrap" class="hidden" style="padding:8px 0;">
-            <div id="mint-stack-summary" style="font-size:12px; color:var(--text-secondary); margin-bottom:8px;">--</div>
-            <div id="mint-stack-bar" class="mint-stack-bar"></div>
-            <div id="mint-stack-legend" class="chart-legend mono" style="margin-top:8px;"></div>
+          <div class="chart-legend mono" style="margin-top:0; margin-bottom:8px; padding-bottom:6px; border-bottom:1px solid var(--border);">
+            <span><span class="legend-dot" style="background:var(--blue-bar);"></span>Solid = Clean Compute</span>
+            <span><span class="legend-dot" style="background:var(--amber);"></span>Striped Tip = Cuttable Overhead</span>
           </div>
 
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; padding-top:8px; border-top:1px solid var(--border); font-size:11px; color:var(--text-muted);" class="mono">
-            <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
-              <span><span class="legend-dot" style="background:var(--blue-bar);"></span>Actual MTD</span>
-              <span><span class="legend-dot" style="background:var(--green-bar);"></span>Projected Close</span>
-              <span><span class="legend-dot" style="background:var(--text-muted);"></span>Linear Budget Pace</span>
-            </div>
-            <span id="mint-chart-hover-readout">--</span>
-          </div>
-        </section>
-
-        <!-- 1-Click Bill Reducers -->
-        <section id="mint-fixes-panel" class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">1-Click Bill Reducers</h2>
-              <div class="metric-sub">Ranked actions tied directly to the 6 cuttable compute gauges below</div>
-            </div>
-            <span id="mint-fixes-total-pill" class="pill warn mono">$0.00/mo reclaimable</span>
-          </div>
-          <div id="mint-fixes-list" class="mint-fixes-grid">
-            <div class="empty-state mono">Scanning optimization levers...</div>
-          </div>
-        </section>
-
-        <!-- SPLIT PANEL: Left = Where Compute Went (100%) | Right = What WBC Can Cut or Adjust (6 Gauges) -->
-        <section class="mint-split-grid">
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Where Compute Went — 100%</h2>
-                <div class="metric-sub">Click any category to filter Transactions · Solid = clean, striped = cuttable</div>
-              </div>
-              <button id="mint-btn-add-custom-tag" type="button" class="btn btn-xs" onclick="toggleMintCustomTagForm()">+ Custom Tag</button>
-            </div>
-
-            <div id="mint-custom-tag-form" class="mint-inline-form hidden" style="margin-bottom:10px;">
-              <input id="mint-custom-tag-icon" class="input-sm" type="text" value="" style="width:42px; text-align:center;" aria-label="Category icon">
-              <input id="mint-custom-tag-label" class="input-sm" type="text" placeholder="Label (e.g. Client: Acme)" style="flex:1; min-width:130px;">
-              <select id="mint-custom-tag-scope" class="input-sm">
-                <option value="dev">Dev &amp; IDEs</option>
-                <option value="prod">Prod Apps</option>
-              </select>
-              <input id="mint-custom-tag-budget" class="input-sm mono" type="number" min="0" step="10" placeholder="Budget $" style="width:82px;">
-              <button type="button" class="btn btn-xs btn-primary" onclick="submitMintCustomTag()">Create</button>
-            </div>
-
-            <div class="chart-legend mono" style="margin-top:0; margin-bottom:8px; padding-bottom:6px; border-bottom:1px solid var(--border);">
-              <span><span class="legend-dot" style="background:var(--blue-bar);"></span>Solid = Clean Compute</span>
-              <span><span class="legend-dot" style="background:var(--amber);"></span>Striped Tip = Cuttable Overhead</span>
-            </div>
-
-            <div id="mint-outcome-list" class="mint-outcome-list">
-              <div class="empty-state mono">Loading work-outcome categories...</div>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">What WBC Can Cut or Adjust — $ Reclaimable → $0</h2>
-                <div class="metric-sub">6 independent overhead gauges vs. healthy targets · Toggle to simulate savings</div>
-              </div>
-              <span id="mint-reclaimed-readout" class="pill good mono">$0.00 / mo simulated</span>
-            </div>
-            <div id="mint-gauges-list" class="mint-gauges-grid">
-              <div class="empty-state mono">Loading cuttable gauges...</div>
-            </div>
+          <div id="mint-outcome-list" class="mint-outcome-list">
+            <div class="empty-state mono">Loading work-outcome categories...</div>
           </div>
         </section>
 
@@ -8279,21 +8466,31 @@
     <div id="panel-tab-roadmap" class="tab-panel hidden" data-tab-panel="roadmap" role="tabpanel">
       <section class="roadmap-shell" aria-label="Workspace Roadmap and Momentum">
         <div class="roadmap-header">
-          <div class="roadmap-header-left">
-            <h2 class="roadmap-title">Roadmap &amp; Momentum</h2>
-            <p class="roadmap-subtitle">Read-only view from <code>.agents/state.db</code> &middot; mutate via <code>body plan spark/park/set/done</code></p>
+          <div class="roadmap-header-top">
+            <h2 class="roadmap-title">Roadmap</h2>
+            <div class="roadmap-header-actions">
+              <button id="roadmap-configure-btn" type="button" class="btn btn-xs roadmap-configure-btn hidden" onclick="copyRoadmapConfigurePrompt(this)" title="Send a setup prompt straight to Antigravity to configure and tie into this workspace's Roadmap (falls back to clipboard if unavailable)">Configure · Send to Antigravity</button>
+              <button id="roadmap-review-btn" type="button" class="btn btn-xs roadmap-review-btn hidden" onclick="copyRoadmapReviewPrompt(this)" title="Build a deterministic Roadmap Review &amp; Hormozi Limiting-Factor dossier and send straight to Antigravity (falls back to clipboard if unavailable)">Review · Send to Antigravity</button>
+              <button id="roadmap-refresh-btn" type="button" class="btn btn-xs roadmap-refresh-btn" onclick="fetchRoadmapData({ force: true })">Refresh</button>
+            </div>
           </div>
-          <div class="roadmap-header-right">
-            <button id="roadmap-audit-pill" type="button" class="roadmap-pill roadmap-pill-btn mono" aria-expanded="false" aria-controls="roadmap-audit-banner" onclick="toggleRoadmapAuditBanner()">audit: --</button>
-            <span id="roadmap-counts-pill" class="roadmap-pill mono">-- active &middot; -- queued</span>
-            <button id="roadmap-refresh-btn" type="button" class="btn btn-xs" onclick="fetchRoadmapData({ force: true })">Refresh</button>
+          <div class="roadmap-header-meta">
+            <p class="roadmap-subtitle">Read-only view from <code>.agents/state.db</code> &middot; mutate via <code>body plan spark/park/set/done</code></p>
+            <div class="roadmap-header-pills">
+              <button id="roadmap-audit-pill" type="button" class="roadmap-pill roadmap-pill-btn mono" aria-expanded="false" aria-controls="roadmap-audit-banner" onclick="toggleRoadmapAuditBanner()">audit: --</button>
+              <span id="roadmap-review-trend" class="roadmap-pill mono hidden" aria-label="Prior Roadmap Review Progress"></span>
+              <span id="roadmap-counts-pill" class="roadmap-pill mono">-- active &middot; -- queued</span>
+            </div>
           </div>
         </div>
 
         <div id="roadmap-audit-banner" class="roadmap-audit-banner hidden" role="region" aria-label="Roadmap Audit Details"></div>
 
         <div id="roadmap-empty-state" class="roadmap-empty hidden">
-          No <code>.agents/state.db</code> found in this workspace. Run <code>uv run body plan next</code> to initialize it.
+          <div class="roadmap-empty-copy">
+            No <code>.agents/state.db</code> found in this workspace. Run <code>uv run body plan next</code> to initialize it, or copy the setup prompt for your agent.
+          </div>
+          <button type="button" class="btn btn-xs roadmap-configure-btn" onclick="copyRoadmapConfigurePrompt(this)">Configure · Send to Antigravity</button>
         </div>
 
         <div id="roadmap-body" class="roadmap-body-stack">
@@ -8484,7 +8681,8 @@
 
         <div id="fb-text-fields" style="display:flex; flex-direction:column; gap:8px;">
           <input id="fb-title" class="input-sm" type="text" maxlength="200" placeholder="Short summary (e.g. RAM meter stuck)">
-          <textarea id="fb-description" class="input-sm" rows="4" maxlength="8000" placeholder="Steps to reproduce or feature details..."></textarea>
+          <textarea id="fb-description" class="input-sm" rows="4" maxlength="8000" aria-describedby="fb-inline-validation" placeholder="Steps to reproduce or feature details..."></textarea>
+          <div id="fb-inline-validation" class="hidden" role="alert" style="font-size:11.5px; font-weight:600; color:var(--cta-red, #dc2626);"></div>
         </div>
 
         <div style="display:flex; flex-direction:column; gap:6px; font-size:12px;">
@@ -13583,7 +13781,7 @@
         ? Number(spend.machine_fleet_savings_subagent_offload_usd ?? (subagentOffloadUsd + sibSavSubagentUsd))
         : subagentOffloadUsd;
 
-      setText('coach-realistic-saved', fmtUsdWhole(fleetSavDirectUsd));
+      setText('coach-realistic-saved', fmtUsdWhole(fleetSavTotalUsd));
       const coachRunwayEl = document.getElementById('coach-runway-pill');
       if (coachRunwayEl) {
         coachRunwayEl.textContent = runwayFmt.pill;
@@ -13592,7 +13790,7 @@
       }
       setText('coach-savings-range-pill', `Savings range: ${fmtUsdWhole(fleetSavFloorUsd)} - ${fmtUsdWhole(fleetSavCeilingUsd)}`);
       if (fleetSavSubagentUsd > 0) {
-        setText('coach-savings-breakdown', `+${fmtUsdWhole(fleetSavSubagentUsd)} subagent offload = ${fmtUsdWhole(fleetSavTotalUsd)} total`);
+        setText('coach-savings-breakdown', `Direct ${fmtUsdWhole(fleetSavDirectUsd)} · Subagents ${fmtUsdWhole(fleetSavSubagentUsd)}`);
       } else {
         const flushOffloadUsd = Math.max(
           0,
@@ -13603,10 +13801,10 @@
       }
       const savingsLoginRows = hasFleet
         ? [
-            { label: fleetCurrentLabel, usd: directRealisticUsd, isCurrent: true },
+            { label: fleetCurrentLabel, usd: Math.max(directRealisticUsd, Number(sr.realistic_usd || 0)), isCurrent: true },
             ...fleetSiblings.map(s => ({
               label: String((s && (s.account_label || s.cohort_id)) || 'login'),
-              usd: Number((s && s.savings_direct_realistic_usd) || 0),
+              usd: Math.max(Number((s && s.savings_realistic_usd) || 0), Number((s && s.savings_direct_realistic_usd) || 0)),
               isCurrent: false,
             })),
           ].sort((a, b) => b.usd - a.usd || a.label.localeCompare(b.label))
@@ -13628,8 +13826,14 @@
       setText('spend-runway-sub', runwayFmt.kpiSub);
       const spendRunwayEl = document.getElementById('spend-quota-runway');
       if (spendRunwayEl) spendRunwayEl.title = runwayFmt.tooltip;
-      setText('spend-realistic-saved', fmtUsd(directRealisticUsd));
-      setText('spend-range-sub', `${fmtUsd(sr.floor_usd)} floor - ${fmtUsd(directCeilingUsd)} peak API`);
+      const localSavTotalUsd = Math.max(directRealisticUsd, Number(sr.realistic_usd || 0));
+      setText('spend-realistic-saved', fmtUsd(localSavTotalUsd));
+      setText(
+        'spend-range-sub',
+        subagentOffloadUsd > 0
+          ? `Direct ${fmtUsd(directRealisticUsd)} · Subagents ${fmtUsd(subagentOffloadUsd)}`
+          : `${fmtUsd(sr.floor_usd)} floor - ${fmtUsd(directCeilingUsd)} peak API`
+      );
 
       // Conditioning summary on Coach tab
       const score = Math.round(Number(conditioning.score || 0));
@@ -15513,17 +15717,6 @@
       }
     }
 
-    function setMintChartMode(mode) {
-      mintState.chartMode = mode === 'stack' ? 'stack' : 'pace';
-      document.getElementById('mint-btn-chart-pace')?.classList.toggle('active', mintState.chartMode === 'pace');
-      document.getElementById('mint-btn-chart-stack')?.classList.toggle('active', mintState.chartMode === 'stack');
-      document.getElementById('mint-pace-svg-wrap')?.classList.toggle('hidden', mintState.chartMode !== 'pace');
-      document.getElementById('mint-stack-wrap')?.classList.toggle('hidden', mintState.chartMode !== 'stack');
-      if (universalBundle) {
-        renderMintPaceAndStack(universalBundle.spend || {});
-      }
-    }
-
     async function ensureMintThreadsLoaded() {
       const reqWin = activeSpendWindow;
       const existing = (universalBundle?.spend || {}).threads;
@@ -15552,33 +15745,6 @@
       ];
     }
 
-    function getSimulatedReclaimedUsd(spend) {
-      const gauges = Object.values(spend.cuttable_gauges || {});
-      return gauges.reduce((sum, g) => {
-        if (g && mintState.simulatedGaugeIds.has(String(g.id))) {
-          return sum + Math.max(0, Number(g.reclaimable_usd || 0));
-        }
-        return sum;
-      }, 0);
-    }
-
-    function getTotalReclaimableUsd(spend) {
-      const gauges = Object.values(spend.cuttable_gauges || {});
-      return gauges.reduce((sum, g) => sum + Math.max(0, Number((g && g.reclaimable_usd) || 0)), 0);
-    }
-
-    function onMintBudgetInput(val) {
-      const num = Math.max(0, Math.round(Number(val || 0)));
-      mintState.budgetDraftUsd = num;
-      const slider = document.getElementById('mint-budget-slider');
-      const input = document.getElementById('mint-budget-input');
-      if (slider && Number(slider.value) !== num) slider.value = String(Math.min(Number(slider.max || 2000), num));
-      if (input && Number(input.value) !== num) input.value = String(num);
-      if (universalBundle) {
-        renderMintPaceAndStack(universalBundle.spend || {});
-      }
-    }
-
     async function postFinopsCategoryAction(payload) {
       const res = await fetchJson('/api/finops/categories', {
         method: 'POST',
@@ -15598,23 +15764,6 @@
         if (Array.isArray(res.taxonomy)) s.categories_taxonomy = res.taxonomy;
       }
       return res;
-    }
-
-    async function saveMonthlyBudget() {
-      const input = document.getElementById('mint-budget-input');
-      const btn = document.getElementById('mint-budget-save-btn');
-      const budgetVal = Math.max(0, Number(input ? input.value : (mintState.budgetDraftUsd ?? 400)));
-      if (btn) { btn.disabled = true; btn.textContent = 'Saving...'; }
-      try {
-        await postFinopsCategoryAction({ action: 'set_budgets', monthly_budget_usd: budgetVal });
-        mintState.budgetDraftUsd = budgetVal;
-        renderMintSpendAll(universalBundle);
-        showToast(`Monthly budget saved ($${budgetVal.toFixed(0)})`);
-      } catch (err) {
-        showToast(`Could not save budget (${err.message || 'error'})`);
-      } finally {
-        if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
-      }
     }
 
     function toggleMintCustomTagForm() {
@@ -15658,187 +15807,13 @@
       }
     }
 
-    function renderMintPaceAndStack(spend) {
+    function renderMintMonthPill(spend) {
       const pace = spend.pace_vs_budget || {};
-      const dm = spend.dual_metric || {};
-      const sr = spend.savings_range || {};
       const series = Array.isArray(pace.series) ? pace.series : [];
-      const activeBudget = mintState.budgetDraftUsd !== null
-        ? Number(mintState.budgetDraftUsd)
-        : Number(pace.monthly_budget_usd || 400);
-
-      const slider = document.getElementById('mint-budget-slider');
-      const input = document.getElementById('mint-budget-input');
-      if (slider && document.activeElement !== slider) slider.value = String(Math.min(Number(slider.max || 2000), Math.round(activeBudget)));
-      if (input && document.activeElement !== input) input.value = String(Math.round(activeBudget));
-
       const daysInM = Math.max(1, Number(pace.days_in_month || 30));
       const daysEl = Math.max(1, Number(pace.days_elapsed || series.length || 1));
       const monthLabel = String(pace.month || 'Current Month');
       setText('mint-month-pill', `${monthLabel} · Day ${daysEl}/${daysInM}`);
-
-      const simCut = getSimulatedReclaimedUsd(spend);
-      const rawMtd = Number(pace.mtd_billed_usd || dm.actual_billed_usd || 0);
-      const rawProj = Number(pace.projected_month_end_usd || rawMtd);
-      const scopeFactor = mintState.scope === 'prod'
-        ? Math.max(0.05, Number((spend.projects_pnl || []).reduce((s, p) => s + Number(p.prod_billed_usd || 0), 0)) / Math.max(1, rawMtd || 1))
-        : (mintState.scope === 'dev'
-            ? Math.max(0.1, 1 - Number((spend.projects_pnl || []).reduce((s, p) => s + Number(p.prod_billed_usd || 0), 0)) / Math.max(1, rawMtd || 1))
-            : 1);
-
-      const mtd = Math.max(0, rawMtd * (mintState.scope === 'all' ? 1 : scopeFactor) - simCut * 0.35);
-      const projected = Math.max(mtd, rawProj * (mintState.scope === 'all' ? 1 : scopeFactor) - simCut);
-      const underOver = activeBudget - projected;
-
-      const statusPill = document.getElementById('mint-pace-status-pill');
-      if (statusPill) {
-        if (underOver >= 0) {
-          statusPill.textContent = `On track · $${underOver.toFixed(0)} under`;
-          statusPill.className = 'pill good mono';
-        } else {
-          statusPill.textContent = `Over pace · +$${Math.abs(underOver).toFixed(0)}`;
-          statusPill.className = 'pill bad mono';
-        }
-      }
-      setText(
-        'mint-pace-subtitle',
-        `MTD $${mtd.toFixed(2)} · Projected $${projected.toFixed(2)} vs $${activeBudget.toFixed(0)} budget${simCut > 0 ? ` (-$${simCut.toFixed(2)} simulated)` : ''}`
-      );
-
-      // Value Stack bar (Subs Coverage + Free Local Metal + BBB/Cache Saved + Metered API)
-      const subsCoverage = Math.max(0, Number(dm.api_equiv_usd || 0) - Number(dm.metered_api_usd || 0) - Number(dm.local_metal_value_usd || 0));
-      const localMetal = Math.max(0, Number(dm.local_metal_value_usd || 0));
-      const bbbSaved = Math.max(0, Number(sr.direct_realistic_usd ?? sr.realistic_usd ?? 0));
-      const meteredApi = Math.max(0, Number(dm.metered_api_usd || pace.mtd_metered_usd || 0));
-      const stackSegs = [
-        { label: 'Subs Coverage', val: subsCoverage, color: '#0284C7' },
-        { label: 'Free Local Metal', val: localMetal, color: '#16A34A' },
-        { label: 'BBB / Cache Saved', val: bbbSaved, color: '#7C3AED' },
-        { label: 'Metered API', val: meteredApi, color: '#D97706' },
-      ];
-      const stackTot = stackSegs.reduce((s, x) => s + x.val, 0);
-      setText('mint-stack-summary', `Total compute & savings value stack in window: ${fmtUsd(stackTot)}`);
-      const barEl = document.getElementById('mint-stack-bar');
-      const legEl = document.getElementById('mint-stack-legend');
-      if (barEl && legEl) {
-        if (stackTot <= 0) {
-          barEl.innerHTML = `<div class="mint-stack-seg" style="width:100%; background:var(--surface-subtle); color:var(--text-muted);">No value stack data yet</div>`;
-          legEl.innerHTML = '';
-        } else {
-          barEl.innerHTML = stackSegs.map((seg) => {
-            const pct = (seg.val / stackTot) * 100;
-            if (pct <= 0.5) return '';
-            return `<div class="mint-stack-seg" style="width:${pct.toFixed(1)}%; background:${seg.color};" title="${escapeHtml(seg.label)}: ${fmtUsd(seg.val)}">${pct >= 12 ? `${escapeHtml(seg.label)} ${fmtUsd(seg.val)}` : fmtUsd(seg.val)}</div>`;
-          }).join('');
-          legEl.innerHTML = stackSegs.map((seg) => (
-            `<span><span class="legend-dot" style="background:${seg.color};"></span>${escapeHtml(seg.label)}: ${fmtUsd(seg.val)}</span>`
-          )).join('');
-        }
-      }
-
-      // Pace SVG Chart
-      const svg = document.getElementById('mint-pace-svg');
-      if (!svg) return;
-      if (!series.length) {
-        svg.innerHTML = `<text x="340" y="96" text-anchor="middle" fill="#6B7280" font-size="12" font-family="JetBrains Mono, monospace">No MTD daily series yet — set a monthly budget above.</text>`;
-        setText('mint-chart-hover-readout', `Budget $${activeBudget.toFixed(0)}/mo`);
-        return;
-      }
-
-      const W = 680, H = 185, padL = 48, padR = 20, padT = 16, padB = 26;
-      const plotW = W - padL - padR, plotH = H - padT - padB;
-      const pts = series.map((pt) => {
-        const d = Number(pt.day_of_month || 1);
-        const val = Math.max(0, Number(pt.cum_billed_usd || 0) * (mintState.scope === 'all' ? 1 : scopeFactor));
-        return { day: d, label: String(pt.day || `Day ${d}`), val };
-      });
-      const lastPt = pts[pts.length - 1];
-      const maxVal = Math.max(activeBudget * 1.15, projected * 1.12, lastPt.val * 1.15, 50);
-      const xForDay = (d) => padL + ((Math.max(1, d) - 1) / Math.max(1, daysInM - 1)) * plotW;
-      const yForVal = (v) => padT + plotH - (Math.min(Math.max(0, v), maxVal) / maxVal) * plotH;
-
-      let html = '';
-      [0, 0.33, 0.66, 1].forEach((f) => {
-        const val = maxVal * f;
-        const y = yForVal(val);
-        html += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#E5E7EB" stroke-width="1" />`;
-        html += `<text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="#6B7280" font-size="10.5" font-family="JetBrains Mono, monospace">$${Math.round(val)}</text>`;
-      });
-
-      const xTicks = Array.from(new Set([1, Math.max(1, Math.round(daysEl / 2)), daysEl, daysInM])).sort((a, b) => a - b);
-      xTicks.forEach((d) => {
-        html += `<text x="${xForDay(d).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#6B7280" font-size="10.5" font-family="JetBrains Mono, monospace">Day ${d}</text>`;
-      });
-
-      const yBudget = yForVal(activeBudget);
-      html += `<line x1="${padL}" y1="${yBudget.toFixed(1)}" x2="${W - padR}" y2="${yBudget.toFixed(1)}" stroke="#D97706" stroke-width="1.2" stroke-dasharray="3,3" opacity="0.75" />`;
-      html += `<line x1="${xForDay(1).toFixed(1)}" y1="${yForVal(0).toFixed(1)}" x2="${xForDay(daysInM).toFixed(1)}" y2="${yBudget.toFixed(1)}" stroke="#9CA3AF" stroke-width="1.4" opacity="0.55" />`;
-
-      const linePath = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'}${xForDay(p.day).toFixed(1)},${yForVal(p.val).toFixed(1)}`).join(' ');
-      if (pts.length > 1) {
-        html += `<path d="${linePath} L${xForDay(lastPt.day).toFixed(1)},${yForVal(0).toFixed(1)} L${xForDay(pts[0].day).toFixed(1)},${yForVal(0).toFixed(1)} Z" fill="rgba(2, 132, 199, 0.11)" />`;
-      }
-      html += `<path d="${linePath}" fill="none" stroke="#0284C7" stroke-width="2.4" stroke-linecap="round" />`;
-
-      const projColor = projected <= activeBudget ? '#16A34A' : '#B91C1C';
-      html += `<line x1="${xForDay(lastPt.day).toFixed(1)}" y1="${yForVal(lastPt.val).toFixed(1)}" x2="${xForDay(daysInM).toFixed(1)}" y2="${yForVal(projected).toFixed(1)}" stroke="${projColor}" stroke-width="2.2" stroke-dasharray="5,4" />`;
-      html += `<circle cx="${xForDay(daysInM).toFixed(1)}" cy="${yForVal(projected).toFixed(1)}" r="4.2" fill="${projColor}"><title>Projected Day ${daysInM}: $${projected.toFixed(2)}</title></circle>`;
-
-      pts.forEach((p) => {
-        const paceAtDay = (p.day / daysInM) * activeBudget;
-        const isLast = p.day === lastPt.day;
-        html += `<circle cx="${xForDay(p.day).toFixed(1)}" cy="${yForVal(p.val).toFixed(1)}" r="${isLast ? 4.5 : 2.8}" fill="#0284C7" style="cursor:pointer;" data-mint-day="${p.day}" data-mint-val="${p.val.toFixed(2)}" data-mint-pace="${paceAtDay.toFixed(2)}"><title>${escapeHtml(p.label)}: $${p.val.toFixed(2)} MTD vs $${paceAtDay.toFixed(2)} linear pace</title></circle>`;
-      });
-
-      svg.innerHTML = html;
-      const latestPace = (lastPt.day / daysInM) * activeBudget;
-      setText('mint-chart-hover-readout', `Day ${lastPt.day}: $${lastPt.val.toFixed(2)} MTD vs $${latestPace.toFixed(2)} pace`);
-      svg.querySelectorAll('circle[data-mint-day]').forEach((dot) => {
-        dot.addEventListener('mouseenter', () => {
-          setText(
-            'mint-chart-hover-readout',
-            `Day ${dot.getAttribute('data-mint-day')}: $${dot.getAttribute('data-mint-val')} MTD vs $${dot.getAttribute('data-mint-pace')} pace`
-          );
-        });
-      });
-    }
-
-    function renderMintActionableFixes(spend) {
-      const wrap = document.getElementById('mint-fixes-list');
-      if (!wrap) return;
-      const fixes = Array.isArray(spend.actionable_fixes) ? spend.actionable_fixes : [];
-      const totalRec = getTotalReclaimableUsd(spend);
-      const simCut = getSimulatedReclaimedUsd(spend);
-      const rem = Math.max(0, totalRec - simCut);
-      setText('mint-fixes-total-pill', `$${rem.toFixed(2)}/mo remaining`);
-
-      if (!fixes.length) {
-        wrap.innerHTML = `<div class="empty-state good mono">No high-overhead leaks flagged — all 6 gauges are near healthy targets.</div>`;
-        return;
-      }
-      wrap.innerHTML = fixes.map((f) => {
-        const gid = String(f.gauge_id || '');
-        const isSim = mintState.simulatedGaugeIds.has(gid);
-        const cmd = escapeHtml(f.cli_command || '');
-        return `
-          <div class="mint-fix-card">
-            <div>
-              <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
-                <span style="font-size:12px; font-weight:600;">${escapeHtml(f.title || '')}</span>
-                <span class="pill ${isSim ? 'good' : 'warn'} mono">${isSim ? 'Simulated' : `-$${Number(f.reclaimable_usd || 0).toFixed(2)}/mo`}</span>
-              </div>
-              <div style="font-size:11.5px; color:var(--text-secondary); margin-top:4px; line-height:1.4;">${escapeHtml(f.description || '')}</div>
-            </div>
-            <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; margin-top:4px;">
-              ${cmd ? `<code class="action-cmd mono" style="font-size:10.5px;">${cmd}</code>` : '<span></span>'}
-              <div style="display:inline-flex; gap:5px;">
-                ${cmd ? `<button type="button" class="btn btn-xs" data-cmd="${cmd}" onclick="copyCmd(this)">Copy</button>` : ''}
-                ${gid ? `<button type="button" class="btn btn-xs ${isSim ? 'btn-green' : 'btn-primary'}" onclick="toggleMintGaugeSim('${escapeHtml(gid)}')">${isSim ? '✓ Simulated' : escapeHtml(f.cta_label || 'Simulate')}</button>` : ''}
-              </div>
-            </div>
-          </div>
-        `;
-      }).join('');
     }
 
     function renderMintOutcomes(spend) {
@@ -15855,14 +15830,10 @@
         return;
       }
 
-      const simCut = getSimulatedReclaimedUsd(spend);
-      const totRec = getTotalReclaimableUsd(spend);
-      const cutFactor = totRec > 0 ? Math.max(0, 1 - (simCut / totRec)) : 1;
-
       wrap.innerHTML = cats.map((c) => {
         const billed = Number(c.pro_rated_billed_usd || 0);
         const budget = Math.max(0, Number(c.budget_usd || 0));
-        const cuttable = Number(c.cuttable_usd || 0) * cutFactor;
+        const cuttable = Number(c.cuttable_usd || 0);
         const clean = Math.max(0, billed - cuttable);
         const barCap = budget > 0 ? Math.min(100, (billed / budget) * 100) : (billed > 0 ? 100 : 0);
         const cleanW = billed > 0 ? (clean / billed) * barCap : 0;
@@ -15903,61 +15874,6 @@
       const sel = document.getElementById('mint-tx-cat-filter');
       if (sel) sel.value = mintState.txCategoryFilter;
       switchMintView('transactions');
-    }
-
-    function toggleMintGaugeSim(gaugeId) {
-      if (mintState.simulatedGaugeIds.has(gaugeId)) {
-        mintState.simulatedGaugeIds.delete(gaugeId);
-      } else {
-        mintState.simulatedGaugeIds.add(gaugeId);
-      }
-      if (universalBundle) {
-        renderMintSpendAll(universalBundle);
-      }
-    }
-
-    function renderMintGauges(spend) {
-      const wrap = document.getElementById('mint-gauges-list');
-      if (!wrap) return;
-      const gauges = Object.values(spend.cuttable_gauges || {});
-      const simCut = getSimulatedReclaimedUsd(spend);
-      setText('mint-reclaimed-readout', `$${simCut.toFixed(2)} / mo simulated`);
-      if (!gauges.length) {
-        wrap.innerHTML = `<div class="empty-state mono">No cuttable gauge telemetry yet.</div>`;
-        return;
-      }
-
-      wrap.innerHTML = gauges.map((g) => {
-        const gid = String(g.id || '');
-        const isSim = mintState.simulatedGaugeIds.has(gid);
-        const rec = Number(g.reclaimable_usd || 0);
-        const curVal = Number(g.current_value || 0);
-        const tgtVal = Number(g.target_value || 0);
-        const unit = String(g.unit || '');
-        const fillW = isSim ? 0 : (unit === '%' ? Math.min(100, Math.max(8, curVal * 2.2)) : (curVal > 0 ? Math.min(100, Math.max(20, curVal * 15)) : 4));
-        const statusCls = isSim ? 'good' : (rec >= 10 || g.status === 'cuttable' ? 'warn' : (g.over_target ? 'warn' : 'good'));
-        return `
-          <div class="mint-gauge-card${isSim ? ' simulated' : ''}">
-            <div style="display:flex; flex-direction:column; gap:4px;">
-              <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
-                <span style="font-size:12px; font-weight:600;">${escapeHtml(g.label || gid)}</span>
-                <span class="mono ${statusCls}" style="font-size:11.5px; font-weight:700;">${isSim ? '$0' : `$${rec.toFixed(2)}/mo`}</span>
-              </div>
-              <div class="mono" style="display:flex; justify-content:space-between; font-size:10.5px; color:var(--text-muted);">
-                <span>${isSim ? `0 ${escapeHtml(unit)} (Simulated)` : `${curVal} ${escapeHtml(unit)}`}</span>
-                <span>Target ${tgtVal} ${escapeHtml(unit)}</span>
-              </div>
-              <div class="mint-gauge-track">
-                <div class="mint-gauge-fill" style="width:${fillW.toFixed(1)}%; background:${isSim || !g.over_target ? 'var(--green-bar)' : '#D97706'};"></div>
-              </div>
-              <div style="font-size:11px; color:var(--text-secondary); line-height:1.35; margin-top:2px;">${escapeHtml(g.detail || '')}</div>
-            </div>
-            <button type="button" class="btn btn-xs ${isSim ? 'btn-green' : (rec > 0 ? 'btn-primary' : '')}" onclick="toggleMintGaugeSim('${escapeHtml(gid)}')">
-              ${isSim ? `✓ Reclaimed $${rec.toFixed(2)}/mo` : (rec > 0 ? `Simulate -$${rec.toFixed(2)}/mo` : 'Healthy ✓')}
-            </button>
-          </div>
-        `;
-      }).join('');
     }
 
     function onMintTxSearch(val) {
@@ -16535,10 +16451,8 @@
 
     function renderMintSpendAll(bundle) {
       const spend = (bundle && bundle.spend) || {};
-      renderMintPaceAndStack(spend);
-      renderMintActionableFixes(spend);
+      renderMintMonthPill(spend);
       renderMintOutcomes(spend);
-      renderMintGauges(spend);
       renderMintTransactions(spend);
       renderMintSubscriptionExtension(spend);
       renderMintSubscriptions(spend);
@@ -17092,6 +17006,60 @@
     /* ================= TODAY ACTIVE LEAKS CARD (0 TOKENS) ================= */
     let _todayActiveLeaks = [];
     const _todayLeaksDismissing = new Set();
+    const _todayLeakActiveRuns = new Map();
+    const _LEAK_POLL_INTERVAL_MS = 2000;
+    const _LEAK_POLL_TIMEOUT_MS = 10 * 60 * 1000;
+    const _LEAK_CLIENT_STORAGE_KEY = 'wbc_leak_send_client';
+    const _LEAK_CLIENTS = {
+      antigravity: { id: 'antigravity', label: 'Antigravity' },
+      claude: { id: 'claude', label: 'Claude' },
+      chatgpt: { id: 'chatgpt', label: 'ChatGPT' },
+    };
+    let _leakMenuCloseBound = false;
+
+    function _getLeakSendClient() {
+      try {
+        const stored = String(window.localStorage.getItem(_LEAK_CLIENT_STORAGE_KEY) || '').toLowerCase();
+        if (stored && Object.prototype.hasOwnProperty.call(_LEAK_CLIENTS, stored)) return stored;
+      } catch (_) {}
+      return 'antigravity';
+    }
+
+    function _setLeakSendClient(clientId) {
+      const next = Object.prototype.hasOwnProperty.call(_LEAK_CLIENTS, clientId) ? clientId : 'antigravity';
+      try {
+        window.localStorage.setItem(_LEAK_CLIENT_STORAGE_KEY, next);
+      } catch (_) {}
+      const label = _LEAK_CLIENTS[next].label;
+      document.querySelectorAll('[data-leak-send]').forEach((btn) => {
+        if (btn.classList.contains('is-loading') || btn.classList.contains('is-thinking') || btn.classList.contains('is-sent') || btn.classList.contains('is-copied')) return;
+        btn.textContent = `Send to ${label}`;
+      });
+      document.querySelectorAll('[data-leak-client-opt]').forEach((opt) => {
+        const active = opt.getAttribute('data-leak-client-opt') === next;
+        opt.classList.toggle('is-active', active);
+        opt.setAttribute('aria-checked', active ? 'true' : 'false');
+      });
+      return next;
+    }
+
+    function _closeAllLeakClientMenus() {
+      document.querySelectorAll('[data-leak-client-menu]').forEach((m) => m.classList.add('hidden'));
+      document.querySelectorAll('[data-leak-client-toggle]').forEach((t) => t.setAttribute('aria-expanded', 'false'));
+    }
+
+    function _bindLeakMenuDismissOnce() {
+      if (_leakMenuCloseBound) return;
+      _leakMenuCloseBound = true;
+      document.addEventListener('click', (ev) => {
+        if (!ev.target || !ev.target.closest || !ev.target.closest('.today-leak-split')) {
+          _closeAllLeakClientMenus();
+        }
+      });
+      document.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Escape') _closeAllLeakClientMenus();
+      });
+    }
 
     function _escLeak(val) {
       if (typeof escapeHtml === 'function') return escapeHtml(val);
@@ -17102,6 +17070,348 @@
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+    }
+
+    function _fallbackTagLeakPrompt(leakId, rawText) {
+      const slug = leakId.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'rec';
+      const shortTok = Math.random().toString(16).slice(2, 8);
+      const trackingId = `rec-${slug}-${shortTok}`;
+      const tagged = rawText.includes('[wbc-rec:')
+        ? rawText
+        : `${rawText.trim()}\n\nNote: Consider this feedback from Whole Body Compute and decide if it is worth doing before making changes (if not, explain why and skip it).\n[wbc-rec:${trackingId}] (ref: ${leakId}; tracked in Roadmap; when done run \`body plan done ${trackingId}\`)`;
+      return { trackingId, text: tagged };
+    }
+
+    async function _trackLeakPrompt(leak, rawText, { sendToAntigravity = false } = {}) {
+      const leakId = String(leak && leak.id ? leak.id : '');
+      const trackPayload = {
+        leak_id: leakId,
+        title: String((leak && leak.title) || leakId),
+        category: String((leak && leak.category) || ''),
+        severity: String((leak && leak.severity) || 'warn'),
+        metric_value: leak && leak.metric_value !== undefined ? leak.metric_value : null,
+        estimated_tokens_per_day: leak && leak.estimated_tokens_per_day !== undefined ? leak.estimated_tokens_per_day : null,
+        prompt: rawText,
+      };
+      if (sendToAntigravity) trackPayload.send_to_antigravity = true;
+      return typeof fetchJson === 'function'
+        ? await fetchJson('/api/coach/leaks/track', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(trackPayload),
+          })
+        : await (async () => {
+            const r = await fetch('/api/coach/leaks/track', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(trackPayload),
+            });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.json();
+          })();
+    }
+
+    async function _writeLeakClipboard(text) {
+      if (typeof _copyTextToClipboard === 'function') {
+        await _copyTextToClipboard(text);
+      } else if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text).catch(() => {});
+      }
+    }
+
+    function _clearLeakRun(leakId) {
+      const run = _todayLeakActiveRuns.get(leakId);
+      if (run && run.timerId) {
+        clearTimeout(run.timerId);
+        run.timerId = null;
+      }
+      _todayLeakActiveRuns.delete(leakId);
+    }
+
+    function _applyLeakRunBtnState(btn, state) {
+      if (!btn) return;
+      btn.classList.remove('is-loading', 'is-thinking', 'is-sent', 'is-copied');
+      if (state === 'starting') {
+        btn.disabled = true;
+        btn.setAttribute('aria-busy', 'true');
+        btn.classList.add('is-loading');
+        btn.innerHTML = '<span class="today-leak-spinner" aria-hidden="true"></span><span>Starting thread…</span>';
+      } else if (state === 'thinking') {
+        btn.disabled = true;
+        btn.setAttribute('aria-busy', 'true');
+        btn.classList.add('is-thinking');
+        btn.innerHTML = '<span class="today-leak-spinner" aria-hidden="true"></span><span>Thinking…</span>';
+      } else if (state === 'done') {
+        btn.disabled = true;
+        btn.removeAttribute('aria-busy');
+        btn.classList.add('is-sent');
+        btn.textContent = 'Done';
+      } else {
+        const clientLabel = (_LEAK_CLIENTS[_getLeakSendClient()] || _LEAK_CLIENTS.antigravity).label;
+        btn.disabled = false;
+        btn.removeAttribute('aria-busy');
+        btn.textContent = `Send to ${clientLabel}`;
+      }
+    }
+
+    function _getLeakSendBtn(leakId) {
+      const esc = (typeof CSS !== 'undefined' && CSS && typeof CSS.escape === 'function')
+        ? CSS.escape(leakId)
+        : leakId.replace(/"/g, '\\"');
+      const row = document.querySelector(`[data-leak-id="${esc}"]`);
+      return row ? row.querySelector('[data-leak-send]') : null;
+    }
+
+    async function _markLeakDoneAfterRun(leakId, metricValue, trackingId) {
+      const run = _todayLeakActiveRuns.get(leakId);
+      if (run) {
+        run.state = 'done';
+        if (run.timerId) {
+          clearTimeout(run.timerId);
+          run.timerId = null;
+        }
+      }
+      _applyLeakRunBtnState(_getLeakSendBtn(leakId), 'done');
+
+      let doneRes = null;
+      let doneOk = false;
+      _todayLeaksDismissing.add(leakId);
+      try {
+        const payload = {
+          action: 'done',
+          leak_id: leakId,
+          metric_value: metricValue !== undefined ? metricValue : null,
+        };
+        doneRes = typeof fetchJson === 'function'
+          ? await fetchJson('/api/coach/leaks/dismiss', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload),
+            })
+          : await (async () => {
+              const r = await fetch('/api/coach/leaks/dismiss', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+              });
+              if (!r.ok) throw new Error(`HTTP ${r.status}`);
+              return r.json();
+            })();
+        doneOk = true;
+      } catch (_) {
+        doneOk = false;
+      } finally {
+        _todayLeaksDismissing.delete(leakId);
+      }
+
+      if (doneOk) {
+        if (typeof showToast === 'function') {
+          showToast(
+            trackingId
+              ? `Antigravity finished - leak marked done (${trackingId})`
+              : 'Antigravity finished - leak marked done',
+          );
+        }
+        setTimeout(() => {
+          _clearLeakRun(leakId);
+          const nextLeaks = (doneRes && Array.isArray(doneRes.active_leaks))
+            ? doneRes.active_leaks
+            : _todayActiveLeaks.filter((item) => String((item && item.id) || '') !== leakId);
+          if (typeof todayCoachState === 'object' && todayCoachState && todayCoachState.data) {
+            todayCoachState.data.active_leaks = nextLeaks;
+          }
+          renderTodayActiveLeaks({ active_leaks: nextLeaks });
+        }, 900);
+      } else {
+        _clearLeakRun(leakId);
+        if (typeof showToast === 'function') {
+          showToast('Antigravity finished - could not mark leak done automatically');
+        }
+        _applyLeakRunBtnState(_getLeakSendBtn(leakId), 'idle');
+      }
+    }
+
+    function _pollLeakConversation(leakId) {
+      const run = _todayLeakActiveRuns.get(leakId);
+      if (!run || !run.conversationId) return;
+      if ((Date.now() - run.startedMs) > _LEAK_POLL_TIMEOUT_MS) {
+        _clearLeakRun(leakId);
+        _applyLeakRunBtnState(_getLeakSendBtn(leakId), 'idle');
+        if (typeof showToast === 'function') {
+          showToast('Still running in Antigravity - stopped polling');
+        }
+        return;
+      }
+      run.timerId = setTimeout(async () => {
+        const cur = _todayLeakActiveRuns.get(leakId);
+        if (!cur) return;
+        cur.polls += 1;
+        try {
+          const url = `/api/coach/leaks/conversation-status?conversation_id=${encodeURIComponent(cur.conversationId)}`;
+          const st = typeof fetchJson === 'function'
+            ? await fetchJson(url)
+            : await (await fetch(url)).json();
+          if (st && st.ok) {
+            cur.errors = 0;
+            if (st.is_running) {
+              cur.seenRunning = true;
+            } else if (st.is_idle && (cur.seenRunning || cur.polls >= 2)) {
+              await _markLeakDoneAfterRun(leakId, cur.metricValue, cur.trackingId);
+              return;
+            }
+          } else {
+            cur.errors += 1;
+          }
+        } catch (_) {
+          cur.errors += 1;
+        }
+        if (cur.errors >= 5) {
+          _clearLeakRun(leakId);
+          _applyLeakRunBtnState(_getLeakSendBtn(leakId), 'idle');
+          return;
+        }
+        _pollLeakConversation(leakId);
+      }, _LEAK_POLL_INTERVAL_MS);
+    }
+
+    async function _copyLeakForClient(idx, btn, clientId) {
+      const leak = _todayActiveLeaks[idx];
+      const rawText = (leak && leak.fix_prompt) ? String(leak.fix_prompt).trim() : '';
+      if (!rawText || !leak || !leak.id) return;
+      const client = _LEAK_CLIENTS[clientId] || _LEAK_CLIENTS.claude;
+      const leakId = String(leak.id);
+      let textToCopy = rawText;
+      let trackingId = '';
+      try {
+        const res = await _trackLeakPrompt(leak, rawText);
+        if (res && res.tagged_prompt) textToCopy = String(res.tagged_prompt);
+        if (res && res.tracking_id) trackingId = String(res.tracking_id);
+      } catch (_) {
+        const fb = _fallbackTagLeakPrompt(leakId, rawText);
+        trackingId = fb.trackingId;
+        textToCopy = fb.text;
+      }
+      await _writeLeakClipboard(textToCopy);
+      if (btn) {
+        btn.textContent = `Copied for ${client.label}`;
+        btn.classList.add('is-copied');
+        setTimeout(() => {
+          const curLabel = (_LEAK_CLIENTS[_getLeakSendClient()] || _LEAK_CLIENTS.antigravity).label;
+          btn.textContent = `Send to ${curLabel}`;
+          btn.classList.remove('is-copied');
+        }, 1800);
+      }
+      if (typeof showToast === 'function') {
+        showToast(trackingId ? `Copied for ${client.label} (${trackingId})` : `Copied for ${client.label}`);
+      }
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('leak_copy', 'leaks', {
+          leak_id: leakId,
+          tracking_id: trackingId || undefined,
+          value: `client_${client.id}`,
+        });
+      }
+    }
+
+    async function _sendLeakToAntigravity(idx, btn) {
+      const selectedClient = _getLeakSendClient();
+      if (selectedClient !== 'antigravity') {
+        await _copyLeakForClient(idx, btn, selectedClient);
+        return;
+      }
+      const leak = _todayActiveLeaks[idx];
+      const rawText = (leak && leak.fix_prompt) ? String(leak.fix_prompt).trim() : '';
+      if (!rawText || !leak || !leak.id) return;
+      const leakId = String(leak.id);
+      if (_todayLeaksDismissing.has(leakId) || _todayLeakActiveRuns.has(leakId)) return;
+      const defaultLabel = 'Send to Antigravity';
+      let textToCopy = rawText;
+      let trackingId = '';
+      let sent = false;
+      let conversationId = '';
+
+      _todayLeakActiveRuns.set(leakId, {
+        conversationId: '',
+        trackingId: '',
+        metricValue: leak.metric_value !== undefined ? leak.metric_value : null,
+        state: 'starting',
+        seenRunning: false,
+        polls: 0,
+        errors: 0,
+        startedMs: Date.now(),
+        timerId: null,
+      });
+      _applyLeakRunBtnState(btn, 'starting');
+
+      try {
+        const res = await _trackLeakPrompt(leak, rawText, { sendToAntigravity: true });
+        if (res && res.tagged_prompt) textToCopy = String(res.tagged_prompt);
+        if (res && res.tracking_id) trackingId = String(res.tracking_id);
+        if (res && res.sent_to_antigravity && res.conversation_id) {
+          sent = true;
+          conversationId = String(res.conversation_id);
+        }
+      } catch (_) {
+        const fb = _fallbackTagLeakPrompt(leakId, rawText);
+        trackingId = fb.trackingId;
+        textToCopy = fb.text;
+      }
+
+      if (sent) {
+        const run = _todayLeakActiveRuns.get(leakId);
+        if (run) {
+          run.conversationId = conversationId;
+          run.trackingId = trackingId;
+          run.state = 'thinking';
+          run.startedMs = Date.now();
+        }
+        _applyLeakRunBtnState(_getLeakSendBtn(leakId) || btn, 'thinking');
+        if (typeof showToast === 'function') {
+          showToast(
+            trackingId
+              ? `Sent to Antigravity - thinking… (${trackingId})`
+              : 'Sent to Antigravity - thinking…',
+          );
+        }
+        if (typeof trackTodayAction === 'function') {
+          trackTodayAction('leak_send_antigravity', 'leaks', {
+            leak_id: leakId,
+            tracking_id: trackingId || undefined,
+            conversation_id: conversationId || undefined,
+            value: 'prompt',
+          });
+        }
+        _pollLeakConversation(leakId);
+        return;
+      }
+
+      _clearLeakRun(leakId);
+      await _writeLeakClipboard(textToCopy);
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove('is-loading', 'is-thinking');
+        btn.removeAttribute('aria-busy');
+        btn.textContent = 'Copied';
+        btn.classList.add('is-copied');
+        setTimeout(() => {
+          btn.textContent = defaultLabel;
+          btn.classList.remove('is-copied');
+        }, 1600);
+      }
+      if (typeof showToast === 'function') {
+        showToast(
+          trackingId
+            ? `Antigravity unavailable - copied prompt (${trackingId})`
+            : 'Antigravity unavailable - copied prompt',
+        );
+      }
+      if (typeof trackTodayAction === 'function') {
+        trackTodayAction('leak_copy', 'leaks', {
+          leak_id: leakId,
+          tracking_id: trackingId || undefined,
+          value: 'fallback_copy',
+        });
+      }
     }
 
     async function _copyLeakFixCmd(idx, btn) {
@@ -17119,57 +17429,37 @@
       if (hasPrompt && leak && leak.id) {
         const leakId = String(leak.id);
         try {
-          const trackPayload = {
-            leak_id: leakId,
-            title: String(leak.title || leakId),
-            category: String(leak.category || ''),
-            severity: String(leak.severity || 'warn'),
-            metric_value: leak.metric_value !== undefined ? leak.metric_value : null,
-            estimated_tokens_per_day: leak.estimated_tokens_per_day !== undefined ? leak.estimated_tokens_per_day : null,
-            prompt: rawText,
-          };
-          const res = typeof fetchJson === 'function'
-            ? await fetchJson('/api/coach/leaks/track', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(trackPayload),
-              })
-            : await (async () => {
-                const r = await fetch('/api/coach/leaks/track', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify(trackPayload),
-                });
-                if (!r.ok) throw new Error(`HTTP ${r.status}`);
-                return r.json();
-              })();
+          const res = await _trackLeakPrompt(leak, rawText);
           if (res && res.tagged_prompt) {
             textToCopy = String(res.tagged_prompt);
             trackingId = String(res.tracking_id || '');
             registeredInRoadmap = Boolean(res.registered_in_roadmap);
           }
         } catch (_) {
-          // Offline fallback: still embed a deterministic local tag so the prompt stays identifiable.
-          const slug = leakId.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'rec';
-          const shortTok = Math.random().toString(16).slice(2, 8);
-          trackingId = `rec-${slug}-${shortTok}`;
-          if (!rawText.includes('[wbc-rec:')) {
-            textToCopy = `${rawText.trim()}\n\nNote: Consider this feedback from Whole Body Compute and decide if it is worth doing before making changes (if not, explain why and skip it).\n[wbc-rec:${trackingId}] (ref: ${leakId}; tracked in Roadmap; when done run \`body plan done ${trackingId}\`)`;
-          }
+          const fb = _fallbackTagLeakPrompt(leakId, rawText);
+          trackingId = fb.trackingId;
+          textToCopy = fb.text;
         }
       }
 
-      if (typeof _copyTextToClipboard === 'function') {
-        await _copyTextToClipboard(textToCopy);
-      } else if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        await navigator.clipboard.writeText(textToCopy).catch(() => {});
-      }
+      await _writeLeakClipboard(textToCopy);
       if (btn) {
-        btn.textContent = 'Copied';
+        const isIcon = btn.getAttribute('data-copy-icon') === '1';
         btn.classList.add('is-copied');
+        if (isIcon) {
+          btn.setAttribute('aria-label', 'Copied');
+          btn.setAttribute('title', 'Copied');
+        } else {
+          btn.textContent = 'Copied';
+        }
         setTimeout(() => {
-          btn.textContent = defaultLabel;
           btn.classList.remove('is-copied');
+          if (isIcon) {
+            btn.setAttribute('aria-label', 'Copy prompt');
+            btn.setAttribute('title', 'Copy prompt');
+          } else {
+            btn.textContent = defaultLabel;
+          }
         }, 1400);
       }
       if (typeof showToast === 'function') {
@@ -17284,19 +17574,40 @@
         attnPill.classList.toggle('has-items', totalAttn > 0);
       }
 
+      sectionEl.classList.remove('hidden');
+
       if (!leaks.length) {
-        sectionEl.classList.add('hidden');
-        if (countEl) countEl.textContent = '0 active';
-        listEl.innerHTML = '';
+        if (countEl) {
+          countEl.textContent = '';
+          countEl.classList.add('hidden');
+        }
+        listEl.innerHTML =
+          '<div class="today-leaks-clear" role="status">' +
+          '<span class="today-leaks-clear-icon" aria-hidden="true">' +
+          '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4l3.1 3.1 6.5-6.8"/></svg>' +
+          '</span>' +
+          '<div class="today-leaks-clear-copy">' +
+          '<div class="today-leaks-clear-title">All clear.</div>' +
+          '<div class="today-leaks-clear-sub">No active token leaks detected right now.</div>' +
+          '</div>' +
+          '</div>';
         return;
       }
 
-      sectionEl.classList.remove('hidden');
       const sumTok = leaks.reduce((acc, l) => acc + Math.max(0, Number(l.estimated_tokens_per_day || 0)), 0);
       const tokLabel = sumTok >= 1_000_000
         ? `~${(sumTok / 1_000_000).toFixed(1)}M tok/day`
         : (sumTok >= 1_000 ? `~${Math.round(sumTok / 1_000)}K tok/day` : `~${Math.round(sumTok)} tok/day`);
-      if (countEl) countEl.textContent = sumTok > 0 ? `${leaks.length} active · ${tokLabel}` : `${leaks.length} active`;
+      if (countEl) {
+        countEl.classList.remove('hidden');
+        countEl.textContent = sumTok > 0 ? `${leaks.length} active - ${tokLabel}` : `${leaks.length} active`;
+      }
+
+      const selectedClient = _getLeakSendClient();
+      const selectedClientLabel = (_LEAK_CLIENTS[selectedClient] || _LEAK_CLIENTS.antigravity).label;
+      _bindLeakMenuDismissOnce();
+      const _copyIconSvg = '<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5a1.5 1.5 0 0 0-1.5-1.5H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"/></svg>';
+      const _caretSvg = '<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg>';
 
       listEl.innerHTML = leaks.map((leak, idx) => {
         const rawSev = String(leak.severity || 'info').toLowerCase();
@@ -17314,13 +17625,29 @@
           ? `<div class="today-leak-why">${_escLeak(why)}</div>`
           : '';
         const cmdHtml = hasPrompt
-          ? `<div class="today-leak-prompt">${_escLeak(fixPrompt)}</div>`
+          ? `<div class="today-leak-prompt hidden" data-leak-prompt-body="${idx}">${_escLeak(fixPrompt)}</div>`
           : (fixCmd
             ? `<code class="today-leak-cmd mono" title="${_escLeak(fixCmd)}">${_escLeak(fixCmd)}</code>`
             : '');
-        const copyBtnHtml = (hasPrompt || fixCmd)
-          ? `<button type="button" class="today-leak-btn is-copy" data-leak-copy="${idx}">${hasPrompt ? 'Copy Prompt' : 'Copy Fix'}</button>`
+        const menuItemsHtml = Object.values(_LEAK_CLIENTS).map((c) => {
+          const isActive = c.id === selectedClient;
+          return `<button type="button" class="today-leak-client-opt${isActive ? ' is-active' : ''}" role="menuitemradio" aria-checked="${isActive ? 'true' : 'false'}" data-leak-client-opt="${c.id}">${c.label}</button>`;
+        }).join('');
+        const sendBtnHtml = hasPrompt
+          ? `<div class="today-leak-split">` +
+            `<button type="button" class="today-leak-btn is-send today-leak-split-main" data-leak-send="${idx}">Send to ${_escLeak(selectedClientLabel)}</button>` +
+            `<button type="button" class="today-leak-btn is-send today-leak-split-caret" data-leak-client-toggle="${idx}" aria-haspopup="menu" aria-expanded="false" aria-label="Choose target client">${_caretSvg}</button>` +
+            `<div class="today-leak-client-menu hidden" role="menu" data-leak-client-menu="${idx}">${menuItemsHtml}</div>` +
+            `</div>`
           : '';
+        const promptToggleHtml = hasPrompt
+          ? `<button type="button" class="today-leak-btn is-prompt-toggle" data-leak-prompt-toggle="${idx}" aria-expanded="false">Show prompt</button>`
+          : '';
+        const copyBtnHtml = hasPrompt
+          ? `<button type="button" class="today-leak-btn is-copy-icon" data-leak-copy="${idx}" data-copy-icon="1" aria-label="Copy prompt" title="Copy prompt">${_copyIconSvg}</button>`
+          : (fixCmd
+            ? `<button type="button" class="today-leak-btn is-copy" data-leak-copy="${idx}">Copy Fix</button>`
+            : '');
         return (
           `<article class="today-leak-row" data-leak-id="${_escLeak(leak.id || '')}">` +
           `<div class="today-leak-head">` +
@@ -17334,7 +17661,9 @@
           `<div class="today-leak-foot${hasPrompt ? ' is-prompt' : ''}">` +
           cmdHtml +
           `<div class="today-leak-actions">` +
+          promptToggleHtml +
           copyBtnHtml +
+          sendBtnHtml +
           `<button type="button" class="today-leak-btn is-done" data-leak-done="${idx}">Mark done</button>` +
           `<button type="button" class="today-leak-btn is-dismiss" data-leak-dismiss="${idx}">Dismiss</button>` +
           `</div>` +
@@ -17343,6 +17672,52 @@
         );
       }).join('');
 
+      listEl.querySelectorAll('[data-leak-prompt-toggle]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = btn.getAttribute('data-leak-prompt-toggle');
+          const box = listEl.querySelector(`[data-leak-prompt-body="${idx}"]`);
+          if (!box) return;
+          const willShow = box.classList.contains('hidden');
+          box.classList.toggle('hidden', !willShow);
+          btn.setAttribute('aria-expanded', willShow ? 'true' : 'false');
+          btn.textContent = willShow ? 'Hide prompt' : 'Show prompt';
+        });
+      });
+      listEl.querySelectorAll('[data-leak-client-toggle]').forEach((btn) => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const idx = btn.getAttribute('data-leak-client-toggle');
+          const menu = listEl.querySelector(`[data-leak-client-menu="${idx}"]`);
+          if (!menu) return;
+          const willOpen = menu.classList.contains('hidden');
+          _closeAllLeakClientMenus();
+          if (willOpen) {
+            menu.classList.remove('hidden');
+            btn.setAttribute('aria-expanded', 'true');
+          }
+        });
+      });
+      listEl.querySelectorAll('[data-leak-client-opt]').forEach((opt) => {
+        opt.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const next = opt.getAttribute('data-leak-client-opt') || 'antigravity';
+          _setLeakSendClient(next);
+          _closeAllLeakClientMenus();
+        });
+      });
+
+      listEl.querySelectorAll('[data-leak-send]').forEach((btn) => {
+        const idx = Number(btn.getAttribute('data-leak-send'));
+        const leak = _todayActiveLeaks[idx];
+        const leakId = leak && leak.id ? String(leak.id) : '';
+        const activeRun = leakId ? _todayLeakActiveRuns.get(leakId) : null;
+        if (activeRun && activeRun.state) {
+          _applyLeakRunBtnState(btn, activeRun.state);
+        }
+        btn.addEventListener('click', () => {
+          _sendLeakToAntigravity(idx, btn);
+        });
+      });
       listEl.querySelectorAll('[data-leak-copy]').forEach((btn) => {
         btn.addEventListener('click', () => {
           _copyLeakFixCmd(Number(btn.getAttribute('data-leak-copy')), btn);
@@ -18259,22 +18634,145 @@
       });
     }
 
+    async function _copyTextToClipboard(text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+
+    function buildRoadmapConfigurePrompt() {
+      const d = roadmapTabState.data || {};
+      const wsPath = String(d.workspace_path || '').trim();
+      const wsName = String(d.workspace_name || '').trim();
+      const hasDb = Boolean(d.has_state_db);
+      const c = d.counts || {};
+      const wsLabel = wsPath && wsPath !== '/'
+        ? `${wsName ? `${wsName} (${wsPath})` : wsPath}`
+        : 'this workspace';
+      const stateLine = hasDb
+        ? `Current state: .agents/state.db is present (${c.active || 0} active, ${c.queued || 0} queued, ${c.blocked || 0} blocked, ${c.done || 0} done).`
+        : 'Current state: no .agents/state.db detected yet.';
+
+      return [
+        `Configure and tie this project (${wsLabel}) into the Whole Body Compute Roadmap (.agents/state.db) based on what is already in place.`,
+        stateLine,
+        '',
+        'Please do the following:',
+        '1. Inspect what already exists before creating duplicates:',
+        '   - Check .agents/state.db, .agents/ROADMAP.md, .agents/ACTIVE_PIPELINES.md, .agents/LAUNCH_ROADMAP.md, ROADMAP.md, TODO.md, docs/ or plans/ markdown files, and recent git history/branches.',
+        '   - Identify existing initiatives, active workstreams, queued priorities, and any markdown plan files.',
+        '2. Initialize or sync .agents/state.db using the `body plan` CLI (do not hand-edit generated .agents/ROADMAP.md or .agents/ACTIVE_PIPELINES.md):',
+        '   - Run `body plan next --json` to initialize/inspect .agents/state.db.',
+        '   - Register existing plan markdown files with `body plan register <plan_path> [--roadmap-id <slug>] [--priority P0|P1|P2|P3]`.',
+        '   - Add or promote active/queued work items with `body plan spark "<title>" --priority P1 --path <rel/path> --feature <stream> [--pin] [--resume-prompt "..."]`.',
+        '   - Update existing items (status, priority, spec_path, due date, feature stream, or resume prompt) with `body plan set <item_id> --status <backlog|queued|active|blocked|frozen|done> --priority <P0-P3> --spec <path> --feature <stream> --resume-prompt "..."`.',
+        '   - Park lower-priority items with `body plan park <item_id>` and mark completed work with `body plan done <item_id>`.',
+        '3. Wire up cost & thread attribution:',
+        '   - Attach relevant repo paths (`--path`) and feature stream keys (`--feature`) to each roadmap item so Whole Body Compute automatically links agent threads, spend, and savings to the Roadmap.',
+        '4. Verify and summarize:',
+        '   - Run `body plan audit --json` and fix any broken spec_path or metadata warnings.',
+        '   - Give me a brief summary of what was discovered, imported, updated, and linked so I can refresh the Roadmap tab.',
+      ].join('\n');
+    }
+
+    function _flashRoadmapBtn(btn, orig, label, ok) {
+      if (!btn) return;
+      btn.textContent = label;
+      if (ok) btn.classList.add('is-copied');
+      setTimeout(() => { btn.textContent = btn.dataset.origLabel || orig; btn.classList.remove('is-copied'); }, ok ? 2500 : 2000);
+    }
+
+    function _renderRoadmapReviewTrend(dossier) {
+      const el = document.getElementById('roadmap-review-trend');
+      if (!el) return;
+      const d = dossier || roadmapTabState.reviewDossier || null;
+      const lastRev = (d && d.context && d.context.last_review) || (d && d.last_review) || null;
+      const hist = (d && Array.isArray(d.review_history)) ? d.review_history : [];
+      const lf = (d && d.limiting_factor) || null;
+      if (!(lastRev && lastRev.path) && !hist.length) { el.classList.add('hidden'); el.textContent = ''; return; }
+      const parts = [];
+      if (lf && lf.constraint_alignment_pct != null) parts.push(`Aligned ${Math.round(Number(lf.constraint_alignment_pct))}%`);
+      if (lf && lf.label) parts.push(`LF: ${lf.label}`);
+      if (lastRev && lastRev.path) parts.push(`Last: ${String(lastRev.path).split('/').pop()}`);
+      else parts.push(`${hist.length} prior review${hist.length === 1 ? '' : 's'}`);
+      el.textContent = parts.join(' · ');
+      el.title = (lastRev && lastRev.path) ? String(lastRev.path) : '';
+      el.classList.remove('hidden');
+    }
+
+    async function copyRoadmapConfigurePrompt(btnEl) {
+      const btn = btnEl || document.getElementById('roadmap-configure-btn');
+      const text = buildRoadmapConfigurePrompt();
+      const orig = btn ? (btn.dataset.origLabel || btn.textContent || 'Configure · Send to Antigravity') : 'Configure · Send to Antigravity';
+      if (btn) { if (!btn.dataset.origLabel) btn.dataset.origLabel = orig; btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Sending…'; }
+      let fallbackText = text;
+      try {
+        const wsPath = String((roadmapTabState.data && roadmapTabState.data.workspace_path) || '').trim();
+        const body = { leak_id: 'roadmap-configure', title: 'Configure Roadmap', prompt: text, category: 'roadmap', severity: 'info', send_to_antigravity: true, ...(wsPath ? { workspace_root: wsPath } : {}) };
+        const resp = await fetch('/api/coach/leaks/track', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        if (resp.ok) {
+          const res = await resp.json();
+          if (res && res.tagged_prompt) fallbackText = String(res.tagged_prompt);
+          if (res && res.sent_to_antigravity && res.conversation_id) {
+            _flashRoadmapBtn(btn, orig, 'Sent to Antigravity!', true);
+            if (typeof showToast === 'function') showToast('Opened Antigravity thread to configure Roadmap');
+            return;
+          }
+        }
+      } catch (_) { /* fall back to clipboard */ } finally { if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); } }
+      try {
+        await _copyTextToClipboard(fallbackText);
+        _flashRoadmapBtn(btn, orig, 'Prompt copied!', true);
+        if (typeof showToast === 'function') showToast('Antigravity unavailable — Roadmap setup prompt copied');
+      } catch (_) { _flashRoadmapBtn(btn, orig, 'Copy failed', false); if (typeof showToast === 'function') showToast('Copy failed'); }
+    }
+
+    async function copyRoadmapReviewPrompt(btnEl) {
+      const btn = btnEl || document.getElementById('roadmap-review-btn');
+      const orig = btn ? (btn.dataset.origLabel || btn.textContent || 'Review · Send to Antigravity') : 'Review · Send to Antigravity';
+      if (btn) { if (!btn.dataset.origLabel) btn.dataset.origLabel = orig; btn.disabled = true; btn.setAttribute('aria-busy', 'true'); btn.textContent = 'Sending…'; }
+      try {
+        const wsPath = String((roadmapTabState.data && roadmapTabState.data.workspace_path) || '').trim();
+        const resp = await fetch('/api/roadmap/review/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(wsPath ? { workspace: wsPath } : {}) });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const res = await resp.json();
+        const dossier = (res && res.dossier) || null;
+        if (dossier) { roadmapTabState.reviewDossier = dossier; _renderRoadmapReviewTrend(dossier); }
+        const lf = (dossier && dossier.limiting_factor) || {};
+        const lfNote = lf.label ? ` — #1 Limiting Factor: ${lf.label} (${lf.constraint_alignment_pct ?? 0}% aligned)` : '';
+        if (res && res.started && res.conversation_id) {
+          _flashRoadmapBtn(btn, orig, 'Sent to Antigravity!', true);
+          if (typeof showToast === 'function') showToast(`Opened review thread in Antigravity${lfNote}`);
+          return;
+        }
+        const text = String((res && res.prompt) || '').trim();
+        if (!text) throw new Error('Empty review prompt');
+        await _copyTextToClipboard(text);
+        _flashRoadmapBtn(btn, orig, 'Prompt copied!', true);
+        if (typeof showToast === 'function') showToast(`Antigravity unavailable — review prompt copied${lfNote}`);
+      } catch (_) {
+        _flashRoadmapBtn(btn, orig, 'Review failed', false);
+        if (typeof showToast === 'function') showToast('Failed to send or copy roadmap review');
+      } finally { if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); } }
+    }
+
     async function copyRoadmapResumePrompt() {
       const pre = document.getElementById('roadmap-inspector-resume');
       const btn = document.getElementById('roadmap-inspector-copy-btn');
       const text = pre ? pre.textContent || '' : '';
       if (!text) return;
       try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(text);
-        } else {
-          const ta = document.createElement('textarea');
-          ta.value = text;
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand('copy');
-          document.body.removeChild(ta);
-        }
+        await _copyTextToClipboard(text);
         if (btn) {
           btn.textContent = 'Copied!';
           setTimeout(() => { if (btn.textContent === 'Copied!') btn.textContent = 'Copy'; }, 1600);
@@ -18292,20 +18790,39 @@
       const bodyEl = document.getElementById('roadmap-body');
       const countsPill = document.getElementById('roadmap-counts-pill');
       const auditPill = document.getElementById('roadmap-audit-pill');
+      const configureBtn = document.getElementById('roadmap-configure-btn');
+      const reviewBtn = document.getElementById('roadmap-review-btn');
       const hasDb = Boolean(data && data.has_state_db);
+      const rawCounts = (data && data.counts) || {};
+      const activeOrQueued = Number(rawCounts.active || 0) + Number(rawCounts.queued || 0);
+      const isConfigured = hasDb && activeOrQueued > 0;
+      if (configureBtn) configureBtn.classList.toggle('hidden', isConfigured);
+      if (reviewBtn) reviewBtn.classList.toggle('hidden', !hasDb);
       if (emptyEl) emptyEl.classList.toggle('hidden', hasDb);
       if (bodyEl) bodyEl.classList.toggle('hidden', !hasDb);
       if (!hasDb) {
         window.wbcRoadmapCosts?.renderPortfolioCostStrip?.(null);
+        if (emptyEl) {
+          const wsPath = String((data && data.workspace_path) || '').trim();
+          const wsName = String((data && data.workspace_name) || '').trim();
+          const msgHtml = (!wsPath || wsPath === '/')
+            ? 'No project roadmap (<code>.agents/state.db</code>) found in your workspace folders yet. Run <code>body plan next</code> inside a project folder (e.g. <code>~/Projects/&lt;repo&gt;</code> or <code>~/hq</code>), or copy the setup prompt for your agent, then click <strong>Refresh</strong>.'
+            : `No <code>.agents/state.db</code> found in <code>${escapeHtml(wsName || wsPath)}</code>. Run <code>body plan next</code> in that workspace or copy the setup prompt for your agent.`;
+          emptyEl.innerHTML =
+            `<div class="roadmap-empty-copy">${msgHtml}</div>` +
+            `<button type="button" class="btn btn-xs roadmap-configure-btn" onclick="copyRoadmapConfigurePrompt(this)">Configure · Send to Antigravity</button>`;
+        }
         if (countsPill) countsPill.textContent = 'no state.db';
         if (auditPill) {
           auditPill.textContent = 'audit: --';
           auditPill.className = 'roadmap-pill roadmap-pill-btn mono';
         }
+        _renderRoadmapReviewTrend(null);
         closeRoadmapInspector();
         _renderRoadmapAuditBanner();
         return;
       }
+      _renderRoadmapReviewTrend((data && (data.review_dossier || data.review)) || null);
       const c = data.counts || {};
       if (countsPill) {
         countsPill.textContent = `${c.active || 0} active · ${c.queued || 0} queued · ${c.blocked || 0} blocked · ${c.done || 0} done`;
@@ -18396,6 +18913,9 @@
     window.openRoadmapInspector = openRoadmapInspector;
     window.closeRoadmapInspector = closeRoadmapInspector;
     window.copyRoadmapResumePrompt = copyRoadmapResumePrompt;
+    window.buildRoadmapConfigurePrompt = buildRoadmapConfigurePrompt;
+    window.copyRoadmapConfigurePrompt = copyRoadmapConfigurePrompt;
+    window.copyRoadmapReviewPrompt = copyRoadmapReviewPrompt;
     /* ================= ROADMAP FEATURE STREAMS & COST RECEIPTS ================= */
     (function () {
       function _esc(val) {
@@ -19402,18 +19922,46 @@
       }
     }
 
-    function _setFeedbackError(msg) {
+    function _setFeedbackError(msg, inlineOnly = false) {
       const banner = document.getElementById('fb-error-banner');
       const textEl = document.getElementById('fb-error-text');
       const statusEl = document.getElementById('fb-status-msg');
+      const inlineEl = document.getElementById('fb-inline-validation');
+      const titleEl = document.getElementById('fb-title');
+      const descEl = document.getElementById('fb-description');
       if (msg) {
-        if (textEl) textEl.textContent = msg;
-        banner?.classList.remove('hidden');
+        if (!inlineOnly) {
+          if (textEl) textEl.textContent = msg;
+          banner?.classList.remove('hidden');
+        }
+        if (inlineEl) {
+          inlineEl.textContent = msg;
+          inlineEl.classList.remove('hidden');
+        }
         if (statusEl) statusEl.textContent = '';
       } else {
         banner?.classList.add('hidden');
         if (textEl) textEl.textContent = '';
+        if (inlineEl) {
+          inlineEl.textContent = '';
+          inlineEl.classList.add('hidden');
+        }
+        titleEl?.removeAttribute('aria-invalid');
+        descEl?.removeAttribute('aria-invalid');
+        if (titleEl) titleEl.style.borderColor = '';
+        if (descEl) descEl.style.borderColor = '';
       }
+    }
+
+    function _bindFeedbackValidationClear() {
+      ['fb-title', 'fb-description'].forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el || el.__wbcClearBound) return;
+        el.__wbcClearBound = true;
+        el.addEventListener('input', () => {
+          if (el.value.trim()) _setFeedbackError('');
+        });
+      });
     }
 
     function _setFeedbackSubmitting(isSubmitting, includeBundle = true) {
@@ -19567,7 +20115,19 @@
       };
 
       if (activeFeedbackCategory !== 'diagnostics' && !payload.title.trim() && !payload.description.trim()) {
-        _setFeedbackError('Please enter a short summary or description before sending.');
+        _bindFeedbackValidationClear();
+        _setFeedbackError('Please enter a short summary or description (or switch to Diagnostics Only to send in 1 click).');
+        if (titleEl) {
+          titleEl.setAttribute('aria-invalid', 'true');
+          titleEl.style.borderColor = 'var(--cta-red, #dc2626)';
+        }
+        if (descEl) {
+          descEl.setAttribute('aria-invalid', 'true');
+          descEl.style.borderColor = 'var(--cta-red, #dc2626)';
+          descEl.focus();
+        } else if (titleEl) {
+          titleEl.focus();
+        }
         return;
       }
 

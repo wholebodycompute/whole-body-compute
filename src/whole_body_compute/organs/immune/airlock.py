@@ -686,11 +686,11 @@ def _build_preinv_url_reflex(
         return (
             "[WBC PostHog & Live Chrome Reflex]: `~/.whole_body_compute/posthog_personal_key` is available. "
             "Query `https://us.posthog.com/api/projects/730830/` via `whole_body_compute.procedural_telemetry.get_posthog_personal_api_key()` "
-            f'first, or inspect your logged-in Chrome tab via `uv run body eyes --app "Google Chrome" --title "{safe_title}" --max-elements 120` '
+            f'first, or inspect your logged-in Chrome tab via `body eyes --app "Google Chrome" --title "{safe_title}" --max-elements 120` '
             "instead of spawning an unauthenticated `browser` subagent."
         )
     return (
         f'[WBC Live Chrome Reflex]: Matched live/authenticated Chrome tab `{matched_title}`. '
-        f'Inspect it via `uv run body eyes --app "Google Chrome" --title "{safe_title}" --max-elements 120` '
+        f'Inspect it via `body eyes --app "Google Chrome" --title "{safe_title}" --max-elements 120` '
         "before spawning an isolated `browser` subagent."
     )

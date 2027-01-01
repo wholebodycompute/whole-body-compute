@@ -22,6 +22,7 @@ from whole_body_compute.finops.subscription_roi_math import (
     SubscriptionPlanQuotaSpec,
 )
 from whole_body_compute.finops.universal_spend import resolve_wbc_finops_dir
+from whole_body_compute.proxy.pricing import lookup_proxy_model_pricing
 
 CALIBRATION_SCHEMA_VERSION = 1
 WEEKS_PER_MONTH = 4.333
@@ -239,28 +240,58 @@ def fit_calibration_profile(
     if not observations:
         return base
 
-    target_key = "delta_7d_pct" if base.weekly_only else "delta_5h_pct"
-    rows_x: list[list[float]] = []
-    rows_y: list[float] = []
+    rows_5h_x: list[list[float]] = []
+    rows_5h_y: list[float] = []
+    rows_7d_x: list[list[float]] = []
+    rows_7d_y: list[float] = []
     for obs in observations:
-        val = obs.get(target_key) if obs.get(target_key) is not None else (None if base.weekly_only else obs.get("delta_7d_pct"))
-        if val is None or float(val) <= 0.0:
-            continue
         u_in, cw, cr, out = _obs_buckets(obs)
-        if (u_in + cw + cr + out) > 0.0:
-            rows_x.append([u_in / 1e6, cw / 1e6, cr / 1e6, out / 1e6])
-            rows_y.append(float(val))
+        if (u_in + cw + cr + out) <= 0.0:
+            continue
+        feat = [u_in / 1e6, cw / 1e6, cr / 1e6, out / 1e6]
+        d5 = obs.get("delta_5h_pct")
+        if (not base.weekly_only) and d5 is not None and float(d5) > 0.0:
+            rows_5h_x.append(feat)
+            rows_5h_y.append(float(d5))
+        d7 = obs.get("delta_7d_pct")
+        if d7 is not None and float(d7) > 0.0:
+            rows_7d_x.append(feat)
+            rows_7d_y.append(float(d7))
+
+    # Never mix 5h % and 7d % targets in the same regression vector (1% 7d is ~3.5-5x larger).
+    if (not base.weekly_only) and len(rows_5h_x) >= 4:
+        rows_x, rows_y = rows_5h_x, rows_5h_y
+    elif len(rows_7d_x) >= 4:
+        rows_x, rows_y = rows_7d_x, rows_7d_y
+    else:
+        rows_x, rows_y = [], []
 
     alphas = (base.alpha_uncached_in, base.alpha_cw, base.alpha_cr, base.alpha_out)
     if len(rows_x) >= 4:
         prior_vec = list(alphas)
+        # Re-parameterize by prior weights so all 4 columns have balanced scale and
+        # unobserved buckets (e.g. cw=0) remain anchored to their prior ratio.
+        scaled_x = [[r[j] * prior_vec[j] for j in range(4)] for r in rows_x]
         mean_y = sum(rows_y) / len(rows_y)
-        mean_p = sum(sum(r[j] * prior_vec[j] for j in range(4)) for r in rows_x) / len(rows_x)
+        mean_p = sum(sum(r) for r in scaled_x) / len(scaled_x)
         scale0 = (mean_y / mean_p) if mean_p > 0.0 else 1.0
-        fitted = fit_nnls_weights(rows_x, rows_y, ridge_lambda=1e-3, prior_weights=[p * scale0 for p in prior_vec])
+        col_norms = [sum(r[j] * r[j] for r in scaled_x) for j in range(4)]
+        active_norms = [c for c in col_norms if c > 0.0]
+        mean_norm = (sum(active_norms) / len(active_norms)) if active_norms else 1.0
+        adaptive_ridge = max(1e-3, (0.25 * mean_norm) / max(1.0, len(rows_x) / 4.0))
+        fitted_mult = fit_nnls_weights(
+            scaled_x,
+            rows_y,
+            ridge_lambda=adaptive_ridge,
+            prior_weights=[scale0] * 4,
+        )
+        fitted = [fitted_mult[j] * prior_vec[j] for j in range(4)]
         norm = fitted[0] if fitted[0] > 1e-9 else (sum(fitted) / sum(prior_vec) if sum(fitted) > 1e-9 else 0.0)
         if norm > 0.0:
-            alphas = tuple(round(max(0.0, v / norm), 4) for v in fitted)  # type: ignore[assignment]
+            raw_alphas = [max(0.0, v / norm) for v in fitted]
+            if raw_alphas[0] > 0.0:
+                raw_alphas[2] = max(raw_alphas[2], 0.02 * raw_alphas[0])
+            alphas = tuple(round(v, 4) for v in raw_alphas)  # type: ignore[assignment]
 
     cap_5h_units, usd_1pct_5h, c5 = (None, None, 0)
     if not base.weekly_only and base.cap_5h_units is not None and base.api_equiv_usd_per_1pct_5h is not None:
@@ -337,6 +368,16 @@ def get_calibration_profile(
     return default_profile_for_plan(spec)
 
 
+def _parse_iso_dt(value: Any) -> dt.datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = dt.datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        return None
+
+
 def _same_reset_window(val_a: Any, val_b: Any, *, tolerance_s: float) -> bool:
     """Return True if two reset timestamps match within `tolerance_s` (handles countdown drift)."""
     if not (val_a and val_b):
@@ -344,14 +385,32 @@ def _same_reset_window(val_a: Any, val_b: Any, *, tolerance_s: float) -> bool:
     sa, sb = str(val_a).strip(), str(val_b).strip()
     if "".join(sa.lower().split()) == "".join(sb.lower().split()):
         return True
-    try:
-        da = dt.datetime.fromisoformat(sa.replace("Z", "+00:00"))
-        db = dt.datetime.fromisoformat(sb.replace("Z", "+00:00"))
-        da = da if da.tzinfo else da.replace(tzinfo=dt.timezone.utc)
-        db = db if db.tzinfo else db.replace(tzinfo=dt.timezone.utc)
-        return abs((db - da).total_seconds()) <= tolerance_s
-    except ValueError:
+    da, db = _parse_iso_dt(sa), _parse_iso_dt(sb)
+    if da is None or db is None:
         return False
+    return abs((db - da).total_seconds()) <= tolerance_s
+
+
+def _same_weekly_window(prev: Mapping[str, Any], cur: Mapping[str, Any]) -> bool:
+    """Return True if two probes fall in the same 7-day quota window.
+
+    Handles day-granularity countdown truncation (e.g. 'in 4 days' -> 'in 3 days',
+    which shifts `resets_7d_at` by up to ~24h within the same window) while rejecting
+    actual weekly resets (+7d jump, crossing prev reset timestamp, or % decrease).
+    """
+    r7_prev, r7_cur = prev.get("resets_7d_at"), cur.get("resets_7d_at")
+    if _same_reset_window(r7_cur, r7_prev, tolerance_s=3900.0):
+        return True
+    dt_prev, dt_cur = _parse_iso_dt(r7_prev), _parse_iso_dt(r7_cur)
+    if dt_prev is None or dt_cur is None:
+        return False
+    if abs((dt_cur - dt_prev).total_seconds()) > 26.0 * 3600.0:
+        return False
+    u7_prev, u7_cur = prev.get("used_7d_pct"), cur.get("used_7d_pct")
+    if u7_prev is None or u7_cur is None or float(u7_cur) < float(u7_prev):
+        return False
+    probed_cur = _parse_iso_dt(cur.get("probed_at"))
+    return not (probed_cur is not None and probed_cur >= dt_prev)
 
 
 def record_live_probe_snapshot(
@@ -375,23 +434,30 @@ def record_live_probe_snapshot(
     prev = last_probes.get(spec.plan_id) if isinstance(last_probes.get(spec.plan_id), dict) else None
 
     ts = now_iso or dt.datetime.now(tz=dt.timezone.utc).isoformat()
+    resets_5h = (
+        probe.get("resets_5h_at")
+        if "resets_5h_at" in probe
+        else (None if spec.cap_5h_api_equiv_usd <= 0.0 else probe.get("resets_at"))
+    )
     snapshot: dict[str, Any] = {
         "plan_id": spec.plan_id,
         "harness": harness,
         "ok": bool(probe.get("ok", True)),
         "used_5h_pct": probe.get("used_5h_pct"),
         "used_7d_pct": probe.get("used_7d_pct"),
-        "resets_5h_at": probe.get("resets_5h_at") or probe.get("resets_at"),
+        "resets_5h_at": resets_5h,
         "resets_7d_at": probe.get("resets_7d_at"),
         "precision_step": probe.get("precision_step"),
         "source": probe.get("source"),
         "probed_at": ts,
     }
+    if isinstance(probe.get("pools"), Mapping) and probe.get("pools"):
+        snapshot["pools"] = dict(probe["pools"])
 
     auto_calibrated = False
     if prev and snapshot["ok"] and prev.get("ok") and metered_buckets:
         same_5h = _same_reset_window(snapshot["resets_5h_at"], prev.get("resets_5h_at"), tolerance_s=300.0)
-        same_7d = _same_reset_window(snapshot["resets_7d_at"], prev.get("resets_7d_at"), tolerance_s=3900.0)
+        same_7d = _same_weekly_window(prev, snapshot)
         d5 = (
             round(float(snapshot["used_5h_pct"]) - float(prev["used_5h_pct"]), 4)
             if same_5h and snapshot["used_5h_pct"] is not None and prev.get("used_5h_pct") is not None
@@ -405,7 +471,7 @@ def record_live_probe_snapshot(
         u_in, cw, cr, out = _obs_buckets(metered_buckets)
         api_usd = max(0.0, float(metered_buckets.get("api_equiv_usd") or 0.0))
         if (d5 > 0.0 or d7 > 0.0) and ((u_in + cw + cr + out) > 0.0 or api_usd > 0.0):
-            obs_entry = {
+            obs_entry: dict[str, Any] = {
                 "delta_5h_pct": d5 if d5 > 0.0 else None,
                 "delta_7d_pct": d7 if d7 > 0.0 else None,
                 "uncached_input_tokens": int(u_in),
@@ -416,6 +482,10 @@ def record_live_probe_snapshot(
                 "source": "passive_probe_delta",
                 "recorded_at": ts,
             }
+            if isinstance(metered_buckets.get("pool"), str):
+                obs_entry["pool"] = metered_buckets["pool"]
+            if isinstance(metered_buckets.get("by_model"), Mapping) and metered_buckets["by_model"]:
+                obs_entry["by_model"] = dict(metered_buckets["by_model"])
             obs_map = store.setdefault("observations", {})
             plan_obs = [*list(obs_map.get(spec.plan_id) or []), obs_entry]
             obs_map[spec.plan_id] = plan_obs
@@ -454,10 +524,10 @@ def record_calibration_observation(
 def _pct_from_units_or_usd(
     prof: QuotaCalibrationProfile, u_in: int, cw: int, cr: int, out: int, api_usd: float | None
 ) -> tuple[float | None, float]:
-    # Uncalibrated priors derive unit caps from a nominal $3/1M assumption, which over- or
-    # under-counts non-$3/1M models (e.g., gemini-helium-medium at $1.50/1M reads 2x high).
-    # Prefer api_equiv_usd when available until empirical token-bucket weights are calibrated.
-    if (not prof.calibrated) and api_usd is not None and api_usd > 0.0:
+    # Prefer api_equiv_usd whenever available: it already accounts for per-model pricing
+    # tiers (e.g., flash-lite vs helium vs neon vs carbon, or haiku vs sonnet vs opus)
+    # and >200K prompt cliffs, whereas raw unweighted token units treat all models equally.
+    if api_usd is not None and api_usd > 0.0:
         q_wk = float(api_usd) / prof.api_equiv_usd_per_1pct_weekly if prof.api_equiv_usd_per_1pct_weekly > 0.0 else 0.0
         q_5h = (
             None
@@ -474,14 +544,6 @@ def _pct_from_units_or_usd(
         q_wk = (units / prof.cap_weekly_units) * 100.0 if prof.cap_weekly_units > 0.0 else 0.0
         q_5h = None if (prof.weekly_only or not prof.cap_5h_units) else (units / prof.cap_5h_units) * 100.0
         return q_5h, q_wk
-    if api_usd is not None and api_usd > 0.0:
-        q_wk = float(api_usd) / prof.api_equiv_usd_per_1pct_weekly if prof.api_equiv_usd_per_1pct_weekly > 0.0 else 0.0
-        q_5h = (
-            None
-            if (prof.weekly_only or not prof.api_equiv_usd_per_1pct_5h)
-            else float(api_usd) / prof.api_equiv_usd_per_1pct_5h
-        )
-        return q_5h, q_wk
     return (None if prof.weekly_only else 0.0), 0.0
 
 
@@ -489,6 +551,7 @@ def estimate_thread_subscription_quota(
     *,
     plan_id: str | None = None,
     harness: str | None = None,
+    model: str | None = None,
     profile: QuotaCalibrationProfile | None = None,
     calibration_path: Path | str | None = None,
     uncached_input_tokens: int = 0,
@@ -513,8 +576,13 @@ def estimate_thread_subscription_quota(
         prof, saved_uncached_input_tokens, saved_cache_write_tokens,
         saved_cache_read_tokens, saved_output_tokens, saved_api_equiv_usd,
     )
+    next_out = next_msg_output_tokens if next_msg_prompt_tokens > 0 else 0
+    next_api_usd: float | None = None
+    if next_msg_prompt_tokens > 0 and model:
+        _, _, cr_p, out_p = lookup_proxy_model_pricing(model, prompt_tokens=next_msg_prompt_tokens)
+        next_api_usd = (next_msg_prompt_tokens * cr_p + next_out * out_p) / 1_000_000.0
     next_5h, next_wk = _pct_from_units_or_usd(
-        prof, 0, 0, next_msg_prompt_tokens, next_msg_output_tokens if next_msg_prompt_tokens > 0 else 0, None
+        prof, 0, 0, next_msg_prompt_tokens, next_out, next_api_usd
     )
     real_sub_usd = (q_wk / 100.0) * (prof.monthly_usd / WEEKS_PER_MONTH)
     denom_window = q_wk if prof.weekly_only else (q_5h or 0.0)

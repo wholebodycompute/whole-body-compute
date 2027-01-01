@@ -63,9 +63,11 @@ def _build_flush_savings_summary(
     fkey = str((feat_attr or {}).get("feature_key") or "").strip()
     by_feat: dict[str, dict[str, object]] = {}
     try:
-        from whole_body_compute.features import get_all_feature_savings_today
+        from whole_body_compute.onboarding.pro_loader import load_pro_features_module
 
-        for row in get_all_feature_savings_today(limit=10):
+        feat_mod = load_pro_features_module()
+        rows = feat_mod.get_all_feature_savings_today(limit=10) if feat_mod is not None else []
+        for row in rows:
             rk = str(row.get("feature_key") or "").strip()
             if not rk:
                 continue
@@ -255,9 +257,13 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
                 auto_bridge=True,
             )
             try:
-                from whole_body_compute.features import record_flush_for_active_feature
+                from whole_body_compute.onboarding.pro_loader import (
+                    load_pro_features_module,
+                )
 
-                record_flush_for_active_feature(flush_res, allow_local_llm=False)
+                feat_mod = load_pro_features_module()
+                if feat_mod is not None:
+                    feat_mod.record_flush_for_active_feature(flush_res, allow_local_llm=False)
             except Exception:
                 pass
             if not is_json:
@@ -318,12 +324,19 @@ def dispatch_cognitive_and_scorecard(cmd: str, args: argparse.Namespace) -> int 
         )
         feat_attr = None
         try:
-            from whole_body_compute.features import record_flush_for_active_feature
+            from whole_body_compute.onboarding.pro_loader import (
+                load_pro_features_module,
+            )
 
-            feat_res = record_flush_for_active_feature(
-                res,
-                explicit_feature=getattr(args, "feature", None),
-                disabled=bool(getattr(args, "no_feature", False)),
+            feat_mod = load_pro_features_module()
+            feat_res = (
+                feat_mod.record_flush_for_active_feature(
+                    res,
+                    explicit_feature=getattr(args, "feature", None),
+                    disabled=bool(getattr(args, "no_feature", False)),
+                )
+                if feat_mod is not None
+                else None
             )
             if feat_res:
                 feat_attr = {
