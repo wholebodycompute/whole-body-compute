@@ -158,6 +158,12 @@
       -webkit-user-select: text;
     }
 
+    body.wbc-paused *,
+    body.wbc-paused *::before,
+    body.wbc-paused *::after {
+      animation-play-state: paused !important;
+    }
+
     ::selection {
       background: rgba(37, 99, 235, 0.22);
       color: inherit;
@@ -5652,6 +5658,7 @@
     #panel-tab-today .today-ledger-table.hide-col-tokens .today-col-tokens,
     #panel-tab-today .today-ledger-table.hide-col-context .today-col-context,
     #panel-tab-today .today-ledger-table.hide-col-cost .today-col-cost,
+    #panel-tab-today .today-ledger-table.hide-col-cache .today-col-cache,
     #panel-tab-today .today-ledger-table.hide-col-quota .today-col-quota,
     #panel-tab-today .today-ledger-table.hide-col-next_msg .today-col-next_msg,
     #panel-tab-today .today-ledger-table.hide-col-saved .today-col-saved,
@@ -7186,6 +7193,10 @@
                           <input id="today-col-toggle-cost" data-col-key="cost" type="checkbox" checked onchange="toggleTodayLedgerColumn('cost', this.checked)">
                           <span>Cost</span>
                         </label>
+                        <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Cache hit % / Write $ column">
+                          <input id="today-col-toggle-cache" data-col-key="cache" type="checkbox" checked onchange="toggleTodayLedgerColumn('cache', this.checked)">
+                          <span>Cache</span>
+                        </label>
                         <label class="today-archived-toggle today-view-menu-item mono" role="menuitemcheckbox" title="Show or hide Quota column">
                           <input id="today-col-toggle-quota" data-col-key="quota" type="checkbox" onchange="toggleTodayLedgerColumn('quota', this.checked)">
                           <span>Quota</span>
@@ -7268,6 +7279,7 @@
                     <th class="align-right today-sort-th today-col-tokens" data-sort="tokens" onclick="setTodayLedgerSort(this.dataset.sort)" title="Cumulative tokens across turns (hover a cell for In / Cache read / Cache write / Out breakdown)">Tokens<span class="sort-arrow"></span></th>
                     <th class="today-sort-th today-col-context" data-sort="context" onclick="setTodayLedgerSort(this.dataset.sort)">Context<span class="today-ctx-th-help" tabindex="0" role="button" aria-label="Explain context bar lines and pricing cliff" onclick="event.stopPropagation(); showTodayCtxLegendPopover(this)" onmouseenter="showTodayCtxLegendPopover(this)" onmouseleave="hideTodayCtxLegendPopover()" onfocus="showTodayCtxLegendPopover(this)" onblur="hideTodayCtxLegendPopover()">?</span><span class="sort-arrow"></span></th>
                     <th class="align-right today-sort-th today-cost-col today-col-cost" data-sort="cost" onclick="setTodayLedgerSort(this.dataset.sort)">Cost<span class="sort-arrow"></span></th>
+                    <th class="align-right today-sort-th today-cost-col today-col-cache" data-sort="cache" onclick="setTodayLedgerSort(this.dataset.sort)" title="Prompt-cache hit rate % and cache-write surcharge ($)">Cache<span class="sort-arrow"></span></th>
                     <th class="align-right today-sort-th today-cost-col today-col-quota" data-sort="quota" onclick="setTodayLedgerSort(this.dataset.sort)" title="Share of subscription quota window (5h / weekly) used by this thread">Quota<span class="sort-arrow"></span></th>
                     <th class="align-right today-sort-th today-cost-col today-col-next_msg" data-sort="cost_per_turn" onclick="setTodayLedgerSort(this.dataset.sort)">Next Msg Cost<span class="today-ctx-th-help" tabindex="0" role="button" aria-label="Explain next message cost and what to do" onclick="event.stopPropagation(); showTodayLegendPopover('today-next-msg-legend-popover', this)" onmouseenter="showTodayLegendPopover('today-next-msg-legend-popover', this)" onmouseleave="hideTodayLegendPopover('today-next-msg-legend-popover')" onfocus="showTodayLegendPopover('today-next-msg-legend-popover', this)" onblur="hideTodayLegendPopover('today-next-msg-legend-popover')">?</span><span class="sort-arrow"></span></th>
                     <th class="align-right today-sort-th today-saved-col today-col-saved" data-sort="saved" onclick="setTodayLedgerSort(this.dataset.sort)" title="Actual realized BBB savings recorded in shield_savings_ledger for this thread">Saved<span class="sort-arrow"></span></th>
@@ -7281,7 +7293,7 @@
                 </thead>
                 <tbody id="today-ledger-tbody" class="mono">
                   <tr>
-                    <td colspan="14" class="cell-muted">Loading active threads…</td>
+                    <td colspan="15" class="cell-muted">Loading active threads…</td>
                   </tr>
                 </tbody>
               </table>
@@ -8470,6 +8482,7 @@
             <h2 class="roadmap-title">Roadmap</h2>
             <div class="roadmap-header-actions">
               <button id="roadmap-configure-btn" type="button" class="btn btn-xs roadmap-configure-btn hidden" onclick="copyRoadmapConfigurePrompt(this)" title="Send a setup prompt straight to Antigravity to configure and tie into this workspace's Roadmap (falls back to clipboard if unavailable)">Configure · Send to Antigravity</button>
+              <button id="roadmap-copy-configure-btn" type="button" class="btn btn-xs hidden" onclick="copyRoadmapConfigurePromptOnly(this)" title="Copy the Roadmap setup prompt directly to your clipboard (works in any agent, even if auto-config fails)">Copy prompt</button>
               <button id="roadmap-review-btn" type="button" class="btn btn-xs roadmap-review-btn hidden" onclick="copyRoadmapReviewPrompt(this)" title="Build a deterministic Roadmap Review &amp; Hormozi Limiting-Factor dossier and send straight to Antigravity (falls back to clipboard if unavailable)">Review · Send to Antigravity</button>
               <button id="roadmap-refresh-btn" type="button" class="btn btn-xs roadmap-refresh-btn" onclick="fetchRoadmapData({ force: true })">Refresh</button>
             </div>
@@ -8490,7 +8503,11 @@
           <div class="roadmap-empty-copy">
             No <code>.agents/state.db</code> found in this workspace. Run <code>uv run body plan next</code> to initialize it, or copy the setup prompt for your agent.
           </div>
-          <button type="button" class="btn btn-xs roadmap-configure-btn" onclick="copyRoadmapConfigurePrompt(this)">Configure · Send to Antigravity</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+            <button type="button" class="btn btn-xs roadmap-configure-btn" onclick="copyRoadmapConfigurePrompt(this)">Configure · Send to Antigravity</button>
+            <button type="button" class="btn btn-xs" onclick="copyRoadmapConfigurePromptOnly(this)" title="Copy the Roadmap setup prompt directly to your clipboard">Copy prompt</button>
+            <button type="button" class="btn btn-xs" onclick="viewRoadmapConfigurePrompt()" title="Open the Roadmap setup prompt so you can view and copy it manually">View prompt</button>
+          </div>
         </div>
 
         <div id="roadmap-body" class="roadmap-body-stack">
@@ -8791,6 +8808,10 @@
     let currentCheckinId = null;
 
     const inFlight = { vitals: false, coach: false, today: false, todaySync: false, hygiene: false, bicameral: false, convs: false, universal: false, canonical: false };
+    const tabLastFetchMs = { today: 0, coach: 0, spend: 0, readiness: 0, roadmap: 0 };
+    const _STALE_TAB_MS = 30000;
+    window._wbcWindowActive = true;
+    const _isDashboardActive = () => !document.hidden && window._wbcWindowActive !== false;
     let _todaySyncRefreshTimer = null;
     const todayCoachState = {
       data: null,
@@ -9383,17 +9404,22 @@
         const isTarget = panel.getAttribute('data-tab-panel') === normalized;
         panel.classList.toggle('hidden', !isTarget);
       });
+      if (typeof renderCachedVitalsForActiveTab === 'function') renderCachedVitalsForActiveTab(normalized);
       if (normalized === 'today') {
         if (!todayCoachState.loaded) hydrateTodaySwrCache();
         if (!todayCoachState.loaded || (Date.now() - todayCoachState.lastFetchedMs) > 5000) {
+          tabLastFetchMs.today = Date.now();
           fetchTodayCoachData();
         }
       } else if (normalized === 'roadmap') {
         if (typeof fetchRoadmapData === 'function') {
+          tabLastFetchMs.roadmap = Date.now();
           fetchRoadmapData();
         }
       } else if (!secondaryTabsBooted) {
         runSecondaryTabsBoot();
+      } else if (typeof refreshActiveTabIfStale === 'function') {
+        refreshActiveTabIfStale(normalized);
       }
       _postNativeNavState();
     }
@@ -9811,7 +9837,7 @@
       }
     }
 
-    const _TODAY_LEDGER_COLS = ['turns', 'tokens', 'context', 'cost', 'quota', 'next_msg', 'saved', 'model', 'harness', 'age', 'action', 'signals', 'state'];
+    const _TODAY_LEDGER_COLS = ['turns', 'tokens', 'context', 'cost', 'cache', 'quota', 'next_msg', 'saved', 'model', 'harness', 'age', 'action', 'signals', 'state'];
     const _TODAY_DEFAULT_HIDDEN_COLS = ['tokens', 'quota', 'harness', 'signals', 'state'];
     const _TODAY_THREAD_COL_DEFAULT_W = 260;
     const _TODAY_THREAD_COL_MIN_W = 140;
@@ -10041,22 +10067,31 @@
       }
     }
 
-    function _copyTextToClipboard(text) {
+    async function _copyTextToClipboard(text) {
+      const value = String(text ?? '');
       if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-        return navigator.clipboard.writeText(text).catch(() => {});
+        try {
+          await navigator.clipboard.writeText(value);
+          return true;
+        } catch (_) {
+          // Fall through to execCommand when Clipboard API rejects (e.g., lost user gesture after await fetch, unfocused window, permissions).
+        }
       }
       try {
         const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.setAttribute('readonly', '');
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
+        ta.value = value;
+        ta.setAttribute('aria-hidden', 'true');
+        ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
         document.body.appendChild(ta);
+        ta.focus();
         ta.select();
-        document.execCommand('copy');
+        ta.setSelectionRange(0, value.length);
+        const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
         document.body.removeChild(ta);
-      } catch (_) {}
-      return Promise.resolve();
+        return Boolean(ok);
+      } catch (_) {
+        return false;
+      }
     }
 
     async function copyTodayThreadPrompt() {
@@ -11538,6 +11573,8 @@
           const freshMult = (d.fresh_multiplier !== undefined && d.fresh_multiplier !== null && !Number.isNaN(Number(d.fresh_multiplier)) && Number(d.fresh_multiplier) > 0) ? Number(d.fresh_multiplier) : null;
           const freshBaselineTok = (d.fresh_baseline_tokens !== undefined && d.fresh_baseline_tokens !== null && Number(d.fresh_baseline_tokens) > 0) ? Math.round(Number(d.fresh_baseline_tokens)) : null;
           const cacheState = (d.cache_state === 'warm' || d.cache_state === 'cold') ? d.cache_state : null;
+          const cacheHitPct = (typeof d.cache_hit_pct === 'number' && !Number.isNaN(d.cache_hit_pct)) ? Math.max(0, Math.min(100, Math.round(d.cache_hit_pct))) : null;
+          const cacheWriteUsd = (typeof d.cache_write_usd === 'number' && !Number.isNaN(d.cache_write_usd) && d.cache_write_usd > 0) ? d.cache_write_usd : null;
           const updatedAt = (d.updated_at !== undefined && d.updated_at !== null && !Number.isNaN(Number(d.updated_at))) ? Number(d.updated_at) : 0;
           const isRunning = Boolean(t && t.is_running);
           const cliffPct = (typeof d.long_context_threshold_pct === 'number' && d.long_context_threshold_pct > 0 && d.long_context_threshold_pct < 100)
@@ -11562,7 +11599,7 @@
               ? (cliffInclusive ? d.tokens >= cliffTok : d.tokens > cliffTok)
               : (ctxPct !== null && (cliffInclusive ? ctxPct >= cliffPct : ctxPct > cliffPct))
           ));
-          ledgerRows.push({ hid, hname, t, lvl, d, ctxPct, turnCount, tokensTotal, tokUncached, tokCacheRead, tokCacheWrite, tokOut, modelName, costUsd, q5, q7, quotaSortVal, savedUsd, tokensSaved, bbbIntercepts, costPerTurn, nextMsgUncached, nextMsgCached, nextMsgEffective, freshMsgUncached, freshMsgEffective, freshMult, freshBaselineTok, cacheState, updatedAt, isRunning, cliffPct, cliffTok, cliffInMult, cliffOutMult, cliffProvider, cliffRateNote, cliffInclusive, isOverCliff, rank: levelRank[lvl] || 0 });
+          ledgerRows.push({ hid, hname, t, lvl, d, ctxPct, turnCount, tokensTotal, tokUncached, tokCacheRead, tokCacheWrite, tokOut, modelName, costUsd, cacheHitPct, cacheWriteUsd, q5, q7, quotaSortVal, savedUsd, tokensSaved, bbbIntercepts, costPerTurn, nextMsgUncached, nextMsgCached, nextMsgEffective, freshMsgUncached, freshMsgEffective, freshMult, freshBaselineTok, cacheState, updatedAt, isRunning, cliffPct, cliffTok, cliffInMult, cliffOutMult, cliffProvider, cliffRateNote, cliffInclusive, isOverCliff, rank: levelRank[lvl] || 0 });
         }
       }
       const nonChildByIdAll = new Map();
@@ -11630,6 +11667,8 @@
             return sortMult * ((a.tokensTotal ?? -1) - (b.tokensTotal ?? -1));
           case 'cost':
             return sortMult * (((a.rollupCostUsd ?? a.costUsd) ?? -1) - ((b.rollupCostUsd ?? b.costUsd) ?? -1));
+          case 'cache':
+            return sortMult * (((a.cacheWriteUsd ?? -1) - (b.cacheWriteUsd ?? -1)) || ((a.cacheHitPct ?? -1) - (b.cacheHitPct ?? -1)));
           case 'quota':
             return sortMult * ((a.quotaSortVal ?? -1) - (b.quotaSortVal ?? -1));
           case 'saved':
@@ -11756,7 +11795,7 @@
       }
       if (tbodyEl) {
         if (!visibleLedgerRows.length) {
-          tbodyEl.innerHTML = '<tr><td colspan="14" class="cell-muted">No active threads yet today.</td></tr>';
+          tbodyEl.innerHTML = '<tr><td colspan="15" class="cell-muted">No active threads yet today.</td></tr>';
         } else {
           tbodyEl.innerHTML = visibleLedgerRows.map((r) => {
             const tid = String(r.t.id || '');
@@ -12057,6 +12096,49 @@
             const tokensTitle = r.tokensTotal
               ? ` title="${escapeHtml(`Total: ${r.tokensTotal.toLocaleString()} tok\n${tokBreakdown.join(' · ')}`)}"`
               : '';
+            const cacheTokSize = (typeof r.d.tokens === 'number' && r.d.tokens > 0) ? r.d.tokens : (r.tokensTotal || 0);
+            const cacheWarmingUp = (r.turnCount !== null && r.turnCount < 4) || (cacheTokSize > 0 && cacheTokSize < 30000);
+            const cacheWriteHot = r.cacheWriteUsd !== null && r.cacheWriteUsd >= 0.50;
+            const cacheThrashing = (!cacheWarmingUp && r.cacheHitPct !== null && r.cacheHitPct < 80) || cacheWriteHot || coldMisses >= 2;
+            const cacheCellHtml = (() => {
+              if (r.cacheHitPct === null && r.cacheWriteUsd === null) return ' - ';
+              const parts = [];
+              if (r.cacheHitPct !== null) {
+                const hitCls = cacheThrashing
+                  ? 'cell-warn'
+                  : (cacheWarmingUp ? 'cell-muted' : (r.cacheHitPct >= 85 ? 'cell-green' : 'cell-muted'));
+                parts.push(`<span class="${hitCls}">${r.cacheHitPct}%</span>`);
+              }
+              if (r.cacheWriteUsd !== null) {
+                const cwText = r.cacheWriteUsd < 0.01 ? '<$0.01' : `$${r.cacheWriteUsd.toFixed(2)}`;
+                const cwCls = cacheWriteHot ? 'cell-warn' : 'cell-muted';
+                parts.push(`<span class="${cwCls}">${cwText}</span>`);
+              }
+              return parts.join('<span class="cell-muted"> / </span>');
+            })();
+            const cacheTitleParts = [];
+            if (r.cacheHitPct !== null) cacheTitleParts.push(`Cache hit: ${r.cacheHitPct}%`);
+            if (r.cacheWriteUsd !== null) cacheTitleParts.push(`Cache write cost: $${r.cacheWriteUsd.toFixed(4)}`);
+            if (r.tokCacheRead > 0) cacheTitleParts.push(`Read: ${r.tokCacheRead.toLocaleString()} tok`);
+            if (r.tokCacheWrite > 0) cacheTitleParts.push(`Write: ${cacheWriteLabel} tok`);
+            if (r.tokUncached > 0) cacheTitleParts.push(`Uncached in: ${r.tokUncached.toLocaleString()} tok`);
+            if (coldMisses > 0) cacheTitleParts.push(`${coldMisses} cold miss${coldMisses === 1 ? '' : 'es'}`);
+            if (cacheThrashing) {
+              const dropCause = String(r.d.cache_drop_cause || '');
+              const cacheHint = dropCause === 'ttl_expired'
+                ? 'Action: Batch replies to stay inside cache TTL (or Start fresh if switching topics)'
+                : (dropCause === 'prefix_invalidated'
+                  ? 'Action: Prefix shifted - avoid switching models/tools mid-thread'
+                  : 'Action: Cache thrashing - batch replies or Start fresh if switching topics');
+              cacheTitleParts.push(cacheHint);
+            } else if (cacheWarmingUp && r.cacheHitPct !== null) {
+              cacheTitleParts.push('Warming up - keep going (early turns seed the cache)');
+            } else if (r.cacheHitPct !== null && r.cacheHitPct >= 85) {
+              cacheTitleParts.push('Healthy cache hit rate');
+            }
+            const cacheTitle = cacheTitleParts.length
+              ? ` title="${escapeHtml(cacheTitleParts.join(' - '))}"`
+              : ' title="No cache telemetry for this thread"';
             return (
               `<tr class="${isSelected ? 'selected' : ''}${isFocused ? ' is-focused' : ''}${isRunning ? ' is-running' : ''}${isDimmed ? ' dimmed' : ''}${r._isGroupedChild ? ' is-child-subagent' : ''}" data-hid="${escapeHtml(r.hid)}" data-tid="${escapeHtml(tid)}" onclick="if (!hasActiveTextSelection()) selectTodayFilter(this.dataset.hid, this.dataset.tid)"${fullReason}>` +
               `<td class="cell-thread today-col-thread ${primaryCls}"><span class="today-thread-cell-inner">${childBranchHtml}${runningSlotHtml}<span class="today-thread-cell-name"${threadNameTitle}>${escapeHtml(displayThreadName)}</span>${subagentGroupBtnHtml}${benchTagHtml}${sideqTagHtml}${subagentTagHtml}${archivedTagHtml}${threadTagHtml}</span></td>` +
@@ -12064,6 +12146,7 @@
               `<td class="align-right today-col-tokens mono cell-muted"${tokensTitle}>${escapeHtml(tokensText)}</td>` +
               `<td class="today-col-context ${ctxCls}">${ctxHtml}</td>` +
               `<td class="align-right today-cost-col today-col-cost ${costCls}"${costTitle}>${escapeHtml(costText)}${costColdBadge}</td>` +
+              `<td class="align-right today-cost-col today-col-cache mono" style="white-space:nowrap;"${cacheTitle}>${cacheCellHtml}</td>` +
               `<td class="align-right today-cost-col today-col-quota mono ${quotaCls}" style="font-size:10.5px;line-height:1.35;"${quotaTitle}>${quotaCellHtml}</td>` +
               `<td class="align-right today-cost-col today-col-next_msg ${perTurnCls}" style="white-space:nowrap" title="${escapeHtml(perTurnTitle)}">${escapeHtml(perTurnText)}</td>` +
               `<td class="align-right today-saved-col today-col-saved ${savedCls}"${savedTitle}>${escapeHtml(savedText)}${savedQSubLine}</td>` +
@@ -16487,6 +16570,59 @@
     }
 
     /* ================= VITALS, THREAD CONTEXT & HEADER ================= */
+    const _vitalsState = {
+      lastHistory: null,
+      lastHistorySig: '',
+      lastHistoryRenderedSig: '',
+      lastFinopsPulse: null,
+      lastBbb: null,
+      lastBbbSig: '',
+      lastBbbRenderedSig: '',
+    };
+
+    function _payloadSig(val) {
+      try { return JSON.stringify(val); } catch (_) { return String(Date.now()); }
+    }
+
+    function renderCachedVitalsForActiveTab(tab) {
+      if (tab === 'readiness' && Array.isArray(_vitalsState.lastHistory)) {
+        if (_vitalsState.lastHistoryRenderedSig !== _vitalsState.lastHistorySig) {
+          _vitalsState.lastHistoryRenderedSig = _vitalsState.lastHistorySig;
+          renderStrainCurvesChart(_vitalsState.lastHistory);
+        }
+      }
+      if (tab === 'coach' && _vitalsState.lastBbb) {
+        if (_vitalsState.lastBbbRenderedSig !== _vitalsState.lastBbbSig) {
+          _vitalsState.lastBbbRenderedSig = _vitalsState.lastBbbSig;
+          updateBloodBrainBarrierUI(_vitalsState.lastBbb);
+        }
+      }
+    }
+
+    function refreshActiveTabIfStale(tab = activeTab, force = false) {
+      if (!_isDashboardActive()) return;
+      const now = Date.now();
+      const stale = (k) => force || (now - (tabLastFetchMs[k] || 0)) > _STALE_TAB_MS;
+      if (tab === 'today' && stale('today')) {
+        tabLastFetchMs.today = now;
+        fetchTodayCoachData({ periodic: true });
+      } else if (tab === 'coach' && !isCommunityTier() && stale('coach')) {
+        tabLastFetchMs.coach = now;
+        fetchCoachData({ periodic: true });
+        fetchHygieneAudit({ periodic: true });
+        fetchBicameralComparison({ periodic: true });
+        fetchTopThreads({ periodic: true });
+      } else if (tab === 'spend' && !isCommunityTier() && stale('spend')) {
+        tabLastFetchMs.spend = now;
+        fetchUniversalBundle({ periodic: true });
+      } else if (tab === 'readiness' && !isCommunityTier() && stale('readiness')) {
+        tabLastFetchMs.readiness = now;
+        fetchTopThreads({ periodic: true });
+        fetchCanonicalMetrics({ periodic: true });
+        fetchBicameralComparison({ periodic: true });
+      }
+    }
+
     function updateVitalsUI(data) {
       if (!data) return;
 
@@ -16541,17 +16677,30 @@
       }
 
       if (Array.isArray(data.recent_history)) {
-        renderStrainCurvesChart(data.recent_history);
+        _vitalsState.lastHistory = data.recent_history;
+        _vitalsState.lastHistorySig = _payloadSig(data.recent_history);
+      }
+      if (activeTab === 'readiness' && Array.isArray(_vitalsState.lastHistory)
+          && _vitalsState.lastHistoryRenderedSig !== _vitalsState.lastHistorySig) {
+        _vitalsState.lastHistoryRenderedSig = _vitalsState.lastHistorySig;
+        renderStrainCurvesChart(_vitalsState.lastHistory);
       }
 
       if (data.finops_pulse) {
+        _vitalsState.lastFinopsPulse = data.finops_pulse;
         applyFinopsPulseFromVitals(data.finops_pulse);
       }
 
       /* Blood-Brain Barrier & Live Split */
       const bbb = data.context_shield || data.immune_scorecard || data.bbb_telemetry;
       if (bbb) {
-        updateBloodBrainBarrierUI(bbb);
+        _vitalsState.lastBbb = bbb;
+        _vitalsState.lastBbbSig = _payloadSig(bbb);
+      }
+      if (activeTab === 'coach' && _vitalsState.lastBbb
+          && _vitalsState.lastBbbRenderedSig !== _vitalsState.lastBbbSig) {
+        _vitalsState.lastBbbRenderedSig = _vitalsState.lastBbbSig;
+        updateBloodBrainBarrierUI(_vitalsState.lastBbb);
       }
     }
 
@@ -16590,7 +16739,7 @@
     }
 
     async function fetchTopThreads(opts = {}) {
-      if (opts.periodic && document.hidden) return;
+      if (opts.periodic && (!_isDashboardActive() || (activeTab !== 'coach' && activeTab !== 'readiness'))) return;
       if (opts.periodic && isSelectionGuardActive()) {
         deferLiveUpdate('top_threads', () => fetchTopThreads({ periodic: true }));
         return;
@@ -16944,7 +17093,7 @@
     }
 
     async function fetchBicameralComparison(opts = {}) {
-      if (opts.periodic && document.hidden) return;
+      if (opts.periodic && (!_isDashboardActive() || (activeTab !== 'coach' && activeTab !== 'readiness'))) return;
       if (opts.periodic && isSelectionGuardActive()) {
         deferLiveUpdate('bicameral', () => fetchBicameralComparison({ periodic: true }));
         return;
@@ -16967,7 +17116,7 @@
     }
 
     async function fetchCanonicalMetrics(opts = {}) {
-      if (opts.periodic && document.hidden) return;
+      if (opts.periodic && (!_isDashboardActive() || activeTab !== 'readiness')) return;
       if (opts.periodic && isSelectionGuardActive()) {
         deferLiveUpdate('canonical', () => fetchCanonicalMetrics({ periodic: true }));
         return;
@@ -18634,20 +18783,19 @@
       });
     }
 
-    async function _copyTextToClipboard(text) {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        return;
-      }
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.setAttribute('readonly', '');
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
+    function _openManualCopyModal(text, title) {
+      const existing = document.getElementById('wbc-manual-copy-modal');
+      if (existing) existing.remove();
+      const ov = document.createElement('div');
+      ov.id = 'wbc-manual-copy-modal';
+      ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;padding:16px;';
+      ov.innerHTML = `<div style="background:#fff;color:#0f172a;border-radius:10px;max-width:680px;width:100%;padding:16px;box-shadow:0 20px 50px rgba(0,0,0,.3);display:flex;flex-direction:column;gap:10px;"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><strong>${escapeHtml(title || 'Copy prompt')}</strong><button type="button" class="btn btn-xs" data-act="close">Close</button></div><div style="font-size:12px;color:#475569;">Browser blocked automatic copy — click Copy or press Cmd+C.</div><textarea readonly style="width:100%;height:220px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;padding:8px;border:1px solid #cbd5e1;border-radius:6px;box-sizing:border-box;"></textarea><div style="display:flex;justify-content:flex-end;gap:8px;"><button type="button" class="btn btn-xs" data-act="copy">Copy</button></div></div>`;
+      const ta = ov.querySelector('textarea'); ta.value = String(text || '');
+      ov.querySelector('[data-act="close"]').onclick = () => ov.remove();
+      ov.onclick = (e) => { if (e.target === ov) ov.remove(); };
+      const copyBtn = ov.querySelector('[data-act="copy"]');
+      copyBtn.onclick = async () => { ta.focus(); ta.select(); copyBtn.textContent = (await _copyTextToClipboard(ta.value)) ? 'Copied!' : 'Press Cmd+C'; };
+      document.body.appendChild(ov); ta.focus(); ta.select();
     }
 
     function buildRoadmapConfigurePrompt() {
@@ -18710,6 +18858,13 @@
       el.classList.remove('hidden');
     }
 
+    function viewRoadmapConfigurePrompt() { _openManualCopyModal(buildRoadmapConfigurePrompt(), 'Configure Roadmap prompt'); }
+    async function copyRoadmapConfigurePromptOnly(btnEl) {
+      const btn = btnEl || document.getElementById('roadmap-copy-configure-btn'), text = buildRoadmapConfigurePrompt(), orig = btn ? (btn.dataset.origLabel || btn.textContent || 'Copy prompt') : 'Copy prompt';
+      if (btn && !btn.dataset.origLabel) btn.dataset.origLabel = orig;
+      if (await _copyTextToClipboard(text)) { _flashRoadmapBtn(btn, orig, 'Prompt copied!', true); if (typeof showToast === 'function') showToast('Roadmap setup prompt copied'); }
+      else { _flashRoadmapBtn(btn, orig, 'Copy prompt', false); _openManualCopyModal(text, 'Configure Roadmap prompt'); }
+    }
     async function copyRoadmapConfigurePrompt(btnEl) {
       const btn = btnEl || document.getElementById('roadmap-configure-btn');
       const text = buildRoadmapConfigurePrompt();
@@ -18730,11 +18885,9 @@
           }
         }
       } catch (_) { /* fall back to clipboard */ } finally { if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); } }
-      try {
-        await _copyTextToClipboard(fallbackText);
-        _flashRoadmapBtn(btn, orig, 'Prompt copied!', true);
-        if (typeof showToast === 'function') showToast('Antigravity unavailable — Roadmap setup prompt copied');
-      } catch (_) { _flashRoadmapBtn(btn, orig, 'Copy failed', false); if (typeof showToast === 'function') showToast('Copy failed'); }
+      const copied = await _copyTextToClipboard(fallbackText);
+      if (copied) { _flashRoadmapBtn(btn, orig, 'Prompt copied!', true); if (typeof showToast === 'function') showToast('Antigravity unavailable — Roadmap setup prompt copied'); }
+      else { _flashRoadmapBtn(btn, orig, 'Copy prompt', false); _openManualCopyModal(fallbackText, 'Configure Roadmap prompt'); }
     }
 
     async function copyRoadmapReviewPrompt(btnEl) {
@@ -18757,9 +18910,9 @@
         }
         const text = String((res && res.prompt) || '').trim();
         if (!text) throw new Error('Empty review prompt');
-        await _copyTextToClipboard(text);
-        _flashRoadmapBtn(btn, orig, 'Prompt copied!', true);
-        if (typeof showToast === 'function') showToast(`Antigravity unavailable — review prompt copied${lfNote}`);
+        const copied = await _copyTextToClipboard(text);
+        if (copied) { _flashRoadmapBtn(btn, orig, 'Prompt copied!', true); if (typeof showToast === 'function') showToast(`Antigravity unavailable — review prompt copied${lfNote}`); }
+        else { _flashRoadmapBtn(btn, orig, 'Copy prompt', false); _openManualCopyModal(text, 'Roadmap review prompt'); }
       } catch (_) {
         _flashRoadmapBtn(btn, orig, 'Review failed', false);
         if (typeof showToast === 'function') showToast('Failed to send or copy roadmap review');
@@ -18771,15 +18924,9 @@
       const btn = document.getElementById('roadmap-inspector-copy-btn');
       const text = pre ? pre.textContent || '' : '';
       if (!text) return;
-      try {
-        await _copyTextToClipboard(text);
-        if (btn) {
-          btn.textContent = 'Copied!';
-          setTimeout(() => { if (btn.textContent === 'Copied!') btn.textContent = 'Copy'; }, 1600);
-        }
-      } catch (_) {
-        if (btn) btn.textContent = 'Copy failed';
-      }
+      const copied = await _copyTextToClipboard(text);
+      if (copied && btn) { btn.textContent = 'Copied!'; setTimeout(() => { if (btn.textContent === 'Copied!') btn.textContent = 'Copy'; }, 1600); }
+      else if (!copied) { _openManualCopyModal(text, 'Resume prompt'); if (btn) btn.textContent = 'Copy'; }
     }
 
     function renderRoadmapTab(data) {
@@ -18791,13 +18938,17 @@
       const countsPill = document.getElementById('roadmap-counts-pill');
       const auditPill = document.getElementById('roadmap-audit-pill');
       const configureBtn = document.getElementById('roadmap-configure-btn');
+      const copyConfigureBtn = document.getElementById('roadmap-copy-configure-btn');
       const reviewBtn = document.getElementById('roadmap-review-btn');
       const hasDb = Boolean(data && data.has_state_db);
       const rawCounts = (data && data.counts) || {};
       const activeOrQueued = Number(rawCounts.active || 0) + Number(rawCounts.queued || 0);
+      const totalItems = ['backlog', 'queued', 'active', 'blocked', 'frozen', 'done'].reduce((acc, k) => acc + Number(rawCounts[k] || 0), 0);
       const isConfigured = hasDb && activeOrQueued > 0;
-      if (configureBtn) configureBtn.classList.toggle('hidden', isConfigured);
-      if (reviewBtn) reviewBtn.classList.toggle('hidden', !hasDb);
+      const showHeaderConfigure = hasDb && !isConfigured;
+      if (configureBtn) configureBtn.classList.toggle('hidden', !showHeaderConfigure);
+      if (copyConfigureBtn) copyConfigureBtn.classList.toggle('hidden', !showHeaderConfigure);
+      if (reviewBtn) reviewBtn.classList.toggle('hidden', !(hasDb && totalItems > 0));
       if (emptyEl) emptyEl.classList.toggle('hidden', hasDb);
       if (bodyEl) bodyEl.classList.toggle('hidden', !hasDb);
       if (!hasDb) {
@@ -18808,9 +18959,7 @@
           const msgHtml = (!wsPath || wsPath === '/')
             ? 'No project roadmap (<code>.agents/state.db</code>) found in your workspace folders yet. Run <code>body plan next</code> inside a project folder (e.g. <code>~/Projects/&lt;repo&gt;</code> or <code>~/hq</code>), or copy the setup prompt for your agent, then click <strong>Refresh</strong>.'
             : `No <code>.agents/state.db</code> found in <code>${escapeHtml(wsName || wsPath)}</code>. Run <code>body plan next</code> in that workspace or copy the setup prompt for your agent.`;
-          emptyEl.innerHTML =
-            `<div class="roadmap-empty-copy">${msgHtml}</div>` +
-            `<button type="button" class="btn btn-xs roadmap-configure-btn" onclick="copyRoadmapConfigurePrompt(this)">Configure · Send to Antigravity</button>`;
+          emptyEl.innerHTML = `<div class="roadmap-empty-copy">${msgHtml}</div><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;"><button type="button" class="btn btn-xs roadmap-configure-btn" onclick="copyRoadmapConfigurePrompt(this)">Configure · Send to Antigravity</button><button type="button" class="btn btn-xs" onclick="copyRoadmapConfigurePromptOnly(this)" title="Copy the Roadmap setup prompt directly to your clipboard">Copy prompt</button><button type="button" class="btn btn-xs" onclick="viewRoadmapConfigurePrompt()" title="Open the Roadmap setup prompt so you can view and copy it manually">View prompt</button></div>`;
         }
         if (countsPill) countsPill.textContent = 'no state.db';
         if (auditPill) {
@@ -18915,6 +19064,8 @@
     window.copyRoadmapResumePrompt = copyRoadmapResumePrompt;
     window.buildRoadmapConfigurePrompt = buildRoadmapConfigurePrompt;
     window.copyRoadmapConfigurePrompt = copyRoadmapConfigurePrompt;
+    window.copyRoadmapConfigurePromptOnly = copyRoadmapConfigurePromptOnly;
+    window.viewRoadmapConfigurePrompt = viewRoadmapConfigurePrompt;
     window.copyRoadmapReviewPrompt = copyRoadmapReviewPrompt;
     /* ================= ROADMAP FEATURE STREAMS & COST RECEIPTS ================= */
     (function () {
@@ -20390,6 +20541,25 @@
 
     /* ================= WEBSOCKET & POLLING ================= */
     let wsCommunityHandled = false;
+    let wsPausedByWindow = false;
+    const _syncPausedBody = () => document.body.classList.toggle('wbc-paused', document.hidden || window._wbcWindowActive === false);
+    window.wbcSetWindowActive = function wbcSetWindowActive(active) {
+      const next = Boolean(active);
+      const changed = window._wbcWindowActive !== next;
+      window._wbcWindowActive = next;
+      _syncPausedBody();
+      if (!next) {
+        wsPausedByWindow = true;
+        if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+        cleanupWebSocket();
+        return;
+      }
+      wsPausedByWindow = false;
+      if (!changed || document.hidden) return;
+      if (!isCommunityTier() && !wsCommunityHandled && (!socket || socket.readyState === WebSocket.CLOSED)) initWebSocket(true);
+      fetchFallbackVitals({ periodic: true });
+      refreshActiveTabIfStale(activeTab);
+    };
 
     function injectCommunityPreviewPill() {
       if (!isCommunityTier()) return;
@@ -20435,12 +20605,12 @@
     }
 
     function scheduleWsReconnect() {
-      if (wsReconnectTimer) return;
+      if (wsReconnectTimer || wsPausedByWindow || !_isDashboardActive()) return;
       const delay = wsBackoffMs;
       wsBackoffMs = Math.min(WS_BACKOFF_MAX_MS, Math.round(wsBackoffMs * 1.6));
       wsReconnectTimer = setTimeout(() => {
         wsReconnectTimer = null;
-        if (!document.hidden) initWebSocket(false);
+        if (!wsPausedByWindow && _isDashboardActive()) initWebSocket(false);
       }, delay);
     }
 
@@ -20505,7 +20675,7 @@
         ws.onclose = () => {
           if (socket !== ws) return;
           cleanupWebSocket();
-          if (isCommunityTier() || wsCommunityHandled) {
+          if (isCommunityTier() || wsCommunityHandled || wsPausedByWindow) {
             setOffline(false);
             return;
           }
@@ -20535,7 +20705,7 @@
     }
 
     async function fetchFallbackVitals(opts = {}) {
-      if (opts.periodic && document.hidden) return;
+      if (opts.periodic && !_isDashboardActive()) return;
       if (opts.periodic && socket && socket.readyState === WebSocket.OPEN) return;
       if (opts.periodic && isSelectionGuardActive()) {
         deferLiveUpdate('vitals', () => fetchFallbackVitals({ periodic: true }));
@@ -20559,7 +20729,7 @@
     }
 
     async function fetchFallbackTodayThreadSync() {
-      if (document.hidden || activeTab !== 'today' || !todayCoachState.followActive) return;
+      if (!_isDashboardActive() || activeTab !== 'today' || !todayCoachState.followActive) return;
       if (socket && socket.readyState === WebSocket.OPEN) return;
       if (inFlight.todaySync) return;
       inFlight.todaySync = true;
@@ -20576,16 +20746,12 @@
 
     window.addEventListener('hashchange', applyDeepLinkFromUrl);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) {
-        if (!isCommunityTier() && (!socket || socket.readyState === WebSocket.CLOSED)) initWebSocket(true);
+      _syncPausedBody();
+      if (_isDashboardActive()) {
+        wsPausedByWindow = false;
+        if (!isCommunityTier() && !wsCommunityHandled && (!socket || socket.readyState === WebSocket.CLOSED)) initWebSocket(true);
         fetchFallbackVitals({ periodic: true });
-        if (!isCommunityTier()) {
-          fetchTopThreads({ periodic: true });
-          fetchBicameralComparison({ periodic: true });
-          fetchHygieneAudit({ periodic: true });
-          fetchUniversalBundle({ periodic: true });
-        }
-        fetchTodayCoachData({ periodic: true });
+        refreshActiveTabIfStale(activeTab);
       }
     });
 
@@ -20615,16 +20781,16 @@
       runSecondaryTabsBoot();
     }
 
-    setInterval(() => fetchFallbackVitals({ periodic: true }), 10000);
-    setInterval(() => fetchFallbackTodayThreadSync(), 3000);
-    setInterval(() => fetchTodayCoachData({ periodic: true }), 15000);
+    setInterval(() => { if (_isDashboardActive()) fetchFallbackVitals({ periodic: true }); }, 10000);
+    setInterval(() => { if (_isDashboardActive() && activeTab === 'today') fetchFallbackTodayThreadSync(); }, 3000);
+    setInterval(() => { if (_isDashboardActive() && activeTab === 'today') { tabLastFetchMs.today = Date.now(); fetchTodayCoachData({ periodic: true }); } }, 30000);
     if (!isCommunityTier()) {
-      setInterval(() => fetchTopThreads({ periodic: true }), 15000);
-      setInterval(() => fetchBicameralComparison({ periodic: true }), 30000);
-      setInterval(() => fetchCanonicalMetrics({ periodic: true }), 60000);
-      setInterval(() => fetchCoachData({ periodic: true }), 60000);
-      setInterval(() => fetchHygieneAudit({ periodic: true }), 60000);
-      setInterval(() => fetchUniversalBundle({ periodic: true }), 45000);
+      setInterval(() => { if (_isDashboardActive() && activeTab === 'readiness') fetchTopThreads({ periodic: true }); }, 60000);
+      setInterval(() => { if (_isDashboardActive() && (activeTab === 'coach' || activeTab === 'readiness')) fetchBicameralComparison({ periodic: true }); }, 120000);
+      setInterval(() => { if (_isDashboardActive() && activeTab === 'readiness') fetchCanonicalMetrics({ periodic: true }); }, 180000);
+      setInterval(() => { if (_isDashboardActive() && activeTab === 'coach') { tabLastFetchMs.coach = Date.now(); fetchCoachData({ periodic: true }); } }, 180000);
+      setInterval(() => { if (_isDashboardActive() && activeTab === 'coach') fetchHygieneAudit({ periodic: true }); }, 180000);
+      setInterval(() => { if (_isDashboardActive() && activeTab === 'spend') { tabLastFetchMs.spend = Date.now(); fetchUniversalBundle({ periodic: true }); } }, 120000);
     }
   </script>
 </body>

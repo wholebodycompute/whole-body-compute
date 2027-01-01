@@ -38,6 +38,17 @@ _MODULARIZED_BUNDLE_SOURCES: dict[str, tuple[str, bool]] = {
     "body_telemetry.html": ("site/telemetry_src/", False),
     "index.html": ("site/index_src/", True),
 }
+_ZERO_TRIM_ELIGIBLE_TOOLS = frozenset({
+    "run_command", "bash", "shell", "execute_command", "developer__shell", "sh", "zsh",
+    "grep_search", "grep", "find_by_name", "glob", "list_dir", "ls",
+    "call_mcp_tool", "execute_sql", "query_database", "list_resources", "read_resource",
+    "read_url_content", "webfetch", "web_fetch", "fetch_web_page",
+    "take_snapshot", "browser_snapshot",
+})
+_ZERO_TRIM_ELIGIBLE_SUBSTRINGS = (
+    "snapshot", "execute_sql", "query_database", "read_resource", "list_resources", "webfetch", "fetch_web",
+)
+_WBC_COMPACT_MCP_MARKERS = ("local_scout", "open_local_agents", "wbc_receipt")
 _LEAK_CACHE_LOCK = threading.Lock()
 _MCP_SERVERS_CACHE: tuple[float, list[dict[str, Any]]] | None = None
 _ACTIVE_LEAKS_CACHE: dict[tuple[str, int], tuple[float, list[dict[str, Any]]]] = {}
@@ -215,6 +226,16 @@ def _is_bounded_slice_event(ev: dict[str, Any]) -> bool:
     return "sh bounded-read fast-path" in str(ev.get("reason") or "")
 
 
+def _is_zero_trim_eligible_tool(tool: str) -> bool:
+    """Return True only for output-heavy tools expected to be post-trimmed (excludes read/edit/control/WBC tools)."""
+    low = tool.strip().lower()
+    if not low or any(m in low for m in _WBC_COMPACT_MCP_MARKERS):
+        return False
+    if low in _ZERO_TRIM_ELIGIBLE_TOOLS or low.startswith(("mcp_", "mcp:")):
+        return True
+    return any(k in low for k in _ZERO_TRIM_ELIGIBLE_SUBSTRINGS)
+
+
 def _detect_from_immune_audit(events: list[dict[str, Any]], now: float) -> list[dict[str, Any]]:
     since_24h = now - _DAY_SECONDS
     midnight_ts = datetime.datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
@@ -371,6 +392,8 @@ def _detect_from_immune_audit(events: list[dict[str, Any]], now: float) -> list[
     leaks.extend(monolith_by_id.values())
 
     for tool, st in tool_stats.items():
+        if not _is_zero_trim_eligible_tool(tool):
+            continue
         calls = st["post"] if st["post"] > 0 else st["pre"]
         if calls >= 100 and st["trimmed"] == 0:
             leaks.append(_leak_card(

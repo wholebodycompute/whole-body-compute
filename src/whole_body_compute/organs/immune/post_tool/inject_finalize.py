@@ -338,6 +338,51 @@ def _maybe_auto_register_t3_plan(
         return None
 
 
+def _maybe_plan_start_nudge(
+    *,
+    tool_name: str,
+    raw_edit_path: Any,
+    pre_info: dict[str, Any],
+) -> str | None:
+    """Emit a 1-line launch cue when a T2/T3 plan artifact (including `/brain/implementation_plan.md`) is written."""
+    if os.environ.get("WBC_PLAN_START_NUDGE", "1") == "0":
+        return None
+    if not raw_edit_path or tool_name not in _AUTO_REGISTER_WRITE_TOOLS:
+        return None
+    if pre_info.get("decision") == "deny":
+        return None
+
+    try:
+        plan_p = Path(str(raw_edit_path)).expanduser()
+        fname = plan_p.name
+        if not (fname == "implementation_plan.md" or fname.endswith("_PLAN.md")):
+            return None
+        if not plan_p.is_file():
+            return None
+
+        from whole_body_compute.cli.commands.plan_start import resolve_execution_model
+
+        from ..pre_tool.plan_validator import _EXPLICIT_TIER_RE
+
+        content = plan_p.read_text(encoding="utf-8", errors="ignore")
+        tier_m = _EXPLICIT_TIER_RE.search(content[:8000])
+        if not tier_m:
+            return None
+        tier = tier_m.group(1).upper()
+        if tier not in ("T2", "T3"):
+            return None
+
+        exec_model = resolve_execution_model(content) or "inherit"
+        return (
+            f"[WBC Plan Launch Ready ({tier})]: Tell the user that clicking Proceed "
+            f"(or replying with their answers) will run `uv run body plan start \"{plan_p}\"` "
+            f"to register this plan and flush to a fresh `{exec_model}` implementation thread "
+            f'(or say "build here" to stay in this thread).'
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
     """Finalize audit emission, response formatting, crash-frame fusion, and post-tool guardrails."""
     t0, payload, audit_log_path = ctx.t0, ctx.payload, ctx.audit_log_path
@@ -797,6 +842,19 @@ def finalize_post_tool_hook(ctx: PostToolContext) -> dict[str, Any]:
         prev_eph = out_dict.get("ephemeralMessage")
         out_dict["ephemeralMessage"] = f"{prev_eph}\n{reg_cue}" if prev_eph else reg_cue
         out_dict["injectSteps"].append({"ephemeralMessage": reg_cue})
+
+    plan_launch_cue = _maybe_plan_start_nudge(
+        tool_name=tool_name,
+        raw_edit_path=raw_edit_path,
+        pre_info=pre_info,
+    )
+    if plan_launch_cue:
+        out_dict["planLaunchNudge"] = plan_launch_cue
+        prev_eph = out_dict.get("ephemeralMessage")
+        out_dict["ephemeralMessage"] = (
+            f"{prev_eph}\n{plan_launch_cue}" if prev_eph else plan_launch_cue
+        )
+        out_dict["injectSteps"].append({"ephemeralMessage": plan_launch_cue})
 
     if is_shell_post_tool and raw_resp_text:
         m_handoff_cid = (

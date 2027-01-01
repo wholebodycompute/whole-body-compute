@@ -779,12 +779,15 @@ def _handle_review(args: argparse.Namespace, is_json: bool) -> int:
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
-    """Handle `body plan {check,register,next,spark,park,set,advance,done,audit,review}` subcommands."""
+    """Handle `body plan {check,register,start,next,spark,park,set,advance,done,audit,review}` subcommands."""
+    from whole_body_compute.cli.commands.plan_start import handle_start
+
     action = getattr(args, "plan_action", None) or getattr(args, "action", None) or ""
     is_json = bool(getattr(args, "json", False))
     handlers = {
         "check": _handle_check,
         "register": _handle_register,
+        "start": handle_start,
         "next": _handle_next,
         "spark": _handle_spark,
         "park": _handle_park,
@@ -798,7 +801,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
     if handler is not None:
         return handler(args, is_json)
     if is_json:
-        print(json.dumps({"error": "Specify subcommand: check, register, next, spark, park, set, advance, done, audit, or review"}, indent=2))
+        print(json.dumps({"error": "Specify subcommand: check, register, start, next, spark, park, set, advance, done, audit, or review"}, indent=2))
     else:
-        print("Usage: body plan {check,register,next,spark,park,set,advance,done,audit,review} ...")
+        print("Usage: body plan {check,register,start,next,spark,park,set,advance,done,audit,review} ...")
     return 1

@@ -1224,6 +1224,69 @@ class PalHarness:
         except Exception:
             pass
 
+        # 0.45. List Saved Workflows Fast-Path (<5ms, zero screen inspect / zero LLM)
+        if re.search(
+            r"^(?:list|show|what(?:\s+are)?)\s+(?:all\s+)?(?:my\s+)?(?:saved\s+)?workflows\b|^(?:saved|my)\s+workflows\s*[?.!]*$|^what\s+workflows\s+do\s+i\s+have\b",
+            p_lower,
+        ):
+            try:
+                import time
+
+                from whole_body_compute.integrations.pal_workflow import PalWorkflowRegistry
+
+                if not PalWorkflowRegistry._RECIPES or (
+                    time.time() - PalWorkflowRegistry._LAST_LOAD_TIME > 60.0
+                ):
+                    PalWorkflowRegistry.reload_workflows()
+                recipes = sorted(
+                    PalWorkflowRegistry._RECIPES.values(),
+                    key=lambda r: r.name.lower(),
+                )
+            except Exception as e:
+                return PalCommandResult(
+                    success=False,
+                    command="list_saved_workflows",
+                    action_type="list_workflows",
+                    details=f"Failed to load saved workflows: {e}",
+                    spoken_summary="I couldn't read your saved workflows right now.",
+                    should_speak=True,
+                )
+
+            if not recipes:
+                return PalCommandResult(
+                    success=True,
+                    command="list_saved_workflows",
+                    action_type="list_workflows",
+                    details="No saved workflows found.",
+                    spoken_summary="You don't have any saved workflows yet.",
+                    should_speak=True,
+                )
+
+            lines = [
+                f"{i + 1}. {r.name} ({', '.join(r.triggers[:2])})"
+                if r.triggers
+                else f"{i + 1}. {r.name}"
+                for i, r in enumerate(recipes)
+            ]
+            names = [r.name for r in recipes]
+            count = len(names)
+            if count == 1:
+                spoken = f"You have 1 saved workflow: {names[0]}."
+            elif count == 2:
+                spoken = f"You have 2 saved workflows: {names[0]} and {names[1]}."
+            elif count <= 5:
+                spoken = f"You have {count} saved workflows: {', '.join(names[:-1])}, and {names[-1]}."
+            else:
+                spoken = f"You have {count} saved workflows, including {', '.join(names[:4])}, and {count - 4} more."
+            return PalCommandResult(
+                success=True,
+                command="list_saved_workflows",
+                action_type="list_workflows",
+                details="\n".join(lines),
+                spoken_summary=spoken,
+                should_speak=True,
+            )
+
         # 0.5. Check Dynamic Synthesized Workflows (<0.5ms lookup)
         try:
             from whole_body_compute.integrations.pal_workflow import PalWorkflowRegistry, PalWorkflowRunner

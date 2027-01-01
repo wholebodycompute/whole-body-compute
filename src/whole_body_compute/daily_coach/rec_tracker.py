@@ -58,7 +58,13 @@ def extract_rec_tracking_id(text: str) -> str:
     return m.group(1) if m else ""
 
 
-def append_rec_tag(prompt: str, tracking_id: str, *, source_id: str = "") -> str:
+def append_rec_tag(
+    prompt: str,
+    tracking_id: str,
+    *,
+    source_id: str = "",
+    registered: bool = True,
+) -> str:
     """Append a persistent `[wbc-rec:<id>]` tie-back footer to `prompt`."""
     base = str(prompt or "").strip()
     if not base:
@@ -72,11 +78,14 @@ def append_rec_tag(prompt: str, tracking_id: str, *, source_id: str = "") -> str
     if existing:
         return base
     ref_part = f"ref: {source_id}; " if source_id else ""
+    if registered:
+        tail = f"({ref_part}tracked in Roadmap; when done run `body plan done {tracking_id}`)"
+    else:
+        tail = f"({ref_part}not yet registered in a Roadmap DB; skip `body plan done {tracking_id}`)"
     footer = (
         "Note: Consider this feedback from Whole Body Compute and decide if it is worth doing "
         "before making changes (if not, explain why and skip it).\n"
-        f"[wbc-rec:{tracking_id}] "
-        f"({ref_part}tracked in Roadmap; when done run `body plan done {tracking_id}`)"
+        f"[wbc-rec:{tracking_id}] {tail}"
     )
     return f"{base}\n\n{footer}"
 
@@ -183,6 +192,9 @@ def register_rec_in_roadmap(
                     ),
                 )
             registered = True
+
+    if not registered:
+        tagged_prompt = append_rec_tag(prompt, tid, source_id=clean_source_id, registered=False)
 
     return {
         "tracking_id": tid,

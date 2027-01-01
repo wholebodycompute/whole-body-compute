@@ -108,6 +108,7 @@ def _safe_audit_report(days: int, include_benchmarks: bool) -> dict[str, Any]:
 
         res = audit_historical_spend(
             days=days,
+            top=10_000,
             include_benchmarks=include_benchmarks,
         )
         if isinstance(res, dict):

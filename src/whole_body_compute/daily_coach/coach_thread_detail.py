@@ -486,6 +486,24 @@ def _build_thread_detail(
     cw_1h_tok = max(0, int(sess.get("cache_write_1h_tokens") or 0))
     if cw_1h_tok > 0:
         detail["cache_write_1h_tokens"] = cw_1h_tok
+    if cw_tok > 0 and model:
+        try:
+            from whole_body_compute.proxy.pricing import lookup_proxy_model_pricing
+
+            _in_p, _cw_p, _cr_p, _out_p = lookup_proxy_model_pricing(
+                model,
+                prompt_tokens=max(live_tokens, u_in + cw_tok + cr_tok),
+                apply_long_context_cliff=True,
+            )
+            cw_5m_tok = max(0, cw_tok - cw_1h_tok)
+            cw_1h_rate = (2.0 * float(_in_p)) if float(_in_p) > 0.0 else float(_cw_p)
+            cw_usd = (cw_5m_tok * float(_cw_p) + cw_1h_tok * cw_1h_rate) / 1_000_000.0
+            if cw_usd > 0.0:
+                detail["cache_write_usd"] = round(cw_usd, 4)
+        except (ImportError, KeyError, TypeError, ValueError):
+            detail.pop("cache_write_usd", None)
+    if "cache_hit_pct" not in detail and (u_in + cw_tok + cr_tok) > 0:
+        detail["cache_hit_pct"] = round(min(100.0, (100.0 * cr_tok) / (u_in + cw_tok + cr_tok)), 1)
     think_tok = max(0, int(sess.get("thinking_tokens") or 0))
     if think_tok > 0:
         detail["thinking_tokens"] = think_tok

@@ -175,6 +175,39 @@ def resolve_workspace_project_id(
     return found
 
 
+def resolve_most_recent_project_id(*, timeout: float = 1.5) -> str:
+    """Return the most recent non-`outside-of-project` Antigravity `projectId` via `ListConversations`."""
+    try:
+        ls_addr, csrf, _ = _discover_credentials()
+        if not ls_addr or not csrf:
+            return ""
+        req = urllib.request.Request(
+            f"http://{ls_addr}/product.v1.ConversationService/ListConversations",
+            data=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "Connect-Protocol-Version": "1",
+                "x-antigravity-csrf-token": csrf,
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=max(0.2, float(timeout))) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        convs = payload.get("conversations") if isinstance(payload, dict) else None
+        if not isinstance(convs, list):
+            return ""
+        for conv in convs:
+            if not isinstance(conv, dict):
+                continue
+            meta = conv.get("metadata") if isinstance(conv.get("metadata"), dict) else {}
+            pid = str(meta.get("projectId") or "").strip()
+            if pid and pid != "outside-of-project":
+                return pid
+        return ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _read_tail_lines(path: Path, max_bytes: int = 131072) -> list[str]:
     """Read up to `max_bytes` from the tail of `path` and return complete UTF-8 lines."""
     try:

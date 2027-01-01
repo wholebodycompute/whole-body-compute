@@ -1231,6 +1231,57 @@ class _FovealMemoryHTTPHandler(LoopbackJSONRequestHandler):
         self._send_json(404, {"error": f"Unknown POST path: {parsed.path}"})
 
 
+def _is_truthy_env(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _get_bg_window_polling_flags() -> tuple[bool, bool]:
+    return (
+        _is_truthy_env("WBC_ENABLE_AMBIENT_POLLING"),
+        _is_truthy_env("WBC_ENABLE_VISION_OCR_POLLING"),
+    )
+
+
+def _foveal_window_poll_step(
+    resolved_db: Path,
+    last_seen: dict[str, str],
+    last_window_sig: tuple[str, str],
+    sleep_sec: float,
+) -> tuple[tuple[str, str], float, float]:
+    """Run one ambient/OCR window polling step; idle-sleep without touching Quartz when both flags are off."""
+    allow_bg_ambient_polling, allow_bg_vision_ocr = _get_bg_window_polling_flags()
+    if not (allow_bg_ambient_polling or allow_bg_vision_ocr):
+        return last_window_sig, sleep_sec, 60.0
+
+    cur_sig = get_frontmost_window_metadata()
+    idle_sec = get_seconds_since_last_user_input()
+    # Defer screencapture + Vision OCR while user is actively dragging, moving mouse, or gaming
+    if is_mouse_button_down() or idle_sec < 2.0:
+        return last_window_sig, sleep_sec, 2.0
+
+    # Skip expensive screencapture + Vision OCR when user is idle and window hasn't changed
+    if idle_sec >= 45.0 and cur_sig == last_window_sig and last_seen:
+        return last_window_sig, sleep_sec, 30.0
+
+    changed = False
+    for app_n, win_n, txt in capture_headless_window_text(
+        include_vision_ocr=allow_bg_vision_ocr
+    ):
+        if txt and last_seen.get(app_n) != txt:
+            last_seen[app_n] = txt
+            changed = True
+            record_foveal_ocr_snapshot(
+                txt, app_name=app_n, window_name=win_n, db_path=resolved_db
+            )
+
+    if cur_sig != last_window_sig or changed:
+        last_window_sig = cur_sig
+        sleep_sec = 15.0
+    else:
+        sleep_sec = min(45.0, sleep_sec + 15.0)
+    return last_window_sig, sleep_sec, sleep_sec
+
+
 def serve_local_foveal_http(
     host: str = "127.0.0.1",
     port: int = 9382,
@@ -1295,86 +1346,19 @@ def serve_local_foveal_http(
             last_seen: Dict[str, str] = {}
             last_window_sig: Tuple[str, str] = ("", "")
             sleep_sec: float = 15.0
-            last_feature_tag_ts: float = 0.0
-            feature_tag_thread: threading.Thread | None = None
-
-            def _run_bg_feature_tagger() -> None:
-                try:
-                    from whole_body_compute.onboarding.pro_loader import (
-                        load_pro_features_module,
-                    )
-
-                    feat_mod = load_pro_features_module()
-                    if feat_mod is None:
-                        return
-                    maybe_run_periodic_feature_tagger = (
-                        feat_mod.maybe_run_periodic_feature_tagger
-                    )
-                except ImportError:
-                    return
-                try:
-                    maybe_run_periodic_feature_tagger(interval_seconds=1800.0)
-                except Exception as tag_exc:  # noqa: BLE001
-                    logger.debug("Periodic feature tagger skipped: %s", tag_exc)
 
             while True:
+                next_sleep = 60.0
                 try:
-                    cur_sig = get_frontmost_window_metadata()
-                    idle_sec = get_seconds_since_last_user_input()
-                    # Defer screencapture + Vision OCR while user is actively dragging, moving mouse, or gaming
-                    if is_mouse_button_down() or idle_sec < 2.0:
-                        time.sleep(2.0)
-                        continue
-
-                    now_ts = time.time()
-                    if (now_ts - last_feature_tag_ts) >= 1800.0 and (
-                        feature_tag_thread is None or not feature_tag_thread.is_alive()
-                    ):
-                        last_feature_tag_ts = now_ts
-                        feature_tag_thread = threading.Thread(
-                            target=_run_bg_feature_tagger,
-                            daemon=True,
-                            name="WBCFeatureAutoTagger",
-                        )
-                        feature_tag_thread.start()
-
-                    # Skip expensive screencapture + Vision OCR when user is idle and window hasn't changed
-                    if idle_sec >= 45.0 and cur_sig == last_window_sig and last_seen:
-                        time.sleep(30.0)
-                        continue
-
-                    changed = False
-                    allow_bg_ambient_polling = os.environ.get("WBC_ENABLE_AMBIENT_POLLING", "").strip().lower() in (
-                        "1",
-                        "true",
-                        "yes",
-                        "on",
+                    last_window_sig, sleep_sec, next_sleep = _foveal_window_poll_step(
+                        resolved_db=resolved_db,
+                        last_seen=last_seen,
+                        last_window_sig=last_window_sig,
+                        sleep_sec=sleep_sec,
                     )
-                    allow_bg_vision_ocr = os.environ.get("WBC_ENABLE_VISION_OCR_POLLING", "").strip().lower() in (
-                        "1",
-                        "true",
-                        "yes",
-                        "on",
-                    )
-                    if allow_bg_ambient_polling or allow_bg_vision_ocr:
-                        for app_n, win_n, txt in capture_headless_window_text(
-                            include_vision_ocr=allow_bg_vision_ocr
-                        ):
-                            if txt and last_seen.get(app_n) != txt:
-                                last_seen[app_n] = txt
-                                changed = True
-                                record_foveal_ocr_snapshot(
-                                    txt, app_name=app_n, window_name=win_n, db_path=resolved_db
-                                )
-
-                    if cur_sig != last_window_sig or changed:
-                        last_window_sig = cur_sig
-                        sleep_sec = 15.0
-                    else:
-                        sleep_sec = min(45.0, sleep_sec + 15.0)
                 except Exception:
                     pass
-                time.sleep(sleep_sec)
+                time.sleep(next_sleep)
 
         t = threading.Thread(target=_window_poller, daemon=True, name="FovealWindowPoller")
         t.start()

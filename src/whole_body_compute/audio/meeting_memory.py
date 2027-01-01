@@ -687,11 +687,174 @@ class ActiveMeetingSession:
         return f"{mins}m {rem}s"
 
 
+_CALL_ASSERTION_PATTERNS: tuple[tuple[str, str], ...] = (
+    (r"zoom\.us", "Zoom"),
+    (r"Microsoft Teams", "Microsoft Teams"),
+    (r"Webex", "Webex"),
+    (r"FaceTime", "FaceTime"),
+    (r"Slack.*(?:audio|Huddle|WebRTC|PreventUserIdle)", "Slack Huddle"),
+    (r"Discord", "Discord"),
+    (r"WebRTC", "Browser Call (WebRTC)"),
+    (r"cameracaptured", "Video Call"),
+)
+
+_PMSET_FALLBACK_TTL_SECONDS: float = 15.0
+_pmset_fallback_cache_ts: float = 0.0
+_pmset_fallback_cache_val: str | None = None
+_iokit_assertion_libs: tuple[Any, Any] | None = None
+_iokit_assertion_init_failed: bool = False
+
+
+def _match_call_assertion_text(text: str) -> str | None:
+    if not text:
+        return None
+    for pat, label in _CALL_ASSERTION_PATTERNS:
+        if re.search(pat, text, re.IGNORECASE):
+            return label
+    return None
+
+
+def _get_iokit_assertion_libs() -> tuple[Any, Any] | None:
+    """Lazily load CoreFoundation + IOKit ctypes handles for in-process assertion queries."""
+    global _iokit_assertion_libs, _iokit_assertion_init_failed
+    if _iokit_assertion_libs is not None:
+        return _iokit_assertion_libs
+    if _iokit_assertion_init_failed:
+        return None
+    try:
+        import ctypes
+
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        iokit = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
+        cf_type_ref = ctypes.c_void_p
+        cf_index = ctypes.c_long
+
+        cf.CFRelease.argtypes = [cf_type_ref]
+        cf.CFGetTypeID.argtypes = [cf_type_ref]
+        cf.CFGetTypeID.restype = ctypes.c_ulong
+        cf.CFDictionaryGetTypeID.restype = ctypes.c_ulong
+        cf.CFArrayGetTypeID.restype = ctypes.c_ulong
+        cf.CFStringGetTypeID.restype = ctypes.c_ulong
+        cf.CFDictionaryGetCount.argtypes = [cf_type_ref]
+        cf.CFDictionaryGetCount.restype = cf_index
+        cf.CFDictionaryGetKeysAndValues.argtypes = [
+            cf_type_ref,
+            ctypes.POINTER(cf_type_ref),
+            ctypes.POINTER(cf_type_ref),
+        ]
+        cf.CFArrayGetCount.argtypes = [cf_type_ref]
+        cf.CFArrayGetCount.restype = cf_index
+        cf.CFArrayGetValueAtIndex.argtypes = [cf_type_ref, cf_index]
+        cf.CFArrayGetValueAtIndex.restype = cf_type_ref
+        cf.CFStringGetLength.argtypes = [cf_type_ref]
+        cf.CFStringGetLength.restype = cf_index
+        cf.CFStringGetMaximumSizeForEncoding.argtypes = [cf_index, ctypes.c_uint32]
+        cf.CFStringGetMaximumSizeForEncoding.restype = cf_index
+        cf.CFStringGetCString.argtypes = [cf_type_ref, ctypes.c_char_p, cf_index, ctypes.c_uint32]
+        cf.CFStringGetCString.restype = ctypes.c_bool
+        iokit.IOPMCopyAssertionsByProcess.argtypes = [ctypes.POINTER(cf_type_ref)]
+        iokit.IOPMCopyAssertionsByProcess.restype = ctypes.c_int
+
+        _iokit_assertion_libs = (cf, iokit)
+        return _iokit_assertion_libs
+    except Exception:
+        _iokit_assertion_init_failed = True
+        return None
+
+
+def _read_iokit_assertions_text() -> str | None:
+    """
+    Read active macOS power assertions in-process via `IOPMCopyAssertionsByProcess`.
+    Releases the returned CFDictionaryRef unconditionally via `CFRelease`.
+    Returns None if IOKit/CoreFoundation is unavailable or the call fails.
+    """
+    libs = _get_iokit_assertion_libs()
+    if libs is None:
+        return None
+    import ctypes
+
+    cf, iokit = libs
+    cf_type_ref = ctypes.c_void_p
+    utf8_encoding = 0x08000100  # kCFStringEncodingUTF8
+    dict_type_id = cf.CFDictionaryGetTypeID()
+    array_type_id = cf.CFArrayGetTypeID()
+    string_type_id = cf.CFStringGetTypeID()
+
+    def _cfstr_to_py(ref: Any) -> str | None:
+        if not ref or cf.CFGetTypeID(ref) != string_type_id:
+            return None
+        length = cf.CFStringGetLength(ref)
+        max_sz = cf.CFStringGetMaximumSizeForEncoding(length, utf8_encoding) + 1
+        if max_sz <= 1:
+            return ""
+        buf = ctypes.create_string_buffer(max_sz)
+        if cf.CFStringGetCString(ref, buf, max_sz, utf8_encoding):
+            return buf.value.decode("utf-8", errors="replace")
+        return None
+
+    assertions_dict = cf_type_ref()
+    try:
+        kr = iokit.IOPMCopyAssertionsByProcess(ctypes.byref(assertions_dict))
+        if kr != 0 or not assertions_dict.value:
+            return None
+        lines: list[str] = []
+        proc_count = cf.CFDictionaryGetCount(assertions_dict)
+        if proc_count > 0:
+            proc_keys = (cf_type_ref * proc_count)()
+            proc_vals = (cf_type_ref * proc_count)()
+            cf.CFDictionaryGetKeysAndValues(assertions_dict, proc_keys, proc_vals)
+            for i in range(proc_count):
+                arr_ref = proc_vals[i]
+                if not arr_ref or cf.CFGetTypeID(arr_ref) != array_type_id:
+                    continue
+                arr_count = cf.CFArrayGetCount(arr_ref)
+                for j in range(arr_count):
+                    entry_ref = cf.CFArrayGetValueAtIndex(arr_ref, j)
+                    if not entry_ref or cf.CFGetTypeID(entry_ref) != dict_type_id:
+                        continue
+                    ecount = cf.CFDictionaryGetCount(entry_ref)
+                    if ecount <= 0:
+                        continue
+                    ekeys = (cf_type_ref * ecount)()
+                    evals = (cf_type_ref * ecount)()
+                    cf.CFDictionaryGetKeysAndValues(entry_ref, ekeys, evals)
+                    fields: dict[str, str] = {}
+                    for k in range(ecount):
+                        ks = _cfstr_to_py(ekeys[k])
+                        if ks in ("Process Name", "AssertType", "AssertName"):
+                            vs = _cfstr_to_py(evals[k])
+                            if vs:
+                                fields[ks] = vs
+                    if fields:
+                        lines.append(
+                            " ".join(
+                                (
+                                    fields.get("Process Name", ""),
+                                    fields.get("AssertType", ""),
+                                    fields.get("AssertName", ""),
+                                )
+                            ).strip()
+                        )
+        return "\n".join(lines)
+    except Exception:
+        return None
+    finally:
+        if assertions_dict.value:
+            try:
+                cf.CFRelease(assertions_dict)
+            except Exception:
+                pass
+
+
 def detect_pmset_call_assertion() -> str | None:
     """
-    Check `pmset -g assertions` for active conferencing / WebRTC / camera / call assertions.
+    Check active macOS power assertions for conferencing / WebRTC / camera / call assertions.
+    Uses in-process IOKit `IOPMCopyAssertionsByProcess` first (zero subprocess forks); falls
+    back to `pmset -g assertions` with a >=15s TTL cache only if IOKit is unavailable.
     Survives temporary microphone mutes during Zoom, Google Meet, Teams, FaceTime, or Slack Huddles.
     """
+    global _pmset_fallback_cache_ts, _pmset_fallback_cache_val
+
     mock_call = os.environ.get("WBC_MOCK_ACTIVE_CALL")
     if mock_call is not None:
         val = mock_call.strip()
@@ -702,6 +865,17 @@ def detect_pmset_call_assertion() -> str | None:
     if sys.platform != "darwin" or os.environ.get("PYTEST_CURRENT_TEST"):
         return None
 
+    # Fast path: in-process IOKit query (~0.6ms, zero subprocess forks)
+    iokit_text = _read_iokit_assertions_text()
+    if iokit_text is not None:
+        return _match_call_assertion_text(iokit_text)
+
+    # Fallback path: cached `pmset -g assertions` subprocess (>=15s TTL)
+    now_mono = time.monotonic()
+    if _pmset_fallback_cache_ts > 0.0 and (now_mono - _pmset_fallback_cache_ts) < _PMSET_FALLBACK_TTL_SECONDS:
+        return _pmset_fallback_cache_val
+
+    matched: str | None = None
     try:
         res = subprocess.run(
             ["pmset", "-g", "assertions"],
@@ -709,25 +883,13 @@ def detect_pmset_call_assertion() -> str | None:
             text=True,
             timeout=1.5,
         )
-        if res.returncode != 0:
-            return None
-        out = res.stdout or ""
-        patterns = (
-            (r"zoom\.us", "Zoom"),
-            (r"Microsoft Teams", "Microsoft Teams"),
-            (r"Webex", "Webex"),
-            (r"FaceTime", "FaceTime"),
-            (r"Slack.*(?:audio|Huddle|WebRTC|PreventUserIdle)", "Slack Huddle"),
-            (r"Discord", "Discord"),
-            (r"WebRTC", "Browser Call (WebRTC)"),
-            (r"cameracaptured", "Video Call"),
-        )
-        for pat, label in patterns:
-            if re.search(pat, out, re.IGNORECASE):
-                return label
+        if res.returncode == 0:
+            matched = _match_call_assertion_text(res.stdout or "")
     except Exception:
-        pass
-    return None
+        matched = None
+    _pmset_fallback_cache_ts = now_mono
+    _pmset_fallback_cache_val = matched
+    return matched
 
 
 _GENERIC_CALL_ASSERTION_LABELS: tuple[str, ...] = (
@@ -2899,7 +3061,7 @@ class AutoMeetingMemoryWatcher:
 
     def __init__(
         self,
-        poll_interval_seconds: float = 2.5,
+        poll_interval_seconds: float = 5.0,
         min_active_seconds: float = 2.5,
         cooldown_seconds: float = 8.0,
         capture_system_audio: bool = True,
@@ -3211,6 +3373,16 @@ class AutoMeetingMemoryWatcher:
             }
         return {"state": "cooldown", "remaining": round(self.cooldown_seconds - quiet_elapsed, 2)}
 
+    def _effective_poll_interval(self) -> float:
+        """Use <=2.5s cadence during active recording/debounce/cooldown, and idle poll_interval_seconds otherwise."""
+        if (
+            self._active_session is not None
+            or self._candidate_since is not None
+            or self._inactive_since is not None
+        ):
+            return min(self.poll_interval_seconds, 2.5)
+        return self.poll_interval_seconds
+
     def start_background(self) -> None:
         if self._thread is not None and self._thread.is_alive():
             return
@@ -3224,7 +3396,7 @@ class AutoMeetingMemoryWatcher:
                     self.step_once()
                 except Exception as exc:
                     logger.debug("AutoMeetingMemoryWatcher tick error: %s", exc)
-                self._stop_event.wait(self.poll_interval_seconds)
+                self._stop_event.wait(self._effective_poll_interval())
 
         self._thread = threading.Thread(
             target=_loop,

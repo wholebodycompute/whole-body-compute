@@ -35,6 +35,10 @@ _META_CACHE_LOCK = threading.Lock()
 _META_CACHE: dict[str, dict[str, Any]] = {}
 _META_CACHE_TS: float = 0.0
 _META_CACHE_TTL_SEC = 2.0
+_BRAIN_MTIMES_CACHE: dict[str, float] = {}
+_BRAIN_MTIMES_CACHE_TS: float = 0.0
+_BRAIN_MTIMES_CACHE_DIR: str | None = None
+_BRAIN_MTIMES_CACHE_TTL_SEC = 10.0
 _LAST_TITLE_REFRESH_TS: float = 0.0
 _SUBAGENT_CACHE: dict[str, bool] = {}
 
@@ -318,7 +322,7 @@ def resolve_focus_and_running(
 
 
 def _collect_fast_candidates(force_refresh: bool = False) -> list[dict[str, Any]]:
-    global _META_CACHE, _META_CACHE_TS
+    global _META_CACHE, _META_CACHE_TS, _BRAIN_MTIMES_CACHE, _BRAIN_MTIMES_CACHE_TS, _BRAIN_MTIMES_CACHE_DIR
     is_testing = wbc_is_testing()
     now_mono = time.monotonic()
     with _META_CACHE_LOCK:
@@ -336,14 +340,33 @@ def _collect_fast_candidates(force_refresh: bool = False) -> list[dict[str, Any]
                 _META_CACHE, _META_CACHE_TS = dict(fresh), time.monotonic()
         meta = fresh
     env_brain = os.environ.get("AGY_BRAIN_DIR")
-    brain_dir = Path(env_brain) if env_brain else (None if wbc_is_testing() else (Path.home() / ".gemini" / "antigravity" / "brain"))
+    brain_dir = Path(env_brain) if env_brain else (None if is_testing else (Path.home() / ".gemini" / "antigravity" / "brain"))
     mtimes: dict[str, float] = {}
     if brain_dir is not None and brain_dir.is_dir():
-        with contextlib.suppress(OSError):
-            for entry in brain_dir.iterdir():
-                if entry.is_dir():
-                    with contextlib.suppress(OSError):
-                        mtimes[entry.name] = float(os.stat(entry / ".system_generated" / "logs" / "transcript.jsonl").st_mtime)
+        brain_key = str(brain_dir)
+        with _META_CACHE_LOCK:
+            mtimes_valid = (
+                not is_testing
+                and not force_refresh
+                and _BRAIN_MTIMES_CACHE_DIR == brain_key
+                and _BRAIN_MTIMES_CACHE_TS > 0.0
+                and (time.monotonic() - _BRAIN_MTIMES_CACHE_TS) < _BRAIN_MTIMES_CACHE_TTL_SEC
+            )
+            if mtimes_valid:
+                mtimes = dict(_BRAIN_MTIMES_CACHE)
+        if not mtimes_valid:
+            fresh_mtimes: dict[str, float] = {}
+            with contextlib.suppress(OSError):
+                for entry in brain_dir.iterdir():
+                    if entry.is_dir():
+                        with contextlib.suppress(OSError):
+                            fresh_mtimes[entry.name] = float(os.stat(entry / ".system_generated" / "logs" / "transcript.jsonl").st_mtime)
+            mtimes = fresh_mtimes
+            if not is_testing:
+                with _META_CACHE_LOCK:
+                    _BRAIN_MTIMES_CACHE = dict(fresh_mtimes)
+                    _BRAIN_MTIMES_CACHE_TS = time.monotonic()
+                    _BRAIN_MTIMES_CACHE_DIR = brain_key
     from whole_body_compute.organs.immune.telemetry_db import _is_subagent_conversation
 
     results: list[dict[str, Any]] = []

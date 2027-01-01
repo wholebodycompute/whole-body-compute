@@ -158,7 +158,7 @@ def _get_known_subagent_conv_ids(ttl_sec: float = 30.0, sync_ttl_sec: float = 12
     if (now - float(_SUBAGENT_IDS_CACHE.get("ts", 0.0))) < ttl_sec:
         return set(_SUBAGENT_IDS_CACHE.get("ids") or set())
     ids: set[str] = set()
-    with contextlib.suppress(ImportError, OSError, RuntimeError, ValueError):
+    try:
         from whole_body_compute.core.sqlite_db import connect_sqlite
         from whole_body_compute.subagent_stats import (
             get_analytics_db_path,
@@ -174,6 +174,8 @@ def _get_known_subagent_conv_ids(ttl_sec: float = 30.0, sync_ttl_sec: float = 12
             with connect_sqlite(db_path, readonly=True, busy_timeout_ms=2000) as conn:
                 rows = conn.execute("SELECT subagent_conv_id FROM subagent_runs").fetchall()
                 ids = {str(r[0]) for r in rows if r and r[0]}
+    except (ImportError, OSError, RuntimeError, ValueError):
+        pass
     _SUBAGENT_IDS_CACHE["ts"] = now
     _SUBAGENT_IDS_CACHE["ids"] = ids
     return set(ids)

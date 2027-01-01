@@ -33,7 +33,7 @@ logger = logging.getLogger("whole_body_compute.organs.active_conversations")
 # Allow post-flush receipt echo writes (Spinal Flush Reflex ~1-5s) before marking a thread resumed.
 FLUSH_GRACE_SECONDS = 15.0
 
-_TRANSCRIPT_CACHE_MAX_ENTRIES = 512
+_TRANSCRIPT_CACHE_MAX_ENTRIES = 8192
 _TRANSCRIPT_CACHE_LOCK = threading.Lock()
 _TRANSCRIPT_CACHE: OrderedDict[
     tuple[str, int, int, int, int, int, int], tuple[Any, str, int, int, bool]
@@ -402,6 +402,8 @@ def get_active_conversations_telemetry(
             transcript_paths.append(tp)
             pre_sorted_stats[tp] = st
 
+    cache_max_entries = max(_TRANSCRIPT_CACHE_MAX_ENTRIES, len(transcript_paths) + 512)
+
     for transcript_path in transcript_paths:
         if early_stop_limit is not None and len(conversations) >= early_stop_limit:
             break
@@ -488,7 +490,7 @@ def get_active_conversations_telemetry(
                     live_tokens_exact,
                 )
                 _TRANSCRIPT_CACHE.move_to_end(cache_key)
-                while len(_TRANSCRIPT_CACHE) > _TRANSCRIPT_CACHE_MAX_ENTRIES:
+                while len(_TRANSCRIPT_CACHE) > cache_max_entries:
                     _TRANSCRIPT_CACHE.popitem(last=False)
 
         raw_title = thread_titles.get(conv_id) or metrics.first_prompt or fallback_user_msg

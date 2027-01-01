@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
+import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -17,6 +20,11 @@ from .constants import (
     _WBC_ROOT_RESOLVED,
 )
 from .detection import _get_cached_home_paths
+
+_TRANSCRIPT_INSPECT_CACHE_MAX = 8192
+_TRANSCRIPT_INSPECT_LOCK = threading.Lock()
+_TRANSCRIPT_INSPECT_CACHE: OrderedDict[tuple[str, int, int], dict[str, Any]] = OrderedDict()
+_TRANSCRIPT_TURNS_CACHE: OrderedDict[tuple[str, int, int], int] = OrderedDict()
 
 
 def _resolve_agy_brain_dir() -> Path:
@@ -45,8 +53,16 @@ def _inspect_session_transcript(
     if not sid or sid in ("default-session", "cli-standalone", "local", "default", "global"):
         return None
     t_file = _resolve_agy_brain_dir() / sid / ".system_generated" / "logs" / "transcript.jsonl"
-    if not t_file.is_file():
+    try:
+        st = t_file.stat()
+    except OSError:
         return None
+    cache_key = (str(t_file), st.st_mtime_ns, st.st_size)
+    with _TRANSCRIPT_INSPECT_LOCK:
+        cached = _TRANSCRIPT_INSPECT_CACHE.get(cache_key)
+        if cached is not None:
+            _TRANSCRIPT_INSPECT_CACHE.move_to_end(cache_key)
+            return {**cached, "turn_ctx_tokens": list(cached["turn_ctx_tokens"])}
     try:
         txt = t_file.read_text(encoding="utf-8", errors="replace")
         user_turns = 0
@@ -75,16 +91,11 @@ def _inspect_session_transcript(
                     cache_sum += cache_tok
                     latest_ctx = tot_tok
                     turn_ctx_tokens.append(tot_tok)
-        if latest_ctx <= 0:
-            try:
-                f_sz = t_file.stat().st_size
-                if f_sz > 0:
-                    latest_ctx = max(2_500, min(120_000, f_sz // 4))
-            except OSError:
-                pass
+        if latest_ctx <= 0 and st.st_size > 0:
+            latest_ctx = max(2_500, min(120_000, st.st_size // 4))
         tot_api = in_sum + cache_sum
         cache_ratio = (cache_sum / tot_api) if tot_api > 0 else None
-        return {
+        result = {
             "user_turns": max(1, user_turns) if user_turns > 0 else (len(turn_ctx_tokens) or 1),
             "turn_ctx_tokens": turn_ctx_tokens,
             "latest_ctx_tokens": latest_ctx,
@@ -92,6 +103,12 @@ def _inspect_session_transcript(
             "input_tokens_sum": in_sum,
             "cache_read_tokens_sum": cache_sum,
         }
+        with _TRANSCRIPT_INSPECT_LOCK:
+            _TRANSCRIPT_INSPECT_CACHE[cache_key] = result
+            _TRANSCRIPT_INSPECT_CACHE.move_to_end(cache_key)
+            while len(_TRANSCRIPT_INSPECT_CACHE) > _TRANSCRIPT_INSPECT_CACHE_MAX:
+                _TRANSCRIPT_INSPECT_CACHE.popitem(last=False)
+        return {**result, "turn_ctx_tokens": list(turn_ctx_tokens)}
     except Exception:  # noqa: BLE001
         return None
 
@@ -106,12 +123,26 @@ def _count_transcript_user_turns(session_id: str, bot_name: str = "antigravity")
     if not session_id or session_id in ("default-session", "cli-standalone", "local"):
         return None
     t_file = _resolve_agy_brain_dir() / session_id / ".system_generated" / "logs" / "transcript.jsonl"
-    if not t_file.is_file():
+    try:
+        st = t_file.stat()
+    except OSError:
         return None
+    cache_key = (str(t_file), st.st_mtime_ns, st.st_size)
+    with _TRANSCRIPT_INSPECT_LOCK:
+        cached = _TRANSCRIPT_TURNS_CACHE.get(cache_key)
+        if cached is not None:
+            _TRANSCRIPT_TURNS_CACHE.move_to_end(cache_key)
+            return cached
     try:
         txt = t_file.read_text(encoding="utf-8", errors="replace")
         cnt = txt.count('"USER_INPUT"')
-        return max(1, cnt) if cnt > 0 else 1
+        res = max(1, cnt) if cnt > 0 else 1
+        with _TRANSCRIPT_INSPECT_LOCK:
+            _TRANSCRIPT_TURNS_CACHE[cache_key] = res
+            _TRANSCRIPT_TURNS_CACHE.move_to_end(cache_key)
+            while len(_TRANSCRIPT_TURNS_CACHE) > _TRANSCRIPT_INSPECT_CACHE_MAX:
+                _TRANSCRIPT_TURNS_CACHE.popitem(last=False)
+        return res
     except Exception:  # noqa: BLE001
         return None
 
@@ -545,3 +576,74 @@ def _parse_run_iso_ts(value: Any) -> float | None:
         return dt.timestamp()
     except Exception:  # noqa: BLE001
         return None
+
+
+_SUMMARY_CACHE_MAX = 64
+_SUMMARY_CACHE_LOCK = threading.Lock()
+_SUMMARY_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+
+
+def _db_file_sig(db_path: Path) -> tuple[int, int, int, int]:
+    try:
+        st = os.stat(db_path)
+        db_m, db_s = st.st_mtime_ns, st.st_size
+    except OSError:
+        db_m, db_s = 0, 0
+    try:
+        wst = os.stat(f"{db_path}-wal")
+        wal_m, wal_s = wst.st_mtime_ns, wst.st_size
+    except OSError:
+        wal_m, wal_s = 0, 0
+    return db_m, db_s, wal_m, wal_s
+
+
+def _summary_cache_lookup(
+    db_path: Path,
+    *,
+    norm_bot: str | None,
+    clean_project_filter: str | None,
+    price_per_m: float | None,
+    session_gap_seconds: float,
+    window_label: str,
+    since_ts: float | None,
+    since_ts_override: float | None,
+    safe_top: int,
+    include_benchmarks: bool,
+) -> tuple[tuple[Any, ...], dict[str, Any] | None]:
+    since_bucket = (
+        float(since_ts_override)
+        if since_ts_override is not None
+        else (int(since_ts // 15) if since_ts is not None else None)
+    )
+    db_m, db_s, wal_m, wal_s = _db_file_sig(db_path)
+    cache_key = (
+        str(db_path),
+        db_m,
+        db_s,
+        wal_m,
+        wal_s,
+        norm_bot,
+        clean_project_filter,
+        float(price_per_m) if price_per_m is not None else None,
+        float(session_gap_seconds),
+        window_label,
+        since_bucket,
+        safe_top,
+        bool(include_benchmarks),
+    )
+    with _SUMMARY_CACHE_LOCK:
+        cached = _SUMMARY_CACHE.get(cache_key)
+        if cached is not None:
+            _SUMMARY_CACHE.move_to_end(cache_key)
+            return cache_key, copy.deepcopy(cached)
+    return cache_key, None
+
+
+def _summary_cache_store(db_path: Path, cache_key: tuple[Any, ...], result: dict[str, Any]) -> None:
+    db_m, db_s, wal_m, wal_s = _db_file_sig(db_path)
+    store_key = (str(db_path), db_m, db_s, wal_m, wal_s, *cache_key[5:])
+    with _SUMMARY_CACHE_LOCK:
+        _SUMMARY_CACHE[store_key] = copy.deepcopy(result)
+        _SUMMARY_CACHE.move_to_end(store_key)
+        while len(_SUMMARY_CACHE) > _SUMMARY_CACHE_MAX:
+            _SUMMARY_CACHE.popitem(last=False)

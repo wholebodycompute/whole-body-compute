@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from whole_body_compute.core.env import wbc_is_testing
+
 from .constants import _DEDUP_FILE_EVENT_TYPES, BOT_ALIASES, HARNESS_FILE_TOKEN_CEILINGS
 from .detection import (
     _estimate_avoided_output_tokens,
@@ -23,12 +25,15 @@ from .ledger_leaderboards import (
     _fetch_and_filter_summary_rows,
 )
 from .targets import (
+    _SUMMARY_CACHE,  # noqa: F401
     _build_savings_range_dict,
     _estimate_event_time_saved_sec,
     _extract_canonical_file_targets,
     _format_duration_compact,
     _normalize_target_label,
     _resolve_window_since_ts,
+    _summary_cache_lookup,
+    _summary_cache_store,
 )
 
 
@@ -38,33 +43,34 @@ class _ShieldLedgerSummaryMixin:
     db_path: Path
 
     def get_summary(
-        self,
-        bot_filter: str | None = None,
-        project_filter: str | None = None,
-        price_per_m: float | None = None,
-        session_gap_seconds: float = 7200.0,
-        window: str | None = None,
-        top_limit: int = 15,
-        include_benchmarks: bool = False,
-        since_ts_override: float | None = None,
+        self, bot_filter: str | None = None, project_filter: str | None = None,
+        price_per_m: float | None = None, session_gap_seconds: float = 7200.0,
+        window: str | None = None, top_limit: int = 15,
+        include_benchmarks: bool = False, since_ts_override: float | None = None,
     ) -> dict[str, Any]:
-        """
-        Query deduplicated counterfactual token compression, per-row model API USD saved,
-        signed wall-clock time saved, Amdahl quota runway multiplier, and ranked leaderboards.
-        # [direct-edit]
-        """
+        """Query deduplicated counterfactual token compression, API USD/time saved, and leaderboards."""
+        norm_bot = BOT_ALIASES.get(bot_filter.strip().lower(), bot_filter.strip().lower()) if bot_filter else None
+        window_label, since_ts = _resolve_window_since_ts(window)
+        if since_ts_override is not None:
+            since_ts = float(since_ts_override)
+        safe_top = max(1, min(100, int(top_limit or 15)))
+        clean_project_filter = str(project_filter or "").strip() or None
+        use_cache = not wbc_is_testing()
+        cache_key: tuple[Any, ...] | None = None
+        if use_cache:
+            cache_key, cached = _summary_cache_lookup(
+                self.db_path, norm_bot=norm_bot, clean_project_filter=clean_project_filter,
+                price_per_m=price_per_m, session_gap_seconds=session_gap_seconds,
+                window_label=window_label, since_ts=since_ts, since_ts_override=since_ts_override,
+                safe_top=safe_top, include_benchmarks=include_benchmarks,
+            )
+            if cached is not None:
+                return cached
         self.ensure_schema()
         try:
             self._reconcile_fast_path_auto_slices()
         except Exception:  # noqa: BLE001, S110
             pass
-        norm_bot = None
-        if bot_filter:
-            norm_bot = BOT_ALIASES.get(bot_filter.strip().lower(), bot_filter.strip().lower())
-
-        window_label, since_ts = _resolve_window_since_ts(window)
-        if since_ts_override is not None:
-            since_ts = float(since_ts_override)
         clauses: list[str] = []
         params_list: list[Any] = []
         if norm_bot:
@@ -73,11 +79,8 @@ class _ShieldLedgerSummaryMixin:
         if since_ts is not None:
             clauses.append("timestamp >= ?")
             params_list.append(float(since_ts))
-
         where_clause = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         params: tuple[Any, ...] = tuple(params_list)
-        safe_top = max(1, min(100, int(top_limit or 15)))
-        clean_project_filter = str(project_filter or "").strip() or None
         chron_rows, recent_rows, proxy_cache_row, lineage_rows = _fetch_and_filter_summary_rows(
             self,
             where_clause=where_clause,
@@ -709,7 +712,7 @@ class _ShieldLedgerSummaryMixin:
             "net_tokens_saved": net_tokens_saved, "roi_multiple": roi_multiple,
         }
 
-        return {
+        result = {
             "db_path": str(self.db_path), "window": window_label, "since_timestamp": since_ts,
             "bot_filter": norm_bot, "project_filter": clean_project_filter, "active_model": detected_model,
             "total_events": max(0, total_events - ast_slice_misses),
@@ -737,3 +740,6 @@ class _ShieldLedgerSummaryMixin:
             "leaderboard": {"organs": organs_leaderboard, "targets": targets_leaderboard, "bots": bots_leaderboard, "sessions": sessions_leaderboard},
             "recent_events": recent_events, "savings_range": savings_range, "hot_map_roi": hot_map_roi,
         }
+        if use_cache and cache_key is not None:
+            _summary_cache_store(self.db_path, cache_key, result)
+        return result

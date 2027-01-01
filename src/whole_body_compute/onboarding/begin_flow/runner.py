@@ -45,7 +45,7 @@ from .harnesses_and_secgate import (
 )
 from .hermes import setup_hermes_integration
 from .hook_core import _ensure_git_info_excludes
-from .workspace_and_cursor import wire_workspace_hooks
+from .workspace_and_cursor import _wire_cursor_hooks_file, wire_workspace_hooks
 
 
 def run_body_begin(
@@ -100,6 +100,17 @@ def run_body_begin(
             antigravity_plugin = connect_antigravity(dry_run=dry_run, create_missing=False)
         except Exception as exc:
             antigravity_plugin = {"ok": False, "status": "error", "error": type(exc).__name__}
+        global_cursor_hook: dict[str, Any] = {"status": "skipped", "reason": "not_present"}
+        try:
+            global_home = Path.home()
+            if (global_home / ".cursor" / "hooks.json").is_file():
+                global_cursor_hook = _fg("_wire_cursor_hooks_file", _wire_cursor_hooks_file)(
+                    global_home,
+                    dry_run=dry_run,
+                    force_rules=force_rules,
+                )
+        except Exception as exc:
+            global_cursor_hook = {"ok": False, "status": "error", "error": type(exc).__name__}
         if not dry_run:
             try:
                 from whole_body_compute.updater import record_hooks_version
@@ -113,6 +124,7 @@ def run_body_begin(
             "global_claude_hook": global_claude_hook,
             "global_claude_mcp": global_claude_mcp,
             "global_antigravity_hook": global_antigravity_hook,
+            "global_cursor_hook": global_cursor_hook,
             "antigravity_plugin": antigravity_plugin,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }

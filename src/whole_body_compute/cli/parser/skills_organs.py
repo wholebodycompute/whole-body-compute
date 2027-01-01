@@ -165,6 +165,54 @@ def register_skills_and_organs(subparsers: argparse._SubParsersAction[argparse.A
     p_plan_reg.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
     p_plan_reg.add_argument("--json", action="store_true", help="Emit structured JSON output")
 
+    p_plan_start = plan_sub.add_parser(
+        "start",
+        help="Register plan, mark active in .agents/state.db, and flush to a fresh execution thread (default: gemini-helium-medium)",
+    )
+    p_plan_start.add_argument("plan_path", help="Path to approved plan markdown file")
+    p_plan_start.add_argument(
+        "--model",
+        default=None,
+        help="Execution thread model (default: gemini-helium-medium; pass 'inherit' to keep planning model)",
+    )
+    p_plan_start.add_argument(
+        "--roadmap-id",
+        dest="roadmap_ids",
+        action="append",
+        default=None,
+        help="Link plan to ROADMAP.md / state.db slug ID(s) (repeatable or comma-separated)",
+    )
+    p_plan_start.add_argument(
+        "--priority",
+        choices=["P0", "P1", "P2", "P3"],
+        default=None,
+        help="Priority tier override (P0-P3)",
+    )
+    p_plan_start.add_argument(
+        "--no-flush",
+        action="store_true",
+        help="Register and mark active without flushing to a new thread",
+    )
+    p_plan_start.add_argument(
+        "--no-spawn",
+        action="store_true",
+        help="Copy handoff prompt to clipboard without spawning a new thread",
+    )
+    p_plan_start.add_argument(
+        "--no-submit",
+        action="store_true",
+        help="Paste handoff prompt into the new thread without pressing Enter",
+    )
+    p_plan_start.add_argument(
+        "--app",
+        dest="spawn_app",
+        default="Antigravity",
+        help="Target IDE/Agent app for spawned thread (default: Antigravity)",
+    )
+    p_plan_start.add_argument("--conv-id", default=None, help="Target conversation ID or prefix")
+    p_plan_start.add_argument("--repo", default=None, help="Override workspace root (default: cwd)")
+    p_plan_start.add_argument("--json", action="store_true", help="Emit structured JSON output")
+
     p_plan_next = plan_sub.add_parser(
         "next",
         help="Return top unblocked, non-expired work items + resume_prompt from .agents/state.db",
